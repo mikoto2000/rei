@@ -108,6 +108,7 @@ Project の異なる Session を検出した場合は拒否します。会話の
 - Esc（Ctrl+C／Ctrl+D も可）：公開せずキャンセル。
 
 `/autonomous drafts` は従来どおり読み取りだけの一覧です。
+Shell では `/autonomous ` の後の Tab で操作候補を表示でき、`/autonomous gen` + Tab で `generate` を補完できます。
 非対話端末では勝手に先頭を選ばず、従来の ID・版指定を使います。
 
 ```text
@@ -130,3 +131,10 @@ GUI の「投稿案」から全文確認して公開する操作も引き続き�
 定期検討の読み取り専用権限、保存ツールの送信能力の欠如、公開版の固定、キャンセルと競合をテストします。
 同じ OS 権限で任意コードを実行できるプログラムや共通 API キーから、人間を強く識別する境界は追加していません。
 実アカウントの認証・投稿は開発時の検証に使いません。
+
+## 生成開始時の分類エラー
+
+`/autonomous generate` が `invalid_arguments` / `generation_failed` となり、ログに
+`Unclassified tool: getConversationHistory` がある場合、ツール検索の分類登録が不足した旧版です。
+会話履歴の2ツールと `saveBlueskyDraft` を分類表へ登録した版へ更新し、再ビルド・再起動してください。
+この問題のためにツール検索を無効にしたり、投稿方針や認証情報を変更したりする必要はありません。

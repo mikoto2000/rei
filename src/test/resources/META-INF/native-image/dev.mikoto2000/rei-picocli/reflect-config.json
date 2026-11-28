@@ -1,5 +1,12 @@
 [
   {
+    "name" : "dev.mikoto2000.rei.autonomous.AutonomousCommand$ActionCandidates",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
     "name" : "dev.mikoto2000.rei.ChatGptCommandOutputTest$Root",
     "allDeclaredConstructors" : true,
     "allPublicConstructors" : true,
