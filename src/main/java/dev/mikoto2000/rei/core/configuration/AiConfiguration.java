@@ -68,6 +68,18 @@ import org.springframework.context.annotation.Configuration;
 })
 @RequiredArgsConstructor
 public class AiConfiguration {
+  private org.springframework.beans.factory.ObjectProvider<
+          dev.mikoto2000.rei.autonomous.AutonomousDraftTools>
+      autonomousDraftTools;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void setAutonomousDraftTools(
+      org.springframework.beans.factory.ObjectProvider<
+              dev.mikoto2000.rei.autonomous.AutonomousDraftTools>
+          tools) {
+    this.autonomousDraftTools = tools;
+  }
+
   private dev.mikoto2000.rei.llm.discovery.ToolDiscovery toolDiscovery;
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -405,12 +417,17 @@ public class AiConfiguration {
       advisors.add(skillAdvisor);
     }
 
+    var drafts = autonomousDraftTools == null ? null : autonomousDraftTools.getIfAvailable();
     ChatClient.Builder builder =
         ChatClient.builder(
                 new dev.mikoto2000.rei.core.stagnation.StagnationChatModel(
                         chatModel, contextAssembler, llmProperties.getMaxStreamTimeoutRetries())
                     .withToolDiscovery(toolDiscovery))
-            .defaultSystem(systemPromptService.systemPrompt())
+            .defaultSystem(
+                systemPromptService.systemPrompt()
+                    + (drafts == null
+                        ? ""
+                        : dev.mikoto2000.rei.autonomous.AutonomousDraftTools.INSTRUCTIONS))
             // Run-owned tools use Rei's loop; legacy non-run requests retain SDK tool handling.
             .defaultAdvisors(new dev.mikoto2000.rei.llm.RunAwareToolCallingAdvisor())
             .defaultOptions(defaultChatOptions())
@@ -424,7 +441,6 @@ public class AiConfiguration {
                 searchTools,
                 webSearchTools,
                 soundNotificationTools,
-                blueskyPostTools,
                 urlContentFetchTools,
                 textTools,
                 clockTools,
@@ -432,6 +448,7 @@ public class AiConfiguration {
                 taskStateTools,
                 conversationHistoryTools,
                 summaryTools);
+    builder.defaultTools(drafts == null ? blueskyPostTools : drafts);
 
     if (holidayTools != null) {
       var holiday = holidayTools.getIfAvailable();

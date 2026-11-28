@@ -120,6 +120,17 @@ class LlmChatClientProviderTest {
             optional(null),
             null,
             null);
+    provider.setAutonomousDraftTools(
+        optional(
+            new dev.mikoto2000.rei.autonomous.AutonomousDraftTools(
+                mock(dev.mikoto2000.rei.autonomous.AutonomousDraftStore.class),
+                () ->
+                    new dev.mikoto2000.rei.autonomous.AutonomousDraft.Target(
+                        "did:plc:example", "rei.example"))));
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        provider,
+        "blueskyPostTools",
+        optional(mock(dev.mikoto2000.rei.bluesky.BlueskyPostTools.class)));
     provider.setHolidayTools(
         optional(
             new dev.mikoto2000.rei.temporal.holiday.JapaneseHolidayTools(
@@ -135,8 +146,11 @@ class LlmChatClientProviderTest {
             .stream()
                 .map(ToolCallbackProvider.class::cast)
                 .flatMap(value -> Arrays.stream(value.getToolCallbacks()))
-                .map(value -> value.getToolDefinition().name());
-    assertThat(names).contains("getHolidayInfo", "listHolidays");
+                .map(value -> value.getToolDefinition().name())
+                .toList();
+    assertThat(names)
+        .contains("getHolidayInfo", "listHolidays", "saveBlueskyDraft")
+        .doesNotContain("blueskyPost");
   }
 
   /** 用途に応じたモデル利用で、指定した条件に対する結果と状態の変化を確認する。 */
@@ -263,6 +277,7 @@ class LlmChatClientProviderTest {
             optional(null),
             null,
             null);
+    provider.setActivityTools(optional(mock(dev.mikoto2000.rei.activity.ActivityTools.class)));
     var client =
         provider.parallelChatClient(
             dev.mikoto2000.rei.core.chat.AgentRunContext.Mode.valueOf(mode));
@@ -297,6 +312,15 @@ class LlmChatClientProviderTest {
       var captured =
           org.mockito.ArgumentCaptor.forClass(org.springframework.ai.chat.prompt.Prompt.class);
       org.mockito.Mockito.verify(model).call(captured.capture());
+      var tools =
+          ((org.springframework.ai.model.tool.ToolCallingChatOptions)
+                  captured.getValue().getOptions())
+              .getToolCallbacks().stream()
+                  .map(callback -> callback.getToolDefinition().name())
+                  .toList();
+      assertThat(tools)
+          .contains("activitySummary", "activityTimeline")
+          .doesNotContain("blueskyPost", "saveBlueskyDraft", "runCommand", "httpRequestWrite");
       String sent =
           captured.getValue().getInstructions().stream()
               .map(org.springframework.ai.chat.messages.Message::getText)
