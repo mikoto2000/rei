@@ -54,7 +54,7 @@ class ToolDiscoveryWireTest {
           var bodies = context.getBean(Bodies.class).values;
           assertThat(bodies).hasSize(3);
           var json = new com.fasterxml.jackson.databind.ObjectMapper();
-          assertThat(json.readTree(bodies.get(0)).path("tools")).hasSize(184);
+          assertThat(json.readTree(bodies.get(0)).path("tools")).hasSize(187);
           assertThat(json.readTree(bodies.get(1)).path("tools")).hasSize(32);
           assertThat(json.readTree(bodies.get(2)).path("tools")).hasSize(33);
           assertThat(bodies.get(1).getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
