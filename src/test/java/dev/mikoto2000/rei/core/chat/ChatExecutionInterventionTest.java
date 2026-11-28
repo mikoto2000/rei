@@ -38,8 +38,9 @@ import reactor.core.publisher.Flux;
 class ChatExecutionInterventionTest {
   /** 会話の実行で、指定した条件に対する結果と状態の変化を確認する。 */
   @Test
-  void stalledConsultationTimesOutAndClosesItsMailbox() {
-    var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+  void stalledConsultationTimesOutAndClosesItsMailbox() throws Exception {
+    var subscribed = new java.util.concurrent.CountDownLatch(1);
+    var cancelled = new java.util.concurrent.CountDownLatch(1);
     ChatModel model =
         new ChatModel() {
           /** 検証用に、会話の実行で参照する選択可能な設定を返す。 */
@@ -54,7 +55,9 @@ class ChatExecutionInterventionTest {
 
           /** {@code stream} の条件を再現するための補助情報を返す。 */
           public Flux<ChatResponse> stream(Prompt p) {
-            return Flux.<ChatResponse>never().doOnCancel(() -> cancelled.set(true));
+            return Flux.<ChatResponse>never()
+                .doOnSubscribe(subscription -> subscribed.countDown())
+                .doOnCancel(cancelled::countDown);
           }
         };
     var clients = mock(dev.mikoto2000.rei.llm.LlmChatClientProvider.class);
@@ -75,7 +78,8 @@ class ChatExecutionInterventionTest {
             new CommandCancellationService(),
             Optional.empty(),
             Optional.empty());
-    service.setConcurrentTimeout(java.time.Duration.ofMillis(100));
+    // Include cold advisor initialization without timing out before the source is subscribed.
+    service.setConcurrentTimeout(java.time.Duration.ofSeconds(5));
     var queue = new UserInterventionQueue();
     var result =
         service.execute(
@@ -90,7 +94,8 @@ class ChatExecutionInterventionTest {
             queue);
     assertThat(result.success()).isFalse();
     assertThat(result.errorMessage()).contains("timeout");
-    assertThat(cancelled).isTrue();
+    assertThat(subscribed.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+    assertThat(cancelled.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
     assertThat(queue.offer("late")).isFalse();
   }
 
