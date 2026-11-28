@@ -30,6 +30,8 @@ public final class PublicationSelectionMenu {
     keys.bind(new org.jline.reader.Reference("publish"), "\r", "\n");
     keys.bind(new org.jline.reader.Reference("cancel"), "\033", "\003", "\004");
     var display = new org.jline.utils.Display(terminal, false);
+    // readLine consumes CR while a CRLF command can leave LF queued for this menu.
+    boolean commandCarriageReturn = "\r".equals(input.getLastBinding());
     var original = terminal.enterRawMode();
     int cursor = 0, offset = 0;
     try {
@@ -70,6 +72,10 @@ public final class PublicationSelectionMenu {
         display.update(lines, 0);
         terminal.flush();
         var binding = input.readBinding(keys);
+        if (commandCarriageReturn) {
+          commandCarriageReturn = false;
+          if ("\n".equals(input.getLastBinding())) continue;
+        }
         if (!(binding instanceof org.jline.reader.Reference action)) return Optional.empty();
         switch (action.name()) {
           case "up" -> {

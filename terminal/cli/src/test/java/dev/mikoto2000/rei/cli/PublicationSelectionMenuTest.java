@@ -24,6 +24,24 @@ class PublicationSelectionMenuTest {
   }
 
   @Test
+  void commandLineEndingCannotSelectADraftBeforeMenuInput() throws Exception {
+    for (var ending : List.of("\r\n", "\r", "\n")) {
+      for (var action : List.of("\033[B\r", "\033", "\r")) {
+        try (var terminal =
+            new DumbTerminal(new ByteArrayInputStream(new byte[0]), new ByteArrayOutputStream())) {
+          terminal.setSize(Size.of(100, 24));
+          var reader = LineReaderBuilder.builder().terminal(terminal).build();
+          reader.runMacro("/autonomous publish" + ending + action);
+          assertEquals("/autonomous publish", reader.readLine("> "));
+          var selection = PublicationSelectionMenu.choose(reader, candidates());
+          if (action.equals("\033")) assertTrue(selection.isEmpty());
+          else assertEquals(action.equals("\r") ? "one" : "two", selection.orElseThrow().id());
+        }
+      }
+    }
+  }
+
+  @Test
   void downAndEnterChooseTheDisplayedTextTargetAndRevision() throws Exception {
     var output = new ByteArrayOutputStream();
     try (var terminal = new DumbTerminal(new ByteArrayInputStream(new byte[0]), output)) {
