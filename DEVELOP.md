@@ -16,6 +16,8 @@ Backend が Session と Run を所有します。軽量 CLI の Project / Sessio
 
 ## 機能別の設計資料
 
+通常 Rei の会話・活動・検索によるドラフト生成と、上下キー・Enter・Esc での選択公開は
+[文脈からの投稿案](docs/autonomous-contextual-drafts.md) を参照してください。
 Bluesky 自発投稿案の設定、定期検討、GUI/Shell、選択した版の明示公開、障害時の操作は
 [自発的行動の利用・検証ガイド](docs/autonomous-action.md) を参照してください。
 生成はドラフト保存までで、公開には既存の Bluesky 送信権限を使う別の明示操作が必要です。

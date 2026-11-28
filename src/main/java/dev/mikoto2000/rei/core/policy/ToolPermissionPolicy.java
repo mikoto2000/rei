@@ -135,6 +135,7 @@ public class ToolPermissionPolicy implements dev.mikoto2000.rei.secretary.Secret
   /** ローカル状態の変更権限として扱うツール名。 */
   private static final Set<String> LOCAL_WRITE =
       Set.of(
+          "saveBlueskyDraft",
           "applyTextDiff",
           "writeMultiFile",
           "proposeTextChangeSet",

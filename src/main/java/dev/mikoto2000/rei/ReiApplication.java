@@ -326,6 +326,7 @@ public class ReiApplication {
             instanceof dev.mikoto2000.rei.checkpoint.ResumeCommand command)
       command.setTaskMenu((ids, labels) ->
           dev.mikoto2000.rei.core.completion.MeetingSelectionMenu.chooseOne(reader, ids, labels));
+    if (isInteractiveTerminal(terminal)) rootCommand.configureInteractiveMenus(cmd, reader);
     var secretary = cmd.getSubcommands().get("secretary");
     if (secretary != null
         && secretary.getCommand() instanceof dev.mikoto2000.rei.secretary.SecretaryCommand command)

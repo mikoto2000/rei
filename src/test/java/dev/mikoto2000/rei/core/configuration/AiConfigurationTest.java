@@ -74,6 +74,31 @@ import reactor.core.publisher.Flux;
 /** AI機能の構成の結果と状態の契約を検証するテスト。 */
 class AiConfigurationTest {
   @Test
+  void draftCallbackPortReplacesDirectPublicationInTheLegacyClient() throws Exception {
+    var configuration = subAgentConfiguration();
+    var draft =
+        new dev.mikoto2000.rei.autonomous.AutonomousDraftTools(
+            Mockito.mock(dev.mikoto2000.rei.autonomous.AutonomousDraftStore.class),
+            () ->
+                new dev.mikoto2000.rei.autonomous.AutonomousDraft.Target(
+                    "did:plc:example", "rei.example"));
+    configuration.setAutonomousDraftTools(mockProviderReturning(draft));
+    var client = configuration.chatClient();
+    var options =
+        (org.springframework.ai.model.tool.ToolCallingChatOptions) getDefaultChatOptions(client);
+    org.assertj.core.api.Assertions.assertThat(options.getToolCallbacks())
+        .extracting(callback -> callback.getToolDefinition().name())
+        .contains("saveBlueskyDraft");
+    Object request = getDefaultChatClientRequest(client);
+    Field field = request.getClass().getDeclaredField("toolCallbacks");
+    field.setAccessible(true);
+    org.assertj.core.api.Assertions.assertThat((java.util.List<?>) field.get(request))
+        .map(org.springframework.ai.tool.ToolCallback.class::cast)
+        .extracting(callback -> callback.getToolDefinition().name())
+        .doesNotContain("blueskyPost");
+  }
+
+  @Test
   void directChatClientAlsoRejectsUnverifiedResponsesTransport() {
     var model = Mockito.mock(ChatModel.class);
     when(model.getOptions())

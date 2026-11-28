@@ -140,6 +140,8 @@ Goal create は現在選択した registered Project/Session を Backend で検�
 
 ## 自発投稿案の操作
 
+対話端末の `/autonomous publish` は、上下キーで選択・Enter で公開・Esc でキャンセルする一覧を開きます。本文・投稿先・改訂番号を表示し、版変更時は公開しません。[通常 Rei の文脈で考える投稿案](autonomous-contextual-drafts.md) を参照してください。
+
 `/autonomous` は従来 Shell と同じ保存・生成・公開サービスを、既存 API キー認証付きの
 固定ルートから使います。Project/Session の選択は不要で、自然言語による承認には変換しません。
 

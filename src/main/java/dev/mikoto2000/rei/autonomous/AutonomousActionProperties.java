@@ -27,7 +27,7 @@ public record AutonomousActionProperties(
       @DefaultValue("PT72H") Duration draftExpiration,
       @DefaultValue("3") int maxRegenerations,
       @DefaultValue("PT1H") Duration regenerationCooldown,
-      @DefaultValue("あなたは AI 秘書のれいです。公開許可された話題から投稿案を考えてください。話題がなければ SKIP を返してください。")
+      @DefaultValue("あなたは AI 秘書のれいです。会話や活動、必要な検索から投稿案を考えてください。公開せずドラフトに保存し、話題がなければ SKIP を返してください。")
           String systemPrompt) {
     @ConstructorBinding
     public Bluesky {
@@ -87,7 +87,7 @@ public record AutonomousActionProperties(
           Duration.ofHours(72),
           3,
           Duration.ofHours(1),
-          "あなたは AI 秘書のれいです。公開許可された話題から投稿案を考えてください。話題がなければ SKIP を返してください。");
+          "あなたは AI 秘書のれいです。会話や活動、必要な検索から投稿案を考えてください。公開せずドラフトに保存し、話題がなければ SKIP を返してください。");
     }
   }
 }
