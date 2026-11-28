@@ -278,6 +278,12 @@ class LlmChatClientProviderTest {
             null,
             null);
     provider.setActivityTools(optional(mock(dev.mikoto2000.rei.activity.ActivityTools.class)));
+    provider.setConversationHistoryTools(
+        optional(
+            new dev.mikoto2000.rei.core.autonomous.ConversationHistoryCallbacks(
+                new dev.mikoto2000.rei.conversation.ConversationHistoryTools(
+                    mock(
+                        dev.mikoto2000.rei.conversation.ConversationHistorySearchService.class)))));
     var client =
         provider.parallelChatClient(
             dev.mikoto2000.rei.core.chat.AgentRunContext.Mode.valueOf(mode));
@@ -319,7 +325,11 @@ class LlmChatClientProviderTest {
                   .map(callback -> callback.getToolDefinition().name())
                   .toList();
       assertThat(tools)
-          .contains("activitySummary", "activityTimeline")
+          .contains(
+              "activitySummary",
+              "activityTimeline",
+              "searchConversationHistory",
+              "getConversationHistory")
           .doesNotContain("blueskyPost", "saveBlueskyDraft", "runCommand", "httpRequestWrite");
       String sent =
           captured.getValue().getInstructions().stream()

@@ -1,9 +1,11 @@
-package dev.mikoto2000.rei.llm;
+package dev.mikoto2000.rei.core.autonomous;
 
 import dev.mikoto2000.rei.autonomous.AutonomousPostGenerator;
 import dev.mikoto2000.rei.autonomous.AutonomousPublicSources;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.ChatExecutionResult;
+import dev.mikoto2000.rei.llm.ConversationIds;
+import dev.mikoto2000.rei.llm.OutputLimitRunBudget;
 import java.time.Duration;
 import java.util.List;
 import java.util.function.Supplier;

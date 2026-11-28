@@ -1,4 +1,4 @@
-package dev.mikoto2000.rei.llm;
+package dev.mikoto2000.rei.core.autonomous;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;

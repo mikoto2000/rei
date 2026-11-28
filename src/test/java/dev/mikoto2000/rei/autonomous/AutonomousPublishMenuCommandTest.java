@@ -81,6 +81,39 @@ class AutonomousPublishMenuCommandTest {
   }
 
   @Test
+  void shellCompositionConnectsTheRealKeyMenuAndPreservesEscapeCancellation() throws Exception {
+    try (var context =
+        new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+      context.register(
+          dev.mikoto2000.rei.ui.shell.RootCommand.class,
+          dev.mikoto2000.rei.core.autonomous.AutonomousPublicationMenu.class);
+      context.refresh();
+      for (var key : List.of("\033", "\r")) {
+        try (var terminal =
+            new org.jline.terminal.impl.DumbTerminal(
+                new java.io.ByteArrayInputStream(new byte[0]),
+                new java.io.ByteArrayOutputStream())) {
+          terminal.setSize(org.jline.terminal.Size.of(100, 24));
+          var reader = org.jline.reader.LineReaderBuilder.builder().terminal(terminal).build();
+          var commands = new CommandLine(CommandLine.Model.CommandSpec.create().name("rei"));
+          commands.addSubcommand("autonomous", command);
+          commands.setOut(new PrintWriter(new StringWriter()));
+          reader.runMacro("/autonomous publish\r\n" + key);
+          assertThat(reader.readLine("> ")).isEqualTo("/autonomous publish");
+          context
+              .getBean(dev.mikoto2000.rei.ui.shell.RootCommand.class)
+              .configureInteractiveMenus(commands, reader);
+          assertThat(
+                  org.springframework.test.util.ReflectionTestUtils.getField(command, "draftMenu"))
+              .isNotNull();
+          assertThat(commands.execute("autonomous", "publish")).isZero();
+          assertThat(sends.get()).isEqualTo(key.equals("\r") ? 1 : 0);
+        }
+      }
+    }
+  }
+
+  @Test
   void enterPublishesOnlyTheSavedVersionPresentedInTheMenu() {
     command.setDraftMenu(items -> {
       assertThat(items).containsExactly(draft);

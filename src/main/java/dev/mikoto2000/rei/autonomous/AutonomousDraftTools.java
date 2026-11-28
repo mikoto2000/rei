@@ -12,7 +12,16 @@ import org.springframework.stereotype.Component;
     prefix = "rei.autonomous-action",
     name = {"enabled", "bluesky.enabled"},
     havingValue = "true")
-public final class AutonomousDraftTools {
+public final class AutonomousDraftTools
+    implements org.springframework.ai.tool.ToolCallbackProvider {
+  @Override
+  public org.springframework.ai.tool.ToolCallback[] getToolCallbacks() {
+    return org.springframework.ai.tool.method.MethodToolCallbackProvider.builder()
+        .toolObjects(this)
+        .build()
+        .getToolCallbacks();
+  }
+
   public static final String INSTRUCTIONS =
       "\nBluesky への投稿を考えたら saveBlueskyDraft で未承認ドラフトに保存してください。"
           + "会話・活動・検索を材料にして構いませんが、個人情報や具体的すぎる情報は本文から除いてください。"

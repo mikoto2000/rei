@@ -44,12 +44,12 @@ import org.springframework.stereotype.Component;
 @Component
 public class LlmChatClientProvider {
   private ObjectProvider<dev.mikoto2000.rei.autonomous.AutonomousDraftTools> autonomousDraftTools;
-  private ObjectProvider<dev.mikoto2000.rei.conversation.ConversationHistoryTools>
-      conversationHistoryTools;
+  private ObjectProvider<org.springframework.ai.tool.ToolCallbackProvider> conversationHistoryTools;
 
   @org.springframework.beans.factory.annotation.Autowired
   void setConversationHistoryTools(
-      ObjectProvider<dev.mikoto2000.rei.conversation.ConversationHistoryTools> tools) {
+      @org.springframework.beans.factory.annotation.Qualifier("conversationHistoryCallbacks")
+          ObjectProvider<org.springframework.ai.tool.ToolCallbackProvider> tools) {
     this.conversationHistoryTools = tools;
   }
 
@@ -526,20 +526,24 @@ public class LlmChatClientProvider {
       addIfAvailable(objects, urlContentFetchTools);
       addIfAvailable(objects, feedTools);
       if (activityTools != null) addIfAvailable(objects, activityTools);
-      if (conversationHistoryTools != null) addIfAvailable(objects, conversationHistoryTools);
       if (rawResultTools != null) objects.add(rawResultTools);
       if (reviewTools != null) objects.add(reviewTools);
-      if (!objects.isEmpty()) {
-        for (var callback :
-            dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.provider(
-                    objects.toArray())
-                .getToolCallbacks()) {
-          if (dev.mikoto2000.rei.core.policy.ToolPermissionPolicy.intrinsicallyReadOnly(
-              callback.getToolDefinition().name()))
-            callbacks.add(
-                new dev.mikoto2000.rei.event.ToolEventCallbackDecorator(
-                    callback, eventFactory, eventPublisher));
-        }
+      var available = new ArrayList<org.springframework.ai.tool.ToolCallback>();
+      if (!objects.isEmpty())
+        available.addAll(
+            java.util.List.of(
+                dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.provider(
+                        objects.toArray())
+                    .getToolCallbacks()));
+      var history =
+          conversationHistoryTools == null ? null : conversationHistoryTools.getIfAvailable();
+      if (history != null) available.addAll(java.util.List.of(history.getToolCallbacks()));
+      for (var callback : available) {
+        if (dev.mikoto2000.rei.core.policy.ToolPermissionPolicy.intrinsicallyReadOnly(
+            callback.getToolDefinition().name()))
+          callbacks.add(
+              new dev.mikoto2000.rei.event.ToolEventCallbackDecorator(
+                  callback, eventFactory, eventPublisher));
       }
     }
     var builder =

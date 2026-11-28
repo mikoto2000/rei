@@ -89,6 +89,19 @@ import picocli.CommandLine.Command;
     mixinStandardHelpOptions = true)
 @RequiredArgsConstructor
 public class RootCommand {
+  @org.springframework.beans.factory.annotation.Autowired
+  @org.springframework.beans.factory.annotation.Qualifier("autonomousPublicationMenu")
+  private org.springframework.beans.factory.ObjectProvider<
+          java.util.function.BiConsumer<picocli.CommandLine, org.jline.reader.LineReader>>
+      publicationMenu;
+
+  /** Attach interactive command presenters supplied by the composition layer. */
+  public void configureInteractiveMenus(
+      picocli.CommandLine command, org.jline.reader.LineReader reader) {
+    var menu = publicationMenu == null ? null : publicationMenu.getIfAvailable();
+    if (menu != null) menu.accept(command, reader);
+  }
+
   /** 埋め込み表現有効状態。 */
   @org.springframework.beans.factory.annotation.Value("${rei.embedding.enabled:true}")
   private boolean embeddingEnabled = true;

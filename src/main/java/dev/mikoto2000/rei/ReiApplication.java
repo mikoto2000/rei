@@ -326,23 +326,7 @@ public class ReiApplication {
             instanceof dev.mikoto2000.rei.checkpoint.ResumeCommand command)
       command.setTaskMenu((ids, labels) ->
           dev.mikoto2000.rei.core.completion.MeetingSelectionMenu.chooseOne(reader, ids, labels));
-    var autonomous = cmd.getSubcommands().get("autonomous");
-    if (isInteractiveTerminal(terminal)
-        && autonomous != null
-        && autonomous.getCommand()
-            instanceof dev.mikoto2000.rei.autonomous.AutonomousCommand command)
-      command.setDraftMenu(drafts ->
-          dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.choose(
-                  reader,
-                  drafts.stream()
-                      .map(draft ->
-                          new dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate(
-                              draft.id(),
-                              draft.target().handle() + " / " + draft.target().did(),
-                              draft.content().revision(),
-                              draft.content().text()))
-                      .toList())
-              .map(choice -> choice.id()));
+    if (isInteractiveTerminal(terminal)) rootCommand.configureInteractiveMenus(cmd, reader);
     var secretary = cmd.getSubcommands().get("secretary");
     if (secretary != null
         && secretary.getCommand() instanceof dev.mikoto2000.rei.secretary.SecretaryCommand command)
