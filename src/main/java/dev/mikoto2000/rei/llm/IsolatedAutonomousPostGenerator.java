@@ -18,10 +18,8 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.stereotype.Component;
 
 /** A single model call with literal public data and no client advisors or tool dispatch. */
-@Component
 @ConditionalOnProperty(
     prefix = "rei.autonomous-action",
     name = {"enabled", "bluesky.enabled"},

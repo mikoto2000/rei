@@ -98,10 +98,6 @@ public final class AutonomousGenerationService {
         drafts.skip(claim, "stopping");
         return skipped("stopping");
       }
-      if (snapshot.isEmpty()) {
-        drafts.skip(claim, "no_public_sources");
-        return skipped("no_public_sources");
-      }
       var raw = generator.generate(snapshot);
       if (drafts.isStopping()) {
         drafts.skip(claim, "stopping");

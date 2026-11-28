@@ -162,15 +162,18 @@ class AutonomousRegenerationServiceTest {
   }
 
   @Test
-  void absenceOfPublicTopicsSkipsWithoutCallingTheModel() {
+  void contextCanSkipRegenerationWithoutPermittedTopicDocuments() {
     sources.permission(publicTopic.id(), 1, false, "operator");
-    var generator = mock(AutonomousPostGenerator.class);
+    AutonomousPostGenerator generator =
+        snapshot -> {
+          assertThat(snapshot).isEmpty();
+          return "{\"decision\":\"SKIP\",\"reason\":\"context_skip\"}";
+        };
     var result = service(generator).regenerate(initial.id(), 1);
     assertThat(result.status()).isEqualTo(AutonomousGenerationService.Status.SKIPPED);
-    assertThat(result.reason()).isEqualTo("no_public_sources");
+    assertThat(result.reason()).isEqualTo("context_skip");
     assertThat(result.draft().content()).isEqualTo(initial.content());
     assertThat(result.draft().regenerationAttempts()).isEqualTo(1);
-    verifyNoInteractions(generator);
   }
 
   @Test

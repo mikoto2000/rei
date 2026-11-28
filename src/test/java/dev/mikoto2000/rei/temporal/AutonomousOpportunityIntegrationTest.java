@@ -238,8 +238,9 @@ class AutonomousOpportunityIntegrationTest {
       throws Exception {
     try (var f = new Fixture(settings(3, Duration.ofHours(1), "", true), false);
         var scheduled = f.scheduler()) {
-      assertThat(scheduled.at("2026-11-28T12:00:00Z").reason()).isEqualTo("no_public_sources");
-      assertThat(f.models.get()).isZero();
+      f.mode.set(Mode.SKIP);
+      assertThat(scheduled.at("2026-11-28T12:00:00Z").reason()).isEqualTo("no_story");
+      assertThat(f.models.get()).isOne();
       f.sources.permission(f.topic.id(), 1, true, "fixture");
       f.mode.set(Mode.SKIP);
       assertThat(scheduled.at("2026-11-28T13:00:00Z").status())
@@ -249,12 +250,12 @@ class AutonomousOpportunityIntegrationTest {
       assertThat(failed.status()).isEqualTo(AutonomousGenerationService.Status.FAILED);
       assertThat(failed.reason()).isEqualTo("generation_failed");
       assertThat(scheduled.at("2026-11-28T14:01:00Z").reason()).isEqualTo("cooldown");
-      assertThat(f.models.get()).isEqualTo(2);
+      assertThat(f.models.get()).isEqualTo(3);
       assertThat(f.drafts.list(20)).isEmpty();
       f.mode.set(Mode.PROPOSE);
       assertThat(scheduled.at("2026-11-28T15:00:00Z").status())
           .isEqualTo(AutonomousGenerationService.Status.DRAFT_CREATED);
-      assertThat(f.models.get()).isEqualTo(3);
+      assertThat(f.models.get()).isEqualTo(4);
       assertThat(f.reasons().toString()).doesNotContain("PRIVATE_PROVIDER_TEXT");
       f.assertUnpublished();
     }

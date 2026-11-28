@@ -89,14 +89,18 @@ class AutonomousGenerationServiceTest {
   }
 
   @Test
-  void missingPermittedSourcesSkipsWithoutCallingTheModel() {
+  void contextCanProduceADraftWithoutRegisteringAPublicSource() {
     sources.register("PRIVATE_TOPIC", false, "actor");
-    var generator = mock(AutonomousPostGenerator.class);
+    AutonomousPostGenerator generator =
+        snapshot -> {
+          assertThat(snapshot).isEmpty();
+          return "{\"decision\":\"PROPOSE_POST\",\"reason\":\"会話からの感想\",\"draft\":{\"text\":\"少しずつ進む楽しさを感じます。\",\"sourceIds\":[]}}";
+        };
     var result = service(generator).consider("manual-empty", AutonomousDraft.Trigger.MANUAL);
-    assertThat(result.status()).isEqualTo(AutonomousGenerationService.Status.SKIPPED);
-    assertThat(result.reason()).isEqualTo("no_public_sources");
-    verifyNoInteractions(generator);
-    assertThat(drafts.list(20)).isEmpty();
+    assertThat(result.status()).isEqualTo(AutonomousGenerationService.Status.DRAFT_CREATED);
+    assertThat(result.draft().content().sourceIds()).isEmpty();
+    assertThat(result.draft().approval()).isNull();
+    assertThat(result.draft().publication()).isNull();
   }
 
   @Test

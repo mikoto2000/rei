@@ -59,10 +59,11 @@ class AutonomousPostResponseTest {
   }
 
   @Test
-  void sourceIdsMustBeNonemptyDistinctTextActuallySuppliedToTheModel() throws Exception {
+  void suppliedSourceIdsMustBeDistinctTextAndContextMayUseAnEmptyList() throws Exception {
+    assertThat(AutonomousPostResponse.decode(proposal("本文", List.of()), SOURCES))
+        .isInstanceOf(AutonomousPostResponse.Proposal.class);
     for (List<?> ids :
         List.of(
-            List.of(),
             List.of("unknown"),
             List.of(12),
             List.of(true),
