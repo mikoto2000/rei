@@ -856,6 +856,15 @@ public final class TerminalClient implements AutoCloseable {
       chatEndpointCommand(words);
       return;
     }
+    if (name.equals("/autonomous") && action.equals("publish") && words.size() == 2) {
+      if (!ApprovalDisplayState.interactive(terminal)) {
+        out("対話端末で /autonomous publish を実行するか、ID と --revision を指定してください。");
+        return;
+      }
+      publishDraftMenu(items ->
+          dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.choose(reader, items));
+      return;
+    }
     if (catalog.requiresSubcommand(words)) {
       out(catalog.help(words));
       return;
@@ -1631,6 +1640,61 @@ public final class TerminalClient implements AutoCloseable {
   /** 通常入力・コマンド・貼り付けで Shell と同じ入力枠を使う。 */
   void printUserInput(String input) {
     printUserInput(input, true);
+  }
+
+  void publishDraftMenu(
+      java.util.function.Function<
+              List<dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate>,
+              java.util.Optional<
+                  dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate>>
+          menu)
+      throws IOException, InterruptedException {
+    var rows = backend.get("/api/v1/autonomous/drafts?limit=20");
+    if (!rows.isArray() || rows.size() > 20) throw new IOException("Invalid draft list");
+    var candidates =
+        new ArrayList<dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate>();
+    var shown = new java.util.HashMap<String, com.fasterxml.jackson.databind.JsonNode>();
+    for (var row : rows) {
+      if (!row.path("state").asText().equals("PENDING_REVIEW")) continue;
+      String id = row.path("id").asText();
+      int revision = row.path("content").path("revision").asInt();
+      if (id.isBlank() || id.length() > 128 || revision < 1 || shown.putIfAbsent(id, row) != null)
+        throw new IOException("Invalid draft identity");
+      candidates.add(
+          new dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate(
+              id,
+              row.path("target").path("handle").asText()
+                  + " / "
+                  + row.path("target").path("did").asText(),
+              revision,
+              row.path("content").path("text").asText()));
+    }
+    if (candidates.isEmpty()) {
+      out("公開を選択できるドラフトはありません。");
+      return;
+    }
+    var choice = menu.apply(List.copyOf(candidates));
+    if (choice.isEmpty()) {
+      out("公開せずにキャンセルしました。");
+      return;
+    }
+    var selected = choice.get();
+    if (!candidates.contains(selected)) throw new IOException("Unknown draft selection");
+    String path = "/api/v1/autonomous/drafts/" + BackendClient.segment(selected.id());
+    var current = backend.get(path);
+    var displayed = shown.get(selected.id());
+    if (!current.path("state").asText().equals("PENDING_REVIEW")
+        || !current.path("content").equals(displayed.path("content"))
+        || !current.path("target").equals(displayed.path("target"))) {
+      out("投稿案が変更されています。一覧を開き直して全文を確認してください。");
+      return;
+    }
+    show(
+        backend.mutation(
+            "POST",
+            path + "/publish",
+            Map.of("expectedRevision", selected.revision()),
+            java.time.Duration.ofSeconds(180)));
   }
 
   private void printUserInput(String input, boolean commandInput) {

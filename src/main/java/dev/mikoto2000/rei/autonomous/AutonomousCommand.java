@@ -24,6 +24,15 @@ import picocli.CommandLine.Spec;
     description = "自発投稿案の確認・編集・手動生成と公開用話題の管理",
     mixinStandardHelpOptions = true)
 public final class AutonomousCommand implements java.util.concurrent.Callable<Integer> {
+  private java.util.function.Function<java.util.List<AutonomousDraft>, java.util.Optional<String>>
+      draftMenu;
+
+  public void setDraftMenu(
+      java.util.function.Function<java.util.List<AutonomousDraft>, java.util.Optional<String>>
+          menu) {
+    this.draftMenu = menu;
+  }
+
   private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
       new com.fasterxml.jackson.databind.ObjectMapper()
           .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule())
@@ -171,6 +180,7 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
         throw new IllegalArgumentException("--reason is only valid for reject");
       if (text != null && ("publish".equals(action) || "reconcile".equals(action)))
         throw new IllegalArgumentException("Publication uses only the saved draft text");
+      if ("publish".equals(action) && id == null) return publishFromMenu(out);
       Object result =
           switch (action) {
             case "published", "history" -> {
@@ -240,6 +250,40 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
   private String requiredId() {
     if (id == null || id.isBlank()) throw new IllegalArgumentException("sourceId is required");
     return id;
+  }
+
+  private int publishFromMenu(java.io.PrintWriter out) throws java.io.IOException {
+    if (revision != null)
+      throw new IllegalArgumentException("A revision without a draft ID is invalid");
+    if (draftMenu == null) {
+      out.println("対話端末で /autonomous publish を実行するか、ID と --revision を指定してください。");
+      return 2;
+    }
+    var displayed =
+        drafts.list(limit).stream()
+            .filter(draft -> draft.state() == AutonomousDraft.State.PENDING_REVIEW)
+            .toList();
+    if (displayed.isEmpty()) {
+      out.println("公開を選択できるドラフトはありません。");
+      return 0;
+    }
+    var choice = draftMenu.apply(displayed);
+    if (choice.isEmpty()) {
+      out.println("公開せずにキャンセルしました。");
+      return 0;
+    }
+    var selected =
+        displayed.stream()
+            .filter(draft -> draft.id().equals(choice.get()))
+            .findFirst()
+            .orElseThrow(AutonomousConflictException::new);
+    var current = drafts.get(selected.id());
+    if (current.state() != AutonomousDraft.State.PENDING_REVIEW
+        || !current.content().equals(selected.content())
+        || !current.target().equals(selected.target())) throw new AutonomousConflictException();
+    var result = publication().publish(selected.id(), selected.content().revision(), "shell");
+    out.println(JSON.writeValueAsString(result));
+    return 0;
   }
 
   private AutonomousDraftNotifications notifications() {
