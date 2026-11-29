@@ -37,9 +37,9 @@ class ToolCatalogTest {
   }
 
   @Test
-  void preservesAll184NamesAndPublishesExactly31Basics() throws Exception {
+  void preservesAll187NamesAndPublishesExactly31Basics() throws Exception {
     var catalog = ToolCatalog.standard(all());
-    assertThat(catalog.names()).hasSize(184);
+    assertThat(catalog.names()).hasSize(187);
     assertThat(catalog.basicNames())
         .hasSize(31)
         .contains("runCommand", "killShellProcess", "readRawToolResult");

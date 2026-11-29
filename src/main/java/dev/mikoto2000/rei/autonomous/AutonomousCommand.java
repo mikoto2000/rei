@@ -24,6 +24,35 @@ import picocli.CommandLine.Spec;
     description = "自発投稿案の確認・編集・手動生成と公開用話題の管理",
     mixinStandardHelpOptions = true)
 public final class AutonomousCommand implements java.util.concurrent.Callable<Integer> {
+  /** Fixed first-argument choices shared by Shell completion and the lightweight CLI catalog. */
+  public static final class ActionCandidates
+      implements dev.mikoto2000.rei.application.cli.CliCatalog.FixedChoices {
+    @Override
+    public java.util.Iterator<String> iterator() {
+      return java.util.List.of(
+              "published",
+              "history",
+              "notifications",
+              "ack-notice",
+              "generate",
+              "drafts",
+              "draft",
+              "edit",
+              "regenerate",
+              "reject",
+              "hold",
+              "publish",
+              "reconcile",
+              "sources",
+              "source",
+              "add-source",
+              "edit-source",
+              "permit-source",
+              "revoke-source")
+          .iterator();
+    }
+  }
+
   private java.util.function.Function<java.util.List<AutonomousDraft>, java.util.Optional<String>>
       draftMenu;
 
@@ -51,6 +80,7 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
       index = "0",
       arity = "0..1",
       defaultValue = "sources",
+      completionCandidates = ActionCandidates.class,
       paramLabel =
           "published|history|notifications|ack-notice|generate|drafts|draft|edit|regenerate|reject|hold|publish|reconcile|sources|source|add-source|edit-source|permit-source|revoke-source")
   String action;
