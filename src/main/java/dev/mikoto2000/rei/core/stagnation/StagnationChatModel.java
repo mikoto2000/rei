@@ -542,8 +542,10 @@ public final class StagnationChatModel implements ChatModel {
     var callbacks = options.getToolCallbacks();
     if (callbacks == null) return false;
     var names = callbacks.stream().map(t -> t.getToolDefinition().name()).toList();
-    return names.containsAll(List.of("beginReview", "readReviewFile"))
-        && (names.contains("submitReviewPage") || names.contains("submitReviewResult"));
+    return (names.containsAll(List.of("beginReview", "readReviewFile"))
+            && (names.contains("submitReviewPage") || names.contains("submitReviewResult")))
+        || names.containsAll(
+            List.of("scanReviewSnapshot", "readNextReviewWorkItem", "submitReviewWorkItem"));
   }
 
   private Flux<ChatResponse> continueIncompleteReview(
@@ -555,10 +557,21 @@ public final class StagnationChatModel implements ChatModel {
         SystemMessage.builder()
             .text(
                 "The persisted review ledger still has unfinished or stale ranges. This response"
-                    + " cannot complete the review. Continue with"
-                    + " reviewPending/readReviewFile/submitReviewResult; preserve already verified"
-                    + " assessments. Do not restart all files or append another unread-file report"
-                    + " in place of assessing a delivered range."
+                    + " cannot complete the review. Continue the existing authorized review now;"
+                    + " do not stop at a partial report or ask for another resume request. For"
+                    + " currentRunTasks in the saved ledger, use each id as taskId and inspect"
+                    + " reviewTaskStatus. If enumeration is SCANNING or VALIDATING, call"
+                    + " scanReviewSnapshot until SEALED. Then readNextReviewWorkItems (or"
+                    + " readNextReviewWorkItem) and submitReviewWorkItem for each delivered unit"
+                    + " using its workItemId and attempt, until the task is COMPLETE. For legacy"
+                    + " review jobs, use reviewStatus/reviewPending/readReviewFile and"
+                    + " submitReviewPage or submitReviewResult; revalidate stale versions through"
+                    + " restartReview. Preserve already verified assessments. Ordinary file reads"
+                    + " and saving a Markdown report do not register assessments. Do not restart"
+                    + " all files or append another unread-file report in place of assessing a"
+                    + " delivered range. Inspect explicit enumeration errors rather than repeatedly"
+                    + " scanning a FAILED snapshot. Existing cancellation, stagnation and shared"
+                    + " call/token/replan limits still apply."
                     + reviewContinuation.apply(context.runContext())
                     + (notice == null ? "" : " " + notice))
             .metadata(java.util.Map.of("rei.resumeWorkReminder", true))
@@ -572,8 +585,7 @@ public final class StagnationChatModel implements ChatModel {
       try {
         requireReviewed.accept(context.runContext());
       } catch (ExecutionStoppedException incomplete) {
-        if (!context.isResumedContext()
-            || incomplete.reason() != ExecutionStoppedException.Reason.REVIEW_PARTIAL
+        if (incomplete.reason() != ExecutionStoppedException.Reason.REVIEW_PARTIAL
             || !hasReviewProtocol(prompt)) throw incomplete;
         return continueIncompleteReview(prompt, reply, context, progressAtLimit);
       }

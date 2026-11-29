@@ -193,7 +193,7 @@ public final class ReviewTools {
 
   @Tool(
       description =
-          "Begin a durable whole-repository review. COMMIT captures the immutable HEAD tree; WORKTREE preserves current contents including uncommitted files. Omitted mode prefers COMMIT at a Git root. Exclusions are explicit glob patterns with recorded reasons. Continue scanReviewSnapshot until SEALED; enumeration and processing are distinct. The owning Run and Goal cannot finish while required work remains.")
+          "Begin a durable whole-repository review. COMMIT captures the immutable HEAD tree; WORKTREE preserves current contents including uncommitted files. Omitted mode prefers COMMIT at a Git root. target, node_modules, .rei and .worktrees directories are excluded at every depth; excludes adds explicit glob patterns to these defaults, with recorded reasons. Continue scanReviewSnapshot until SEALED; enumeration and processing are distinct. The owning Run and Goal cannot finish while required work remains.")
   public dev.mikoto2000.rei.durable.DurableTaskStore.Task beginRepositoryReview(
       @org.springframework.ai.tool.annotation.ToolParam(required = false) String snapshotMode,
       @org.springframework.ai.tool.annotation.ToolParam(required = false) List<String> excludes,
@@ -219,11 +219,19 @@ public final class ReviewTools {
         taskGoal.apply(capturedScope, owner.runId()),
         mode,
         reference,
-        excludes == null
-            ? List.of("target/**", "node_modules/**", ".rei/**", ".worktrees/**")
-            : excludes,
+        repositoryReviewExclusions(excludes),
         maxFiles == null ? 100000 : maxFiles,
         maxBytes == null ? 2L * 1024 * 1024 * 1024 : maxBytes);
+  }
+
+  private static List<String> repositoryReviewExclusions(List<String> excludes) {
+    var patterns = new java.util.LinkedHashSet<String>();
+    for (var directory : List.of("target", "node_modules", ".rei", ".worktrees")) {
+      patterns.add(directory + "/**");
+      patterns.add("**/" + directory + "/**");
+    }
+    if (excludes != null) patterns.addAll(excludes);
+    return List.copyOf(patterns);
   }
 
   @Tool(
@@ -1756,6 +1764,7 @@ public final class ReviewTools {
   /** Saved range assessments survive prompt eviction; this snapshot does not mark new reviews. */
   public String continuationSummary(AgentRunContext owner) {
     var durable = tasks.tasks(taskScope(owner), null, 3);
+    var current = tasks.forRun(taskScope(owner), owner.runId(), null, 3);
     var jobs =
         scopedReview.apply(scope(owner)).jobs().stream()
             .map(id -> scopedReview.apply(scope(owner)).get(id))
@@ -1787,6 +1796,10 @@ public final class ReviewTools {
     return StorageDatabase.JSON
         .valueToTree(
             Map.of(
+                "currentRunTasks",
+                current.entries(),
+                "currentRunTasksNextCursor",
+                current.nextCursor() == null ? "" : current.nextCursor(),
                 "durableTasks",
                 durable.entries().stream()
                     .map(task ->

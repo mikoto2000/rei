@@ -57,6 +57,27 @@ LongRunBaselineTest は既存台帳について、中央の未処理範囲、再
 `ReviewAccessRecoveryTest` は Project・会話・Run の不一致での拒否、元レビューと参加者の不変、
 拒否後の新規レビュー開始、異なるProject・会話への再開拒否を実ツール境界で検証する。
 
+## リポジトリレビューの除外と自動継続
+
+`beginRepositoryReview` は `.worktrees`、`node_modules`、`target`、`.rei` を
+ルートと入れ子の両方で既定除外する。`excludes` の指定は既定値への追加であり、
+`review/**` や空リストを渡しても既定除外を解除しない。WORKTREE と COMMIT の
+両モードで除外理由を Snapshot に残し、WORKTREE では除外ディレクトリに降りない。
+保存済み Snapshot の対象集合は変更しない。
+
+モデルが暫定回答または空応答で終了しようとしても、現在の Run に未完了レビューが
+あれば、通常実行・チェックポイント再開とも同じ Run 内で自動継続する。
+継続プロンプトは現在の Run の Task ID と保存済み状態を渡し、
+`reviewTaskStatus` → `scanReviewSnapshot`（SEALED まで）→
+`readNextReviewWorkItems` / `readNextReviewWorkItem` → `submitReviewWorkItem`
+へ戻す。旧形式のレビューは既存の範囲取得・評価登録手順を続ける。
+報告書の保存や自然文の完了宣言だけでは完了と判定せず、確定済み評価を保持する。
+
+自動継続は既存の権限内で実行し、呼び出し・トークン・再計画予算を補充しない。
+取消、通信障害、予算超過、繰り返す停滞は引き続き停止する。
+`RepositoryReviewEntryTest` と `ReviewModelBoundaryTest` が、追加除外指定、入れ子、
+両 Snapshot モード、通常実行・再開・空応答からの実ツールによる完了を検証する。
+
 ## データモデル
 
 同じ管理 SQLite 内に追加し、既存テーブルの読み取り・再開を維持する。

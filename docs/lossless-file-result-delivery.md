@@ -44,7 +44,7 @@ Project Runで `beginReview(paths,criteria,criteriaVersion)` を使って対象�
 3. `submitReviewResult` の範囲と版が配送済みの記録に一致し、現在ソースのハッシュ・根拠文字列・行/文字座標を検証するとREVIEWED。指摘なしでもassessmentが必要。
 4. 全requiredRangesの区間和を覆い、未配送・未レビュー・失効・失敗がない場合にCOMPLETE。空ファイルも明示的な空範囲の配送・レビューが必要。
 
-`REVIEWED ⊆ DELIVERED ⊆ FETCHED`。取得の成功、自然言語の完了宣言、外部プロセスのexit code=0では完了しない。通常ループ/子Runの自然終了にも未完JobがあればREVIEW_PARTIALで停止する。レビューreceipt付きPageは一つの証拠として原子的に配送する。最終予算に入らなければ上限停止となるので、より小さいtokenBudgetで再取得する。半分のPageを全範囲配送と記録しない。
+`REVIEWED ⊆ DELIVERED ⊆ FETCHED`。取得の成功、自然言語の完了宣言、外部プロセスのexit code=0では完了しない。通常ループ/子Runの自然終了時も台帳を検証し、未完Jobや永続レビューTaskがあれば、利用可能なレビュー手順へ戻って同じRun内で自動継続する。列挙はSEALEDまで進め、配信済み範囲の評価を登録してから完了を再検証する。継続で呼び出し・トークン・停滞予算を補充せず、取消や他の停止理由は維持する。必要なツールがない場合はREVIEW_PARTIALで停止する。レビューreceipt付きPageは一つの証拠として原子的に配送する。最終予算に入らなければ上限停止となるので、より小さいtokenBudgetで再取得する。半分のPageを全範囲配送と記録しない。
 
 `reviewStatus` は現在versionを再確認し、削除・読取不能もSTALE_VERSIONにする。`reviewPending` は未レビュー区間と次の文字位置を返す。`restartReview` は同じ対象一覧を現在版で再構築し、旧範囲と旧指摘を失効状態で保持する。UTF-8、BOM付きUTF-16、既存CP932の厳密デコードに対応し、レビュー用文字列のBOM/CRLFも保持する。PDFを明示レビューする場合、各抽出ページ間をform feedで区切った論理テキストを対象にする。PDFの元ページ位置はreadPdfFileで確認できる。
 

@@ -338,10 +338,153 @@ class ReviewModelBoundaryTest {
     assertThat(execution.progressSnapshot().budget().argumentCorrections()).isEqualTo(1);
   }
 
-  /** 変更内容のレビューで、異常条件を所定の失敗として扱い、結果を呼び出し元へ伝えることを確認する。 */
+  @ParameterizedTest
+  @CsvSource({
+    "false,false,false",
+    "false,false,true",
+    "false,true,false",
+    "false,true,true",
+    "true,false,false",
+    "true,false,true",
+    "true,true,false",
+    "true,true,true"
+  })
+  void unfinishedReviewContinuesThroughScanReadAndAssessment(
+      boolean resumed, boolean durable, boolean emptyReply) throws Exception {
+    var repository = Files.createDirectory(dir.resolve("repository"));
+    Files.writeString(repository.resolve("lesson.md"), "review this source");
+    try (var migration = new StorageMigrationCoordinator(dir.resolve("data"))) {
+      migration.prepare();
+    }
+    var ledger = new ReviewCoverageLedger(new StorageDatabase(dir.resolve("data")));
+    var raw = new RawToolResultStore(dir.resolve("data"));
+    var estimator = TokenEstimator.conservative();
+    var reviews = new ReviewTools(ledger, raw, new Tools(), estimator);
+    var owner = new AgentRunContext("run", "chat", repository, "project");
+    String id;
+    try (var active = AgentRunScope.open(owner)) {
+      id =
+          durable
+              ? reviews.beginRepositoryReview("WORKTREE", List.of(), 100, 1048576L).id()
+              : reviews.beginReview(List.of("lesson.md"), "correctness", "v1").id();
+    }
+    var assembler =
+        new ContextAssembler(
+            new ContextCompressionProperties(),
+            estimator,
+            new ConversationSummaryRepository(dir.resolve("data")),
+            new ToolResultCompressor(raw, estimator, 8000, 2000),
+            (old, messages, budget, prompt) -> "stored review state",
+            null,
+            null);
+    assembler.setReviewTools(reviews);
+    var execution =
+        new RunExecutionContext(
+            "run",
+            new OutputLimitRunBudget(2, 10),
+            new ProgressEvaluator(repository),
+            new AgentEventFactory(Clock.systemUTC()),
+            event -> {});
+    execution.setRunContext(owner);
+    if (resumed) execution.beginContextRestoration();
+    var callbacks =
+        java.util.Arrays.stream(DeliveryToolRegistration.provider(reviews).getToolCallbacks())
+            .filter(t ->
+                !durable
+                    || List.of(
+                            "scanReviewSnapshot",
+                            "reviewTaskStatus",
+                            "readNextReviewWorkItem",
+                            "submitReviewWorkItem")
+                        .contains(t.getToolDefinition().name()))
+            .toList();
+    var options =
+        OpenAiChatOptions.builder()
+            .toolCallbacks(callbacks)
+            .toolContext(Map.of(RunExecutionContext.KEY, execution))
+            .build();
+    var model = mock(ChatModel.class);
+    var calls = new AtomicInteger();
+    when(model.stream(any(Prompt.class)))
+        .thenAnswer(invocation -> {
+          int n = calls.incrementAndGet();
+          if (n == 1)
+            return emptyReply ? Flux.empty() : reply("Provisional report; review unfinished.");
+          Prompt prompt = invocation.getArgument(0);
+          if (n == 2) {
+            assertThat(prompt.getInstructions().toString())
+                .contains(
+                    "Continue the existing authorized review now",
+                    "scanReviewSnapshot until SEALED",
+                    "submitReviewWorkItem",
+                    id);
+            if (durable) return toolReply(n, "scanReviewSnapshot", Map.of("taskId", id));
+          }
+          int readCall = durable ? 3 : 2;
+          if (n == readCall)
+            return toolReply(
+                n, "readNextReviewWorkItem", Map.of("taskId", durable ? id : "legacy:" + id));
+          if (n == readCall + 1) {
+            var response =
+                prompt.getInstructions().stream()
+                    .filter(ToolResponseMessage.class::isInstance)
+                    .map(ToolResponseMessage.class::cast)
+                    .toList()
+                    .getLast()
+                    .getResponses()
+                    .getLast();
+            var page = StorageDatabase.JSON.readTree(response.responseData());
+            assertThat(page.path("content").asText()).isEqualTo("review this source");
+            return toolReply(
+                n,
+                "submitReviewWorkItem",
+                Map.of(
+                    "workItemId",
+                    page.path("workItemId").asText(),
+                    "attempt",
+                    page.path("attempt").asText(),
+                    "assessment",
+                    "Source assessed",
+                    "findings",
+                    List.of()));
+          }
+          return reply("All remaining review work completed.");
+        });
+    new StagnationChatModel(model, assembler)
+        .stream(new Prompt(new UserMessage("review"), options)).blockLast();
+    assertThat(calls).hasValue(durable ? 5 : 4);
+    try (var active = AgentRunScope.open(owner)) {
+      reviews.requireComplete(owner);
+      if (durable) assertThat(reviews.reviewTaskStatus(id).state()).isEqualTo("COMPLETE");
+      else assertThat(reviews.reviewStatus(id).status()).isEqualTo("COMPLETE");
+    }
+  }
+
+  private static Flux<ChatResponse> reply(String text) {
+    return Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage(text)))));
+  }
+
+  private static Flux<ChatResponse> toolReply(int n, String name, Map<String, Object> args)
+      throws java.io.IOException {
+    return Flux.just(
+        new ChatResponse(
+            List.of(
+                new Generation(
+                    AssistantMessage.builder()
+                        .toolCalls(
+                            List.of(
+                                new AssistantMessage.ToolCall(
+                                    "call-" + n,
+                                    "function",
+                                    name,
+                                    StorageDatabase.JSON.writeValueAsString(args))))
+                        .build()))));
+  }
+
+  /** Transport errors and exhausted budgets never certify an unassessed review. */
   @ParameterizedTest
   @CsvSource({"true,false", "false,false", "true,true", "false,true"})
-  void failedTransportNeverConfirmsDeliveryAndNaturalCompletionNeverConfirmsReview(
+  void failedTransportNeverConfirmsDeliveryAndNaturalCompletionCannotBypassBudgets(
       boolean transportFailure, boolean durable) throws Exception {
     var repository = Files.createDirectory(dir.resolve("repository"));
     Files.writeString(repository.resolve("lesson.md"), "本文🙂");
@@ -378,7 +521,7 @@ class ReviewModelBoundaryTest {
     var execution =
         new RunExecutionContext(
             "run",
-            new OutputLimitRunBudget(2, 10),
+            new OutputLimitRunBudget(2, 2),
             new ProgressEvaluator(repository),
             new AgentEventFactory(Clock.systemUTC()),
             event -> {});
@@ -430,7 +573,7 @@ class ReviewModelBoundaryTest {
     assertThatThrownBy(() ->
             new StagnationChatModel(model, assembler)
                 .stream(new Prompt(new UserMessage("review"), options)).blockLast())
-        .hasMessageContaining(transportFailure ? "transport" : "REVIEW_PARTIAL");
+        .hasMessageContaining(transportFailure ? "transport" : "LLM_CALL_BUDGET_EXCEEDED");
     if (durable) {
       var scope =
           new dev.mikoto2000.rei.durable.DurableTaskStore.Scope(
