@@ -592,6 +592,29 @@ class ReviewModelBoundaryTest {
       when(proxy.stream(any(Prompt.class)))
           .thenAnswer(invocation -> {
             Prompt prompt = invocation.getArgument(0);
+            // Validate host instructions before HTTP, as named inference export does. This
+            // fixture uses the raw SDK: named assistant canonicalization is tested separately.
+            // Exercise that production boundary as well as the HTTP serialization below.
+            var codec = new dev.mikoto2000.rei.modelmessage.ModelMessageCodec();
+            for (var message : prompt.getInstructions()) {
+              if (!(message instanceof org.springframework.ai.chat.messages.SystemMessage))
+                continue;
+              org.springframework.ai.chat.messages.Message restored;
+              try {
+                restored = codec.decode(codec.encode(message));
+              } catch (IllegalArgumentException invalid) {
+                throw new AssertionError(
+                    "Cannot freeze "
+                        + message.getMessageType()
+                        + " metadata keys "
+                        + message.getMetadata().keySet(),
+                    invalid);
+              }
+              assertThat(restored.getMessageType()).isEqualTo(message.getMessageType());
+              if (message.getMetadata().containsKey("rei.reviewRecoveryGuidance"))
+                assertThat(restored.getMetadata())
+                    .containsEntry("rei.reviewRecoveryGuidance", true);
+            }
             sent.set(prompt);
             return actual.stream(prompt);
           });

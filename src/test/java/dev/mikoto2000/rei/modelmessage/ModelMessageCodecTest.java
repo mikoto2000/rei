@@ -32,6 +32,7 @@ class ModelMessageCodecTest {
   @org.junit.jupiter.params.provider.ValueSource(
       strings = {
         "rei.reviewGuidance",
+        "rei.reviewRecoveryGuidance",
         "rei.progressFeedback",
         "rei.resumeWorkReminder",
         "rei.resumeContext",

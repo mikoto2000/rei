@@ -25,6 +25,30 @@ class InferenceExportGuardTest {
   private final Clock clock = Clock.fixed(Instant.parse("2026-11-26T00:00:00Z"), ZoneOffset.UTC);
 
   @Test
+  void reviewRecoveryCanBeFrozenAndAuthorizedWithoutBypassingApproval() {
+    var approvals = approvals();
+    var guard = new InferenceExportGuard(approvals, clock);
+    var connection = connection(true, "a");
+    var owner = owner("review", AgentRunContext.Mode.CONVERSATION);
+    var base = prompt(connection, "continue review");
+    var recovery =
+        org.springframework.ai.chat.messages.SystemMessage.builder()
+            .text("Continue the unfinished review using the offered ledger operations")
+            .metadata(Map.of("rei.reviewRecoveryGuidance", true))
+            .build();
+    var input = new Prompt(List.of(recovery, base.getInstructions().getFirst()), base.getOptions());
+    var pending = guard.authorize(owner, connection, input);
+    assertThat(pending.permitted()).isFalse();
+    assertThat(pending.prompt().getInstructions().getFirst().getMetadata())
+        .containsEntry("rei.reviewRecoveryGuidance", true);
+    approvals.decide(owner.projectId(), pending.approvalId(), true);
+    assertThat(guard.authorize(owner, connection, pending.prompt()).permitted()).isTrue();
+    assertThatThrownBy(() -> guard.authorize(owner, connection, input))
+        .isInstanceOf(SecurityException.class)
+        .hasMessage("Inference export approval is unavailable");
+  }
+
+  @Test
   void conversationInferenceUsesAnIndependentSingleUseApproval() {
     var approvals = approvals();
     var guard = new InferenceExportGuard(approvals, clock);
