@@ -666,6 +666,7 @@ public class ReiApplication {
     if (args.length > 0
         && ("llm".equals(args[0])
             || ("resume".equals(args[0]) && args.length == 1)
+            || ("autonomous".equals(args[0]) && args.length >= 2 && "publish".equals(args[1]))
             || ("secretary".equals(args[0])
                 && java.util.Arrays.stream(args)
                     .anyMatch(arg -> "briefing".equals(arg) || "review".equals(arg)))
