@@ -1761,6 +1761,43 @@ public final class ReviewTools {
       }
   }
 
+  /** Select recovery operations from persisted state, without claiming or completing any work. */
+  public java.util.Set<String> recoveryTools(AgentRunContext owner) {
+    var scope = taskScope(owner);
+    String cursor = null;
+    do {
+      var page = tasks.forRun(scope, owner.runId(), cursor, 100);
+      for (var task : page.entries()) {
+        if (tasks.verify(scope, task.id()).complete()) continue;
+        if (task.enumeration().equals("SCANNING") || task.enumeration().equals("VALIDATING"))
+          return java.util.Set.of("scanReviewSnapshot");
+        if (task.enumeration().equals("SEALED")) {
+          var running = workItems().running(scope, task.id(), owner.runId());
+          return running == null
+              ? java.util.Set.of("readNextReviewWorkItem", "readNextReviewWorkItems")
+              : java.util.Set.of("submitReviewWorkItem", "readReviewWorkItem");
+        }
+      }
+      cursor = page.nextCursor();
+    } while (cursor != null);
+    for (var id : scopedReview.apply(scope(owner)).jobs()) {
+      var job = scopedReview.apply(scope(owner)).get(id);
+      if (!job.status().equals("COMPLETE"))
+        return java.util.Set.of(
+            "reviewStatus",
+            "reviewPending",
+            "restartReview",
+            "readReviewFile",
+            "readReviewPages",
+            "readNextReviewWorkItem",
+            "submitReviewWorkItem",
+            "submitReviewResult",
+            "submitReviewPage",
+            "submitReviewPages");
+    }
+    return java.util.Set.of();
+  }
+
   /** Saved range assessments survive prompt eviction; this snapshot does not mark new reviews. */
   public String continuationSummary(AgentRunContext owner) {
     var durable = tasks.tasks(taskScope(owner), null, 3);

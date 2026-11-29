@@ -32,6 +32,11 @@ import reactor.core.scheduler.Schedulers;
  * handling.
  */
 public final class StagnationChatModel implements ChatModel {
+  private static final String REVIEW_RECOVERY = "rei.incompleteReviewRecovery";
+
+  private final java.util.function.Function<
+          dev.mikoto2000.rei.core.chat.AgentRunContext, java.util.Set<String>>
+      reviewRecoveryTools;
   private java.util.function.BiFunction<
           Prompt, RunExecutionContext, dev.mikoto2000.rei.llm.discovery.ToolDiscovery.Session>
       discoveryStart;
@@ -119,6 +124,7 @@ public final class StagnationChatModel implements ChatModel {
         (history, owner) ->
             assembler.preserveToolResults(history, owner.conversationId(), owner.runId());
     this.reviewContinuation = owner -> assembler.reviewContinuation(owner);
+    this.reviewRecoveryTools = owner -> assembler.reviewRecoveryTools(owner);
     this.requireReviewed = owner -> assembler.requireReviewed(owner);
     this.finishReview =
         (owner, cancelled) -> assembler.finishReviewRun(owner, cancelled, false, null);
@@ -220,11 +226,18 @@ public final class StagnationChatModel implements ChatModel {
       context.checkModelTokenBudget();
       if (!prepaid) context.consumeNextLlmCall();
       boolean pendingInference = context.takePendingInferenceInput();
-      Prompt actionPrompt = pendingInference ? prompt : resumeRecoveryPrompt(prompt, context);
+      Prompt actionPrompt =
+          pendingInference
+              ? prompt
+              : reviewRecoveryPrompt(resumeRecoveryPrompt(prompt, context), context);
       String feedback =
           pendingInference ? "" : context.progressFeedback() + context.resumeBatchFeedback();
       String reviewGuidance = "";
-      if (!pendingInference && hasReviewProtocol(prompt)) {
+      boolean ledgerRecovery =
+          actionPrompt.getInstructions().stream()
+              .anyMatch(
+                  m -> Boolean.TRUE.equals(m.getMetadata().get("rei.reviewRecoveryGuidance")));
+      if (!pendingInference && !ledgerRecovery && hasReviewProtocol(prompt)) {
         if (prompt.getOptions() instanceof ToolCallingChatOptions reviewOptions
             && java.util.Objects.requireNonNullElse(
                     reviewOptions.getToolCallbacks(), List.<ToolCallback>of())
@@ -576,7 +589,48 @@ public final class StagnationChatModel implements ChatModel {
                     + (notice == null ? "" : " " + notice))
             .metadata(java.util.Map.of("rei.resumeWorkReminder", true))
             .build());
-    return iteration(new Prompt(messages, prompt.getOptions()), context, false, progressAtLimit);
+    var options = (ToolCallingChatOptions) prompt.getOptions();
+    var toolContext = new HashMap<String, Object>();
+    if (options.getToolContext() != null) toolContext.putAll(options.getToolContext());
+    toolContext.put(REVIEW_RECOVERY, true);
+    return iteration(
+        new Prompt(messages, options.mutate().toolContext(toolContext).build()),
+        context,
+        false,
+        progressAtLimit);
+  }
+
+  /** Keep recovery on ledger work rather than profile switches, report rewrites or final prose. */
+  private Prompt reviewRecoveryPrompt(Prompt prompt, RunExecutionContext context) {
+    if (assemblePrompt == null
+        || !(prompt.getOptions() instanceof ToolCallingChatOptions options)
+        || options.getToolContext() == null
+        || !Boolean.TRUE.equals(options.getToolContext().get(REVIEW_RECOVERY))) return prompt;
+    var required = reviewRecoveryTools.apply(context.runContext());
+    if (required == null || required.isEmpty() || options.getToolCallbacks() == null) return prompt;
+    var callbacks =
+        options.getToolCallbacks().stream()
+            .filter(t -> required.contains(t.getToolDefinition().name()))
+            .toList();
+    if (callbacks.isEmpty()) return prompt;
+    var messages = new ArrayList<>(withoutResumeWorkReminder(prompt.getInstructions()));
+    messages.add(
+        SystemMessage.builder()
+            .text(
+                "Continue the unfinished review using the offered ledger operations. The host selected"
+                    + " the next phase from saved state: "
+                    + required
+                    + ". Do not switch tool profiles, rewrite the report or return another final answer"
+                    + " while work remains. Assess delivered evidence honestly; reread the claimed unit"
+                    + " if its source is no longer visible. Saved results remain valid."
+                    + reviewContinuation.apply(context.runContext()))
+            .metadata(java.util.Map.of("rei.reviewRecoveryGuidance", true))
+            .build());
+    if (options instanceof org.springframework.ai.openai.OpenAiChatOptions openAi
+        && (openAi.getToolChoice() == null || "auto".equals(openAi.getToolChoice())))
+      return new Prompt(
+          messages, openAi.mutate().toolCallbacks(callbacks).toolChoice("required").build());
+    return new Prompt(messages, options.mutate().toolCallbacks(callbacks).build());
   }
 
   private Flux<ChatResponse> finishOrContinueReview(
@@ -625,6 +679,7 @@ public final class StagnationChatModel implements ChatModel {
             !(m instanceof SystemMessage
                 && (Boolean.TRUE.equals(m.getMetadata().get("rei.resumeWorkReminder"))
                     || Boolean.TRUE.equals(m.getMetadata().get("rei.progressFeedback"))
+                    || Boolean.TRUE.equals(m.getMetadata().get("rei.reviewRecoveryGuidance"))
                     || Boolean.TRUE.equals(m.getMetadata().get("rei.reviewGuidance")))))
         .toList();
   }

@@ -93,6 +93,14 @@ public class ContextAssembler {
   }
 
   /** Bounded durable assessments, independent of which source pages remain in the prompt. */
+  public java.util.Set<String> reviewRecoveryTools(
+      dev.mikoto2000.rei.core.chat.AgentRunContext owner) {
+    if (!requireReviewCoverage || reviewTools == null || owner == null || owner.projectId() == null)
+      return java.util.Set.of();
+    return reviewTools.recoveryTools(owner);
+  }
+
+  /** Bounded durable assessments, independent of which source pages remain in the prompt. */
   public String reviewContinuation(dev.mikoto2000.rei.core.chat.AgentRunContext owner) {
     if (!requireReviewCoverage || reviewTools == null || owner == null || owner.projectId() == null)
       return "";

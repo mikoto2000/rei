@@ -353,6 +353,7 @@ class ReviewModelBoundaryTest {
       boolean resumed, boolean durable, boolean emptyReply) throws Exception {
     var repository = Files.createDirectory(dir.resolve("repository"));
     Files.writeString(repository.resolve("lesson.md"), "review this source");
+    if (durable) Files.writeString(repository.resolve("next.md"), "review this source");
     try (var migration = new StorageMigrationCoordinator(dir.resolve("data"))) {
       migration.prepare();
     }
@@ -388,16 +389,19 @@ class ReviewModelBoundaryTest {
     execution.setRunContext(owner);
     if (resumed) execution.beginContextRestoration();
     var callbacks =
-        java.util.Arrays.stream(DeliveryToolRegistration.provider(reviews).getToolCallbacks())
-            .filter(t ->
-                !durable
-                    || List.of(
-                            "scanReviewSnapshot",
-                            "reviewTaskStatus",
-                            "readNextReviewWorkItem",
-                            "submitReviewWorkItem")
-                        .contains(t.getToolDefinition().name()))
-            .toList();
+        new java.util.ArrayList<>(
+            java.util.Arrays.stream(DeliveryToolRegistration.provider(reviews).getToolCallbacks())
+                .filter(t ->
+                    !durable
+                        || List.of(
+                                "scanReviewSnapshot",
+                                "reviewTaskStatus",
+                                "readNextReviewWorkItem",
+                                "submitReviewWorkItem")
+                            .contains(t.getToolDefinition().name()))
+                .toList());
+    callbacks.add(unrelatedCallback("getShellEnvironment"));
+    callbacks.add(unrelatedCallback("writeMultiFile"));
     var options =
         OpenAiChatOptions.builder()
             .toolCallbacks(callbacks)
@@ -411,20 +415,34 @@ class ReviewModelBoundaryTest {
           if (n == 1)
             return emptyReply ? Flux.empty() : reply("Provisional report; review unfinished.");
           Prompt prompt = invocation.getArgument(0);
+          var outbound = (OpenAiChatOptions) prompt.getOptions();
+          var names =
+              outbound.getToolCallbacks().stream().map(t -> t.getToolDefinition().name()).toList();
+          int finalCall = durable ? 7 : 4;
+          if (n < finalCall) {
+            assertThat(outbound.getToolChoice()).isEqualTo("required");
+            assertThat(names)
+                .doesNotContain("setReviewToolProfile", "getShellEnvironment", "writeMultiFile");
+          } else {
+            assertThat(outbound.getToolChoice()).isNull();
+            assertThat(names).contains("getShellEnvironment", "writeMultiFile");
+          }
           if (n == 2) {
             assertThat(prompt.getInstructions().toString())
-                .contains(
-                    "Continue the existing authorized review now",
-                    "scanReviewSnapshot until SEALED",
-                    "submitReviewWorkItem",
-                    id);
-            if (durable) return toolReply(n, "scanReviewSnapshot", Map.of("taskId", id));
+                .contains("The host selected the next phase from saved state", id);
+            if (durable) {
+              assertThat(names).containsExactly("scanReviewSnapshot");
+              return toolReply(n, "scanReviewSnapshot", Map.of("taskId", id));
+            }
           }
           int readCall = durable ? 3 : 2;
-          if (n == readCall)
+          if (n == readCall || durable && n == 5) {
+            if (durable) assertThat(names).containsExactly("readNextReviewWorkItem");
             return toolReply(
                 n, "readNextReviewWorkItem", Map.of("taskId", durable ? id : "legacy:" + id));
-          if (n == readCall + 1) {
+          }
+          if (n == readCall + 1 || durable && n == 6) {
+            if (durable) assertThat(names).containsExactly("submitReviewWorkItem");
             var response =
                 prompt.getInstructions().stream()
                     .filter(ToolResponseMessage.class::isInstance)
@@ -450,13 +468,138 @@ class ReviewModelBoundaryTest {
           }
           return reply("All remaining review work completed.");
         });
-    new StagnationChatModel(model, assembler)
-        .stream(new Prompt(new UserMessage("review"), options)).blockLast();
-    assertThat(calls).hasValue(durable ? 5 : 4);
+    java.util.function.Consumer<ChatModel> run =
+        delegate ->
+            new StagnationChatModel(delegate, assembler)
+                .stream(new Prompt(new UserMessage("review"), options)).blockLast();
+    if (durable && !resumed && !emptyReply) throughHttp(model, run);
+    else run.accept(model);
+    assertThat(calls).hasValue(durable ? 7 : 4);
     try (var active = AgentRunScope.open(owner)) {
       reviews.requireComplete(owner);
       if (durable) assertThat(reviews.reviewTaskStatus(id).state()).isEqualTo("COMPLETE");
       else assertThat(reviews.reviewStatus(id).status()).isEqualTo("COMPLETE");
+    }
+  }
+
+  private static org.springframework.ai.tool.ToolCallback unrelatedCallback(String name) {
+    return new org.springframework.ai.tool.ToolCallback() {
+      @Override
+      public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() {
+        return org.springframework.ai.tool.definition.ToolDefinition.builder()
+            .name(name)
+            .description("Unrelated operation")
+            .inputSchema("{\"type\":\"object\"}")
+            .build();
+      }
+
+      @Override
+      public String call(String input) {
+        throw new AssertionError("Unrelated operation must not execute during ledger recovery");
+      }
+    };
+  }
+
+  /** Check the serialized request too: a mock that volunteers the next action is insufficient. */
+  private static void throughHttp(ChatModel scripted, java.util.function.Consumer<ChatModel> run)
+      throws Exception {
+    var sent = new java.util.concurrent.atomic.AtomicReference<Prompt>();
+    var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+    var server =
+        com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/v1/chat/completions",
+        exchange -> {
+          try {
+            var request = StorageDatabase.JSON.readTree(exchange.getRequestBody().readAllBytes());
+            var prompt = sent.get();
+            var options = (OpenAiChatOptions) prompt.getOptions();
+            assertThat(request.path("tool_choice").asText("auto"))
+                .isEqualTo(options.getToolChoice() == null ? "auto" : options.getToolChoice());
+            var names = new java.util.ArrayList<String>();
+            for (var tool : request.path("tools"))
+              names.add(tool.path("function").path("name").asText());
+            assertThat(names)
+                .containsExactlyInAnyOrderElementsOf(
+                    options.getToolCallbacks().stream()
+                        .map(t -> t.getToolDefinition().name())
+                        .toList());
+            var response = scripted.stream(prompt).blockLast();
+            var output = response.getResult().getOutput();
+            var delta = new java.util.HashMap<String, Object>();
+            delta.put("role", "assistant");
+            if (output.getToolCalls().isEmpty()) delta.put("content", output.getText());
+            else {
+              var calls = new java.util.ArrayList<Map<String, Object>>();
+              for (var call : output.getToolCalls())
+                calls.add(
+                    Map.of(
+                        "index",
+                        calls.size(),
+                        "id",
+                        call.id(),
+                        "type",
+                        "function",
+                        "function",
+                        Map.of("name", call.name(), "arguments", call.arguments())));
+              delta.put("tool_calls", calls);
+            }
+            var chunk =
+                Map.of(
+                    "id",
+                    "wire",
+                    "object",
+                    "chat.completion.chunk",
+                    "created",
+                    0,
+                    "model",
+                    "probe",
+                    "choices",
+                    List.of(
+                        Map.of(
+                            "index",
+                            0,
+                            "delta",
+                            delta,
+                            "finish_reason",
+                            output.getToolCalls().isEmpty() ? "stop" : "tool_calls")));
+            byte[] bytes =
+                ("data: " + StorageDatabase.JSON.writeValueAsString(chunk) + "\n\ndata: [DONE]\n\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+          } catch (Throwable error) {
+            failure.compareAndSet(null, error);
+            exchange.sendResponseHeaders(500, -1);
+          } finally {
+            exchange.close();
+          }
+        });
+    server.start();
+    try {
+      var actual =
+          org.springframework.ai.openai.OpenAiChatModel.builder()
+              .options(
+                  OpenAiChatOptions.builder()
+                      .baseUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/v1")
+                      .apiKey("test-key")
+                      .model("probe")
+                      .maxRetries(0)
+                      .build())
+              .build();
+      var proxy = mock(ChatModel.class);
+      when(proxy.stream(any(Prompt.class)))
+          .thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            sent.set(prompt);
+            return actual.stream(prompt);
+          });
+      run.accept(proxy);
+    } finally {
+      server.stop(0);
+      if (failure.get() != null)
+        throw new AssertionError("HTTP recovery request failed", failure.get());
     }
   }
 

@@ -78,6 +78,17 @@ LongRunBaselineTest は既存台帳について、中央の未処理範囲、再
 `RepositoryReviewEntryTest` と `ReviewModelBoundaryTest` が、追加除外指定、入れ子、
 両 Snapshot モード、通常実行・再開・空応答からの実ツールによる完了を検証する。
 
+未完了回答からの継続中は、ホストが台帳から次の工程を選ぶ。列挙中は
+`scanReviewSnapshot`、未取得作業は `readNextReviewWorkItem(s)`、取得済みで未評価の
+作業は `submitReviewWorkItem` と必要時の同一作業再読込にツールを絞る。
+対応する OpenAI リクエストでは `tool_choice=required` を指定し、文章だけの再終了や
+`setReviewToolProfile` の反復を防ぐ。全作業の完了後は元のツールと選択設定に戻る。
+この制御は既存の承認済みツールの範囲で行い、予算を補充しない。
+
+`ReviewModelBoundaryTest` は複数作業を順に完了する間の工程別ツール制限、
+無関係な操作の除外、完了後の復元を検証する。ローカル HTTP サーバー経由でも
+実際の送信リクエストのツール定義と `tool_choice` を確認する。
+
 ## データモデル
 
 同じ管理 SQLite 内に追加し、既存テーブルの読み取り・再開を維持する。
