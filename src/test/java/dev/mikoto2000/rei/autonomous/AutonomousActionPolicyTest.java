@@ -23,6 +23,11 @@ class AutonomousActionPolicyTest {
         .isEqualTo("bluesky_disabled");
   }
 
+  @Test
+  void aFullPendingQueueAllowsConsideringAFreshReplacement() {
+    assertThat(enabled().evaluate(context(false, false, 1, 0, null)).shouldConsider()).isTrue();
+  }
+
   @ParameterizedTest
   @MethodSource("deniedFacts")
   void lifecycleLimitsAndTargetAreChecked(AutonomousActionContext facts, String reason) {
@@ -48,10 +53,6 @@ class AutonomousActionPolicyTest {
         org.junit.jupiter.params.provider.Arguments.of(
             new AutonomousActionContext(time, "did:plc:example", "", false, false, 0, 0, null),
             "target_not_configured"),
-        org.junit.jupiter.params.provider.Arguments.of(
-            new AutonomousActionContext(
-                time, "did:plc:example", "rei.example", false, false, 1, 0, null),
-            "pending_limit"),
         org.junit.jupiter.params.provider.Arguments.of(
             new AutonomousActionContext(
                 time, "did:plc:example", "rei.example", false, false, 0, 1, null),
