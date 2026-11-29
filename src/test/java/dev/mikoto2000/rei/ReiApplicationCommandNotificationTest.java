@@ -120,8 +120,15 @@ class ReiApplicationCommandNotificationTest {
     Mockito.verifyNoInteractions(escCancellationMonitor);
   }
 
-  @Test
-  void publicationMenuOwnsInputWithoutCompetingWithEscapeCancellationMonitor() throws IOException {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "autonomous publish",
+        "autonomous publish --limit 5",
+        "autonomous --limit 5 publish"
+      })
+  void publicationMenuOwnsInputWithoutCompetingWithEscapeCancellationMonitor(String arguments)
+      throws IOException {
     terminal.setSize(org.jline.terminal.Size.of(100, 24));
     var reader =
         dev.mikoto2000.rei.core.command.ReiLineReaderFactory.create(
@@ -158,8 +165,7 @@ class ReiApplicationCommandNotificationTest {
       invoked.set(null);
       selected.set(null);
       reader.runMacro(keys);
-      app.executeInterruptibly(
-          command, terminal, commandExecutor, "autonomous", "publish", "--limit", "5");
+      app.executeInterruptibly(command, terminal, commandExecutor, arguments.split(" "));
       org.junit.jupiter.api.Assertions.assertSame(Thread.currentThread(), invoked.get());
       org.junit.jupiter.api.Assertions.assertEquals(
           keys.endsWith("\r") ? "two" : "cancelled", selected.get());
