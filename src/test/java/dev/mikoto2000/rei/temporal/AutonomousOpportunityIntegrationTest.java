@@ -100,22 +100,22 @@ class AutonomousOpportunityIntegrationTest {
   }
 
   @Test
-  void manualAndScheduledGenerationSharePendingCooldownAndDailyLimits() throws Exception {
+  void manualAndScheduledGenerationShareFifoCooldownAndDailyLimits() throws Exception {
     try (var f = new Fixture(settings(3, Duration.ofHours(1), "", true), true);
         var scheduled = f.scheduler()) {
       var manual = f.generation.manual().draft();
       assertThat(manual.trigger()).isEqualTo(AutonomousDraft.Trigger.MANUAL);
-      assertThat(scheduled.at("2026-11-28T12:00:00Z").reason()).isEqualTo("pending_limit");
-      f.drafts.reject(manual.id(), 1, "PRIVATE_REJECTION");
+      assertThat(scheduled.at("2026-11-28T12:00:00Z").reason()).isEqualTo("cooldown");
       assertThat(scheduled.at("2026-11-28T12:01:00Z").reason()).isEqualTo("cooldown");
       var second = scheduled.at("2026-11-28T13:00:00Z").draft();
-      f.drafts.reject(second.id(), 1, "PRIVATE_REJECTION");
       var third = scheduled.at("2026-11-28T14:00:00Z").draft();
-      f.drafts.reject(third.id(), 1, "PRIVATE_REJECTION");
+      assertThat(f.drafts.get(manual.id()).state()).isEqualTo(AutonomousDraft.State.REJECTED);
+      assertThat(f.drafts.get(second.id()).state()).isEqualTo(AutonomousDraft.State.REJECTED);
+      assertThat(f.drafts.get(third.id()).state()).isEqualTo(AutonomousDraft.State.PENDING_REVIEW);
       assertThat(scheduled.at("2026-11-28T15:00:00Z").reason()).isEqualTo("daily_limit");
       assertThat(f.models.get()).isEqualTo(3);
       assertThat(f.count("autonomous_drafts")).isEqualTo(3);
-      assertThat(f.lastSources.get().toString()).doesNotContain("PRIVATE_REJECTION");
+      assertThat(f.lastSources.get().toString()).doesNotContain("FIFO:");
       f.assertUnpublished();
     }
   }

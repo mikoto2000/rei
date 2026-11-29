@@ -34,14 +34,73 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
       dev.mikoto2000.rei.core.project.ProjectService projects,
       dev.mikoto2000.rei.application.session.SessionRepository sessions,
       dev.mikoto2000.rei.core.configuration.SystemPromptService system,
-      dev.mikoto2000.rei.autonomous.AutonomousActionProperties settings) {
+      dev.mikoto2000.rei.autonomous.AutonomousActionProperties settings,
+      dev.mikoto2000.rei.application.run.RunRegistry registry,
+      dev.mikoto2000.rei.application.run.RunService runs,
+      org.springframework.beans.factory.ObjectProvider<dev.mikoto2000.rei.core.chat.RunContinuation>
+          continuations) {
     this(
         () -> selection(projects, sessions),
         () -> system.systemPrompt() + "\n" + settings.bluesky().systemPrompt(),
-        (owner, prompt, budget) ->
-            engine.execute(
-                owner, prompt, new dev.mikoto2000.rei.core.chat.UserInterventionQueue(), budget),
+        managedExecution(
+            (owner, prompt, budget) ->
+                engine.execute(
+                    owner,
+                    prompt,
+                    new dev.mikoto2000.rei.core.chat.UserInterventionQueue(),
+                    budget),
+            registry,
+            runs,
+            continuations::getObject),
         Duration.ofSeconds(120));
+  }
+
+  static Execution managedExecution(
+      Execution engine,
+      dev.mikoto2000.rei.application.run.RunRegistry registry,
+      dev.mikoto2000.rei.application.run.RunService runs,
+      Supplier<dev.mikoto2000.rei.core.chat.RunContinuation> continuations) {
+    return (owner, prompt, budget) -> {
+      var continuation = continuations.get();
+      var completed = new java.util.concurrent.CompletableFuture<ChatExecutionResult>();
+      registry.register(owner);
+      try {
+        continuation.attachParent(owner, budget, completed::complete);
+        runs.execute(
+            owner,
+            () -> {
+              try {
+                var result = engine.call(owner, prompt, budget);
+                if (result.status() != ChatExecutionResult.Status.WAITING) {
+                  runs.finishMissingTerminal(
+                      owner,
+                      result.success()
+                          ? dev.mikoto2000.rei.application.run.RunStatus.COMPLETED
+                          : result.status() == ChatExecutionResult.Status.CANCELLED
+                              ? dev.mikoto2000.rei.application.run.RunStatus.CANCELLED
+                              : dev.mikoto2000.rei.application.run.RunStatus.FAILED);
+                  completed.complete(result);
+                }
+              } catch (RuntimeException failure) {
+                completed.completeExceptionally(failure);
+              }
+            });
+        if (!completed.isDone() && runs.get(owner.runId()).status().isTerminal())
+          completed.complete(ChatExecutionResult.cancelled());
+        return completed.get();
+      } catch (InterruptedException cancelled) {
+        Thread.currentThread().interrupt();
+        return ChatExecutionResult.cancelled();
+      } catch (java.util.concurrent.ExecutionException failure) {
+        throw new IllegalStateException("Draft reasoning did not complete");
+      } finally {
+        try {
+          if (!runs.get(owner.runId()).status().isTerminal()) runs.cancel(owner.runId());
+        } finally {
+          continuation.detachParent(owner);
+        }
+      }
+    };
   }
 
   static AgentRunContext selection(

@@ -49,8 +49,7 @@ public record DefaultAutonomousActionPolicy(
         return new ActionDecision(false, "regeneration_cooldown");
       return new ActionDecision(true, "consider");
     }
-    if (context.pendingDrafts() >= maxPendingDrafts)
-      return new ActionDecision(false, "pending_limit");
+    // Storage replaces the oldest pending proposals only after a valid new result is ready.
     if (context.generatedToday() >= maxDraftsPerDay)
       return new ActionDecision(false, "daily_limit");
     if (context.lastAttemptAt() != null

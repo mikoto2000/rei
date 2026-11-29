@@ -634,6 +634,7 @@ public final class SqliteAutonomousDraftStore
         finish(db, claim, "SKIPPED", "duplicate_publication", null, now);
         return Optional.empty();
       }
+      makeRoomForPendingDraft(db, now);
       var draft =
           new AutonomousDraft(
               UUID.randomUUID().toString(),
@@ -658,6 +659,32 @@ public final class SqliteAutonomousDraftStore
       audit(db, draft.id(), "DRAFT_CREATED", "pending_review", now);
       return Optional.of(draft);
     });
+  }
+
+  private void makeRoomForPendingDraft(Connection db, Instant now)
+      throws SQLException, IOException {
+    long pending =
+        scalar(
+            db,
+            "SELECT COUNT(*) FROM autonomous_drafts WHERE state='PENDING_REVIEW' AND expires>?",
+            now.toEpochMilli());
+    long excess = pending - settings.bluesky().maxPendingDrafts() + 1;
+    if (excess <= 0) return;
+    var oldest = new ArrayList<AutonomousDraft>();
+    try (var query =
+            prepared(
+                db,
+                "SELECT * FROM autonomous_drafts WHERE state='PENDING_REVIEW' AND expires>? ORDER BY created,rowid LIMIT ?",
+                now.toEpochMilli(),
+                excess);
+        var rows = query.executeQuery()) {
+      while (rows.next()) oldest.add(row(rows));
+    }
+    for (var draft : oldest) {
+      var rejected = draft.reviewed(AutonomousDraft.State.REJECTED, "FIFO: 新しい投稿案に入れ替えました", now);
+      update(db, rejected, draft.content().revision());
+      audit(db, draft.id(), "REJECTED", "fifo_evicted", now);
+    }
   }
 
   public Consideration reserveRegeneration(
