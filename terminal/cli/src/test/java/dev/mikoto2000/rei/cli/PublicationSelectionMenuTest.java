@@ -15,6 +15,60 @@ import org.jline.terminal.impl.DumbTerminal;
 import org.junit.jupiter.api.Test;
 
 class PublicationSelectionMenuTest {
+  @Test
+  void splitRepeatedArrowsAfterReadLineNeverCancelOrPublishBeforeEnter() throws Exception {
+    for (String suffix : List.of("[A", "OA", "[B", "OB")) {
+      var rendered = new java.util.concurrent.CountDownLatch(1);
+      var output =
+          new ByteArrayOutputStream() {
+            @Override
+            public synchronized void write(byte[] bytes, int offset, int length) {
+              super.write(bytes, offset, length);
+              if (toString(StandardCharsets.UTF_8).contains("Enter 公開")) rendered.countDown();
+            }
+          };
+      var input = new java.io.PipedInputStream();
+      var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+      try (var writer = new java.io.PipedOutputStream(input);
+          var terminal = new DumbTerminal(input, output)) {
+        terminal.setSize(Size.of(100, 24));
+        var reader = LineReaderBuilder.builder().terminal(terminal).build();
+        String original = terminal.getAttributes().toString();
+        var keymap = reader.getKeyMaps().get("main");
+        var choice =
+            executor.submit(() -> {
+              assertEquals("/autonomous publish", reader.readLine("> "));
+              return PublicationSelectionMenu.choose(reader, candidates());
+            });
+        writer.write("/autonomous publish\r".getBytes(StandardCharsets.UTF_8));
+        writer.flush();
+        assertTrue(rendered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        for (int index = 0; index < 3; index++) {
+          writer.write(27);
+          writer.flush();
+          Thread.sleep(250);
+          assertFalse(choice.isDone(), "Fragmented arrow cancelled the menu: " + suffix);
+          writer.write(suffix.getBytes(StandardCharsets.UTF_8));
+          writer.flush();
+        }
+        assertFalse(choice.isDone(), "Arrows selected a draft without Enter");
+        writer.write('\r');
+        writer.flush();
+        assertEquals(
+            "two", choice.get(5, java.util.concurrent.TimeUnit.SECONDS).orElseThrow().id());
+        assertEquals(original, terminal.getAttributes().toString());
+        org.junit.jupiter.api.Assertions.assertSame(keymap, reader.getKeyMaps().get("main"));
+        var followUp = executor.submit(() -> reader.readLine("> "));
+        writer.write("follow-up\r".getBytes(StandardCharsets.UTF_8));
+        writer.flush();
+        assertEquals("follow-up", followUp.get(5, java.util.concurrent.TimeUnit.SECONDS));
+      } finally {
+        executor.shutdownNow();
+        assertTrue(executor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS));
+      }
+    }
+  }
+
   private List<PublicationSelectionMenu.Candidate> candidates() {
     return List.of(
         new PublicationSelectionMenu.Candidate(

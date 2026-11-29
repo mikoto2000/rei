@@ -120,6 +120,59 @@ class ReiApplicationCommandNotificationTest {
     Mockito.verifyNoInteractions(escCancellationMonitor);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "autonomous publish",
+        "autonomous publish --limit 5",
+        "autonomous --limit 5 publish"
+      })
+  void publicationMenuOwnsInputWithoutCompetingWithEscapeCancellationMonitor(String arguments)
+      throws IOException {
+    terminal.setSize(org.jline.terminal.Size.of(100, 24));
+    var reader =
+        dev.mikoto2000.rei.core.command.ReiLineReaderFactory.create(
+            terminal, (org.jline.reader.Completer) (r, line, candidates) -> {});
+    var invoked = new java.util.concurrent.atomic.AtomicReference<Thread>();
+    var selected = new java.util.concurrent.atomic.AtomicReference<String>();
+    @CommandLine.Command(name = "autonomous")
+    class PublicationCommand implements Runnable {
+      @CommandLine.Parameters String action;
+
+      @CommandLine.Option(names = "--limit")
+      int limit;
+
+      @Override
+      public void run() {
+        invoked.set(Thread.currentThread());
+        selected.set(
+            dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.choose(
+                    reader,
+                    java.util.List.of(
+                        new dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate(
+                            "one", "fixture", 1, "first"),
+                        new dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate(
+                            "two", "fixture", 2, "second")))
+                .map(dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate::id)
+                .orElse("cancelled"));
+      }
+    }
+    var command =
+        new CommandLine(CommandLine.Model.CommandSpec.create().name("rei"))
+            .addSubcommand(new PublicationCommand());
+    var app = newApp();
+    for (var keys : java.util.List.of("\033[B\033[A\033OB\r", "\033OA\033")) {
+      invoked.set(null);
+      selected.set(null);
+      reader.runMacro(keys);
+      app.executeInterruptibly(command, terminal, commandExecutor, arguments.split(" "));
+      org.junit.jupiter.api.Assertions.assertSame(Thread.currentThread(), invoked.get());
+      org.junit.jupiter.api.Assertions.assertEquals(
+          keys.endsWith("\r") ? "two" : "cancelled", selected.get());
+    }
+    Mockito.verifyNoInteractions(escCancellationMonitor);
+  }
+
   /** れいの起動で、実施してはいけない操作や影響が、指定された条件で発生しないことを確認する。 */
   @Test
   void notifiesOnNormalCompletion() throws IOException {
