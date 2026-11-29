@@ -24,6 +24,38 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 
 class AutonomousDraftRunLifecycleTest {
   @Test
+  void anEngineExceptionFailsTheRunAndDetachesTheSharedBudget() {
+    var clock = Clock.systemUTC();
+    var registry = new RunRegistry(clock);
+    var bus = new dev.mikoto2000.rei.event.InMemoryAgentEventBus();
+    var continuation = mock(RunContinuation.class);
+    var owner =
+        new AgentRunContext("failed-draft", "session", java.nio.file.Path.of("."), "project")
+            .asReadOnly();
+    try (var runs =
+        new RunService(
+            registry,
+            bus,
+            new dev.mikoto2000.rei.event.AgentEventFactory(clock),
+            new dev.mikoto2000.rei.core.service.CommandCancellationService(),
+            id -> true)) {
+      var execution =
+          ContextualAutonomousPostGenerator.managedExecution(
+              (context, prompt, budget) -> {
+                throw new IllegalStateException("PRIVATE_PROVIDER_FRAGMENT");
+              },
+              registry,
+              runs,
+              () -> continuation);
+      org.assertj.core.api.Assertions.assertThatThrownBy(() -> execution.call(owner, "draft", null))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageNotContaining("PRIVATE_PROVIDER_FRAGMENT");
+      assertThat(registry.get(owner.runId()).status()).isEqualTo(RunStatus.FAILED);
+      verify(continuation).detachParent(owner);
+    }
+  }
+
+  @Test
   void aWaitingApprovalIsCancelledAndDetachedWhenTheGenerationDeadlineExpires() throws Exception {
     var clock = Clock.systemUTC();
     var registry = new RunRegistry(clock);

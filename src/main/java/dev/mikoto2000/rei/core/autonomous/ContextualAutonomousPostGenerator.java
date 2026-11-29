@@ -83,7 +83,6 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
                 }
               } catch (RuntimeException failure) {
                 completed.completeExceptionally(failure);
-                throw failure;
               }
             });
         if (!completed.isDone() && runs.get(owner.runId()).status().isTerminal())
