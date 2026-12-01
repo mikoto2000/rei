@@ -167,7 +167,8 @@ class AgentEventChatModelIdentityTest {
     var delegate = mock(ChatModel.class);
     var prompt = new Prompt("request");
     when(delegate.stream(prompt))
-        .thenReturn(Flux.just(response("first-provider-model")), Flux.just(response(null)));
+        .thenReturn(Flux.just(response("first-provider-model")))
+        .thenReturn(Flux.just(response(null)));
     var fixture = fixture(delegate);
     var stream = fixture.model().stream(prompt);
 
