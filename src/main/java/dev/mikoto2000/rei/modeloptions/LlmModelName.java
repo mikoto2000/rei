@@ -1,4 +1,4 @@
-package dev.mikoto2000.rei.event;
+package dev.mikoto2000.rei.modeloptions;
 
 /** Bounded model identifiers for diagnostics; unavailable identities stay unknown. */
 public final class LlmModelName {

@@ -139,7 +139,7 @@ public class ProfileCommand implements Runnable {
           .sorted(Comparator.<Map.Entry<String, DurationStats>>comparingLong(
               entry -> entry.getValue().totalMillis()).reversed())
           .forEach(entry -> printDuration(
-              dev.mikoto2000.rei.event.LlmModelName.UNKNOWN.equals(entry.getKey())
+              dev.mikoto2000.rei.modeloptions.LlmModelName.UNKNOWN.equals(entry.getKey())
                   ? "不明" : entry.getKey(), entry.getValue()));
     }
   }

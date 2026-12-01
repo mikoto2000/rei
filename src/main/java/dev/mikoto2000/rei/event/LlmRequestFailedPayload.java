@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.event;
 
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
+
 /**
  * 実行状況の通知で受け渡す言語モデル要求失敗通知内容を表す。
  *

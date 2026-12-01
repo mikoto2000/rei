@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.event;
 
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;

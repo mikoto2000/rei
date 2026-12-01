@@ -3,7 +3,7 @@ package dev.mikoto2000.rei.llm;
 import dev.mikoto2000.rei.context.RunCancellationStatus;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventPublisher;
-import dev.mikoto2000.rei.event.LlmModelName;
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.ai.chat.model.ChatModel;

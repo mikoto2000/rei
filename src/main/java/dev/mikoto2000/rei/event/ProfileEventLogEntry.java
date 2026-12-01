@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.event;
 
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
+
 import dev.mikoto2000.rei.json.JsonObjectSnapshot;
 import java.time.Instant;
 import java.util.Collections;

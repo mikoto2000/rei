@@ -8,7 +8,7 @@ import static org.mockito.Mockito.when;
 import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
-import dev.mikoto2000.rei.event.LlmModelName;
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
 import dev.mikoto2000.rei.event.LlmRequestFailedPayload;
 import dev.mikoto2000.rei.event.LlmRequestStartedPayload;
 import dev.mikoto2000.rei.event.LlmResponseCompletedPayload;

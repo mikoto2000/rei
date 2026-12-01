@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.event;
 
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
+
 /**
  * LLM からの回答受信完了。回答本文は Message イベントで扱う。
  *

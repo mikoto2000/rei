@@ -3,7 +3,7 @@ package dev.mikoto2000.rei.web;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.mikoto2000.rei.event.AgentEventFactory;
-import dev.mikoto2000.rei.event.LlmModelName;
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
 import java.time.Clock;
 import org.junit.jupiter.api.Test;
 
