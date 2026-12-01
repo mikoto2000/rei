@@ -132,6 +132,16 @@ public class ProfileCommand implements Runnable {
                   .reversed())
           .forEach(entry -> printDuration(entry.getKey(), entry.getValue()));
     }
+    if (!summary.durationsByModel().isEmpty()) {
+      out().println();
+      out().println("LLM models(ms):");
+      summary.durationsByModel().entrySet().stream()
+          .sorted(Comparator.<Map.Entry<String, DurationStats>>comparingLong(
+              entry -> entry.getValue().totalMillis()).reversed())
+          .forEach(entry -> printDuration(
+              dev.mikoto2000.rei.modeloptions.LlmModelName.UNKNOWN.equals(entry.getKey())
+                  ? "不明" : entry.getKey(), entry.getValue()));
+    }
   }
 
   /** 利用者に結果を伝えるため、Chartを出力する。 */

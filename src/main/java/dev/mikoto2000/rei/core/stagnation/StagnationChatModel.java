@@ -563,6 +563,8 @@ public final class StagnationChatModel implements ChatModel {
 
   private Flux<ChatResponse> continueIncompleteReview(
       Prompt prompt, AssistantMessage reply, RunExecutionContext context, long progressAtLimit) {
+    if (!(prompt.getOptions() instanceof ToolCallingChatOptions options))
+      throw new ExecutionStoppedException(ExecutionStoppedException.Reason.REVIEW_PARTIAL);
     String notice = context.requestReplan();
     var messages = new ArrayList<Message>(withoutResumeWorkReminder(prompt.getInstructions()));
     if (reply != null) messages.add(reply);
@@ -589,9 +591,9 @@ public final class StagnationChatModel implements ChatModel {
                     + (notice == null ? "" : " " + notice))
             .metadata(java.util.Map.of("rei.resumeWorkReminder", true))
             .build());
-    var options = (ToolCallingChatOptions) prompt.getOptions();
     var toolContext = new HashMap<String, Object>();
-    if (options.getToolContext() != null) toolContext.putAll(options.getToolContext());
+    var configuredContext = options.getToolContext();
+    if (configuredContext != null) toolContext.putAll(configuredContext);
     toolContext.put(REVIEW_RECOVERY, true);
     return iteration(
         new Prompt(messages, options.mutate().toolContext(toolContext).build()),
@@ -603,13 +605,14 @@ public final class StagnationChatModel implements ChatModel {
   /** Keep recovery on ledger work rather than profile switches, report rewrites or final prose. */
   private Prompt reviewRecoveryPrompt(Prompt prompt, RunExecutionContext context) {
     if (assemblePrompt == null
-        || !(prompt.getOptions() instanceof ToolCallingChatOptions options)
-        || options.getToolContext() == null
-        || !Boolean.TRUE.equals(options.getToolContext().get(REVIEW_RECOVERY))) return prompt;
+        || !(prompt.getOptions() instanceof ToolCallingChatOptions options)) return prompt;
+    var toolContext = options.getToolContext();
+    if (toolContext == null || !Boolean.TRUE.equals(toolContext.get(REVIEW_RECOVERY))) return prompt;
     var required = reviewRecoveryTools.apply(context.runContext());
-    if (required == null || required.isEmpty() || options.getToolCallbacks() == null) return prompt;
+    var availableCallbacks = options.getToolCallbacks();
+    if (required == null || required.isEmpty() || availableCallbacks == null) return prompt;
     var callbacks =
-        options.getToolCallbacks().stream()
+        availableCallbacks.stream()
             .filter(t -> required.contains(t.getToolDefinition().name()))
             .toList();
     if (callbacks.isEmpty()) return prompt;
@@ -627,9 +630,12 @@ public final class StagnationChatModel implements ChatModel {
             .metadata(java.util.Map.of("rei.reviewRecoveryGuidance", true))
             .build());
     if (options instanceof org.springframework.ai.openai.OpenAiChatOptions openAi
-        && (openAi.getToolChoice() == null || "auto".equals(openAi.getToolChoice())))
-      return new Prompt(
-          messages, openAi.mutate().toolCallbacks(callbacks).toolChoice("required").build());
+        && (openAi.getToolChoice() == null || "auto".equals(openAi.getToolChoice()))) {
+      var builder = openAi.mutate();
+      builder.toolCallbacks(callbacks);
+      builder.toolChoice("required");
+      return new Prompt(messages, builder.build());
+    }
     return new Prompt(messages, options.mutate().toolCallbacks(callbacks).build());
   }
 

@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.event;
 
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
+
 import dev.mikoto2000.rei.json.JsonObjectSnapshot;
 import java.time.Instant;
 import java.util.Collections;
@@ -36,7 +38,20 @@ public record ProfileEventLogEntry(
     Map<String, Object> payload) {
   /** 通知や要求の内容を、受け取った時点の状態で保持する。 */
   public ProfileEventLogEntry {
-    payload =
-        payload == null ? null : Collections.unmodifiableMap(JsonObjectSnapshot.copy(payload));
+    payload = payload == null ? null : Collections.unmodifiableMap(normalizePayload(type, payload));
+  }
+
+  private static Map<String, Object> normalizePayload(String type, Map<String, Object> payload) {
+    var snapshot = JsonObjectSnapshot.copy(payload);
+    String field = switch (type == null ? "" : type) {
+      case "llm.request.started" -> "requestedModel";
+      case "llm.response.completed", "llm.request.failed" -> "model";
+      default -> null;
+    };
+    if (field != null) {
+      Object value = snapshot.get(field);
+      snapshot.put(field, LlmModelName.normalize(value instanceof String name ? name : null));
+    }
+    return snapshot;
   }
 }

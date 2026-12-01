@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.event;
 
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -181,16 +183,22 @@ public class ProfileEventLogStore implements AgentEventListener {
     List<ProfileEventLogEntry> entries = readAll();
     Map<String, Long> countsByType = new LinkedHashMap<>();
     Map<String, DurationStats> durationsByType = new LinkedHashMap<>();
+    Map<String, DurationStats> durationsByModel = new LinkedHashMap<>();
     for (ProfileEventLogEntry entry : entries) {
       countsByType.merge(entry.type(), 1L, Long::sum);
       Long duration = durationOf(entry);
       if (duration != null) {
         durationsByType.computeIfAbsent(entry.type(), ignored -> new DurationStats()).add(duration);
+        if ("llm.response.completed".equals(entry.type()) || "llm.request.failed".equals(entry.type())) {
+          Object value = entry.payload().get("model");
+          String model = LlmModelName.normalize(value instanceof String name ? name : null);
+          durationsByModel.computeIfAbsent(model, ignored -> new DurationStats()).add(duration);
+        }
       }
     }
     Instant first = entries.isEmpty() ? null : entries.getFirst().timestamp();
     Instant last = entries.isEmpty() ? null : entries.getLast().timestamp();
-    return new ProfileSummary(file(), entries.size(), first, last, countsByType, durationsByType);
+    return new ProfileSummary(file(), entries.size(), first, last, countsByType, durationsByType, durationsByModel);
   }
 
   /** 実行状況の通知で用いる集計区分一覧を返す。 */
@@ -283,6 +291,7 @@ public class ProfileEventLogStore implements AgentEventListener {
    * @param last 直近
    * @param countsByType 件数別種別
    * @param durationsByType 継続時間一覧別種別
+   * @param durationsByModel 完了・失敗した LLM 呼び出しのモデル別時間
    */
   public record ProfileSummary(
       Path file,
@@ -290,10 +299,17 @@ public class ProfileEventLogStore implements AgentEventListener {
       Instant first,
       Instant last,
       Map<String, Long> countsByType,
-      Map<String, DurationStats> durationsByType) {
+      Map<String, DurationStats> durationsByType,
+      Map<String, DurationStats> durationsByModel) {
     public ProfileSummary {
       countsByType = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(countsByType));
       durationsByType = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(durationsByType));
+      durationsByModel = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(durationsByModel));
+    }
+
+    public ProfileSummary(Path file, int total, Instant first, Instant last,
+        Map<String, Long> countsByType, Map<String, DurationStats> durationsByType) {
+      this(file, total, first, last, countsByType, durationsByType, Map.of());
     }
   }
 
