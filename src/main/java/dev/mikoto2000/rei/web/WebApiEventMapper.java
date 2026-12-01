@@ -56,9 +56,10 @@ public final class WebApiEventMapper {
           case TOOL_STARTED -> "toolCallId toolName";
           case TOOL_COMPLETED -> "toolCallId toolName duration files bytes matches items";
           case TOOL_FAILED -> "toolCallId toolName error";
-          case LLM_REQUEST_STARTED -> "requestId feature";
-          case LLM_RESPONSE_FIRST_TOKEN, LLM_RESPONSE_COMPLETED -> "requestId durationMs";
-          case LLM_REQUEST_FAILED -> "requestId durationMs error";
+          case LLM_REQUEST_STARTED -> "requestId feature requestedModel";
+          case LLM_RESPONSE_FIRST_TOKEN -> "requestId durationMs";
+          case LLM_RESPONSE_COMPLETED -> "requestId durationMs model";
+          case LLM_REQUEST_FAILED -> "requestId durationMs error model";
           case SKILL_SELECTION_STARTED -> "selectionId";
           case SKILL_SELECTION_COMPLETED -> "selectionId explicitSkillNames implicitSkillNames";
           case SKILL_SELECTION_FAILED -> "selectionId error";

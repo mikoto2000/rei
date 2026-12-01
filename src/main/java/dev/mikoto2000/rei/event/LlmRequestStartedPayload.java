@@ -5,6 +5,15 @@ package dev.mikoto2000.rei.event;
  *
  * @param requestId 要求の識別子
  * @param feature 機能
+ * @param requestedModel 要求に指定したモデル名。取得できない場合は UNKNOWN
  */
-public record LlmRequestStartedPayload(String requestId, String feature)
-    implements AgentEventPayload {}
+public record LlmRequestStartedPayload(String requestId, String feature, String requestedModel)
+    implements AgentEventPayload {
+  public LlmRequestStartedPayload {
+    requestedModel = LlmModelName.normalize(requestedModel);
+  }
+
+  public LlmRequestStartedPayload(String requestId, String feature) {
+    this(requestId, feature, LlmModelName.UNKNOWN);
+  }
+}

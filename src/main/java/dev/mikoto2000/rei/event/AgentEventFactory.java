@@ -280,16 +280,26 @@ public class AgentEventFactory {
 
   /** 実行状況の通知で用いる言語モデル要求開始を返す。 */
   public AgentEvent llmRequestStarted(String runId, String requestId, String feature) {
+    return llmRequestStarted(runId, requestId, feature, LlmModelName.UNKNOWN);
+  }
+
+  public AgentEvent llmRequestStarted(
+      String runId, String requestId, String feature, String requestedModel) {
     return newEvent(
         AgentEventType.LLM_REQUEST_STARTED,
         runId,
         requestId,
-        new LlmRequestStartedPayload(requestId, feature));
+        new LlmRequestStartedPayload(requestId, feature, requestedModel));
   }
 
   /** 実行状況の通知で用いる言語モデル要求失敗を返す。 */
   public AgentEvent llmRequestFailed(
       String runId, String requestId, long durationMs, Throwable error) {
+    return llmRequestFailed(runId, requestId, durationMs, error, LlmModelName.UNKNOWN);
+  }
+
+  public AgentEvent llmRequestFailed(
+      String runId, String requestId, long durationMs, Throwable error, String model) {
     return newEvent(
         AgentEventType.LLM_REQUEST_FAILED,
         runId,
@@ -297,7 +307,7 @@ public class AgentEventFactory {
         new LlmRequestFailedPayload(
             requestId,
             durationMs,
-            dev.mikoto2000.rei.core.diagnostic.FailureDiagnostics.safeError(error)));
+            dev.mikoto2000.rei.core.diagnostic.FailureDiagnostics.safeError(error), model));
   }
 
   /** 実行状況の通知で用いる言語モデル応答最初トークンを返す。 */
@@ -321,12 +331,19 @@ public class AgentEventFactory {
       Long firstResponseMillis,
       Integer promptTokens,
       Integer completionTokens) {
+    return llmResponseCompleted(runId, requestId, durationMs, firstResponseMillis,
+        promptTokens, completionTokens, LlmModelName.UNKNOWN);
+  }
+
+  public AgentEvent llmResponseCompleted(
+      String runId, String requestId, long durationMs, Long firstResponseMillis,
+      Integer promptTokens, Integer completionTokens, String model) {
     return newEvent(
         AgentEventType.LLM_RESPONSE_COMPLETED,
         runId,
         requestId,
         new LlmResponseCompletedPayload(
-            requestId, durationMs, firstResponseMillis, promptTokens, completionTokens));
+            requestId, durationMs, firstResponseMillis, promptTokens, completionTokens, model));
   }
 
   // ---- Message ----

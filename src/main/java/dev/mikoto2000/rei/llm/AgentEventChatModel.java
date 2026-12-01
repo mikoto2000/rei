@@ -3,6 +3,7 @@ package dev.mikoto2000.rei.llm;
 import dev.mikoto2000.rei.context.RunCancellationStatus;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventPublisher;
+import dev.mikoto2000.rei.event.LlmModelName;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.ai.chat.model.ChatModel;
@@ -105,15 +106,16 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
     String requestId = UUID.randomUUID().toString();
     var measured = measurement(prompt, runId, requestId, null);
     long startedAtNanos = System.nanoTime();
+    var metrics = new ResponseMetrics();
     ModelOutageGuard.Permit permit = null;
     try {
       if (cancelled(prompt, runId)) throw new java.util.concurrent.CancellationException();
       permit = outageGuard.acquire();
       requestEventPublisher.publish(
-          eventFactory.llmRequestStarted(runId, requestId, observedFeature(prompt)));
+          eventFactory.llmRequestStarted(
+              runId, requestId, observedFeature(prompt), requestedModel(prompt)));
       ChatResponse response = delegate.call(prompt);
       outageGuard.completed(permit);
-      var metrics = new ResponseMetrics();
       metrics.observe(response);
       requestEventPublisher.publish(
           eventFactory.llmResponseCompleted(
@@ -122,7 +124,8 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
               elapsedMillis(startedAtNanos),
               null,
               metrics.promptTokens,
-              metrics.completionTokens));
+              metrics.completionTokens,
+              metrics.model));
       observeUsage(measured, response);
       if (measured != null)
         measured.finish(dev.mikoto2000.rei.timing.TimingRecorder.Status.SUCCESS);
@@ -131,7 +134,8 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
       if (permit != null) outageGuard.failed(permit, e);
       if (measured != null) measured.finish(dev.mikoto2000.rei.timing.TimingExecution.status(e));
       requestEventPublisher.publish(
-          eventFactory.llmRequestFailed(runId, requestId, elapsedMillis(startedAtNanos), e));
+          eventFactory.llmRequestFailed(
+              runId, requestId, elapsedMillis(startedAtNanos), e, metrics.model));
       throw e;
     }
   }
@@ -170,7 +174,8 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
               acquired -> {
                 checkActive.run();
                 requestEventPublisher.publish(
-                    eventFactory.llmRequestStarted(runId, requestId, observedFeature(prompt)));
+                    eventFactory.llmRequestStarted(
+                        runId, requestId, observedFeature(prompt), requestedModel(prompt)));
                 return delegate.stream(prompt);
               },
               acquired ->
@@ -201,14 +206,15 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
                     elapsedMillis(startedAtNanos),
                     metrics.firstResponseMillis,
                     metrics.promptTokens,
-                    metrics.completionTokens));
+                    metrics.completionTokens,
+                    metrics.model));
           })
           .doOnError(error -> {
             if (measured != null)
               measured.finish(dev.mikoto2000.rei.timing.TimingExecution.status(error));
             requestEventPublisher.publish(
                 eventFactory.llmRequestFailed(
-                    runId, requestId, elapsedMillis(startedAtNanos), error));
+                    runId, requestId, elapsedMillis(startedAtNanos), error, metrics.model));
           })
           .doOnCancel(() -> {
             if (measured != null)
@@ -226,13 +232,38 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
     return delegate.getOptions();
   }
 
+  /** Requested identity is diagnostic only; unavailable options never change inference. */
+  private String requestedModel(Prompt prompt) {
+    try {
+      var options = prompt == null ? null : prompt.getOptions();
+      var requested = options == null ? null : options.getModel();
+      if (requested != null && !requested.isBlank()) return LlmModelName.normalize(requested);
+    } catch (RuntimeException unavailable) {
+      // An optional diagnostic getter must not fail a model request.
+      return LlmModelName.UNKNOWN;
+    }
+    try {
+      var options = delegate.getOptions();
+      return LlmModelName.normalize(options == null ? null : options.getModel());
+    } catch (RuntimeException unavailable) {
+      return LlmModelName.UNKNOWN;
+    }
+  }
+
   /** Providers report cumulative usage snapshots; never sum repeated streaming snapshots. */
   private static final class ResponseMetrics {
     Long firstResponseMillis;
     Integer promptTokens, completionTokens;
+    String model = LlmModelName.UNKNOWN;
 
     void observe(ChatResponse response) {
       if (response == null || response.getMetadata() == null) return;
+      try {
+        var reported = LlmModelName.normalize(response.getMetadata().getModel());
+        if (!LlmModelName.UNKNOWN.equals(reported)) model = reported;
+      } catch (RuntimeException unavailable) {
+        // Preserve the latest provider identity when a later chunk omits usable metadata.
+      }
       var usage = response.getMetadata().getUsage();
       if (usage == null || usage instanceof org.springframework.ai.chat.metadata.EmptyUsage) return;
       if (usage.getPromptTokens() != null)
