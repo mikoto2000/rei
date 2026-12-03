@@ -140,6 +140,13 @@ final class RunEventOutput {
           "checkpoint.revision.saved" -> {
         return;
       }
+      case "checkpoint.protocol_repaired" -> {
+        output.accept(
+            "[resume] 応答が揃わないツール呼び出し "
+                + payload.path("omittedToolCalls").asInt()
+                + " 件を再生用履歴から除外し、操作記録を保持して再開します。");
+        return;
+      }
       case "agent.run.started" -> {
         output.accept("[agent] running");
         return;

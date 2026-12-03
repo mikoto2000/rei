@@ -239,6 +239,21 @@ public final class ModelMessagePayloadStore {
       return java.util.List.copyOf(result.values());
     }
 
+    /** Drop an incomplete replay batch while preserving the input's position in the trace. */
+    public History withoutReferences(java.util.Set<Ref> omitted) {
+      var retained = entries.stream().filter(entry -> !omitted.contains(entry.reference())).toList();
+      var retainedInput =
+          input == null
+              ? null
+              : new Input(
+                  input.entries().stream()
+                      .filter(entry -> !omitted.contains(entry.reference())).toList(),
+                  (int) entries.subList(0, input.traceSize()).stream()
+                      .filter(entry -> !omitted.contains(entry.reference())).count(),
+                  input.preparationFingerprint());
+      return new History(schemaVersion, run, origin, retained, retainedInput);
+    }
+
     public record Input(
         java.util.List<Entry> entries,
         int traceSize,

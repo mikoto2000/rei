@@ -709,8 +709,13 @@ public class ChatExecutionService implements ChatRunAdmission {
       if (checkpoints != null) checkpoints.start(context, promptText);
       execution.capturePlanBaseline();
       if (checkpoints != null && checkpoints.hasProgressHistory(context)) {
-        execution.restoreProgress(
-            checkpoints.progress(context), checkpoints.protocolReferences(context));
+        int omittedToolCalls =
+            execution.restoreProgress(
+                checkpoints.progress(context), checkpoints.protocolReferences(context));
+        if (omittedToolCalls > 0) {
+          checkpoints.preserveResults(context, java.util.List.of(), execution.progressSnapshot());
+          eventPublisher.publish(eventFactory.checkpointProtocolRepaired(runId, omittedToolCalls));
+        }
         if (execution.needsProgressReconciliation()) {
           boolean corrected = false;
           for (String result : checkpoints.recentSkillResults(context))

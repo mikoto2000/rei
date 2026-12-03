@@ -1428,7 +1428,7 @@ class ResponsesReplayContractTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"compatible", "temperature", "instructions", "tools", "context-data"})
+      strings = {"compatible", "temperature", "instructions", "tools", "context-data", "unfinished"})
   void checkpointConsumerKeepsTheOriginalSystemPrefixAndRejectsExecutionChanges(String change)
       throws Exception {
     contentType = "text/event-stream";
@@ -1469,6 +1469,45 @@ class ResponsesReplayContractTest {
         dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.checkpointOwner(
             "project", "task", 1);
     var scope = dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Scope.forOwner(source);
+    var progress = execution.progressSnapshot();
+    if (change.equals("unfinished")) {
+      var assistant =
+          AssistantMessage.builder()
+              .toolCalls(
+                  List.of(
+                      new AssistantMessage.ToolCall(
+                          "unfinished_call", "function", "fixture_tool", "{}")))
+              .properties(
+                  Map.of(
+                      "rei.llm.replay-origin-owner",
+                      history.origin().owner(),
+                      "rei.llm.replay-origin-endpoint",
+                      history.origin().endpoint()))
+              .build();
+      var ref = protocolStore.saveForContinuation(scope, source.runId(), "unfinished", assistant);
+      protocolStore.publish(
+          scope,
+          ref,
+          dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ReferenceKind.RUN,
+          source.runId());
+      var entries = new java.util.ArrayList<>(history.entries());
+      entries.add(
+          new dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History.Entry(
+              "unfinished", ref));
+      history =
+          new dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History(
+              1, history.run(), history.origin(), entries, history.input());
+      progress =
+          new dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState(
+              progress.information(),
+              progress.budget(),
+              progress.acquisitionOnlyIterations(),
+              progress.unknownIterations(),
+              progress.unknownReplanNotices(),
+              progress.continuity(),
+              history,
+              progress.connection());
+    }
     protocolStore.protectCheckpoint(scope, history, checkpoint);
     var references =
         history.protectedEntries().stream()
@@ -1499,7 +1538,8 @@ class ResponsesReplayContractTest {
     targetContext.put(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, restored);
     restored.setModelOptions(
         targetOptions.mutate().toolContext(null).toolContext(targetContext).build());
-    restored.restoreProgress(execution.progressSnapshot(), references);
+    assertThat(restored.restoreProgress(progress, references))
+        .isEqualTo(change.equals("unfinished") ? 1 : 0);
     var model =
         new dev.mikoto2000.rei.core.stagnation.StagnationChatModel(
             models.chatModel(LlmFeature.CHAT));
@@ -1515,7 +1555,7 @@ class ResponsesReplayContractTest {
               .build());
     currentInput.add(new UserMessage("host resume control"));
     var prompt = new Prompt(currentInput, restored.modelOptions());
-    if (!java.util.Set.of("compatible", "context-data").contains(change)) {
+    if (!java.util.Set.of("compatible", "context-data", "unfinished").contains(change)) {
       assertThatThrownBy(() -> model.stream(prompt).blockLast(Duration.ofSeconds(10)))
           .isInstanceOf(IllegalStateException.class)
           .hasMessageContaining("continuation");
@@ -1525,6 +1565,14 @@ class ResponsesReplayContractTest {
     }
     model.stream(prompt).blockLast(Duration.ofSeconds(10));
     assertThat(requests).hasSize(2);
+    if (change.equals("unfinished")) {
+      assertThat(executions).hasValue(0);
+      assertThat(requests.getLast().toString())
+          .contains("Do not repeat completed operations")
+          .doesNotContain("unfinished_call");
+      assertThat(restored.protocolHistorySnapshot().entries())
+          .noneMatch(entry -> entry.key().equals("unfinished"));
+    }
     assertThat(requests.getLast().path("instructions").asText()).isEqualTo("original instructions");
     if (change.equals("context-data")) {
       assertThat(requests.getLast().path("input").toString())

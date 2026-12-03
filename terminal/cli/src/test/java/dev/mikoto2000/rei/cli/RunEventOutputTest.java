@@ -10,6 +10,20 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** 実行イベント出力の結果と状態の契約を検証するテスト。 */
 class RunEventOutputTest {
+  @Test
+  void reportsOmittedToolCallsBeforeTheResumedRunStarts() {
+    output.accept(
+        "checkpoint.protocol_repaired",
+        BackendClient.JSON.createObjectNode().put("omittedToolCalls", 3));
+    output.accept("agent.run.started", BackendClient.JSON.createObjectNode());
+
+    assertEquals(
+        List.of(
+            "[resume] 応答が揃わないツール呼び出し 3 件を再生用履歴から除外し、操作記録を保持して再開します。",
+            "[agent] running"),
+        lines);
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void llmFailureIsImmediateWithoutRepeatingTheThinkingHeader(boolean moreThinking)
