@@ -142,7 +142,7 @@ class PersistentCheckpointServiceTest {
 
   /** 各検証を独立した状態で始められるよう、依存先と検証データを準備する。 */
   @Test
-  void nativeProgressUsesTheResumedCheckpointRevisionAsReplayAuthority() {
+  void nativeProgressUsesTheLatestCheckpointRevisionAcrossRepeatedResumes() {
     var source = new SQLiteDataSource();
     source.setUrl("jdbc:sqlite:" + root.resolve("protocol.db"));
     var payloads = new dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore(source);
@@ -238,6 +238,31 @@ class PersistentCheckpointServiceTest {
         () ->
             service.protocolReferences(
                 new AgentRunContext(context.runId(), "wrong-session", root, "A")));
+
+    // The first resume saves history under its own run; the next one fails before saving new input.
+    service.preserveResults(context, List.of(), execution.progressSnapshot());
+    var task = state().taskId();
+    var sourceRun = state().protocolHistory().run();
+    assertEquals(context.runId(), sourceRun);
+    service.finish(context, "FAILED");
+    payloads.releaseRun(exchange.scope(), context.runId());
+
+    var retry = service.resume("A", task, AgentRunContext.RequestSource.SHELL);
+    service.finish(new AgentRunContext(retry.runId(), "session", root, "A"), "FAILED");
+    assertEquals(sourceRun, state().protocolHistory().run());
+
+    var resumedAgain = service.resume("A", task, AgentRunContext.RequestSource.SHELL);
+    var resumedOwner = new AgentRunContext(resumedAgain.runId(), "session", root, "A");
+    var transferred = service.protocolReferences(resumedOwner);
+    assertEquals(sourceRun, state().protocolHistory().run());
+    assertEquals(references.size(), transferred.size());
+    var checkpointOwner =
+        dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.checkpointOwner(
+            "A", task, state().revision());
+    assertTrue(transferred.stream().allMatch(pointer -> checkpointOwner.equals(pointer.owner())));
+    for (var pointer : transferred) {
+      assertNotNull(payloads.load(exchange.scope(), pointer.reference(), pointer.kind(), pointer.owner()));
+    }
   }
 
   @Test

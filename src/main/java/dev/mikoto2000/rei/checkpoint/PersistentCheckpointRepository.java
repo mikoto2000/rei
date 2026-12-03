@@ -543,10 +543,6 @@ public class PersistentCheckpointRepository {
     if (checkpointReferences != null) checkpointReferences.protect().accept(next);
     if (next.protocolHistory() != null) {
       var history = next.protocolHistory();
-      if (!history.run().equals(next.runId())
-          && !history.run().equals(next.originalRunId())
-          && !history.run().equals(next.resumedFromRunId()))
-        throw new IllegalStateException("Protocol checkpoint ownership mismatch");
       var scope =
           new dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Scope(
               "project:" + next.projectId(),
@@ -558,7 +554,10 @@ public class PersistentCheckpointRepository {
       var prior = expected > 0 ? get(next.projectId(), next.taskId()) : null;
       if (prior != null
           && prior.revision() == expected
-          && java.util.Objects.equals(prior.protocolHistory(), history))
+          && prior.projectRoot().equals(next.projectRoot())
+          && prior.sessionId().equals(next.sessionId())
+          && java.util.Objects.equals(prior.protocolHistory(), history)) {
+        // The prior revision proves ownership even across repeated resumes that never save input.
         protocolPayloads()
             .transferCheckpoint(
                 scope,
@@ -566,7 +565,13 @@ public class PersistentCheckpointRepository {
                 dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.checkpointOwner(
                     prior.projectId(), prior.taskId(), prior.revision()),
                 owner);
-      else protocolPayloads().protectCheckpoint(scope, history, owner);
+      } else {
+        if (!history.run().equals(next.runId())
+            && !history.run().equals(next.originalRunId())
+            && !history.run().equals(next.resumedFromRunId()))
+          throw new IllegalStateException("Protocol checkpoint ownership mismatch");
+        protocolPayloads().protectCheckpoint(scope, history, owner);
+      }
     }
     var removed = new ArrayList<HistoricalRow>();
     var saved =
