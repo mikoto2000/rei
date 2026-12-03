@@ -16,6 +16,69 @@ import org.springframework.ai.chat.messages.part.ToolCallPart;
 import org.sqlite.SQLiteDataSource;
 
 class ModelMessagePayloadStoreTest {
+  @Test
+  void longProtocolHistoryCanBeCheckpointedReplayedAndRetired() {
+    var source = source();
+    var store = new ModelMessagePayloadStore(source);
+    var exchange = new ModelMessagePayloadStore.Exchange(store, owner, "long-run", "input");
+    var origin = new ModelMessagePayloadStore.Origin(exchange.ownerKey(), "endpoint");
+    var entries = new java.util.ArrayList<ModelMessagePayloadStore.History.Entry>();
+    for (int index = 0; index < 257; index++) {
+      String key = "message-" + index;
+      var ref =
+          store.saveForContinuation(
+              owner, exchange.run(), key, new org.springframework.ai.chat.messages.UserMessage(key));
+      store.publish(owner, ref, ModelMessagePayloadStore.ReferenceKind.RUN, exchange.run());
+      entries.add(new ModelMessagePayloadStore.History.Entry(key, ref));
+    }
+    var history =
+        new ModelMessagePayloadStore.History(
+            1,
+            exchange.run(),
+            origin,
+            entries,
+            new ModelMessagePayloadStore.History.Input(entries, entries.size()));
+    store.protectCheckpoint(owner, history, "long-checkpoint");
+    var pointers = store.historyReferences(owner, history, "long-turn");
+    var logs =
+        new dev.mikoto2000.rei.conversation.ConversationLogStore(
+            temporary,
+            java.time.Clock.systemUTC(),
+            new com.fasterxml.jackson.databind.ObjectMapper()
+                .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule()));
+    assertThat(logs.appendProtocolHistory(owner.conversation(), exchange.run(), pointers))
+        .containsEntry(dev.mikoto2000.rei.conversation.ConversationLogStore.PROTOCOL_COUNT, "257");
+    store.releaseRun(owner, exchange.run());
+
+    var restarted = new ModelMessagePayloadStore(source);
+    var resumed = new ModelMessagePayloadStore.Exchange(restarted, owner, "resumed-run", "input");
+    var references =
+        history.replayEntries().stream()
+            .map(entry ->
+                new ModelMessagePayloadStore.ReplayReference(
+                    entry.reference(),
+                    ModelMessagePayloadStore.ReferenceKind.CHECKPOINT,
+                    "long-checkpoint"))
+            .toList();
+    assertThat(references).hasSize(257);
+    restarted.restoreReplayGrant(
+        resumed, references, new ModelMessagePayloadStore.Origin(resumed.ownerKey(), "endpoint"));
+    assertThat(
+            restarted.load(
+                owner,
+                entries.getLast().reference(),
+                ModelMessagePayloadStore.ReferenceKind.RUN,
+                resumed.run()))
+        .extracting(org.springframework.ai.chat.messages.Message::getText)
+        .isEqualTo("message-256");
+    assertThat(
+            restarted.releaseHistory(
+                owner,
+                "long-turn",
+                entries.stream().map(ModelMessagePayloadStore.History.Entry::reference).toList()))
+        .isEqualTo(257);
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
   void legacyInputKeepsTextWithoutTurningUnownedProtocolPartsIntoReplayAuthority(boolean opaque) {

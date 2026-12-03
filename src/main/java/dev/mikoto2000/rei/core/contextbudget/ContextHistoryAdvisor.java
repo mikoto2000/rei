@@ -419,7 +419,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
       long last = protocolPosition(metadata, ConversationLogStore.PROTOCOL_LAST);
       long count = protocolPosition(metadata, ConversationLogStore.PROTOCOL_COUNT);
       String endpoint = metadata.get(ModelMessagePayloadStore.HISTORY_ENDPOINT);
-      if (last < first || count > 256 || endpoint == null || endpoint.isBlank())
+      if (last < first || endpoint == null || endpoint.isBlank())
         throw protocolRejected();
       if (!(target instanceof ModelMessagePayloadStore.Origin origin)) continue;
       if (!origin.endpoint().equals(endpoint)) {

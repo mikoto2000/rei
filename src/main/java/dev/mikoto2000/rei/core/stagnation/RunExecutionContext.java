@@ -300,8 +300,7 @@ public class RunExecutionContext {
                 dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY)
             instanceof dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Origin origin)
         || !origin.owner().equals(exchange.ownerKey())
-        || prompt.getInstructions().isEmpty()
-        || prompt.getInstructions().size() > 256)
+        || prompt.getInstructions().isEmpty())
       throw new IllegalStateException("Protocol input snapshot ownership mismatch");
     var input =
         new ArrayList<dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History.Entry>();
