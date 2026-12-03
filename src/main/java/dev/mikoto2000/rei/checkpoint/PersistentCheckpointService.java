@@ -1247,16 +1247,18 @@ public class PersistentCheckpointService implements AutoCloseable {
         "changed", check == null ? List.of() : check.changed().stream().limit(5).toList());
     essentials.put(
         "recheck", check == null ? List.of() : check.recheck().stream().limit(5).toList());
-    if (state.progress() != null) {
-      var progress = json.valueToTree(state.progress());
+    var progress = state.progress();
+    if (progress != null) {
+      var continuity = progress.continuity();
+      var detector = continuity == null ? null : continuity.detector();
+      var evaluator = continuity == null ? null : continuity.evaluator();
+      var runBudget = progress.budget();
       essentials.put(
           "progressControl",
           Map.of(
-              "noProgress",
-                  progress.path("continuity").path("detector").path("stagnationCount").asInt(),
-              "replansUsed", progress.path("budget").path("stagnationReplans").asInt(),
-              "restorationUsed",
-                  progress.path("continuity").path("evaluator").path("restorationReads").asInt()));
+              "noProgress", detector == null ? 0 : detector.stagnationCount(),
+              "replansUsed", runBudget == null ? 0 : runBudget.stagnationReplans(),
+              "restorationUsed", evaluator == null ? 0 : evaluator.restorationReads()));
       essentials.put(
           "recoveryHint",
           "Host reconciliation is already reflected above. Re-reading known material alone is not"
@@ -1298,7 +1300,6 @@ public class PersistentCheckpointService implements AutoCloseable {
             && check.changed().isEmpty()
             && unknown.isEmpty();
     int coverageBudget = Math.max(2, Math.min(budget / 5, budget - text.length() - 64));
-    var progress = state.progress();
     text.append("fetchedCoverage: ")
         .append(
             progress == null
