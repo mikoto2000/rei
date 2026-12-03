@@ -5,6 +5,7 @@ import dev.mikoto2000.rei.event.ProfileEventLogStore;
 import dev.mikoto2000.rei.event.ProfileEventLogStore.DurationStats;
 import dev.mikoto2000.rei.event.ProfileEventLogStore.ProfileBucket;
 import dev.mikoto2000.rei.event.ProfileEventLogStore.ProfileSummary;
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.format.DateTimeFormatter;
@@ -13,6 +14,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import picocli.CommandLine.Command;
@@ -30,6 +33,8 @@ import picocli.CommandLine.Option;
       ProfileCommand.MermaidCommand.class
     })
 public class ProfileCommand implements Runnable {
+  private static final Pattern MODEL_LABEL_CONTROLS =
+      Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
 
   /** ログ保存先。 */
   private final Supplier<Path> logPath;
@@ -134,14 +139,24 @@ public class ProfileCommand implements Runnable {
     }
     if (!summary.durationsByModel().isEmpty()) {
       out().println();
-      out().println("LLM models(ms):");
+      out().println("LLM requested models(ms):");
       summary.durationsByModel().entrySet().stream()
-          .sorted(Comparator.<Map.Entry<String, DurationStats>>comparingLong(
-              entry -> entry.getValue().totalMillis()).reversed())
-          .forEach(entry -> printDuration(
-              dev.mikoto2000.rei.modeloptions.LlmModelName.UNKNOWN.equals(entry.getKey())
-                  ? "不明" : entry.getKey(), entry.getValue()));
+          .sorted(
+              Comparator.<Map.Entry<String, DurationStats>>comparingLong(
+                      entry -> entry.getValue().totalMillis())
+                  .reversed())
+          .forEach(entry -> printDuration(requestedModelLabel(entry.getKey()), entry.getValue()));
     }
+  }
+
+  private static String requestedModelLabel(String model) {
+    if (LlmModelName.UNKNOWN.equals(model)) {
+      return "不明";
+    }
+    return MODEL_LABEL_CONTROLS
+        .matcher(model)
+        .replaceAll(match ->
+            Matcher.quoteReplacement(String.format("\\u%04x", match.group().codePointAt(0))));
   }
 
   /** 利用者に結果を伝えるため、Chartを出力する。 */

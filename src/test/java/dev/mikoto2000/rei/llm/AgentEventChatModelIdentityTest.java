@@ -5,18 +5,23 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
-import dev.mikoto2000.rei.modeloptions.LlmModelName;
 import dev.mikoto2000.rei.event.LlmRequestFailedPayload;
 import dev.mikoto2000.rei.event.LlmRequestStartedPayload;
 import dev.mikoto2000.rei.event.LlmResponseCompletedPayload;
+import dev.mikoto2000.rei.event.ProfileEventLogStore;
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
@@ -62,6 +67,37 @@ class AgentEventChatModelIdentityTest {
 
     assertThat(started(fixture).requestedModel()).isEqualTo("delegate-default");
     assertThat(completed(fixture).model()).isEqualTo(LlmModelName.UNKNOWN);
+  }
+
+  @Test
+  @org.junit.jupiter.api.Tag("integration")
+  void historicalProfileKeepsTheRecordedDefaultAfterAConfigurationChange(@TempDir Path dir) {
+    var delegate = mock(ChatModel.class);
+    when(delegate.getOptions())
+        .thenReturn(OpenAiChatOptions.builder().model("previous-default").build());
+    var prompt = new Prompt("request");
+    respond(delegate, prompt, response("provider-model"));
+    var fixture = fixture(delegate);
+    var store =
+        new ProfileEventLogStore(
+            dir.resolve("activity.jsonl"), new ObjectMapper().registerModule(new JavaTimeModule()));
+
+    invoke(fixture, prompt, false);
+    fixture.events().forEach(store::append);
+    var before = store.summarize().durationsByModel();
+    assertThat(before).containsOnlyKeys("previous-default");
+
+    when(delegate.getOptions())
+        .thenReturn(OpenAiChatOptions.builder().model("new-default").build());
+    fixture.events().clear();
+    invoke(fixture, prompt, false);
+    assertThat(started(fixture).requestedModel()).isEqualTo("new-default");
+
+    var after = store.summarize().durationsByModel();
+    assertThat(after).containsOnlyKeys("previous-default");
+    assertThat(after.get("previous-default").count()).isEqualTo(1);
+    assertThat(after.get("previous-default").totalMillis())
+        .isEqualTo(before.get("previous-default").totalMillis());
   }
 
   @ParameterizedTest
@@ -135,7 +171,8 @@ class AgentEventChatModelIdentityTest {
   @ValueSource(booleans = {false, true})
   void unavailableResponseModelObservationDoesNotBreakInference(boolean streaming) {
     var delegate = mock(ChatModel.class);
-    var prompt = new Prompt("request", OpenAiChatOptions.builder().model("requested-model").build());
+    var prompt =
+        new Prompt("request", OpenAiChatOptions.builder().model("requested-model").build());
     var metadata = mock(ChatResponseMetadata.class);
     when(metadata.getModel()).thenThrow(new IllegalStateException("metadata unavailable"));
     var response = mock(ChatResponse.class);
@@ -185,7 +222,8 @@ class AgentEventChatModelIdentityTest {
   @Test
   void failureAfterAResponseKeepsItsObservedModel() {
     var delegate = mock(ChatModel.class);
-    var prompt = new Prompt("request", OpenAiChatOptions.builder().model("requested-model").build());
+    var prompt =
+        new Prompt("request", OpenAiChatOptions.builder().model("requested-model").build());
     var failure = new IllegalStateException("connection interrupted");
     when(delegate.stream(prompt))
         .thenReturn(Flux.concat(Flux.just(response("provider-model")), Flux.error(failure)));
@@ -203,7 +241,8 @@ class AgentEventChatModelIdentityTest {
   @ValueSource(booleans = {false, true})
   void failureBeforeAnyResponseDoesNotReportTheRequestedModelAsActual(boolean streaming) {
     var delegate = mock(ChatModel.class);
-    var prompt = new Prompt("request", OpenAiChatOptions.builder().model("requested-model").build());
+    var prompt =
+        new Prompt("request", OpenAiChatOptions.builder().model("requested-model").build());
     var failure = new IllegalStateException("connection unavailable");
     when(delegate.call(prompt)).thenThrow(failure);
     when(delegate.stream(prompt)).thenReturn(Flux.error(failure));

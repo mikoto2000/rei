@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.entry;
 
+import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.ProfileEventLogEntry;
+import dev.mikoto2000.rei.event.ProfileEventLogStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -146,6 +148,55 @@ class ManagedActivityLogTest {
 
     activity.append(null, entry("next", "session", "run"));
     assertThat(activity.read(null)).extracting(ProfileEventLogEntry::id).containsExactly("next");
+  }
+
+  @Test
+  void profileMatchesStartsAcrossLegacyAndManagedSegmentsWithinItsScope() throws Exception {
+    var log = new ManagedActivityLog(registry);
+    var store = new ProfileEventLogStore();
+    store.setManagedActivityLog(log);
+    var events = new AgentEventFactory(registry.clock);
+    Path legacy = log.legacyFile(null);
+    Files.createDirectories(legacy.getParent());
+    Files.writeString(
+        legacy,
+        """
+        {"id":"legacy-start","type":"llm.request.started","timestamp":"2026-10-10T00:00:00Z","payload":{"requestId":"retained","requestedModel":"Historical Model"}}
+        """);
+    String legacyHash = StorageBackup.hash(legacy);
+    var otherScope = UUID.randomUUID().toString();
+    log.append(
+        otherScope,
+        new ProfileEventLogEntry(
+            "out-of-scope",
+            1,
+            registry.clock.instant(),
+            "llm.request.started",
+            1,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            Map.of("requestId", "outside", "requestedModel", "other-project")));
+    store.append(
+        events.llmResponseCompleted("run", "retained", 3000, null, null, null, "observed"));
+    store.append(events.llmResponseCompleted("run", "outside", 5000, null, null, null, "observed"));
+    log.closeSegment(null);
+
+    var entriesBefore = log.read(null);
+    var models = store.summarize().durationsByModel();
+    assertThat(models).containsOnlyKeys("Historical Model", "UNKNOWN");
+    assertThat(models.get("Historical Model").count()).isEqualTo(1);
+    assertThat(models.get("Historical Model").totalMillis()).isEqualTo(3000);
+    assertThat(models.get("UNKNOWN").count()).isEqualTo(1);
+    assertThat(models.get("UNKNOWN").totalMillis()).isEqualTo(5000);
+    assertThat(log.read(null)).isEqualTo(entriesBefore);
+    assertThat(entriesBefore)
+        .filteredOn(entry -> entry.type().equals("llm.response.completed"))
+        .allSatisfy(entry -> assertThat(entry.payload()).containsEntry("model", "observed"));
+    assertThat(StorageBackup.hash(legacy)).isEqualTo(legacyHash);
   }
 
   /** 新規区間一覧について、旧形式ログを保持することを確認する。 */

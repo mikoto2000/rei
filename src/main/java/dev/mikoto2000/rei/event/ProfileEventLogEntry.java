@@ -1,8 +1,7 @@
 package dev.mikoto2000.rei.event;
 
-import dev.mikoto2000.rei.modeloptions.LlmModelName;
-
 import dev.mikoto2000.rei.json.JsonObjectSnapshot;
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.Map;
@@ -43,14 +42,14 @@ public record ProfileEventLogEntry(
 
   private static Map<String, Object> normalizePayload(String type, Map<String, Object> payload) {
     var snapshot = JsonObjectSnapshot.copy(payload);
-    String field = switch (type == null ? "" : type) {
-      case "llm.request.started" -> "requestedModel";
-      case "llm.response.completed", "llm.request.failed" -> "model";
-      default -> null;
-    };
-    if (field != null) {
-      Object value = snapshot.get(field);
-      snapshot.put(field, LlmModelName.normalize(value instanceof String name ? name : null));
+    if ("llm.request.started".equals(type)) {
+      Object value = snapshot.get("requestedModel");
+      if (!(value instanceof String name) || name.isBlank()) {
+        snapshot.put("requestedModel", LlmModelName.UNKNOWN);
+      }
+    } else if ("llm.response.completed".equals(type) || "llm.request.failed".equals(type)) {
+      Object value = snapshot.get("model");
+      snapshot.put("model", LlmModelName.normalize(value instanceof String name ? name : null));
     }
     return snapshot;
   }
