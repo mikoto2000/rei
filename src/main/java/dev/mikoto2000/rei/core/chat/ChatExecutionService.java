@@ -697,6 +697,7 @@ public class ChatExecutionService implements ChatRunAdmission {
     String assistantMessage = null;
     boolean suspended = false;
     boolean checkpointFinished = false;
+    boolean runStarted = false;
 
     try {
       if (!structuredCommand)
@@ -734,6 +735,7 @@ public class ChatExecutionService implements ChatRunAdmission {
             "LLM call budget exhausted before initial prompt", "llm_call_budget_exceeded");
       }
       eventPublisher.publish(eventFactory.runStarted(runId, "user-request", null));
+      runStarted = true;
       activityTracker.ifPresent(
           tracker -> tracker.recordAgentStarted(java.time.Instant.now(clock)));
       ChatRunResult result;
@@ -949,6 +951,13 @@ public class ChatExecutionService implements ChatRunAdmission {
           && context.mode() == AgentRunContext.Mode.CONVERSATION
           && error instanceof IllegalArgumentException rejected) throw rejected;
       ErrorInformation knownFailure = checkpointError(error);
+      if (!runStarted
+          && checkpoints != null
+          && checkpoints.hasProgressHistory(context)
+          && !RunCancellation.isCancellation(error)
+          && !execution.isCancelled()) {
+        log.warn("Checkpoint resume failed before agent start: runId={}", runId, error);
+      }
       if (knownFailure == null)
         knownFailure = dev.mikoto2000.rei.chatgpt.ChatGptRunFailure.find(error);
       if (knownFailure != null
