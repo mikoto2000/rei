@@ -41,6 +41,22 @@ class ProfileCommandTest {
     assertThat(output).contains("avg=250");
   }
 
+  @Test
+  void profileAndSummaryPrintTheSameRequestedModelStatistics() {
+    var store = store();
+    var events = new AgentEventFactory(Clock.systemUTC());
+    store.append(events.llmRequestStarted("run", "request", "chat", "requested"));
+    store.append(events.llmResponseCompleted("run", "request", 5000, null, null, null, "observed"));
+    var command = new ProfileCommand(store);
+
+    String output = capture(command::run);
+    assertThat(capture(new ProfileCommand.SummaryCommand(command)::run)).isEqualTo(output);
+    assertThat(output)
+        .contains(
+            "LLM requested models(ms):", "requested count=1 avg=5000 min=5000 max=5000 total=5000");
+    assertThat(output).doesNotContain("LLM models(ms):", "observed");
+  }
+
   /** 共通の実行基盤で、指定した条件に対する結果と状態の変化を確認する。 */
   @Test
   void chartPrintsBuckets() {

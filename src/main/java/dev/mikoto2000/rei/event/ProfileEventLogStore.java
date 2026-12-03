@@ -1,10 +1,9 @@
 package dev.mikoto2000.rei.event;
 
-import dev.mikoto2000.rei.modeloptions.LlmModelName;
-
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +14,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -181,6 +181,7 @@ public class ProfileEventLogStore implements AgentEventListener {
   /** 対象の内容を、要点が分かる形にまとめる。 */
   public ProfileSummary summarize() {
     List<ProfileEventLogEntry> entries = readAll();
+    Map<String, String> requestedModels = requestedModelsByRequestId(entries);
     Map<String, Long> countsByType = new LinkedHashMap<>();
     Map<String, DurationStats> durationsByType = new LinkedHashMap<>();
     Map<String, DurationStats> durationsByModel = new LinkedHashMap<>();
@@ -189,16 +190,41 @@ public class ProfileEventLogStore implements AgentEventListener {
       Long duration = durationOf(entry);
       if (duration != null) {
         durationsByType.computeIfAbsent(entry.type(), ignored -> new DurationStats()).add(duration);
-        if ("llm.response.completed".equals(entry.type()) || "llm.request.failed".equals(entry.type())) {
-          Object value = entry.payload().get("model");
-          String model = LlmModelName.normalize(value instanceof String name ? name : null);
+        if ("llm.response.completed".equals(entry.type())
+            || "llm.request.failed".equals(entry.type())) {
+          String model = requestedModels.getOrDefault(requestId(entry), LlmModelName.UNKNOWN);
           durationsByModel.computeIfAbsent(model, ignored -> new DurationStats()).add(duration);
         }
       }
     }
     Instant first = entries.isEmpty() ? null : entries.getFirst().timestamp();
     Instant last = entries.isEmpty() ? null : entries.getLast().timestamp();
-    return new ProfileSummary(file(), entries.size(), first, last, countsByType, durationsByType, durationsByModel);
+    return new ProfileSummary(
+        file(), entries.size(), first, last, countsByType, durationsByType, durationsByModel);
+  }
+
+  private static Map<String, String> requestedModelsByRequestId(
+      List<ProfileEventLogEntry> entries) {
+    Map<String, String> models = new HashMap<>();
+    for (ProfileEventLogEntry entry : entries) {
+      if (!"llm.request.started".equals(entry.type())) {
+        continue;
+      }
+      String requestId = requestId(entry);
+      if (requestId == null) {
+        continue;
+      }
+      String model = (String) entry.payload().get("requestedModel");
+      // UNKNOWN is sticky: a later duplicate cannot resolve conflicting start records.
+      models.merge(
+          requestId, model, (prior, next) -> prior.equals(next) ? prior : LlmModelName.UNKNOWN);
+    }
+    return models;
+  }
+
+  private static String requestId(ProfileEventLogEntry entry) {
+    Object value = entry.payload() == null ? null : entry.payload().get("requestId");
+    return value instanceof String id && !id.isBlank() ? id : null;
   }
 
   /** 実行状況の通知で用いる集計区分一覧を返す。 */
@@ -291,7 +317,7 @@ public class ProfileEventLogStore implements AgentEventListener {
    * @param last 直近
    * @param countsByType 件数別種別
    * @param durationsByType 継続時間一覧別種別
-   * @param durationsByModel 完了・失敗した LLM 呼び出しのモデル別時間
+   * @param durationsByModel 完了・失敗した LLM 呼び出しの指定モデル別時間
    */
   public record ProfileSummary(
       Path file,
@@ -304,11 +330,17 @@ public class ProfileEventLogStore implements AgentEventListener {
     public ProfileSummary {
       countsByType = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(countsByType));
       durationsByType = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(durationsByType));
-      durationsByModel = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(durationsByModel));
+      durationsByModel =
+          java.util.Collections.unmodifiableMap(new LinkedHashMap<>(durationsByModel));
     }
 
-    public ProfileSummary(Path file, int total, Instant first, Instant last,
-        Map<String, Long> countsByType, Map<String, DurationStats> durationsByType) {
+    public ProfileSummary(
+        Path file,
+        int total,
+        Instant first,
+        Instant last,
+        Map<String, Long> countsByType,
+        Map<String, DurationStats> durationsByType) {
       this(file, total, first, last, countsByType, durationsByType, Map.of());
     }
   }
