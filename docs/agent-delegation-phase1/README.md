@@ -42,3 +42,15 @@ Phase 1-D は実装着手前の詳細レビュー案。基盤コードに変更�
 ## Phase 1-D レビュー反映
 
 [今回の基準差分](phase1-e-delta-assessment.md) · [R5〜R9 の反映](phase1-d/review-r5-r9.md)。U1〜U4 と R1〜R4 は維持。
+
+## Phase 1-E 詳細設計
+
+| 文書 | 内容 |
+| --- | --- |
+| [設定と YAML](phase1-e/configuration-design.md) · [Profile とモデル解決](phase1-e/profile-resolution.md) | 正式仕様案、配置、検証・再読込、選択順 |
+| [管理の Java 境界](phase1-e/architecture.md) · [モデル取得・認証・診断](phase1-e/management-and-discovery.md) · [外部公開仕様](phase1-e/backend-public-contracts.md) | 実行 SPI と管理の分離、Profile 作成前の照会 |
+| [Policy と予算](phase1-e/policy-and-budget.md) · [CLI・API とひな形](phase1-e/cli-and-api.md) | 恒常許可、Strict/Observed、サーバー側の管理責務 |
+| [復旧と親 Tool](phase1-e/recovery-and-tools.md) · [設定・操作例 A〜J](phase1-e/usage-scenarios.md) | 取消、U3、曝露、定期・並列・隔離実装 |
+| [自己レビュー・テスト・Phase 1-F](phase1-e/review-tests-and-handoff.md) | 初期範囲と後続機能、検証、保全 |
+
+追加の利用者判断事項はない。実装と実アカウントの検証は今回の対象外。
