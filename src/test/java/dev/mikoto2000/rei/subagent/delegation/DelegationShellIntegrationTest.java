@@ -155,9 +155,19 @@ class DelegationShellIntegrationTest {
     assertThat(calls).hasValue(1);
     var receipt =
         tools.jackson.databind.json.JsonMapper.builder().build().readTree(output.toString());
-    assertThat(receipt.path("state").asString()).isEqualTo("COMPLETED");
-    assertThat(receipt.path("runId").asString()).isNotBlank();
-    assertThat(receipt.path("observedModel").asString()).isEqualTo("UNKNOWN");
-    assertThat(receipt.path("resultStatus").asString()).isEqualTo("SUCCESS");
+    assertThat(receipt.path("data").path("state").asString()).isEqualTo("COMPLETED");
+    assertThat(receipt.path("data").path("runId").asString()).isNotBlank();
+    assertThat(receipt.path("data").path("observedModel").asString()).isEqualTo("UNKNOWN");
+    assertThat(receipt.path("data").path("resultStatus").asString()).isEqualTo("SUCCESS");
+
+    Files.writeString(
+        root.resolve("local.yaml"),
+        "api-version: rei.delegation/v1\nroles: [{id: role, name: Role, system-prompt: Read}]\n");
+    assertThat(shell.execute("config", "reload")).isZero();
+    output.getBuffer().setLength(0);
+    assertThat(shell.execute("run", "review", "--task", "Inspect", "--format", "json"))
+        .isEqualTo(5);
+    assertThat(output.toString()).contains("MIGRATED_AGENT_UNAVAILABLE");
+    assertThat(calls).hasValue(1);
   }
 }

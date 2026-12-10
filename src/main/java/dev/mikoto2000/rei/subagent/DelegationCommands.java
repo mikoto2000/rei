@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.subagent;
 
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import picocli.CommandLine.Command;
@@ -118,7 +120,7 @@ public final class DelegationCommands {
     @Override
     public Integer call() {
       return group.root.delegationOutput(() -> {
-        if (!"rei".equals(type)) throw new IllegalArgumentException("BACKEND_UNSUPPORTED");
+        if (!"rei".equals(type)) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
         return group.root.administration().template(kind, id, connection);
       });
     }
