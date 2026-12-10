@@ -24,3 +24,17 @@ SubAgent を共通の委譲主体とする。Role、Backend Profile、Policy、W
 | [後続フェーズへの要求](next-phase-requirements.md) | Phase 1-D〜1-F |
 
 各文書は現行実装、決定済み方針、設計上の推奨、暫定案、未確認を文中で示す。型名と状態名は設計上の用語。レビューと利用者判断が完了した後に実装フェーズへ進む。
+
+## Phase 1-D の詳細設計
+
+| 文書 | 内容 |
+| --- | --- |
+| [SPI と Java 構成](phase1-d/backend-spi-design.md) | 最小 SPI、追加能力、ハンドル、非同期 |
+| [Registry と実行要求](phase1-d/execution-request-design.md) | 解決・型・計画・認可済み projection |
+| [試行・停止・復旧](phase1-d/execution-lifecycle-integration.md) | 保存境界と 9 件の障害シーケンス |
+| [Capability と Policy](phase1-d/capability-contract.md) | 判定、Tool、ファイルと承認 |
+| [結果・イベント](phase1-d/result-and-event-contract.md) · [予算接続](phase1-d/budget-integration.md) | 証拠・診断・会計と未知 |
+| [既存実行経路](phase1-d/existing-backend-mapping.md) · [Copilot](phase1-d/copilot-backend-mapping.md) · [拡張性](phase1-d/extensibility-assessment.md) | 既存資産と追加時の影響 |
+| [契約テストと自己レビュー](phase1-d/backend-contract-test-requirements.md) · [Phase 1-E〜1-F](phase1-d/next-phase-requirements.md) | 残存リスクと引き継ぎ |
+
+Phase 1-D は実装着手前の詳細レビュー案。基盤コードに変更はない。
