@@ -79,6 +79,7 @@ class ContextualAutonomousPostGeneratorTest {
               assertThat(context.conversationId()).isEqualTo("selected-session");
               assertThat(context.projectId()).isEqualTo("project");
               assertThat(context.mode()).isEqualTo(AgentRunContext.Mode.READ_ONLY);
+              assertThat(context.toolScope().permits("webSearchAndRead")).isTrue();
               assertThat(prompt).contains("れいの普段の設定", "IT ニュース", "会話", "活動", "検索", "公開しない", "個人情報");
               for (int index = 0; index < 8; index++) assertThat(budget.tryReserve()).isTrue();
               assertThat(budget.tryReserve()).isFalse();
@@ -87,7 +88,7 @@ class ContextualAutonomousPostGeneratorTest {
             },
             Duration.ofSeconds(2));
     assertThat(
-            generator.generate(
+            generator.generateWithWebSearch(
                 List.of(
                     new AutonomousPublicSources.PublicSource("topic:1:1", "IT ニュースを調べて感想を考えてほしい"))))
         .isEqualTo(ANSWER);
@@ -104,11 +105,17 @@ class ContextualAutonomousPostGeneratorTest {
             (context, prompt, budget) -> {
               calls.incrementAndGet();
               assertThat(prompt).contains("sourceIds", "[]");
+              assertThat(prompt).contains("会話や活動に話題がなければ SKIP");
+              assertThat(context.toolScope())
+                  .isEqualTo(AgentRunContext.ToolScope.DRAFT_CONTEXT_ONLY);
+              assertThat(context.toolScope().permits("activitySummary")).isTrue();
+              assertThat(context.toolScope().permits("webSearchAndRead")).isFalse();
               return ChatExecutionResult.success(ANSWER, false);
             },
             Duration.ofSeconds(2));
     assertThat(generator.generate(List.of())).isEqualTo(ANSWER);
-    assertThat(calls.get()).isOne();
+    assertThat(generator.generateScheduled(List.of())).isEqualTo(ANSWER);
+    assertThat(calls.get()).isEqualTo(2);
   }
 
   @Test
@@ -124,8 +131,9 @@ class ContextualAutonomousPostGeneratorTest {
         .hasMessageNotContaining("PRIVATE_PROVIDER_FRAGMENT");
   }
 
-  @Test
-  void aStuckResearchRunIsInterruptedAtTheWholeRunDeadline() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void aStuckResearchRunIsInterruptedAtItsWholeRunDeadline(boolean scheduled) throws Exception {
     var interrupted = new CountDownLatch(1);
     var generator =
         new ContextualAutonomousPostGenerator(
@@ -140,9 +148,17 @@ class ContextualAutonomousPostGeneratorTest {
               }
               return ChatExecutionResult.cancelled();
             },
-            Duration.ofMillis(200));
-    assertThatThrownBy(() -> generator.generate(List.of()))
-        .isInstanceOf(IllegalStateException.class);
+            scheduled ? Duration.ofSeconds(5) : Duration.ofMillis(200),
+            scheduled ? Duration.ofMillis(200) : Duration.ofSeconds(5));
+    org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+        Duration.ofSeconds(3),
+        () ->
+            assertThatThrownBy(
+                    () -> {
+                      if (scheduled) generator.generateScheduled(List.of());
+                      else generator.generate(List.of());
+                    })
+                .isInstanceOf(IllegalStateException.class));
     assertThat(interrupted.await(3, TimeUnit.SECONDS)).isTrue();
   }
 }

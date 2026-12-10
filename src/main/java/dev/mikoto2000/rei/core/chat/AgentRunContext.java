@@ -16,6 +16,7 @@ import java.util.Objects;
  * @param mode 動作モード
  * @param voiceInput 音声入力からの依頼かどうか
  * @param responseStyle 会話の応答形式
+ * @param toolScope 実行に固有のツール範囲
  */
 public record AgentRunContext(
     String runId,
@@ -25,7 +26,8 @@ public record AgentRunContext(
     RequestSource requestSource,
     Mode mode,
     boolean voiceInput,
-    ResponseStyle responseStyle)
+    ResponseStyle responseStyle,
+    ToolScope toolScope)
     implements dev.mikoto2000.rei.tooldelivery.ReadingRun {
   @Override
   public String sourceName() {
@@ -35,6 +37,27 @@ public record AgentRunContext(
   @Override
   public String modeName() {
     return mode.name();
+  }
+
+  public AgentRunContext(
+      String runId,
+      String conversationId,
+      Path projectRoot,
+      String projectId,
+      RequestSource requestSource,
+      Mode mode,
+      boolean voiceInput,
+      ResponseStyle responseStyle) {
+    this(
+        runId,
+        conversationId,
+        projectRoot,
+        projectId,
+        requestSource,
+        mode,
+        voiceInput,
+        responseStyle,
+        ToolScope.STANDARD);
   }
 
   /** 会話の実行を利用するため、指定を補って共通の初期化へ引き渡す。 */
@@ -76,7 +99,15 @@ public record AgentRunContext(
   /** 後続の処理が参照できるよう、音声入力からの依頼かどうかとして扱う。 */
   public AgentRunContext asVoiceInput() {
     return new AgentRunContext(
-        runId, conversationId, projectRoot, projectId, requestSource, mode, true, responseStyle);
+        runId,
+        conversationId,
+        projectRoot,
+        projectId,
+        requestSource,
+        mode,
+        true,
+        responseStyle,
+        toolScope);
   }
 
   /** Preparation never silently acquires a writable mode. */
@@ -89,7 +120,34 @@ public record AgentRunContext(
         requestSource,
         Mode.READ_ONLY,
         voiceInput,
-        responseStyle);
+        responseStyle,
+        toolScope);
+  }
+
+  public AgentRunContext withToolScope(ToolScope scope) {
+    return new AgentRunContext(
+        runId,
+        conversationId,
+        projectRoot,
+        projectId,
+        requestSource,
+        mode,
+        voiceInput,
+        responseStyle,
+        scope);
+  }
+
+  public enum ToolScope {
+    STANDARD,
+    DRAFT_CONTEXT_ONLY;
+
+    public boolean permits(String tool) {
+      return this == STANDARD
+          || switch (tool) {
+            case "activitySummary", "activityWorkInferences", "today", "now" -> true;
+            default -> false;
+          };
+    }
   }
 
   /** 会話の実行における依頼を受け付けた入力元の選択肢。 */
@@ -146,6 +204,7 @@ public record AgentRunContext(
     Objects.requireNonNull(conversationId);
     Objects.requireNonNull(requestSource);
     if (responseStyle == null) responseStyle = ResponseStyle.NORMAL;
+    if (toolScope == null) toolScope = ToolScope.STANDARD;
     if (mode == null) mode = Mode.EXCLUSIVE; // Legacy persisted ownership records have no mode.
     projectRoot = Objects.requireNonNull(projectRoot).toAbsolutePath().normalize();
   }

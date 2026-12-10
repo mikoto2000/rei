@@ -6,4 +6,12 @@ import java.util.List;
 @FunctionalInterface
 public interface AutonomousPostGenerator {
   String generate(List<AutonomousPublicSources.PublicSource> sources);
+
+  default String generateWithWebSearch(List<AutonomousPublicSources.PublicSource> sources) {
+    return generate(sources);
+  }
+
+  default String generateScheduled(List<AutonomousPublicSources.PublicSource> sources) {
+    return generate(sources);
+  }
 }

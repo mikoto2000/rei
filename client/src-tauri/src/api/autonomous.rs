@@ -478,9 +478,13 @@ impl HttpReiClient {
                     None,
                 )
             }
-            AutonomousGenerate => (
+            AutonomousGenerate { web_search } => (
                 "/api/v1/autonomous/drafts/generate".into(),
-                Some(json!({})),
+                Some(if web_search {
+                    json!({"webSearch": true})
+                } else {
+                    json!({})
+                }),
                 None,
                 false,
                 true,

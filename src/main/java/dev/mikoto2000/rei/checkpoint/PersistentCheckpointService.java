@@ -325,6 +325,7 @@ public class PersistentCheckpointService implements AutoCloseable {
         var initial = repository.fields(state);
         initial.put("mode", context.mode());
         initial.put("voiceInput", context.voiceInput());
+        initial.put("toolScope", context.toolScope());
         initial.put("git", CheckpointReconciler.git(context.projectRoot()));
         state = repository.fields(initial);
         if (waiting.isEmpty()) state = repository.save(state, 0, "start:" + context.runId());
@@ -724,13 +725,20 @@ public class PersistentCheckpointService implements AutoCloseable {
       }
       var context =
           new AgentRunContext(
-              run,
-              next.sessionId(),
-              Path.of(next.projectRoot()),
-              project,
-              source,
-              next.mode(),
-              next.voiceInput());
+                  run,
+                  next.sessionId(),
+                  Path.of(next.projectRoot()),
+                  project,
+                  source,
+                  next.mode(),
+                  next.voiceInput())
+              .withToolScope(
+                  next.toolScope() == null
+                          && next.mode() == AgentRunContext.Mode.READ_ONLY
+                          && dev.mikoto2000.rei.core.autonomous.ContextualAutonomousPostGenerator
+                              .isLegacyDraftRequest(next.request())
+                      ? AgentRunContext.ToolScope.DRAFT_CONTEXT_ONLY
+                      : next.toolScope());
       var registry = runs.getIfAvailable();
       var runner = lifecycle.getIfAvailable();
       if (registry != null) registry.register(context);

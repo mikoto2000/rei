@@ -1683,6 +1683,9 @@ public class RunExecutionContext {
 
   /** 後続の操作を進められるか判断するため、ツール権限を確認する。 */
   public void checkToolPermission(String name, String input) {
+    if (runContext != null && !runContext.toolScope().permits(name))
+      throw new dev.mikoto2000.rei.core.policy.ToolPermissionException(
+          name, dev.mikoto2000.rei.core.policy.PermissionDecision.DENY);
     if (toolPermissions != null) {
       toolPermissions.authorize().accept(name, input);
       return;

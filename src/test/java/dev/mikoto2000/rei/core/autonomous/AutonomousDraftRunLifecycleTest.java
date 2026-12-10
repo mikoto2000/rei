@@ -65,7 +65,8 @@ class AutonomousDraftRunLifecycleTest {
     var waiting = new java.util.concurrent.CountDownLatch(1);
     var owner =
         new AgentRunContext("waiting-draft", "session", java.nio.file.Path.of("."), "project")
-            .asReadOnly();
+            .asReadOnly()
+            .withToolScope(AgentRunContext.ToolScope.DRAFT_CONTEXT_ONLY);
     doAnswer(
             call -> {
               detached.countDown();

@@ -510,6 +510,7 @@ public class ExternalConfigFileService {
         bluesky:
           enabled: false
           scheduled-enabled: true
+          scheduled-generation-timeout: 4m
       bluesky:
         enabled: false
         handle: ${REI_BLUESKY_HANDLE:}

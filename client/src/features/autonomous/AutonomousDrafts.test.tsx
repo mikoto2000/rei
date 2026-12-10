@@ -17,6 +17,24 @@ import { AutonomousDrafts } from "./AutonomousDrafts";
 
 afterEach(cleanup);
 
+it("requests web search only from the explicit generation action", async () => {
+  const f = fixture((_server, op) =>
+    op.operation === "autonomousGenerate" ? result([]) : undefined,
+  );
+  render(<AutonomousDrafts call={f.call as Command} serverId="s" />);
+  await screen.findByRole("button", { name: "投稿案を確認 draft-one" });
+  await userEvent.click(screen.getByRole("button", { name: "投稿案を生成" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Web検索して投稿案を生成" }),
+  );
+  expect(
+    f.operations().filter((op) => op.operation === "autonomousGenerate"),
+  ).toEqual([
+    { operation: "autonomousGenerate" },
+    { operation: "autonomousGenerate", webSearch: true },
+  ]);
+});
+
 it("opens history explicitly and fetches the current full draft before offering publication", async () => {
   const f = fixture((_server, op) => {
     if (op.operation === "autonomousPublished")

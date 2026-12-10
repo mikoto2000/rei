@@ -19,6 +19,7 @@ public record AutonomousActionProperties(
   public record Bluesky(
       @DefaultValue("false") boolean enabled,
       @DefaultValue("true") boolean scheduledEnabled,
+      @DefaultValue("PT4M") Duration scheduledGenerationTimeout,
       @DefaultValue("0 0 12 * * *") String cron,
       @DefaultValue("") String zone,
       @DefaultValue("1") int maxDraftsPerDay,
@@ -36,11 +37,42 @@ public record AutonomousActionProperties(
       if (!zone.isBlank()) ZoneId.of(zone);
       if (maxDraftsPerDay < 1 || maxPendingDrafts < 1 || maxRegenerations < 0)
         throw new IllegalArgumentException("Invalid autonomous draft limits");
+      requirePositive(scheduledGenerationTimeout);
+      if (scheduledGenerationTimeout.toMillis() == 0)
+        throw new IllegalArgumentException(
+            "Scheduled draft timeout must be at least one millisecond");
       requirePositive(cooldown);
       requirePositive(draftExpiration);
       requirePositive(regenerationCooldown);
       if (systemPrompt == null || systemPrompt.isBlank() || systemPrompt.length() > 16384)
         throw new IllegalArgumentException("Invalid autonomous system prompt");
+    }
+
+    public Bluesky(
+        boolean enabled,
+        boolean scheduledEnabled,
+        String cron,
+        String zone,
+        int maxDraftsPerDay,
+        int maxPendingDrafts,
+        Duration cooldown,
+        Duration draftExpiration,
+        int maxRegenerations,
+        Duration regenerationCooldown,
+        String systemPrompt) {
+      this(
+          enabled,
+          scheduledEnabled,
+          Duration.ofMinutes(4),
+          cron,
+          zone,
+          maxDraftsPerDay,
+          maxPendingDrafts,
+          cooldown,
+          draftExpiration,
+          maxRegenerations,
+          regenerationCooldown,
+          systemPrompt);
     }
 
     public Bluesky(

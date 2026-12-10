@@ -292,7 +292,8 @@
       { "name" : "reason" },
       { "name" : "revision" },
       { "name" : "spec" },
-      { "name" : "text" }
+      { "name" : "text" },
+      { "name" : "webSearch" }
     ]
   },
   {

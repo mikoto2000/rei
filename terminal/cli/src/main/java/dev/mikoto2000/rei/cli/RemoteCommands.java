@@ -2404,8 +2404,13 @@ public final class RemoteCommands {
     String action = words.size() == 1 ? "sources" : words.get(1);
     String base = "/api/v1/autonomous";
     if (action.equals("generate")) {
-      exact(words, 2);
-      return new Request("POST", base + "/drafts/generate", Map.of(), Duration.ofSeconds(180));
+      var parsed = parse(words, 2, Set.of(), Set.of("--web-search"));
+      if (!parsed.arguments().isEmpty()) throw invalid();
+      var body =
+          parsed.options().containsKey("--web-search")
+              ? Map.<String, Object>of("webSearch", true)
+              : Map.<String, Object>of();
+      return new Request("POST", base + "/drafts/generate", body, Duration.ofSeconds(180));
     }
     if (Set.of("drafts", "sources", "notifications", "published", "history").contains(action)) {
       var parsed = parse(words, 2, Set.of("--limit"), Set.of());

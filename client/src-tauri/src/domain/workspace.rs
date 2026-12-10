@@ -43,7 +43,10 @@ pub enum WorkspaceOperation {
     AutonomousDraft {
         id: String,
     },
-    AutonomousGenerate,
+    AutonomousGenerate {
+        #[serde(default)]
+        web_search: bool,
+    },
     AutonomousEdit {
         id: String,
         expected_revision: i32,

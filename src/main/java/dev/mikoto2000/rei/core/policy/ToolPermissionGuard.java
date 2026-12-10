@@ -168,7 +168,8 @@ public class ToolPermissionGuard {
   private boolean restricted(String tool, String input, AgentRunContext owner) {
     boolean restricted =
         owner != null
-            && (owner.mode() == AgentRunContext.Mode.CONVERSATION
+            && (!owner.toolScope().permits(tool)
+                || owner.mode() == AgentRunContext.Mode.CONVERSATION
                 || owner.mode() == AgentRunContext.Mode.READ_ONLY && !readOnly.test(tool, input));
     restricted |=
         owner != null
