@@ -122,6 +122,8 @@ public final class PlanClient
   /** 期限や記録日時の判定に使う時刻の取得元。 */
   private final Clock clock;
 
+  private final dev.mikoto2000.rei.toolcontract.PlanDispatchOwnership delegationOwnership;
+
   /** 対象ごとの世代番号。 */
   private final Map<String, java.util.concurrent.atomic.AtomicInteger> generations =
       new ConcurrentHashMap<>();
@@ -140,6 +142,26 @@ public final class PlanClient
 
   /** Creates shared request admission with the operator's per-registration capacity. */
   public PlanClient(PlanOAuth oauth, PlanTransport transport, Clock clock, int maxConcurrent) {
+    this(oauth, transport, clock, maxConcurrent, null);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  PlanClient(
+      PlanOAuth oauth,
+      PlanTransport transport,
+      Clock clock,
+      PlanProperties properties,
+      java.util.Optional<dev.mikoto2000.rei.toolcontract.PlanDispatchOwnership> ownership) {
+    this(oauth, transport, clock, properties.maxConcurrent(), ownership.orElse(null));
+  }
+
+  PlanClient(
+      PlanOAuth oauth,
+      PlanTransport transport,
+      Clock clock,
+      int maxConcurrent,
+      dev.mikoto2000.rei.toolcontract.PlanDispatchOwnership ownership) {
+    this.delegationOwnership = ownership;
     this.requestSlots = new PlanRequestSlots(maxConcurrent);
     this.oauth = oauth;
     this.transport = transport;
@@ -148,13 +170,6 @@ public final class PlanClient
       if (registration == null) stop(account, reason);
       else requestSlots.invalidate(account, registration, reason);
     });
-  }
-
-  private dev.mikoto2000.rei.toolcontract.PlanDispatchOwnership delegationOwnership;
-
-  @org.springframework.beans.factory.annotation.Autowired(required = false)
-  void setDelegationOwnership(dev.mikoto2000.rei.toolcontract.PlanDispatchOwnership ownership) {
-    this.delegationOwnership = ownership;
   }
 
   public boolean enforcesDelegationOwnership() {

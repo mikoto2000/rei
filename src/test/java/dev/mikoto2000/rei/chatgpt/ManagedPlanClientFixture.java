@@ -59,8 +59,12 @@ public final class ManagedPlanClientFixture {
           }
         };
     var client =
-        new PlanClient(new PlanOAuth(store, transport, (i, c, n) -> null, clock), transport, clock);
-    client.setDelegationOwnership(ownership);
+        new PlanClient(
+            new PlanOAuth(store, transport, (i, c, n) -> null, clock),
+            transport,
+            clock,
+            1,
+            ownership);
     client.models("default", true);
     return client;
   }

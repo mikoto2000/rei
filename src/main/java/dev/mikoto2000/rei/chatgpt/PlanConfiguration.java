@@ -8,6 +8,7 @@ import org.springframework.context.annotation.Configuration;
 
 /** 計画の構成要素を接続し、設定に従って利用できるようにする。 */
 @Configuration(proxyBeanMethods = false)
+@org.springframework.context.annotation.Import(PlanClient.class)
 @EnableConfigurationProperties({
   PlanProperties.class,
   PlanDelegationProperties.class,
@@ -78,12 +79,6 @@ public class PlanConfiguration {
   @Bean
   PlanOAuth planOAuth(ProtectedCredentialStore s, PlanTransport t, Clock c) {
     return new PlanOAuth(s, t, new PlanOAuth.OpenAiIdentityVerifier(), c);
-  }
-
-  /** 依頼を進める方針を決めるため、クライアントの計画を組み立てる。 */
-  @Bean
-  PlanClient planClient(PlanOAuth o, PlanTransport t, Clock c, PlanProperties properties) {
-    return new PlanClient(o, t, c, properties.maxConcurrent());
   }
 
   /** 依頼を進める方針を決めるため、ログインの計画を組み立てる。 */

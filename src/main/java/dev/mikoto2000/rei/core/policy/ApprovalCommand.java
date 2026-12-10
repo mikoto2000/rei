@@ -20,7 +20,12 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
   /** 保存と検索の窓口。 */
   private final Function<String, List<ToolApprovalRepository.Request>> listPending;
 
-  private final ToolApprovalRepository repository;
+  private final BiFunction<String, String, List<ToolApprovalRepository.Request>>
+      listShellDelegations;
+  private final Function<ShellSelection, Optional<ToolApprovalRepository.Request>>
+      findShellDelegation;
+  private final BiFunction<ShellSelection, Boolean, ToolApprovalRepository.Request>
+      decideShellDelegation;
 
   private final BiFunction<String, String, ToolApprovalRepository.Request> findApproval;
   private final Function<DecisionTarget, ToolApprovalRepository.Request> decideApproval;
@@ -112,7 +117,14 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
   /** 指定された値や利用先を使って、ApprovalCommandを初期化する。 */
   @org.springframework.beans.factory.annotation.Autowired
   public ApprovalCommand(ToolApprovalRepository repository, ProjectService projects) {
-    this.repository = repository;
+    this.listShellDelegations = (project, session) -> repository.shellDelegations(project, session);
+    this.findShellDelegation =
+        selected ->
+            repository.findShellDelegation(selected.project(), selected.session(), selected.id());
+    this.decideShellDelegation =
+        (selected, approved) ->
+            repository.decideShellDelegation(
+                selected.project(), selected.session(), selected.id(), approved);
     this.listPending = project -> repository.list(project);
     this.findApproval = (project, id) -> repository.get(project, id);
     this.decideApproval =
@@ -142,7 +154,7 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
                           ? listPending.apply(project)
                           : listContinuations.apply(project));
               rows.addAll(
-                  repository.shellDelegations(project, ProjectService.selectedShellSession()));
+                  listShellDelegations.apply(project, ProjectService.selectedShellSession()));
               yield rows;
             }
             case "show" ->
@@ -189,11 +201,11 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
   private ToolApprovalRepository.Request decide(
       String project, boolean approved, boolean continueRequested) {
     String approvalId = requiredId();
-    var session = ProjectService.selectedShellSession();
-    if (repository.findShellDelegation(project, session, approvalId).isPresent()) {
+    var selected = new ShellSelection(project, ProjectService.selectedShellSession(), approvalId);
+    if (findShellDelegation.apply(selected).isPresent()) {
       if (continueRequested)
         throw new IllegalArgumentException("Fixed delegation cannot be continued");
-      return repository.decideShellDelegation(project, session, approvalId, approved);
+      return decideShellDelegation.apply(selected, approved);
     }
     var operation = decideContinuation;
     if (continueRequested && operation == null)
@@ -204,8 +216,8 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
 
   private Optional<ToolApprovalRepository.Request> shellDelegation(
       String project, String approvalId) {
-    return repository.findShellDelegation(
-        project, ProjectService.selectedShellSession(), approvalId);
+    return findShellDelegation.apply(
+        new ShellSelection(project, ProjectService.selectedShellSession(), approvalId));
   }
 
   /** ツール利用の権限制御で用いるクライアントキーを返す。 */
@@ -343,6 +355,8 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
   }
 
   private record CheckpointHint(String taskId, String status) {}
+
+  private record ShellSelection(String project, String session, String id) {}
 
   private record DecisionTarget(String project, String id, boolean approved, boolean continueRun) {}
 }
