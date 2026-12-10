@@ -14,7 +14,8 @@ import org.junit.jupiter.api.io.TempDir;
 class DelegationConfigTest {
   @TempDir Path root;
 
-  private static final String DEFINITION = """
+  private static final String DEFINITION =
+      """
       api-version: rei.delegation/v1
       roles:
         - id: review
@@ -56,13 +57,14 @@ class DelegationConfigTest {
   @Test
   void rejectsDuplicatesAliasesUnknownFieldsAndExternalLocalPolicies() throws Exception {
     var file = root.resolve("agent.yaml");
-    for (var invalid : Set.of(
-        DEFINITION.replace("name: Review", "name: Review\n    name: Other"),
-        DEFINITION.replace("name: Review", "name: &label Review"),
-        DEFINITION.replace("name: Review", "unknown: Review"),
-        DEFINITION.replace("local-only", "fixed-snapshot"),
-        DEFINITION.replace("[readMultiFile]}", "[webSearchAndRead]}"),
-        DEFINITION + "\n---\napi-version: rei.delegation/v1\n")) {
+    for (var invalid :
+        Set.of(
+            DEFINITION.replace("name: Review", "name: Review\n    name: Other"),
+            DEFINITION.replace("name: Review", "name: &label Review"),
+            DEFINITION.replace("name: Review", "unknown: Review"),
+            DEFINITION.replace("local-only", "fixed-snapshot"),
+            DEFINITION.replace("[readMultiFile]}", "[webSearchAndRead]}"),
+            DEFINITION + "\n---\napi-version: rei.delegation/v1\n")) {
       Files.writeString(file, invalid);
       assertThat(config().validate().valid()).as(invalid).isFalse();
     }
@@ -87,11 +89,19 @@ class DelegationConfigTest {
 
   @Test
   void shippedExamplePreservesTheExistingBundledRoleDefinitions() throws Exception {
-    var tools = new SubAgentToolPolicy(Set.of("webSearchAndRead", "searchKnowledge", "readMultiFile",
-        "grepMultiQuery", "searchAndRead", "readPdfFile"));
+    var tools =
+        new SubAgentToolPolicy(
+            Set.of(
+                "webSearchAndRead",
+                "searchKnowledge",
+                "readMultiFile",
+                "grepMultiQuery",
+                "searchAndRead",
+                "readPdfFile"));
     var loader = new dev.mikoto2000.rei.subagent.SubAgentDefinitionLoader(tools, ignored -> false);
     Files.copy(Path.of("config/delegation/local-review.yaml"), root.resolve("roles.yaml"));
-    var config = new DelegationConfiguration(new DelegationConfigLoader(root, tools, "local"::equals));
+    var config =
+        new DelegationConfiguration(new DelegationConfigLoader(root, tools, "local"::equals));
     assertThat(config.reload().valid()).isTrue();
     for (String id : List.of("researcher", "reviewer", "document-editor")) {
       var existing = loader.load(Path.of("config/subagents", id + ".yaml"));
@@ -111,14 +121,19 @@ class DelegationConfigTest {
 
   @Test
   void refusesPathTraversalInSchemaReferences() throws Exception {
-    var contents = DEFINITION.replace("tools: [readMultiFile]",
-        "tools: [readMultiFile]\n    result: {schema-ref: '../outside.json'}");
+    var contents =
+        DEFINITION.replace(
+            "tools: [readMultiFile]",
+            "tools: [readMultiFile]\n    result: {schema-ref: '../outside.json'}");
     Files.writeString(root.resolve("role.yaml"), contents);
     assertThat(config().validate().problem().code()).isEqualTo("UNSAFE_SCHEMA_REF");
   }
 
   private DelegationConfiguration config() {
     return new DelegationConfiguration(
-        new DelegationConfigLoader(root, new SubAgentToolPolicy(Set.of("readMultiFile", "webSearchAndRead")), "loopback"::equals));
+        new DelegationConfigLoader(
+            root,
+            new SubAgentToolPolicy(Set.of("readMultiFile", "webSearchAndRead")),
+            "loopback"::equals));
   }
 }

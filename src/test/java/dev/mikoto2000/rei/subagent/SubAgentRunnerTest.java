@@ -76,30 +76,42 @@ class SubAgentRunnerTest {
   @Test
   void delegationRunsTheExistingValidationPipelineWithThePinnedConnection() throws Exception {
     var legacyCalls = new AtomicInteger();
-    var runner = runner(prompt -> {
-      legacyCalls.incrementAndGet();
-      return Flux.error(new AssertionError("legacy model selected"));
-    }, "2s");
+    var runner =
+        runner(
+            prompt -> {
+              legacyCalls.incrementAndGet();
+              return Flux.error(new AssertionError("legacy model selected"));
+            },
+            "2s");
     var pinnedCalls = new AtomicInteger();
-    var service = delegation(runner, prompt -> {
-      pinnedCalls.incrementAndGet();
-      assertThat(prompt.getOptions().getModel()).isEqualTo("pinned");
-      return Flux.just(answer("""
-          {"status":"SUCCESS","summary":"done","result":{},"warnings":[]}
-          """));
-    });
+    var service =
+        delegation(
+            runner,
+            prompt -> {
+              pinnedCalls.incrementAndGet();
+              assertThat(prompt.getOptions().getModel()).isEqualTo("pinned");
+              return Flux.just(
+                  answer(
+                      """
+                      {"status":"SUCCESS","summary":"done","result":{},"warnings":[]}
+                      """));
+            });
     var plan = service.plan(delegationSnapshot(), "local-review", "review", null, null);
     var owner = new AgentRunContext("local-run", "session", directory, "project");
-    var run = service.start(plan, owner, null, null, () -> {}, ignored -> {})
-        .toCompletableFuture().get(5, TimeUnit.SECONDS);
+    var run =
+        service
+            .start(plan, owner, null, null, () -> {}, ignored -> {})
+            .toCompletableFuture()
+            .get(5, TimeUnit.SECONDS);
     var result = run.result().toCompletableFuture().get(5, TimeUnit.SECONDS);
     assertThat(result.subAgentRunId()).isEqualTo(owner.runId());
     assertThat(result.status()).isEqualTo(SubAgentResult.Status.COMPLETED);
     assertThat(result.structuredOutput().summary()).isEqualTo("done");
     assertThat(legacyCalls).hasValue(0);
     assertThat(pinnedCalls).hasValue(1);
-    assertThat(events).anyMatch(event ->
-        event.type() == AgentEventType.SUBAGENT_COMPLETED && "local-run".equals(event.runId()));
+    assertThat(events)
+        .anyMatch(event ->
+            event.type() == AgentEventType.SUBAGENT_COMPLETED && "local-run".equals(event.runId()));
   }
 
   @Test
@@ -107,14 +119,20 @@ class SubAgentRunnerTest {
     var started = new CountDownLatch(1);
     var released = new CountDownLatch(1);
     var runner = runner(prompt -> Flux.error(new AssertionError("legacy model selected")), "30s");
-    var service = delegation(runner, prompt -> {
-      started.countDown();
-      return Flux.<ChatResponse>never().doOnCancel(released::countDown);
-    });
+    var service =
+        delegation(
+            runner,
+            prompt -> {
+              started.countDown();
+              return Flux.<ChatResponse>never().doOnCancel(released::countDown);
+            });
     var plan = service.plan(delegationSnapshot(), "local-review", "review", null, null);
     var owner = new AgentRunContext("cancel-run", "session", directory, "project");
-    var run = service.start(plan, owner, null, null, () -> {}, ignored -> {})
-        .toCompletableFuture().get(5, TimeUnit.SECONDS);
+    var run =
+        service
+            .start(plan, owner, null, null, () -> {}, ignored -> {})
+            .toCompletableFuture()
+            .get(5, TimeUnit.SECONDS);
     try {
       assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
     } finally {
@@ -127,41 +145,68 @@ class SubAgentRunnerTest {
 
   private DelegationService delegation(
       SubAgentRunner runner, Function<Prompt, Flux<ChatResponse>> stream) {
-    var connections = org.mockito.Mockito.mock(
-        dev.mikoto2000.rei.llm.ChatConnectionService.class);
+    var connections = org.mockito.Mockito.mock(dev.mikoto2000.rei.llm.ChatConnectionService.class);
     var connection = org.mockito.Mockito.mock(dev.mikoto2000.rei.llm.RunLlmConnection.class);
     var endpoint = org.mockito.Mockito.mock(dev.mikoto2000.rei.llm.ResolvedLlmEndpoint.class);
     org.mockito.Mockito.when(connection.endpoint()).thenReturn(endpoint);
     org.mockito.Mockito.when(endpoint.model()).thenReturn("pinned");
     org.mockito.Mockito.when(connection.capabilities()).thenReturn(Map.of());
-    org.mockito.Mockito.when(connections.captureLocalDelegation("local", null)).thenReturn(connection);
+    org.mockito.Mockito.when(connections.captureLocalDelegation("local", null))
+        .thenReturn(connection);
+    org.mockito.Mockito.when(connections.bindLocalModel("local", null)).thenCallRealMethod();
     org.mockito.Mockito.when(
-        connections.localDelegationOptions(org.mockito.Mockito.eq(connection), org.mockito.ArgumentMatchers.any()))
+            connections.localDelegationOptions(
+                org.mockito.Mockito.eq(connection), org.mockito.ArgumentMatchers.any()))
         .thenReturn(ToolCallingChatOptions.builder().model("pinned").build());
-    org.mockito.Mockito.when(connections.localDelegationModel(connection)).thenReturn(
-        new ChatModel() {
-          @Override public ChatResponse call(Prompt prompt) { throw new AssertionError(); }
-          @Override public Flux<ChatResponse> stream(Prompt prompt) { return stream.apply(prompt); }
-        });
+    org.mockito.Mockito.when(connections.localDelegationModel(connection))
+        .thenReturn(
+            new ChatModel() {
+              @Override
+              public ChatResponse call(Prompt prompt) {
+                throw new AssertionError();
+              }
+
+              @Override
+              public Flux<ChatResponse> stream(Prompt prompt) {
+                return stream.apply(prompt);
+              }
+            });
     var backend = new LocalAgentBackend(runner, connections);
     return new DelegationService(
-        new BackendRegistry(List.of(backend)),
-        backend::resolve, new SubAgentToolPolicy(Set.of()));
+        new BackendRegistry(List.of(backend)), backend::resolve, new SubAgentToolPolicy(Set.of()));
   }
 
   private DelegationDefinitions delegationSnapshot() {
     return new DelegationDefinitions(
         "test",
-        Map.of("role", new DelegationDefinitions.Role(
-            new SubAgentDefinition("role", "Review", "Fixture", "Read", List.of(), null, 3,
-                java.time.Duration.ofSeconds(15), directory),
-            Set.of("structured-result"), true, false, null)),
-        Map.of("local", new DelegationDefinitions.Profile(
-            "local", "rei", "local", null, Set.of(), true)),
-        Map.of("policy", new DelegationDefinitions.Policy(
-            "policy", Set.of(), 3, java.time.Duration.ofSeconds(15), false, true)),
-        Map.of("local-review", new DelegationDefinitions.Agent(
-            "local-review", "role", "policy", "local", Set.of("local"), false, true)));
+        Map.of(
+            "role",
+            new DelegationDefinitions.Role(
+                new SubAgentDefinition(
+                    "role",
+                    "Review",
+                    "Fixture",
+                    "Read",
+                    List.of(),
+                    null,
+                    3,
+                    java.time.Duration.ofSeconds(15),
+                    directory),
+                Set.of("structured-result"),
+                true,
+                false,
+                null)),
+        Map.of(
+            "local",
+            new DelegationDefinitions.Profile("local", "rei", "local", null, Set.of(), true)),
+        Map.of(
+            "policy",
+            new DelegationDefinitions.Policy(
+                "policy", Set.of(), 3, java.time.Duration.ofSeconds(15), false, true)),
+        Map.of(
+            "local-review",
+            new DelegationDefinitions.Agent(
+                "local-review", "role", "policy", "local", Set.of("local"), false, true)));
   }
 
   static final String READ_ARGUMENTS = "{\"files\":[{\"path\":\"a.txt\"}]}";

@@ -7,7 +7,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import dev.mikoto2000.rei.event.AgentEventBus;
 import dev.mikoto2000.rei.llm.ChatConnectionService;
 import dev.mikoto2000.rei.llm.RunLlmConnection;
 import dev.mikoto2000.rei.subagent.SubAgentToolPolicy;
@@ -29,10 +28,17 @@ class DelegationAdministrationTest {
     var pinned = mock(RunLlmConnection.class);
     when(pinned.fingerprint()).thenReturn("fixed-binding");
     when(connections.captureLocalDelegation("local", null)).thenReturn(pinned);
-    when(connections.localDelegationModels(pinned)).thenReturn(List.of("one")).thenReturn(List.of());
+    when(connections.bindLocalModel("local", null)).thenCallRealMethod();
+    var endpoint = mock(dev.mikoto2000.rei.llm.ResolvedLlmEndpoint.class);
+    when(pinned.endpoint()).thenReturn(endpoint);
+    when(pinned.capabilities()).thenReturn(java.util.Map.of());
+    when(connections.localDelegationModels(pinned))
+        .thenReturn(List.of("one"))
+        .thenReturn(List.of());
     var admin = admin(connections);
     assertThat(admin.models(null, "rei", "local", false, true).state()).isEqualTo("UNVERIFIED");
-    org.mockito.Mockito.verify(connections, org.mockito.Mockito.never()).localDelegationModels(pinned);
+    org.mockito.Mockito.verify(connections, org.mockito.Mockito.never())
+        .localDelegationModels(pinned);
     var first = admin.models(null, "rei", "local", false, false);
     assertThat(first.source()).isEqualTo("RUNTIME_METADATA");
     assertThat(first.models()).containsExactly("one");
@@ -61,9 +67,11 @@ class DelegationAdministrationTest {
   private DelegationAdministration admin(ChatConnectionService connections) {
     return new DelegationAdministration(
         new DelegationConfiguration(
-            new DelegationConfigLoader(root.resolve("config"), new SubAgentToolPolicy(Set.of()),
-                "local"::equals)),
-        mock(DelegationService.class), new BackendRegistry(List.of()), connections,
-        mock(AgentEventBus.class), Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+            new DelegationConfigLoader(
+                root.resolve("config"), new SubAgentToolPolicy(Set.of()), "local"::equals)),
+        mock(DelegationService.class),
+        new BackendRegistry(List.of()),
+        connections::bindLocalModel,
+        Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
   }
 }

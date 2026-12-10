@@ -19,9 +19,10 @@ final class DelegationConfigFiles {
     for (Path part : path) {
       cursor = cursor.resolve(part);
       var attributes = Files.readAttributes(cursor, BasicFileAttributes.class, NOFOLLOW);
-      if (!attributes.isDirectory() || attributes.isSymbolicLink() || attributes.isOther()
-          || !cursor.equals(cursor.toRealPath()))
-        throw new IOException("UNSAFE_CONFIG_PATH");
+      if (!attributes.isDirectory()
+          || attributes.isSymbolicLink()
+          || attributes.isOther()
+          || !cursor.equals(cursor.toRealPath())) throw new IOException("UNSAFE_CONFIG_PATH");
     }
   }
 
@@ -45,9 +46,11 @@ final class DelegationConfigFiles {
 
   private static BasicFileAttributes attributes(Path path) throws IOException {
     var value = Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW);
-    if (!value.isRegularFile() || value.isSymbolicLink() || value.isOther()
-        || value.size() > MAX_BYTES || !path.equals(path.toRealPath()))
-      throw new IOException("UNSAFE_CONFIG_FILE");
+    if (!value.isRegularFile()
+        || value.isSymbolicLink()
+        || value.isOther()
+        || value.size() > MAX_BYTES
+        || !path.equals(path.toRealPath())) throw new IOException("UNSAFE_CONFIG_FILE");
     return value;
   }
 }

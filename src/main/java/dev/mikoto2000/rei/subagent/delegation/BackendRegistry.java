@@ -1,7 +1,7 @@
 package dev.mikoto2000.rei.subagent.delegation;
 
-import dev.mikoto2000.rei.core.chat.AgentRunContext;
-import dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation;
+import dev.mikoto2000.rei.modeloptions.ModelCallReservation;
+import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,12 +32,13 @@ public final class BackendRegistry {
 
   CompletionStage<AgentBackend.Run> start(
       DelegationService.Plan plan,
-      AgentRunContext manualOwner,
-      AgentRunContext parent,
-      LlmCallReservation budget,
+      ReadingRun manualOwner,
+      ReadingRun parent,
+      ModelCallReservation budget,
       Runnable checkActive,
       AgentBackend.ObservationSink sink) {
-    return start(backend(plan.summary().backend()), plan, manualOwner, parent, budget, checkActive, sink);
+    return start(
+        backend(plan.summary().backend()), plan, manualOwner, parent, budget, checkActive, sink);
   }
 
   private AgentBackend<?> backend(String id) {
@@ -49,12 +50,13 @@ public final class BackendRegistry {
   private static <P extends AgentBackend.BackendConfig> CompletionStage<AgentBackend.Run> start(
       AgentBackend<P> backend,
       DelegationService.Plan plan,
-      AgentRunContext manualOwner,
-      AgentRunContext parent,
-      LlmCallReservation budget,
+      ReadingRun manualOwner,
+      ReadingRun parent,
+      ModelCallReservation budget,
       Runnable checkActive,
       AgentBackend.ObservationSink sink) {
     P pinned = backend.descriptor().configType().cast(plan.pinned());
-    return backend.start(new AuthorizedRequest<>(pinned, plan, manualOwner, parent, budget, checkActive), sink);
+    return backend.start(
+        new AuthorizedRequest<>(pinned, plan, manualOwner, parent, budget, checkActive), sink);
   }
 }

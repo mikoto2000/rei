@@ -67,7 +67,8 @@ class BundledSubAgentContractsTest {
     assertThat(role.maxRepairs()).isEqualTo(repairs);
     assertThat(role.resultSchema().json())
         .isEqualTo(
-            SubAgentResultSchema.load(file, "classpath:/subagents/schemas/" + schema + ".schema.json")
+            SubAgentResultSchema.load(
+                    file, "classpath:/subagents/schemas/" + schema + ".schema.json")
                 .json());
     assertThat(role.evidenceTools()).isEmpty();
     assertThat(role.requiredToolCalls()).isEmpty();

@@ -41,39 +41,40 @@ class DelegationStorageBoundaryTest {
       context
           .getEnvironment()
           .getPropertySources()
-          .addFirst(new MapPropertySource("test", java.util.Map.of("rei.data-dir", root.toString())));
+          .addFirst(
+              new MapPropertySource("test", java.util.Map.of("rei.data-dir", root.toString())));
       context.register(StorageMigrationConfiguration.class);
       context.refresh();
       var database = new StorageDatabase(root);
 
-      assertThatThrownBy(
-              () ->
-                  database.transaction(
-                      connection -> {
-                        assertThat(mainFile(connection)).isEqualTo(root.resolve("storage.db"));
-                        try (var sql = connection.createStatement()) {
-                          sql.executeUpdate("INSERT INTO event_sequences VALUES('boundary-test', 1)");
-                        }
-                        return new StorageDatabase(root).transaction(nested -> null);
-                      }))
+      assertThatThrownBy(() ->
+              database.transaction(connection -> {
+                assertThat(mainFile(connection)).isEqualTo(root.resolve("storage.db"));
+                try (var sql = connection.createStatement()) {
+                  sql.executeUpdate("INSERT INTO event_sequences VALUES('boundary-test', 1)");
+                }
+                return new StorageDatabase(root).transaction(nested -> null);
+              }))
           .isInstanceOf(IllegalStateException.class)
           .hasMessageContaining("Nested storage transactions");
 
-      int count = database.read(connection -> {
-        try (var sql = connection.createStatement();
-            var rows =
-                sql.executeQuery(
-                    "SELECT count(*) FROM event_sequences WHERE project_id='boundary-test'")) {
-          assertThat(rows.next()).isTrue();
-          return rows.getInt(1);
-        }
-      });
+      int count =
+          database.read(connection -> {
+            try (var sql = connection.createStatement();
+                var rows =
+                    sql.executeQuery(
+                        "SELECT count(*) FROM event_sequences WHERE project_id='boundary-test'")) {
+              assertThat(rows.next()).isTrue();
+              return rows.getInt(1);
+            }
+          });
       assertThat(count).isZero();
     }
   }
 
   private static Path mainFile(Connection connection) throws java.sql.SQLException {
-    try (var sql = connection.createStatement(); var rows = sql.executeQuery("PRAGMA database_list")) {
+    try (var sql = connection.createStatement();
+        var rows = sql.executeQuery("PRAGMA database_list")) {
       assertThat(rows.next()).isTrue();
       assertThat(rows.getString("name")).isEqualTo("main");
       return Path.of(rows.getString("file")).toAbsolutePath().normalize();

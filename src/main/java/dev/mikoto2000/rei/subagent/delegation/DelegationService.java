@@ -1,9 +1,9 @@
 package dev.mikoto2000.rei.subagent.delegation;
 
-import dev.mikoto2000.rei.core.chat.AgentRunContext;
-import dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation;
+import dev.mikoto2000.rei.modeloptions.ModelCallReservation;
 import dev.mikoto2000.rei.subagent.SubAgentDefinition;
 import dev.mikoto2000.rei.subagent.SubAgentToolPolicy;
+import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
@@ -17,9 +17,16 @@ public final class DelegationService {
   }
 
   public record Summary(
-      String revision, String agent, String profile, String backend, String requestedModel,
-      String model, List<String> tools) {
-    public Summary { tools = List.copyOf(tools); }
+      String revision,
+      String agent,
+      String profile,
+      String backend,
+      String requestedModel,
+      String model,
+      List<String> tools) {
+    public Summary {
+      tools = List.copyOf(tools);
+    }
   }
 
   public static final class Plan {
@@ -32,8 +39,12 @@ public final class DelegationService {
     private final AtomicBoolean submitted = new AtomicBoolean();
 
     private Plan(
-        DelegationService origin, Summary summary, SubAgentDefinition definition, String task,
-        AgentBackend.BackendConfig pinned, boolean textResult) {
+        DelegationService origin,
+        Summary summary,
+        SubAgentDefinition definition,
+        String task,
+        AgentBackend.BackendConfig pinned,
+        boolean textResult) {
       this.origin = origin;
       this.summary = summary;
       this.definition = definition;
@@ -42,11 +53,25 @@ public final class DelegationService {
       this.textResult = textResult;
     }
 
-    public Summary summary() { return summary; }
-    SubAgentDefinition definition() { return definition; }
-    String task() { return task; }
-    AgentBackend.BackendConfig pinned() { return pinned; }
-    boolean textResult() { return textResult; }
+    public Summary summary() {
+      return summary;
+    }
+
+    SubAgentDefinition definition() {
+      return definition;
+    }
+
+    String task() {
+      return task;
+    }
+
+    AgentBackend.BackendConfig pinned() {
+      return pinned;
+    }
+
+    boolean textResult() {
+      return textResult;
+    }
   }
 
   private final BackendRegistry backends;
@@ -61,7 +86,10 @@ public final class DelegationService {
   }
 
   public Plan plan(
-      DelegationDefinitions snapshot, String agentId, String task, String requestedProfile,
+      DelegationDefinitions snapshot,
+      String agentId,
+      String task,
+      String requestedProfile,
       String requestedModel) {
     if (task == null || task.isBlank() || task.length() > 32_768)
       throw new IllegalArgumentException("INVALID_TASK");
@@ -77,9 +105,11 @@ public final class DelegationService {
     if (requestedModel != null
         && (!agent.modelOverride() || !profile.allowedModels().contains(requestedModel)))
       throw new IllegalArgumentException("MODEL_DENIED");
-    var pinned = resolver.resolve(profile, requestedModel == null ? profile.model() : requestedModel);
+    var pinned =
+        resolver.resolve(profile, requestedModel == null ? profile.model() : requestedModel);
     backends.validate(profile.type(), pinned);
-    if (!profile.allowedModels().isEmpty() && !profile.allowedModels().contains(pinned.selectedModel()))
+    if (!profile.allowedModels().isEmpty()
+        && !profile.allowedModels().contains(pinned.selectedModel()))
       throw new IllegalArgumentException("MODEL_DENIED");
     if (!pinned.capabilities().containsAll(role.required()))
       throw new IllegalArgumentException("CAPABILITY_UNVERIFIED");
@@ -91,27 +121,48 @@ public final class DelegationService {
         || source.requiredToolCalls().stream().anyMatch(call -> !effective.contains(call.tool()))
         || (!effective.isEmpty() && !pinned.capabilities().contains("tool-callback")))
       throw new IllegalArgumentException("CAPABILITY_UNVERIFIED");
-    var prompt = role.completion() == null
-        ? source.systemPrompt()
-        : source.systemPrompt() + "\n\nCompletion requirements:\n" + role.completion();
+    var prompt =
+        role.completion() == null
+            ? source.systemPrompt()
+            : source.systemPrompt() + "\n\nCompletion requirements:\n" + role.completion();
     var definition =
         new SubAgentDefinition(
-            agent.id(), source.name(), source.description(), prompt, effective, pinned.selectedModel(),
+            agent.id(),
+            source.name(),
+            source.description(),
+            prompt,
+            effective,
+            pinned.selectedModel(),
             Math.min(source.maxSteps(), policy.maxSteps()),
             source.timeout().compareTo(policy.timeout()) <= 0 ? source.timeout() : policy.timeout(),
-            source.source(), source.resultSchema(), source.evidenceTools(), source.maxRepairs(),
-            source.requiredToolCalls(), source.semanticValidation(),
+            source.source(),
+            source.resultSchema(),
+            source.evidenceTools(),
+            source.maxRepairs(),
+            source.requiredToolCalls(),
+            source.semanticValidation(),
             source.inheritApprovals() && policy.inheritApprovals());
-    var summary = new Summary(
-        snapshot.revision(), agentId, selected, profile.type(), requestedModel,
-        pinned.selectedModel(), effective);
+    var summary =
+        new Summary(
+            snapshot.revision(),
+            agentId,
+            selected,
+            profile.type(),
+            requestedModel,
+            pinned.selectedModel(),
+            effective);
     return new Plan(this, summary, definition, task, pinned, role.textResult());
   }
 
   public CompletionStage<AgentBackend.Run> start(
-      Plan plan, AgentRunContext manualOwner, AgentRunContext parent, LlmCallReservation budget,
-      Runnable checkActive, AgentBackend.ObservationSink sink) {
-    if (plan.origin != this || (parent != null && (manualOwner != null || budget == null))
+      Plan plan,
+      ReadingRun manualOwner,
+      ReadingRun parent,
+      ModelCallReservation budget,
+      Runnable checkActive,
+      AgentBackend.ObservationSink sink) {
+    if (plan.origin != this
+        || (parent != null && (manualOwner != null || budget == null))
         || (parent != null && parent.conversationId().startsWith("subagent:")))
       throw new IllegalArgumentException("EXECUTION_OWNER_DENIED");
     checkActive.run();

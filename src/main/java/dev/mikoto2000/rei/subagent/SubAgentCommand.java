@@ -3,10 +3,10 @@ package dev.mikoto2000.rei.subagent;
 import dev.mikoto2000.rei.output.CommandOutput;
 import dev.mikoto2000.rei.subagent.delegation.DelegationAdministration;
 import dev.mikoto2000.rei.subagent.delegation.DelegationConfiguration;
-import java.util.Map;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import org.springframework.stereotype.Component;
 import picocli.CommandLine.Command;
@@ -22,13 +22,18 @@ import picocli.CommandLine.Spec;
     name = "subagent",
     description = "サブエージェントの定義を管理します",
     subcommands = {
-      SubAgentCommand.ListCommand.class, SubAgentCommand.ShowCommand.class,
-          SubAgentCommand.ReloadCommand.class,
-      SubAgentCommand.RunCommand.class, SubAgentCommand.ValidateCommand.class,
-          SubAgentCommand.InitCommand.class,
-      DelegationCommands.Roles.class, DelegationCommands.Profiles.class,
-      DelegationCommands.Policies.class, DelegationCommands.Backends.class,
-      DelegationCommands.Config.class, DelegationCommands.Backend.class,
+      SubAgentCommand.ListCommand.class,
+      SubAgentCommand.ShowCommand.class,
+      SubAgentCommand.ReloadCommand.class,
+      SubAgentCommand.RunCommand.class,
+      SubAgentCommand.ValidateCommand.class,
+      SubAgentCommand.InitCommand.class,
+      DelegationCommands.Roles.class,
+      DelegationCommands.Profiles.class,
+      DelegationCommands.Policies.class,
+      DelegationCommands.Backends.class,
+      DelegationCommands.Config.class,
+      DelegationCommands.Backend.class,
       DelegationCommands.Plan.class
     })
 public class SubAgentCommand implements Callable<Integer> {
@@ -71,12 +76,14 @@ public class SubAgentCommand implements Callable<Integer> {
       var result = operation.get();
       emitDelegation(result);
       if (result instanceof DelegationConfiguration.Report report && !report.valid()) return 2;
-      if (result instanceof DelegationAdministration.Result run && !"COMPLETED".equals(run.state())) return 2;
+      if (result instanceof DelegationAdministration.Result run && !"COMPLETED".equals(run.state()))
+        return 2;
       return 0;
     } catch (RuntimeException error) {
       String code = error.getMessage();
       if (code == null || !code.matches("[A-Z][A-Z0-9_]{2,63}")) code = "DELEGATION_FAILED";
-      emitDelegation(Map.of("code", code, "hint", "Check config validate, list or backend status."));
+      emitDelegation(
+          Map.of("code", code, "hint", "Check config validate, list or backend status."));
       return 2;
     } finally {
       output().flush();
@@ -86,14 +93,7 @@ public class SubAgentCommand implements Callable<Integer> {
   private void emitDelegation(Object result) {
     if ("json".equals(format))
       out(tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(result));
-    else out(dev.mikoto2000.rei.event.CredentialRedactor.redact(result.toString()));
-  }
-
-  private dev.mikoto2000.rei.core.chat.AgentRunContext manualDelegationOwner() {
-    if (selectedOwner == null) throw new IllegalStateException("MANUAL_SHELL_OWNER_REQUIRED");
-    var selection = selectedOwner.get();
-    return new dev.mikoto2000.rei.core.chat.AgentRunContext(
-        java.util.UUID.randomUUID().toString(), selection.session(), selection.root(), selection.project());
+    else out(dev.mikoto2000.rei.toolcontract.CredentialMask.redact(result.toString()));
   }
 
   @FunctionalInterface
@@ -137,8 +137,15 @@ public class SubAgentCommand implements Callable<Integer> {
     return execute(() -> {
       var local = administration == null ? java.util.List.<String>of() : administration.agents();
       if ("json".equals(format)) {
-        emitDelegation(Map.of("delegation", local, "legacy",
-            registry.list().stream().map(SubAgentDefinition::id).filter(id -> !local.contains(id)).toList()));
+        emitDelegation(
+            Map.of(
+                "delegation",
+                local,
+                "legacy",
+                registry.list().stream()
+                    .map(SubAgentDefinition::id)
+                    .filter(id -> !local.contains(id))
+                    .toList()));
         return;
       }
       if (registry.list().isEmpty() && local.isEmpty()) out("SubAgents: none");
@@ -269,6 +276,17 @@ public class SubAgentCommand implements Callable<Integer> {
       return runner.runManualBackend(request, owner, true, null);
     }
 
+    private dev.mikoto2000.rei.core.chat.AgentRunContext manualDelegationOwner() {
+      if (parent.selectedOwner == null)
+        throw new IllegalStateException("MANUAL_SHELL_OWNER_REQUIRED");
+      var selection = parent.selectedOwner.get();
+      return new dev.mikoto2000.rei.core.chat.AgentRunContext(
+          java.util.UUID.randomUUID().toString(),
+          selection.session(),
+          selection.root(),
+          selection.project());
+    }
+
     /** 親。 */
     @ParentCommand SubAgentCommand parent;
 
@@ -309,13 +327,17 @@ public class SubAgentCommand implements Callable<Integer> {
 
     /** 補助エージェントへの委譲の要求を実行し、呼び出し元へ結果を返す。 */
     public Integer call() {
-      if (profile != null || "local".equals(backend) && parent.administration != null
-          && parent.administration.owns(role)) {
+      if (profile != null
+          || "local".equals(backend)
+              && parent.administration != null
+              && parent.administration.owns(role)) {
         return parent.delegationOutput(() -> {
-          if (!"local".equals(backend) || !"default".equals(account) || !sources.isEmpty()
-              || expected != null || context != null)
-            throw new IllegalArgumentException("LOCAL_OPTIONS_CONFLICT");
-          return parent.administration().run(role, task, profile, model, parent.manualDelegationOwner());
+          if (!"local".equals(backend)
+              || !"default".equals(account)
+              || !sources.isEmpty()
+              || expected != null
+              || context != null) throw new IllegalArgumentException("LOCAL_OPTIONS_CONFLICT");
+          return parent.administration().run(role, task, profile, model, manualDelegationOwner());
         });
       }
       return parent.execute(() -> {
@@ -397,36 +419,35 @@ public class SubAgentCommand implements Callable<Integer> {
       var root = requireParent(parent);
       if (root.administration != null && root.administration.owns(id))
         return root.delegationOutput(() -> root.administration().definitions("agents", id));
-      return root
-          .execute(() -> {
-            var command = root;
-            var d =
-                command
-                    .registry
-                    .findById(id)
-                    .orElseThrow(() -> new IllegalArgumentException("Unknown SubAgent: " + id));
-            command.out(
-                "id: "
-                    + d.id()
-                    + "\nname: "
-                    + d.name()
-                    + "\ndescription: "
-                    + d.description()
-                    + "\nrequested tools: "
-                    + d.requestedTools()
-                    + "\neffective tools: "
-                    + command.policy.effectiveTools(d.requestedTools())
-                    + "\nmodel: "
-                    + (d.model() == null ? "(current chat model)" : d.model())
-                    + "\nmaxSteps: "
-                    + d.maxSteps()
-                    + "\ntimeout: "
-                    + d.timeout()
-                    + "\nresultSchema: "
-                    + (d.resultSchema() == null ? "(envelope only)" : "compiled")
-                    + "\nsource config file: "
-                    + d.source());
-          });
+      return root.execute(() -> {
+        var command = root;
+        var d =
+            command
+                .registry
+                .findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown SubAgent: " + id));
+        command.out(
+            "id: "
+                + d.id()
+                + "\nname: "
+                + d.name()
+                + "\ndescription: "
+                + d.description()
+                + "\nrequested tools: "
+                + d.requestedTools()
+                + "\neffective tools: "
+                + command.policy.effectiveTools(d.requestedTools())
+                + "\nmodel: "
+                + (d.model() == null ? "(current chat model)" : d.model())
+                + "\nmaxSteps: "
+                + d.maxSteps()
+                + "\ntimeout: "
+                + d.timeout()
+                + "\nresultSchema: "
+                + (d.resultSchema() == null ? "(envelope only)" : "compiled")
+                + "\nsource config file: "
+                + d.source());
+      });
     }
   }
 

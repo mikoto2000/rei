@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.subagent.delegation;
 
+import dev.mikoto2000.rei.modeloptions.LlmModelName;
 import dev.mikoto2000.rei.subagent.SubAgentResult;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
@@ -14,7 +15,14 @@ public interface AgentBackend<P extends AgentBackend.BackendConfig> {
 
   record Descriptor<C extends BackendConfig>(String id, Class<C> configType) {}
 
-  record Run(CompletionStage<SubAgentResult> result, Runnable cancel) {}
+  record Run(
+      CompletionStage<SubAgentResult> result,
+      Runnable cancel,
+      java.util.function.Supplier<String> observedModel) {
+    public Run(CompletionStage<SubAgentResult> result, Runnable cancel) {
+      this(result, cancel, () -> LlmModelName.UNKNOWN);
+    }
+  }
 
   @FunctionalInterface
   interface ObservationSink {

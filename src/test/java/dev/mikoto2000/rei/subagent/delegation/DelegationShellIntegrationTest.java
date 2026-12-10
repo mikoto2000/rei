@@ -49,7 +49,9 @@ class DelegationShellIntegrationTest {
 
   @Test
   void reloadPlanAndRunReachOnePinnedLocalRunnerFromTheShell() throws Exception {
-    Files.writeString(root.resolve("local.yaml"), """
+    Files.writeString(
+        root.resolve("local.yaml"),
+        """
         api-version: rei.delegation/v1
         roles:
           - id: role
@@ -74,10 +76,21 @@ class DelegationShellIntegrationTest {
     var legacy = new SubAgentRegistry(root.resolve("legacy"), loader);
     var clock = Clock.systemUTC();
     var bus = new InMemoryAgentEventBus();
-    var runner = new SubAgentRunner(legacy, toolPolicy,
-        ignored -> { throw new AssertionError("Legacy model must not be reached"); },
-        ignored -> { throw new AssertionError("Legacy options must not be reached"); },
-        List::of, new CommandCancellationService(clock), new AgentEventFactory(clock), bus::publish, clock);
+    var runner =
+        new SubAgentRunner(
+            legacy,
+            toolPolicy,
+            ignored -> {
+              throw new AssertionError("Legacy model must not be reached");
+            },
+            ignored -> {
+              throw new AssertionError("Legacy options must not be reached");
+            },
+            List::of,
+            new CommandCancellationService(clock),
+            new AgentEventFactory(clock),
+            bus::publish,
+            clock);
     var calls = new AtomicInteger();
     var connection = mock(RunLlmConnection.class);
     var endpoint = mock(ResolvedLlmEndpoint.class);
@@ -86,31 +99,45 @@ class DelegationShellIntegrationTest {
     when(endpoint.model()).thenReturn("fixture-model");
     var connections = mock(ChatConnectionService.class);
     when(connections.captureLocalDelegation("loopback", null)).thenReturn(connection);
+    when(connections.bindLocalModel("loopback", null)).thenCallRealMethod();
     when(connections.localDelegationOptions(eq(connection), any()))
         .thenReturn(ToolCallingChatOptions.builder().model("fixture-model").build());
-    when(connections.localDelegationModel(connection)).thenReturn(new ChatModel() {
-      @Override
-      public ChatResponse call(Prompt request) { throw new AssertionError("Expected streaming"); }
+    when(connections.localDelegationModel(connection))
+        .thenReturn(
+            new ChatModel() {
+              @Override
+              public ChatResponse call(Prompt request) {
+                throw new AssertionError("Expected streaming");
+              }
 
-      @Override
-      public Flux<ChatResponse> stream(Prompt request) {
-        calls.incrementAndGet();
-        assertThat(request.getOptions().getModel()).isEqualTo("fixture-model");
-        return Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("""
-            {"status":"SUCCESS","summary":"done","result":{},"warnings":[]}
-            """)))));
-      }
-    });
+              @Override
+              public Flux<ChatResponse> stream(Prompt request) {
+                calls.incrementAndGet();
+                assertThat(request.getOptions().getModel()).isEqualTo("fixture-model");
+                return Flux.just(
+                    new ChatResponse(
+                        List.of(
+                            new Generation(
+                                new AssistantMessage(
+                                    """
+                                    {"status":"SUCCESS","summary":"done","result":{},"warnings":[]}
+                                    """)))));
+              }
+            });
     var backend = new LocalAgentBackend(runner, connections);
     var backends = new BackendRegistry(List.of(backend));
-    var service =
-        new DelegationService(backends, backend::resolve, toolPolicy);
-    var administration = new DelegationAdministration(
-        new DelegationConfiguration(new DelegationConfigLoader(root, toolPolicy, "loopback"::equals)),
-        service, backends, connections, bus, clock);
+    var service = new DelegationService(backends, backend::resolve, toolPolicy);
+    var administration =
+        new DelegationAdministration(
+            new DelegationConfiguration(
+                new DelegationConfigLoader(root, toolPolicy, "loopback"::equals)),
+            service,
+            backends,
+            connections::bindLocalModel,
+            clock);
     var projectService = mock(ProjectService.class);
-    when(projectService.currentContext()).thenReturn(
-        new ProjectContext(UUID.randomUUID().toString(), "Fixture", root));
+    when(projectService.currentContext())
+        .thenReturn(new ProjectContext(UUID.randomUUID().toString(), "Fixture", root));
     when(projectService.currentClient()).thenReturn(mock(ProjectClient.class));
     when(projectService.currentSessionId()).thenReturn("session");
 
@@ -126,7 +153,8 @@ class DelegationShellIntegrationTest {
     output.getBuffer().setLength(0);
     assertThat(shell.execute("run", "review", "--task", "Inspect", "--format", "json")).isZero();
     assertThat(calls).hasValue(1);
-    var receipt = tools.jackson.databind.json.JsonMapper.builder().build().readTree(output.toString());
+    var receipt =
+        tools.jackson.databind.json.JsonMapper.builder().build().readTree(output.toString());
     assertThat(receipt.path("state").asString()).isEqualTo("COMPLETED");
     assertThat(receipt.path("runId").asString()).isNotBlank();
     assertThat(receipt.path("observedModel").asString()).isEqualTo("UNKNOWN");

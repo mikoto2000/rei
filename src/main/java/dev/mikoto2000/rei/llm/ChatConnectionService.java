@@ -15,6 +15,7 @@ import org.springframework.beans.factory.ObjectProvider;
 @org.springframework.stereotype.Component
 public final class ChatConnectionService
     implements AutoCloseable,
+        dev.mikoto2000.rei.modeloptions.LocalDelegationModels,
         dev.mikoto2000.rei.modeloptions.ChatModelSelection,
         dev.mikoto2000.rei.modeloptions.ChatEndpointSelection<ChatConnectionService.Endpoint> {
   public static final String SELECTION_SCOPE =
@@ -395,12 +396,35 @@ public final class ChatConnectionService
     connections.release(owner);
   }
 
+  @Override
+  public boolean knowsConnection(String id) {
+    return catalog.profiles().stream().anyMatch(profile -> profile.id().equals(id));
+  }
+
+  @Override
+  public Bound bindLocalModel(String endpoint, String model) {
+    var connection = captureLocalDelegation(endpoint, model);
+    var capabilities =
+        new java.util.HashSet<>(java.util.Set.of("local-only", "structured-result", "cancel"));
+    if (connection.capabilities().get(LlmEndpointCapabilities.Capability.FUNCTION_CALLING)
+        == LlmEndpointCapabilities.Support.SUPPORTED) capabilities.add("tool-callback");
+    return new Bound(
+        connection.profileId(),
+        connection.endpoint().model(),
+        connection.fingerprint(),
+        capabilities,
+        () -> localDelegationModel(connection),
+        owner -> localDelegationOptions(connection, AgentRunContext.class.cast(owner)),
+        () -> localDelegationModels(connection));
+  }
+
   /** Resolve an existing named connection without mutating normal chat selection. */
   public RunLlmConnection captureLocalDelegation(String endpoint, String model) {
-    var declared = catalog.profiles().stream()
-        .filter(profile -> profile.id().equals(endpoint))
-        .findFirst()
-        .orElseThrow(() -> new IllegalArgumentException("CONNECTION_UNKNOWN"));
+    var declared =
+        catalog.profiles().stream()
+            .filter(profile -> profile.id().equals(endpoint))
+            .findFirst()
+            .orElseThrow(() -> new IllegalArgumentException("CONNECTION_UNKNOWN"));
     if (!catalog.hasNamedProfiles()
         || declared.provider() != LlmProvider.OPENAI_COMPATIBLE
         || declared.authentication() != LlmAuthentication.NONE)

@@ -25,7 +25,9 @@ public record DelegationDefinitions(
       boolean enabled,
       boolean textResult,
       String completion) {
-    public Role { required = Set.copyOf(required); }
+    public Role {
+      required = Set.copyOf(required);
+    }
   }
 
   public record Profile(
@@ -35,7 +37,9 @@ public record DelegationDefinitions(
       String model,
       Set<String> allowedModels,
       boolean enabled) {
-    public Profile { allowedModels = Set.copyOf(allowedModels); }
+    public Profile {
+      allowedModels = Set.copyOf(allowedModels);
+    }
   }
 
   public record Policy(
@@ -45,7 +49,9 @@ public record DelegationDefinitions(
       Duration timeout,
       boolean inheritApprovals,
       boolean enabled) {
-    public Policy { tools = Set.copyOf(tools); }
+    public Policy {
+      tools = Set.copyOf(tools);
+    }
   }
 
   public record Agent(
@@ -56,6 +62,8 @@ public record DelegationDefinitions(
       Set<String> allowedProfiles,
       boolean modelOverride,
       boolean enabled) {
-    public Agent { allowedProfiles = Set.copyOf(allowedProfiles); }
+    public Agent {
+      allowedProfiles = Set.copyOf(allowedProfiles);
+    }
   }
 }

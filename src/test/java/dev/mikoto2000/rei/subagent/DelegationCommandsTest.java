@@ -20,11 +20,22 @@ class DelegationCommandsTest {
 
   @Test
   void backendModelsAndJsonUseTheLocalShellAdapter() {
-    when(administration.models(null, "rei", "local", false, true)).thenReturn(
-        new DelegationAdministration.Catalog("AVAILABLE", "CACHE", "local", Instant.EPOCH, false,
-            List.of("pinned-model")));
-    int exit = command().execute(
-        "backend", "models", "--type", "rei", "--connection", "local", "--offline", "--format", "json");
+    when(administration.models(null, "rei", "local", false, true))
+        .thenReturn(
+            new DelegationAdministration.Catalog(
+                "AVAILABLE", "CACHE", "local", Instant.EPOCH, false, List.of("pinned-model")));
+    int exit =
+        command()
+            .execute(
+                "backend",
+                "models",
+                "--type",
+                "rei",
+                "--connection",
+                "local",
+                "--offline",
+                "--format",
+                "json");
     assertThat(exit).isZero();
     var json = tools.jackson.databind.json.JsonMapper.builder().build().readTree(output.toString());
     assertThat(json.path("models").get(0).asString()).isEqualTo("pinned-model");
@@ -34,9 +45,14 @@ class DelegationCommandsTest {
 
   @Test
   void failedReloadReturnsSafeDiagnosticAndEffectiveRevision() {
-    when(administration.reload()).thenReturn(
-        new DelegationConfiguration.Report(false, null, "old-revision",
-            new DelegationConfiguration.Problem("INVALID_YAML", "config.yaml", 2, 1, "yaml", "Fix YAML")));
+    when(administration.reload())
+        .thenReturn(
+            new DelegationConfiguration.Report(
+                false,
+                null,
+                "old-revision",
+                new DelegationConfiguration.Problem(
+                    "INVALID_YAML", "config.yaml", 2, 1, "yaml", "Fix YAML")));
     assertThat(command().execute("config", "reload", "--format", "json")).isEqualTo(2);
     var json = tools.jackson.databind.json.JsonMapper.builder().build().readTree(output.toString());
     assertThat(json.path("effectiveRevision").asString()).isEqualTo("old-revision");
@@ -45,7 +61,8 @@ class DelegationCommandsTest {
 
   @Test
   void configTemplateUsesStandardOutput() {
-    when(administration.template("profile", "local", null)).thenReturn("api-version: rei.delegation/v1");
+    when(administration.template("profile", "local", null))
+        .thenReturn("api-version: rei.delegation/v1");
     assertThat(command().execute("config", "init", "profile", "local", "--type", "rei")).isZero();
     assertThat(output.toString()).contains("api-version: rei.delegation/v1");
     verify(administration).template("profile", "local", null);

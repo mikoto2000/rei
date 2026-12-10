@@ -18,9 +18,11 @@ public final class DelegationConfiguration {
   private volatile DelegationDefinitions effective =
       new DelegationDefinitions("empty", Map.of(), Map.of(), Map.of(), Map.of());
 
-  public record Problem(String code, String file, int line, int column, String field, String safeHint) {}
+  public record Problem(
+      String code, String file, int line, int column, String field, String safeHint) {}
 
-  public record Report(boolean valid, String candidateRevision, String effectiveRevision, Problem problem) {}
+  public record Report(
+      boolean valid, String candidateRevision, String effectiveRevision, Problem problem) {}
 
   DelegationConfiguration(DelegationConfigLoader loader) {
     this.loader = loader;
@@ -49,16 +51,27 @@ public final class DelegationConfiguration {
   }
 
   private Report invalid(DelegationConfigLoader.Diagnostic error) {
-    return new Report(false, null, effective.revision(), new Problem(
-        error.code(), error.file(), error.line(), error.column(), error.field(),
-        "Check the v1 definition. The previous effective revision is retained."));
+    return new Report(
+        false,
+        null,
+        effective.revision(),
+        new Problem(
+            error.code(),
+            error.file(),
+            error.line(),
+            error.column(),
+            error.field(),
+            "Check the v1 definition. The previous effective revision is retained."));
   }
 
   void requireAllowed(String agentId, String profileId) {
     var snapshot = effective;
     var agent = snapshot.agents().get(agentId);
     var profile = snapshot.profiles().get(profileId);
-    if (agent == null || profile == null || !agent.enabled() || !profile.enabled()
+    if (agent == null
+        || profile == null
+        || !agent.enabled()
+        || !profile.enabled()
         || !agent.allowedProfiles().contains(profileId)
         || !snapshot.roles().get(agent.role()).enabled()
         || !snapshot.policies().get(agent.policy()).enabled())
@@ -72,13 +85,18 @@ public final class DelegationConfiguration {
 
   synchronized void setDenied(String profileId, boolean denied) {
     DelegationConfigLoader.id(profileId, "profile");
-    if (!effective.profiles().containsKey(profileId)) throw new IllegalArgumentException("PROFILE_UNKNOWN");
+    if (!effective.profiles().containsKey(profileId))
+      throw new IllegalArgumentException("PROFILE_UNKNOWN");
     var root = loader.directory();
     java.nio.file.Path temporary = null;
     try {
       DelegationConfigFiles.directory(root);
-      try (var channel = FileChannel.open(root.resolve(".local-deny.lock"),
-              StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+      try (var channel =
+              FileChannel.open(
+                  root.resolve(".local-deny.lock"),
+                  StandardOpenOption.CREATE,
+                  StandardOpenOption.WRITE,
+                  LinkOption.NOFOLLOW_LINKS);
           var lock = channel.lock()) {
         if (!lock.isValid()) throw new IOException("Invalid denial lock");
         var updated = new HashSet<>(denials());
@@ -86,21 +104,28 @@ public final class DelegationConfiguration {
         else updated.remove(profileId);
         temporary = Files.createTempFile(root, ".local-deny-", ".tmp");
         var encoded = String.join("\n", updated.stream().sorted().toList()) + "\n";
-        try (var output = FileChannel.open(temporary, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+        try (var output =
+            FileChannel.open(temporary, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
           var buffer = StandardCharsets.UTF_8.encode(encoded);
           while (buffer.hasRemaining()) output.write(buffer);
           output.force(true);
         }
         DelegationConfigFiles.directory(root);
-        Files.move(temporary, root.resolve(".local-deny"), StandardCopyOption.ATOMIC_MOVE,
+        Files.move(
+            temporary,
+            root.resolve(".local-deny"),
+            StandardCopyOption.ATOMIC_MOVE,
             StandardCopyOption.REPLACE_EXISTING);
       }
     } catch (IOException error) {
       throw new IllegalStateException("DENY_STORE_UNAVAILABLE");
     } finally {
       if (temporary != null) {
-        try { Files.deleteIfExists(temporary); }
-        catch (IOException ignored) { /* Only an unreferenced temporary file remains. */ }
+        try {
+          Files.deleteIfExists(temporary);
+        } catch (IOException ignored) {
+          /* Only an unreferenced temporary file remains. */
+        }
       }
     }
   }
@@ -110,8 +135,11 @@ public final class DelegationConfiguration {
     if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return Set.of();
     try {
       var ids = new HashSet<String>();
-      var text = StandardCharsets.UTF_8.newDecoder()
-          .decode(ByteBuffer.wrap(DelegationConfigFiles.read(file))).toString();
+      var text =
+          StandardCharsets.UTF_8
+              .newDecoder()
+              .decode(ByteBuffer.wrap(DelegationConfigFiles.read(file)))
+              .toString();
       for (String line : text.split("\\R"))
         if (!line.isEmpty() && !ids.add(DelegationConfigLoader.id(line, "deny")))
           throw new IllegalArgumentException("DUPLICATE_DENY");

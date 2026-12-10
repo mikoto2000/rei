@@ -44,13 +44,16 @@ final class DelegationConfigLoader {
   private final SubAgentToolPolicy tools;
   private final Predicate<String> knownConnection;
 
-  DelegationConfigLoader(Path directory, SubAgentToolPolicy tools, Predicate<String> knownConnection) {
+  DelegationConfigLoader(
+      Path directory, SubAgentToolPolicy tools, Predicate<String> knownConnection) {
     this.directory = directory.toAbsolutePath().normalize();
     this.tools = tools;
     this.knownConnection = knownConnection;
   }
 
-  Path directory() { return directory; }
+  Path directory() {
+    return directory;
+  }
 
   DelegationDefinitions load() {
     var roles = new LinkedHashMap<String, DelegationDefinitions.Role>();
@@ -90,32 +93,44 @@ final class DelegationConfigLoader {
             throw invalid("DEFINITION_LIMIT", "definitions");
         } catch (MarkedYAMLException error) {
           var mark = error.getProblemMark();
-          throw new Diagnostic("INVALID_YAML", file.getFileName().toString(),
+          throw new Diagnostic(
+              "INVALID_YAML",
+              file.getFileName().toString(),
               mark == null ? 1 : mark.getLine() + 1,
-              mark == null ? 1 : mark.getColumn() + 1, "yaml");
+              mark == null ? 1 : mark.getColumn() + 1,
+              "yaml");
         } catch (Diagnostic error) {
-          throw new Diagnostic(error.code(), file.getFileName().toString(),
-              error.line(), error.column(), error.field());
+          throw new Diagnostic(
+              error.code(),
+              file.getFileName().toString(),
+              error.line(),
+              error.column(),
+              error.field());
         } catch (IOException | RuntimeException error) {
-          throw new Diagnostic("INVALID_CONFIGURATION", file.getFileName().toString(), 1, 1, "document");
+          throw new Diagnostic(
+              "INVALID_CONFIGURATION", file.getFileName().toString(), 1, 1, "document");
         }
       }
       if (!paths.equals(files())) throw invalid("CONFIG_CHANGED_DURING_READ", "directory");
       for (var input : inputs.entrySet()) {
-        if (!MessageDigest.isEqual(input.getValue(), digest().digest(DelegationConfigFiles.read(input.getKey()))))
+        if (!MessageDigest.isEqual(
+            input.getValue(), digest().digest(DelegationConfigFiles.read(input.getKey()))))
           throw invalid("CONFIG_CHANGED_DURING_READ", "document");
       }
       for (var value : agents.values()) {
         var role = roles.get(value.role());
         var policy = policies.get(value.policy());
         var profile = profiles.get(value.defaultProfile());
-        if (role == null || policy == null || profile == null
+        if (role == null
+            || policy == null
+            || profile == null
             || !profiles.keySet().containsAll(value.allowedProfiles()))
           throw invalid("REFERENCE_UNKNOWN", "agents." + value.id());
         if (value.enabled() && (!role.enabled() || !policy.enabled() || !profile.enabled()))
           throw invalid("DISABLED_DEFAULT", "agents." + value.id());
       }
-      return new DelegationDefinitions(HexFormat.of().formatHex(digest.digest()), roles, profiles, policies, agents);
+      return new DelegationDefinitions(
+          HexFormat.of().formatHex(digest.digest()), roles, profiles, policies, agents);
     } catch (IOException error) {
       throw invalid("UNSAFE_CONFIG_PATH", "directory");
     }
@@ -123,8 +138,12 @@ final class DelegationConfigLoader {
 
   private List<Path> files() throws IOException {
     try (var entries = Files.list(directory)) {
-      var result = entries.filter(path -> path.getFileName().toString().endsWith(".yaml"))
-          .sorted().limit(257).toList();
+      var result =
+          entries
+              .filter(path -> path.getFileName().toString().endsWith(".yaml"))
+              .sorted()
+              .limit(257)
+              .toList();
       if (result.size() > 256) throw invalid("FILE_LIMIT", "directory");
       return result;
     }
@@ -140,39 +159,68 @@ final class DelegationConfigLoader {
     var yaml = new Yaml(new SafeConstructor(options));
     var node = yaml.compose(new StringReader(text));
     inspect(node);
-    var doc = Fields.of(yaml.load(text), "document", "api-version", "roles", "profiles", "policies", "agents");
+    var doc =
+        Fields.of(
+            yaml.load(text), "document", "api-version", "roles", "profiles", "policies", "agents");
     if (!VERSION.equals(doc.required("api-version")))
       throw invalid("UNSUPPORTED_VERSION", "api-version");
-    if (List.of("roles", "profiles", "policies", "agents").stream().allMatch(name -> doc.items(name).isEmpty()))
-      throw invalid("EMPTY_DOCUMENT", "document");
+    if (List.of("roles", "profiles", "policies", "agents").stream()
+        .allMatch(name -> doc.items(name).isEmpty())) throw invalid("EMPTY_DOCUMENT", "document");
     return doc;
   }
 
   private static void inspect(Node node) {
     if (node == null) throw invalid("EMPTY_DOCUMENT", "yaml");
-    if (node.getAnchor() != null || node.getTag().equals(Tag.MERGE)
-        || !Set.of(Tag.MAP, Tag.SEQ, Tag.STR, Tag.INT, Tag.FLOAT, Tag.BOOL, Tag.NULL).contains(node.getTag())) {
+    if (node.getAnchor() != null
+        || node.getTag().equals(Tag.MERGE)
+        || !Set.of(Tag.MAP, Tag.SEQ, Tag.STR, Tag.INT, Tag.FLOAT, Tag.BOOL, Tag.NULL)
+            .contains(node.getTag())) {
       var mark = node.getStartMark();
-      throw new Diagnostic("UNSAFE_YAML_NODE", "document", mark.getLine() + 1, mark.getColumn() + 1, "yaml");
+      throw new Diagnostic(
+          "UNSAFE_YAML_NODE", "document", mark.getLine() + 1, mark.getColumn() + 1, "yaml");
     }
     if (node instanceof MappingNode mapping)
-      mapping.getValue().forEach(pair -> { inspect(pair.getKeyNode()); inspect(pair.getValueNode()); });
+      mapping
+          .getValue()
+          .forEach(pair -> {
+            inspect(pair.getKeyNode());
+            inspect(pair.getValueNode());
+          });
     else if (node instanceof SequenceNode sequence)
       sequence.getValue().forEach(DelegationConfigLoader::inspect);
   }
 
   private DelegationDefinitions.Role role(
       Path file, Object input, MessageDigest digest, Map<Path, byte[]> inputs) throws IOException {
-    var role = Fields.of(input, "role", "id", "name", "description", "system-prompt", "tools",
-        "requires", "optional-capabilities", "limits", "result", "enabled");
+    var role =
+        Fields.of(
+            input,
+            "role",
+            "id",
+            "name",
+            "description",
+            "system-prompt",
+            "tools",
+            "requires",
+            "optional-capabilities",
+            "limits",
+            "result",
+            "enabled");
     var id = id(role.required("id"), "role.id");
     var name = role.required("name");
     var requested = role.strings("tools", 32);
     var required = role.strings("requires", 32);
     role.strings("optional-capabilities", 32);
     tools.validate(List.copyOf(requested));
-    var result = role.mapping("result", "format", "schema-ref", "evidence-tools", "required-tool-calls",
-        "semantic-validation", "completion");
+    var result =
+        role.mapping(
+            "result",
+            "format",
+            "schema-ref",
+            "evidence-tools",
+            "required-tool-calls",
+            "semantic-validation",
+            "completion");
     var limits = role.mapping("limits", "max-steps", "max-repairs", "timeout");
     var format = result.text("format", "envelope-json");
     if (!Set.of("envelope-json", "text").contains(format))
@@ -181,20 +229,30 @@ final class DelegationConfigLoader {
     var calls = new ArrayList<SubAgentRequiredCall>();
     for (var item : result.items("required-tool-calls")) {
       var call = Fields.of(item, "required-tool-calls", "tool", "arguments", "expected-output");
-      calls.add(new SubAgentRequiredCall(call.required("tool"), call.jsonMap("arguments", true),
-          call.jsonMap("expected-output", false)));
+      calls.add(
+          new SubAgentRequiredCall(
+              call.required("tool"),
+              call.jsonMap("arguments", true),
+              call.jsonMap("expected-output", false)));
     }
     var semantic = result.flag("semantic-validation", false);
     int repairs = limits.number("max-repairs", 0, 0, 3);
     var ref = result.text("schema-ref", null);
     boolean text = format.equals("text");
-    if (text && (BUNDLED.contains(id) || ref != null || !evidence.isEmpty() || !calls.isEmpty()
-        || semantic || repairs != 0 || required.contains("structured-result")))
+    if (text
+        && (BUNDLED.contains(id)
+            || ref != null
+            || !evidence.isEmpty()
+            || !calls.isEmpty()
+            || semantic
+            || repairs != 0
+            || required.contains("structured-result")))
       throw invalid("TEXT_RESULT_CONFLICT", "result");
     SubAgentResultSchema schema = null;
     if (ref != null) {
       if (BUILTIN_SCHEMAS.contains(ref))
-        schema = SubAgentResultSchema.load(file, "classpath:/subagents/schemas/" + ref + ".schema.json");
+        schema =
+            SubAgentResultSchema.load(file, "classpath:/subagents/schemas/" + ref + ".schema.json");
       else {
         if (!ref.matches("(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.json"))
           throw invalid("UNSAFE_SCHEMA_REF", "result.schema-ref");
@@ -208,12 +266,25 @@ final class DelegationConfigLoader {
     var prompt = role.required("system-prompt");
     if (prompt.getBytes(StandardCharsets.UTF_8).length > 32 * 1024)
       throw invalid("PROMPT_LIMIT", "system-prompt");
-    var definition = new SubAgentDefinition(
-        id, name, role.text("description", name), prompt, List.copyOf(requested), null,
-        limits.number("max-steps", 8, 1, 1000), limits.duration("timeout", Duration.ofMinutes(2)),
-        file, schema, evidence, repairs, calls, semantic, false);
-    return new DelegationDefinitions.Role(definition, required, role.flag("enabled", true), text,
-        result.text("completion", null));
+    var definition =
+        new SubAgentDefinition(
+            id,
+            name,
+            role.text("description", name),
+            prompt,
+            List.copyOf(requested),
+            null,
+            limits.number("max-steps", 8, 1, 1000),
+            limits.duration("timeout", Duration.ofMinutes(2)),
+            file,
+            schema,
+            evidence,
+            repairs,
+            calls,
+            semantic,
+            false);
+    return new DelegationDefinitions.Role(
+        definition, required, role.flag("enabled", true), text, result.text("completion", null));
   }
 
   private DelegationDefinitions.Profile profile(Object input) {
@@ -227,23 +298,36 @@ final class DelegationConfigLoader {
     var model = p.mapping("model", "mode", "id", "allowed-ids");
     var mode = model.required("mode");
     var chosen = model.text("id", null);
-    if (!(mode.equals("explicit") && chosen != null || mode.equals("backend-default") && chosen == null))
+    if (!(mode.equals("explicit") && chosen != null
+        || mode.equals("backend-default") && chosen == null))
       throw invalid("INVALID_MODEL_MODE", "model.mode");
     Set<String> allowed = model.strings("allowed-ids", 32);
     if (chosen != null && !allowed.isEmpty() && !allowed.contains(chosen))
       throw invalid("MODEL_DENIED", "model.id");
-    return new DelegationDefinitions.Profile(id, "rei", connection, chosen, allowed, p.flag("enabled", true));
+    return new DelegationDefinitions.Profile(
+        id, "rei", connection, chosen, allowed, p.flag("enabled", true));
   }
 
   private static DelegationDefinitions.Policy policy(Object input) {
     var p = Fields.of(input, "policy", "id", "enabled", "access", "limits", "approval");
-    var access = p.mapping("access", "data-mode", "tool-allow", "filesystem", "shell", "network", "redelegate", "inherit-approvals");
+    var access =
+        p.mapping(
+            "access",
+            "data-mode",
+            "tool-allow",
+            "filesystem",
+            "shell",
+            "network",
+            "redelegate",
+            "inherit-approvals");
     if (!"local-only".equals(access.text("data-mode", "local-only"))
         || !Set.of("none", "read").contains(access.text("filesystem", "none"))
-        || access.flag("shell", false) || access.flag("network", false) || access.flag("redelegate", false))
-      throw invalid("POLICY_UNSUPPORTED", "policy.access");
+        || access.flag("shell", false)
+        || access.flag("network", false)
+        || access.flag("redelegate", false)) throw invalid("POLICY_UNSUPPORTED", "policy.access");
     var approval = p.mapping("approval", "external", "side-effects");
-    if (!"deny".equals(approval.text("external", "deny")) || !"deny".equals(approval.text("side-effects", "deny")))
+    if (!"deny".equals(approval.text("external", "deny"))
+        || !"deny".equals(approval.text("side-effects", "deny")))
       throw invalid("POLICY_UNSUPPORTED", "policy.approval");
     var tools = access.strings("tool-allow", 32);
     if (!tools.stream().allMatch(LocalAgentBackend::supportsLocalTool))
@@ -253,7 +337,8 @@ final class DelegationConfigLoader {
     limits.number("host-parallel", 1, 1, 1);
     return new DelegationDefinitions.Policy(
         id(p.required("id"), "policy.id"), tools,
-        limits.number("max-steps", 1000, 1, 1000), limits.duration("timeout", Duration.ofMinutes(2)),
+        limits.number("max-steps", 1000, 1, 1000),
+            limits.duration("timeout", Duration.ofMinutes(2)),
         access.flag("inherit-approvals", false), p.flag("enabled", true));
   }
 
@@ -267,9 +352,13 @@ final class DelegationConfigLoader {
     entries.forEach(it -> id(it, "backend.allowed"));
     a.flag("auto-select", false);
     return new DelegationDefinitions.Agent(
-        id(a.required("id"), "agent.id"), id(a.required("role"), "role"),
-        id(a.required("policy"), "policy"), def, entries,
-        backend.flag("allow-model-override", false), a.flag("enabled", true));
+        id(a.required("id"), "agent.id"),
+        id(a.required("role"), "role"),
+        id(a.required("policy"), "policy"),
+        def,
+        entries,
+        backend.flag("allow-model-override", false),
+        a.flag("enabled", true));
   }
 
   static String id(String value, String field) {
@@ -282,8 +371,11 @@ final class DelegationConfigLoader {
   }
 
   private static MessageDigest digest() {
-    try { return MessageDigest.getInstance("SHA-256"); }
-    catch (NoSuchAlgorithmException error) { throw new IllegalStateException(error); }
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException error) {
+      throw new IllegalStateException(error);
+    }
   }
 
   private static void update(MessageDigest digest, String label, byte[] bytes) {
@@ -313,11 +405,25 @@ final class DelegationConfigLoader {
       this.field = field;
     }
 
-    String code() { return code; }
-    String file() { return file; }
-    int line() { return line; }
-    int column() { return column; }
-    String field() { return field; }
+    String code() {
+      return code;
+    }
+
+    String file() {
+      return file;
+    }
+
+    int line() {
+      return line;
+    }
+
+    int column() {
+      return column;
+    }
+
+    String field() {
+      return field;
+    }
   }
 
   private record Fields(Map<?, ?> values, String name) {
@@ -339,9 +445,10 @@ final class DelegationConfigLoader {
 
     String text(String key, String fallback) {
       if (!values.containsKey(key)) return fallback;
-      if (!(values.get(key) instanceof String value) || value.isBlank()
-          || value.contains("${") || value.indexOf(0) >= 0)
-        throw invalid("INVALID_STRING", name + "." + key);
+      if (!(values.get(key) instanceof String value)
+          || value.isBlank()
+          || value.contains("${")
+          || value.indexOf(0) >= 0) throw invalid("INVALID_STRING", name + "." + key);
       return value;
     }
 
@@ -363,11 +470,12 @@ final class DelegationConfigLoader {
       if (!value.matches("[1-9][0-9]{0,4}[smh]"))
         throw invalid("INVALID_DURATION", name + "." + key);
       int amount = Integer.parseInt(value.substring(0, value.length() - 1));
-      Duration duration = switch (value.charAt(value.length() - 1)) {
-        case 'h' -> Duration.ofHours(amount);
-        case 'm' -> Duration.ofMinutes(amount);
-        default -> Duration.ofSeconds(amount);
-      };
+      Duration duration =
+          switch (value.charAt(value.length() - 1)) {
+            case 'h' -> Duration.ofHours(amount);
+            case 'm' -> Duration.ofMinutes(amount);
+            default -> Duration.ofSeconds(amount);
+          };
       if (duration.compareTo(Duration.ofHours(24)) > 0)
         throw invalid("INVALID_DURATION", name + "." + key);
       return duration;
@@ -384,9 +492,11 @@ final class DelegationConfigLoader {
       var result = new LinkedHashSet<String>();
       if (list.size() > limit) throw invalid("LIST_LIMIT", name + "." + key);
       for (var item : list) {
-        if (!(item instanceof String value) || value.isBlank() || value.length() > 1024
-            || value.codePoints().anyMatch(Character::isISOControl) || !result.add(value))
-          throw invalid("INVALID_LIST_ENTRY", name + "." + key);
+        if (!(item instanceof String value)
+            || value.isBlank()
+            || value.length() > 1024
+            || value.codePoints().anyMatch(Character::isISOControl)
+            || !result.add(value)) throw invalid("INVALID_LIST_ENTRY", name + "." + key);
       }
       return java.util.Collections.unmodifiableSet(result);
     }
