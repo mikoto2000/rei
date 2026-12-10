@@ -48,7 +48,7 @@ class AutonomousLifecycleIntegrationTest {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final String DID = "did:plc:example";
   private static final String CID = "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a";
-  private static final String BODY = "公開する全文\r\n次の行です。";
+  private static final String BODY = "公開する全文 😀\r\nhttps://example.com/page. #日本語 #Rei";
   @TempDir Path root;
   private final Clock clock = Clock.fixed(Instant.parse("2026-11-28T06:00:00Z"), ZoneOffset.UTC);
   private final AtomicInteger authentications = new AtomicInteger();
@@ -249,6 +249,27 @@ class AutonomousLifecycleIntegrationTest {
     var unknown = publication(true).publish(draft.id(), 1, "api-client");
     assertThat(unknown.state()).isEqualTo(AutonomousDraft.State.UNKNOWN);
     assertThat(submitted.get("record").get("text").asText()).isEqualTo(BODY);
+    assertThat(submitted.get("record").path("facets").size()).isEqualTo(3);
+    assertThat(
+            submitted
+                .get("record")
+                .path("facets")
+                .get(0)
+                .path("features")
+                .get(0)
+                .path("uri")
+                .asText())
+        .isEqualTo("https://example.com/page");
+    assertThat(
+            submitted
+                .get("record")
+                .path("facets")
+                .get(1)
+                .path("features")
+                .get(0)
+                .path("tag")
+                .asText())
+        .isEqualTo("日本語");
     var frozen = drafts.publicationRecord(draft.id()).orElseThrow();
     assertThat(submitted.get("record")).isEqualTo(JSON.readTree(frozen.recordJson()));
     assertThat(authentications.get()).isOne();
