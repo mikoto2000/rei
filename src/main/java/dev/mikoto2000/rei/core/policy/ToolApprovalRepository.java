@@ -21,6 +21,37 @@ import org.springframework.stereotype.Repository;
  */
 @Repository
 public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.SecretaryPermissions {
+  static final String DELEGATION_TOOL = "delegation:plan-http";
+  private static final String LOCAL_OPERATOR = "local-shell";
+
+  /** The digest covers the immutable plan, disclosure, binding and budget. */
+  public record DelegationBinding(String attemptId, String planDigest, Instant expiresAt) {
+    public DelegationBinding {
+      if (attemptId == null
+          || !attemptId.matches("[a-zA-Z0-9_-]{1,128}")
+          || planDigest == null
+          || !planDigest.matches("[a-f0-9]{64}"))
+        throw new IllegalArgumentException("Invalid delegation approval binding");
+      expiresAt = Instant.ofEpochMilli(expiresAt.toEpochMilli());
+    }
+  }
+
+  public sealed interface DelegationReceipt permits PreparedDelegationReceipt {
+    String approvalId();
+
+    String approver();
+
+    String attemptId();
+
+    String planDigest();
+
+    Instant expiresAt();
+  }
+
+  private record PreparedDelegationReceipt(
+      String approvalId, String approver, String attemptId, String planDigest, Instant expiresAt)
+      implements DelegationReceipt {}
+
   @Override
   public String requestSecretaryAction(String project, String action, String canonical) {
     secretaryScope(project, action, canonical);
@@ -244,15 +275,31 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
 
   /** ツール利用の権限制御で用いる要求を返す。 */
   public Request request(String tool, String input, AgentRunContext owner) {
+    if (DELEGATION_TOOL.equals(tool)) throw new IllegalArgumentException("Reserved approval type");
+    return request(tool, input, input, owner, clock.instant().plus(Duration.ofMinutes(15)));
+  }
+
+  /**
+   * Creates a pending decision through the ordinary approval store without persisting the payload.
+   */
+  public Request requestDelegation(
+      AgentRunContext owner, DelegationBinding binding, String summary) {
+    if (!binding.expiresAt().isAfter(clock.instant()))
+      throw new IllegalStateException("Delegation approval has expired");
+    return request(DELEGATION_TOOL, delegationInput(binding), summary, owner, binding.expiresAt());
+  }
+
+  private Request request(
+      String tool, String input, String summary, AgentRunContext owner, Instant expiresAt) {
     validate(owner);
     Objects.requireNonNull(tool);
     Objects.requireNonNull(input);
     // 扱える量を超える要求を検出し、上限に応じた扱いを選ぶ。
-    if (input.length() > 16384)
+    if (input.length() > 16384 || summary == null || summary.length() > 16384)
       throw new IllegalArgumentException(
           "Approval arguments exceed 16384 characters; split the action before requesting approval");
     String digest = actionDigest(input, owner);
-    long expires = clock.instant().plus(Duration.ofMinutes(15)).toEpochMilli();
+    long expires = expiresAt.toEpochMilli();
     db.sql("INSERT OR IGNORE INTO tool_approvals VALUES(?,?,?,?,?,?,?,?,?)")
         .params(
             UUID.randomUUID().toString(),
@@ -261,7 +308,7 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
             owner.runId(),
             tool,
             digest,
-            CredentialRedactor.redact(input),
+            CredentialRedactor.redact(summary),
             "PENDING",
             expires)
         .update();
@@ -278,20 +325,131 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
   /** 条件に合う対象を一覧にして、呼び出し元が参照できるようにする。 */
   public List<Request> list(String project) {
     return db.sql(
-            "SELECT * FROM tool_approvals WHERE project=? AND status IN ('PENDING','APPROVED') AND expires>? ORDER BY expires,id LIMIT 256")
-        .params(project, clock.millis())
+            "SELECT * FROM tool_approvals WHERE project=? AND tool<>? AND status IN ('PENDING','APPROVED') AND expires>? ORDER BY expires,id LIMIT 256")
+        .params(project, DELEGATION_TOOL, clock.millis())
         .query(ROW)
         .list();
   }
 
   /** 指定された対象の情報を、呼び出し元が参照できる形で返す。 */
   public Request get(String project, String id) {
-    return db.sql("SELECT * FROM tool_approvals WHERE project=? AND id=?")
-        .params(project, id)
+    return db.sql("SELECT * FROM tool_approvals WHERE project=? AND id=? AND tool<>?")
+        .params(project, id, DELEGATION_TOOL)
         .query(ROW)
         .optional()
         .orElseThrow(
             () -> new IllegalArgumentException("Approval request not found in this project"));
+  }
+
+  List<Request> shellDelegations(String project, String session) {
+    return db.sql(
+            """
+            SELECT * FROM tool_approvals WHERE project=? AND session=? AND tool=?
+            AND status IN ('PENDING','APPROVED','DELEGATION_PREPARED') AND expires>?
+            ORDER BY expires,id LIMIT 256
+            """)
+        .params(project, session, DELEGATION_TOOL, clock.millis())
+        .query(ROW)
+        .list();
+  }
+
+  java.util.Optional<Request> findShellDelegation(String project, String session, String id) {
+    return db.sql(
+            """
+            SELECT * FROM tool_approvals WHERE project=? AND session=? AND id=? AND tool=?
+            """)
+        .params(project, session, id, DELEGATION_TOOL)
+        .query(ROW)
+        .optional();
+  }
+
+  /** Human Shell decision, scoped to the selected project and session. */
+  Request decideShellDelegation(String project, String session, String id, boolean approved) {
+    if (dev.mikoto2000.rei.core.chat.AgentRunScope.current() != null)
+      throw new IllegalStateException("Delegation decision requires the local operator");
+    var request =
+        findShellDelegation(project, session, id)
+            .orElseThrow(
+                () -> new IllegalArgumentException("Approval request not found in this session"));
+    int changed =
+        db.sql(
+                """
+                UPDATE tool_approvals SET status=? WHERE project=? AND session=? AND id=? AND tool=?
+                AND expires>? AND (status='PENDING' OR (?=0 AND status='APPROVED'))
+                """)
+            .params(
+                approved ? "APPROVED" : "DENIED",
+                project,
+                session,
+                id,
+                DELEGATION_TOOL,
+                clock.millis(),
+                approved ? 1 : 0)
+            .update();
+    if (changed != 1)
+      throw new IllegalStateException("Approval is expired, prepared or already decided");
+    var decided = findShellDelegation(project, session, id).orElseThrow();
+    observe(request, false, approved);
+    return decided;
+  }
+
+  /**
+   * Reserves the exact human decision in its owning DB before dispatch can claim a send. The
+   * reserved row itself is the restartable receipt. No legacy consumer can use it.
+   */
+  public DelegationReceipt prepareDelegation(
+      String id, AgentRunContext owner, DelegationBinding binding) {
+    validate(owner);
+    var digest = actionDigest(delegationInput(binding), owner);
+    db.sql(
+            """
+            UPDATE tool_approvals SET status='DELEGATION_PREPARED'
+            WHERE id=? AND project=? AND session=? AND run=? AND tool=? AND digest=?
+            AND status='APPROVED' AND expires>?
+            """)
+        .params(
+            id,
+            owner.projectId(),
+            owner.conversationId(),
+            owner.runId(),
+            DELEGATION_TOOL,
+            digest,
+            clock.millis())
+        .update();
+    var prepared =
+        db.sql(
+                """
+                SELECT * FROM tool_approvals WHERE id=? AND project=? AND session=? AND run=?
+                AND tool=? AND digest=? AND status='DELEGATION_PREPARED' AND expires>?
+                """)
+            .params(
+                id,
+                owner.projectId(),
+                owner.conversationId(),
+                owner.runId(),
+                DELEGATION_TOOL,
+                digest,
+                clock.millis())
+            .query(ROW)
+            .optional()
+            .orElseThrow(
+                () -> new IllegalStateException("No live human approval for the fixed delegation"));
+    return new PreparedDelegationReceipt(
+        prepared.id(),
+        LOCAL_OPERATOR,
+        binding.attemptId(),
+        binding.planDigest(),
+        prepared.expiresAt());
+  }
+
+  private static String delegationInput(DelegationBinding binding) {
+    return String.join(
+        "/",
+        "plan-http-v1",
+        LOCAL_OPERATOR,
+        binding.attemptId(),
+        binding.planDigest(),
+        Long.toString(binding.expiresAt().toEpochMilli()));
   }
 
   /** Read-only integrity check; status and expiry are checked separately before execution. */
@@ -335,6 +493,7 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
   /** ツール利用の権限制御において、consumeに該当するか判定する。 */
   public boolean consume(String tool, String input, AgentRunContext owner) {
     validate(owner);
+    if (DELEGATION_TOOL.equals(tool)) return false;
     // One SQL writer operation serializes concurrent clients and processes. Never reuse on callback
     // failure.
     return db.sql(
@@ -357,8 +516,8 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
    */
   public void retireContinuationGrant(String project, String id) {
     db.sql(
-            "UPDATE tool_approvals SET status='CONSUMED' WHERE project=? AND id=? AND status='APPROVED'")
-        .params(project, id)
+            "UPDATE tool_approvals SET status='CONSUMED' WHERE project=? AND id=? AND status='APPROVED' AND tool<>?")
+        .params(project, id, DELEGATION_TOOL)
         .update();
   }
 
