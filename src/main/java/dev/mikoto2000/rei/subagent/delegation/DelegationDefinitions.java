@@ -42,13 +42,29 @@ public record DelegationDefinitions(
     }
   }
 
+  public enum DirectFilesystem {
+    NONE,
+    READ
+  }
+
   public record Policy(
       String id,
       Set<String> tools,
       int maxSteps,
       Duration timeout,
       boolean inheritApprovals,
-      boolean enabled) {
+      boolean enabled,
+      DirectFilesystem filesystem) {
+    public Policy(
+        String id,
+        Set<String> tools,
+        int maxSteps,
+        Duration timeout,
+        boolean inheritApprovals,
+        boolean enabled) {
+      this(id, tools, maxSteps, timeout, inheritApprovals, enabled, DirectFilesystem.NONE);
+    }
+
     public Policy {
       tools = Set.copyOf(tools);
     }

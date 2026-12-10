@@ -9,6 +9,8 @@ import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventPublisher;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.ToolEventCallbackDecorator;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -557,8 +559,7 @@ public final class SubAgentRunner {
     if (AgentRunScope.current() != null
         || !(owner instanceof AgentRunContext run)
         || run.requestSource() != AgentRunContext.RequestSource.SHELL
-        || run.projectId() == null)
-      throw new IllegalArgumentException("MANUAL_SHELL_OWNER_REQUIRED");
+        || run.projectId() == null) throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
   }
 
   SubAgentResult runPinned(
@@ -665,6 +666,7 @@ public final class SubAgentRunner {
     AtomicBoolean stopped = new AtomicBoolean();
     var subscriptions = Disposables.composite();
     CompletableFuture<SubAgentResult> completion = new CompletableFuture<>();
+    var denial = new java.util.concurrent.atomic.AtomicReference<DelegationProblem>();
     var repairAttempts = new AtomicInteger();
     var modelRetries = new BoundedToolLoop.ModelRetries(executionLimits.modelRetries());
     var toolRetries = new SubAgentReadToolRetries(executionLimits.readRetries());
@@ -768,7 +770,8 @@ public final class SubAgentRunner {
                             evidence,
                             d.inheritApprovals() ? parent : null,
                             toolRetries,
-                            auxiliaryBudget))
+                            auxiliaryBudget,
+                            pinned == null ? name -> {} : pinned.request()::checkTool))
                     .toList();
             if (callbacks.size() != effective.size())
               throw new IllegalStateException("Tool unavailable");
@@ -832,6 +835,7 @@ public final class SubAgentRunner {
                     .subscribe(
                         complete,
                         error -> {
+                          if (pinned != null) denial.set(DelegationProblem.find(error));
                           if (error instanceof SubAgentValidationException invalid) {
                             log.warn(
                                 "SubAgent {} result validation failed: {} errors",
@@ -877,6 +881,7 @@ public final class SubAgentRunner {
                           finish.accept(status, LocalDelegationFailure.describe(error, false));
                         }));
           } catch (RuntimeException error) {
+            if (pinned != null) denial.set(DelegationProblem.find(error));
             finish.accept(
                 SubAgentResult.Status.FAILED, LocalDelegationFailure.describe(error, true));
           }
@@ -943,6 +948,8 @@ public final class SubAgentRunner {
                     case CANCELLED -> dev.mikoto2000.rei.application.run.RunStatus.CANCELLED;
                     default -> dev.mikoto2000.rei.application.run.RunStatus.FAILED;
                   });
+        var refused = denial.get();
+        if (refused != null) throw refused;
         return claimed == null ? result : result.withDurableTask(claimed.id());
       }
     } finally {
@@ -1100,7 +1107,8 @@ public final class SubAgentRunner {
       SubAgentEvidence evidence,
       AgentRunContext approvalParent,
       SubAgentReadToolRetries retries,
-      dev.mikoto2000.rei.llm.ModelCallBudget modelBudget) {
+      dev.mikoto2000.rei.llm.ModelCallBudget modelBudget,
+      java.util.function.Consumer<String> liveTool) {
     // Child tool events use the existing API; lifecycle envelopes provide parent correlation.
     ToolCallback observed = new ToolEventCallbackDecorator(callback, events, publisher);
     return dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.preservePolicy(
@@ -1139,6 +1147,7 @@ public final class SubAgentRunner {
                             authorizeChildTool
                                 .apply(owner, approvalParent)
                                 .accept(callback.getToolDefinition().name(), input);
+                          liveTool.accept(callback.getToolDefinition().name());
                         };
                     String result =
                         retries.call(

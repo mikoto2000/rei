@@ -129,6 +129,80 @@ class DelegationConfigTest {
     assertThat(config().validate().problem().code()).isEqualTo("UNSAFE_SCHEMA_REF");
   }
 
+  @Test
+  void aDelayedToolCallUsesTheIntersectionAndReadIsNotARuntimeCapability() throws Exception {
+    var path = root.resolve("agent.yaml");
+    Files.writeString(path, DEFINITION);
+    var config = config();
+    assertThat(config.reload().valid()).isTrue();
+    var initial = config.snapshot();
+    var plan =
+        new DelegationService.Summary(
+            initial.revision(),
+            "review",
+            "local",
+            "rei",
+            null,
+            "model",
+            List.of("readMultiFile"),
+            "none");
+    var elapsed = java.time.Duration.ZERO;
+    var ready = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.CountDownLatch(1);
+    try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+      var delayed =
+          executor.submit(() -> {
+            ready.countDown();
+            if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+              throw new AssertionError();
+            config.requireOperation(initial, plan, List.of("readMultiFile"), 0, elapsed);
+            return null;
+          });
+      try {
+        assertThat(ready.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        Files.writeString(
+            path, DEFINITION.replace("tool-allow: [readMultiFile]", "tool-allow: []"));
+        assertThat(config.reload().valid()).isTrue();
+      } finally {
+        release.countDown();
+      }
+      assertThatThrownBy(() -> delayed.get(5, java.util.concurrent.TimeUnit.SECONDS))
+          .hasRootCauseMessage("LOCAL_TOOL_DENIED");
+    }
+    config.requireOperation(initial, plan, List.of(), 1, elapsed);
+    assertThatThrownBy(
+            () -> config.requireOperation(initial, plan, List.of("webSearchAndRead"), 0, elapsed))
+        .hasMessage("LOCAL_TOOL_DENIED");
+    Files.writeString(
+        path,
+        DEFINITION.replace("data-mode: local-only,", "filesystem: read, data-mode: local-only,"));
+    assertThat(config.reload().valid()).isTrue();
+    assertThat(config.snapshot().policies().get("reads").filesystem())
+        .isEqualTo(DelegationDefinitions.DirectFilesystem.READ);
+    assertThatThrownBy(() -> config.requireOperation(initial, plan, List.of(), 1, elapsed))
+        .hasMessage("EXECUTION_DISABLED");
+  }
+
+  @Test
+  void remembersAnAssignedAgentAfterRemovalAndRestartAndRejectsMissingRecord() throws Exception {
+    var path = root.resolve("agent.yaml");
+    Files.writeString(path, DEFINITION);
+    var config = config();
+    assertThat(config.reload().valid()).isTrue();
+    assertThat(config.migratedIds()).containsExactly("review");
+    Files.writeString(
+        path,
+        "api-version: rei.delegation/v1\nroles: [{id: role, name: Role, system-prompt: Read}]\n");
+    assertThat(config.reload().valid()).isTrue();
+    var restarted = config();
+    assertThat(restarted.reload().valid()).isTrue();
+    assertThat(restarted.snapshot().agents()).isEmpty();
+    assertThat(restarted.migratedIds()).containsExactly("review");
+    assertThat(restarted.migratedIds()).doesNotContain("legacy");
+    Files.delete(root.resolve(".local-owners"));
+    assertThatThrownBy(restarted::migratedIds).hasMessage("OWNERSHIP_UNAVAILABLE");
+  }
+
   private DelegationConfiguration config() {
     return new DelegationConfiguration(
         new DelegationConfigLoader(

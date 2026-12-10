@@ -333,10 +333,15 @@ final class DelegationConfigLoader {
     limits.number("max-attempts", 1, 1, 1);
     limits.number("host-parallel", 1, 1, 1);
     return new DelegationDefinitions.Policy(
-        id(p.required("id"), "policy.id"), tools,
+        id(p.required("id"), "policy.id"),
+        tools,
         limits.number("max-steps", 1000, 1, 1000),
-            limits.duration("timeout", Duration.ofMinutes(2)),
-        access.flag("inherit-approvals", false), p.flag("enabled", true));
+        limits.duration("timeout", Duration.ofMinutes(2)),
+        access.flag("inherit-approvals", false),
+        p.flag("enabled", true),
+        "read".equals(access.text("filesystem", "none"))
+            ? DelegationDefinitions.DirectFilesystem.READ
+            : DelegationDefinitions.DirectFilesystem.NONE);
   }
 
   private static DelegationDefinitions.Agent agent(Object input) {

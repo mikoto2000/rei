@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.subagent.delegation;
 
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -8,13 +10,16 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /** Atomic YAML reload and independent persistent denial for Local profiles. */
 public final class DelegationConfiguration {
   private final DelegationConfigLoader loader;
+  private final MigratedAgentIds migrated;
   private volatile DelegationDefinitions effective =
       new DelegationDefinitions("empty", Map.of(), Map.of(), Map.of(), Map.of());
 
@@ -26,10 +31,15 @@ public final class DelegationConfiguration {
 
   DelegationConfiguration(DelegationConfigLoader loader) {
     this.loader = loader;
+    this.migrated = new MigratedAgentIds(loader.directory());
   }
 
   DelegationDefinitions snapshot() {
     return effective;
+  }
+
+  synchronized Set<String> migratedIds() {
+    return migrated.read();
   }
 
   Report validate() {
@@ -43,10 +53,23 @@ public final class DelegationConfiguration {
   synchronized Report reload() {
     try {
       var candidate = loader.load();
+      migrated.include(candidate.agents().keySet());
       effective = candidate;
       return new Report(true, candidate.revision(), candidate.revision(), null);
     } catch (DelegationConfigLoader.Diagnostic error) {
       return invalid(error);
+    } catch (DelegationProblem error) {
+      return new Report(
+          false,
+          null,
+          effective.revision(),
+          new Problem(
+              error.code().name(),
+              ".local-owners",
+              1,
+              1,
+              "ownership",
+              "Restore the migration record before reloading."));
     }
   }
 
@@ -64,7 +87,7 @@ public final class DelegationConfiguration {
             "Check the v1 definition. The previous effective revision is retained."));
   }
 
-  void requireAllowed(String agentId, String profileId) {
+  synchronized void requireAllowed(String agentId, String profileId) {
     var snapshot = effective;
     var agent = snapshot.agents().get(agentId);
     var profile = snapshot.profiles().get(profileId);
@@ -75,18 +98,41 @@ public final class DelegationConfiguration {
         || !agent.allowedProfiles().contains(profileId)
         || !snapshot.roles().get(agent.role()).enabled()
         || !snapshot.policies().get(agent.policy()).enabled())
-      throw new IllegalStateException("EXECUTION_DISABLED");
+      throw new DelegationProblem(Code.EXECUTION_DISABLED);
     requireProfileAllowed(profileId);
   }
 
-  void requireProfileAllowed(String profileId) {
-    if (denials().contains(profileId)) throw new IllegalStateException("PROFILE_REVOKED");
+  synchronized void requireOperation(
+      DelegationDefinitions initial,
+      DelegationService.Summary plan,
+      List<String> names,
+      int modelCall,
+      Duration elapsed) {
+    requireAllowed(plan.agent(), plan.profile());
+    var snapshot = effective;
+    var activeAgent = snapshot.agents().get(plan.agent());
+    var role = snapshot.roles().get(activeAgent.role());
+    var policy = snapshot.policies().get(activeAgent.policy());
+    if (!initial.profiles().get(plan.profile()).equals(snapshot.profiles().get(plan.profile()))
+        || policy.filesystem() != DelegationDefinitions.DirectFilesystem.NONE)
+      throw new DelegationProblem(Code.EXECUTION_DISABLED);
+    if (elapsed.compareTo(role.definition().timeout()) >= 0
+        || elapsed.compareTo(policy.timeout()) >= 0) throw new DelegationProblem(Code.TIMEOUT);
+    if (modelCall > Math.min(role.definition().maxSteps(), policy.maxSteps()))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    if (!plan.tools().containsAll(names)
+        || !role.definition().requestedTools().containsAll(names)
+        || !policy.tools().containsAll(names)) throw new DelegationProblem(Code.LOCAL_TOOL_DENIED);
+  }
+
+  synchronized void requireProfileAllowed(String profileId) {
+    if (denials().contains(profileId)) throw new DelegationProblem(Code.PROFILE_REVOKED);
   }
 
   synchronized void setDenied(String profileId, boolean denied) {
     DelegationConfigLoader.id(profileId, "profile");
     if (!effective.profiles().containsKey(profileId))
-      throw new IllegalArgumentException("PROFILE_UNKNOWN");
+      throw new DelegationProblem(Code.PROFILE_UNKNOWN);
     var root = loader.directory();
     java.nio.file.Path temporary = null;
     try {
@@ -118,7 +164,7 @@ public final class DelegationConfiguration {
             StandardCopyOption.REPLACE_EXISTING);
       }
     } catch (IOException error) {
-      throw new IllegalStateException("DENY_STORE_UNAVAILABLE");
+      throw new DelegationProblem(Code.DENY_STORE_UNAVAILABLE);
     } finally {
       if (temporary != null) {
         try {
@@ -145,7 +191,7 @@ public final class DelegationConfiguration {
           throw new IllegalArgumentException("DUPLICATE_DENY");
       return Set.copyOf(ids);
     } catch (IOException | RuntimeException error) {
-      throw new IllegalStateException("DENY_STORE_UNAVAILABLE");
+      throw new DelegationProblem(Code.DENY_STORE_UNAVAILABLE);
     }
   }
 }

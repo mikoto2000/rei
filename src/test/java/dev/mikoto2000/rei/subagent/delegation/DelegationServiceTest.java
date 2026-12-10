@@ -85,7 +85,7 @@ class DelegationServiceTest {
     assertThat(starts).hasValue(1);
     assertThat(observations).containsExactly("runner-finished");
     assertThatThrownBy(() -> service.start(plan, null, null, null, () -> {}, ignored -> {}))
-        .hasMessageContaining("already submitted");
+        .hasMessageContaining("CONFLICT");
   }
 
   @Test

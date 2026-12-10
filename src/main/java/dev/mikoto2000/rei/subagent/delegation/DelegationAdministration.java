@@ -3,6 +3,8 @@ package dev.mikoto2000.rei.subagent.delegation;
 import dev.mikoto2000.rei.modeloptions.LocalDelegationModels;
 import dev.mikoto2000.rei.subagent.SubAgentRunner;
 import dev.mikoto2000.rei.toolcontract.CredentialMask;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.time.Clock;
 import java.time.Duration;
@@ -73,11 +75,26 @@ public final class DelegationAdministration {
   }
 
   public boolean owns(String id) {
-    return config.snapshot().agents().containsKey(id);
+    try {
+      return config.migratedIds().contains(id);
+    } catch (dev.mikoto2000.rei.toolcontract.DelegationProblem unavailable) {
+      return true;
+    }
   }
 
   public List<String> agents() {
-    return keys(config.snapshot().agents());
+    return config.migratedIds().stream().sorted().toList();
+  }
+
+  public Map<String, String> agentRoutes() {
+    var snapshot = config.snapshot();
+    var result = new java.util.TreeMap<String, String>();
+    for (String id : config.migratedIds()) {
+      var agent = snapshot.agents().get(id);
+      result.put(
+          id, agent == null ? "unavailable" : agent.enabled() ? "delegation-v1" : "disabled");
+    }
+    return java.util.Collections.unmodifiableMap(result);
   }
 
   public List<String> types() {
@@ -91,12 +108,12 @@ public final class DelegationAdministration {
         case "roles" -> keys(snapshot.roles());
         case "profiles" -> keys(snapshot.profiles());
         case "policies" -> keys(snapshot.policies());
-        default -> throw new IllegalArgumentException("DEFINITION_KIND_UNKNOWN");
+        default -> throw new DelegationProblem(Code.DEFINITION_KIND_UNKNOWN);
       };
     }
     return switch (kind) {
       case "roles" -> {
-        var role = require(snapshot.roles(), id, "ROLE_UNKNOWN");
+        var role = require(snapshot.roles(), id, Code.ROLE_UNKNOWN);
         yield Map.of(
             "id",
             id,
@@ -109,53 +126,51 @@ public final class DelegationAdministration {
             "enabled",
             role.enabled());
       }
-      case "profiles" -> require(snapshot.profiles(), id, "PROFILE_UNKNOWN");
-      case "policies" -> require(snapshot.policies(), id, "POLICY_UNKNOWN");
-      case "agents" -> require(snapshot.agents(), id, "AGENT_UNKNOWN");
-      default -> throw new IllegalArgumentException("DEFINITION_KIND_UNKNOWN");
+      case "profiles" -> require(snapshot.profiles(), id, Code.PROFILE_UNKNOWN);
+      case "policies" -> require(snapshot.policies(), id, Code.POLICY_UNKNOWN);
+      case "agents" -> requireAgent(snapshot, id);
+      default -> throw new DelegationProblem(Code.DEFINITION_KIND_UNKNOWN);
     };
   }
 
   public Map<String, Object> status(String id) {
-    var profile = require(config.snapshot().profiles(), id, "PROFILE_UNKNOWN");
-    if (!profile.enabled()) return Map.of("profile", id, "state", "DISABLED");
-    try {
-      config.requireProfileAllowed(id);
-      var pin = connections.apply(profile.connection(), profile.model());
-      return Map.of(
-          "profile",
-          id,
-          "connection",
-          pin.connection(),
-          "state",
-          "LOCAL_BINDING_VERIFIED",
-          "authentication",
-          "none",
-          "model",
-          pin.selectedModel(),
-          "capabilities",
-          pin.capabilities());
-    } catch (RuntimeException error) {
-      return Map.of("profile", id, "state", statusCode(error));
-    }
+    var profile = require(config.snapshot().profiles(), id, Code.PROFILE_UNKNOWN);
+    if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
+    config.requireProfileAllowed(id);
+    var pin = connections.apply(profile.connection(), profile.model());
+    return Map.of(
+        "profile",
+        id,
+        "connection",
+        pin.connection(),
+        "state",
+        "LOCAL_BINDING_VERIFIED",
+        "authentication",
+        "none",
+        "model",
+        pin.selectedModel(),
+        "capabilities",
+        pin.capabilities(),
+        "runtimeFilesystem",
+        "none");
   }
 
   public Catalog models(
       String profileId, String type, String connectionId, boolean refresh, boolean offline) {
-    if (refresh && offline) throw new IllegalArgumentException("MODEL_FLAGS_CONFLICT");
+    if (refresh && offline) throw new DelegationProblem(Code.MODEL_FLAGS_CONFLICT);
     if (profileId != null && (type != null || connectionId != null))
-      throw new IllegalArgumentException("MODEL_TARGET_CONFLICT");
+      throw new DelegationProblem(Code.MODEL_TARGET_CONFLICT);
     String connection;
     String model;
     if (profileId == null) {
       if (type == null || connectionId == null)
-        throw new IllegalArgumentException("MODEL_TARGET_REQUIRED");
-      if (!"rei".equals(type)) throw new IllegalArgumentException("BACKEND_UNSUPPORTED");
+        throw new DelegationProblem(Code.MODEL_TARGET_REQUIRED);
+      if (!"rei".equals(type)) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
       connection = connectionId;
       model = null;
     } else {
-      var profile = require(config.snapshot().profiles(), profileId, "PROFILE_UNKNOWN");
-      if (!profile.enabled()) throw new IllegalArgumentException("PROFILE_DISABLED");
+      var profile = require(config.snapshot().profiles(), profileId, Code.PROFILE_UNKNOWN);
+      if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
       config.requireProfileAllowed(profileId);
       connection = profile.connection();
       model = profile.model();
@@ -186,8 +201,8 @@ public final class DelegationAdministration {
           false,
           latest.models());
     } catch (RuntimeException error) {
-      if ("PROFILE_REVOKED".equals(error.getMessage()))
-        throw new IllegalStateException("PROFILE_REVOKED");
+      var problem = DelegationProblem.find(error);
+      if (problem != null) throw new DelegationProblem(problem.code());
       return new Catalog(
           "UNAVAILABLE",
           prior == null ? "NONE" : "CACHE",
@@ -227,17 +242,24 @@ public final class DelegationAdministration {
     var snapshot = config.snapshot();
     var plan = prepare(snapshot, id, task, profile, model);
     String policy = snapshot.agents().get(id).policy();
-    if (!runningPolicies.add(policy)) throw new IllegalStateException("POLICY_BUSY");
+    if (!runningPolicies.add(policy)) throw new DelegationProblem(Code.POLICY_BUSY);
     AgentBackend.Run run;
+    long started = System.nanoTime();
     try {
       run =
           executor
-              .start(
+              .startGuarded(
                   plan,
                   owner,
                   null,
                   null,
-                  () -> config.requireAllowed(id, plan.summary().profile()),
+                  (names, call) ->
+                      config.requireOperation(
+                          snapshot,
+                          plan.summary(),
+                          names,
+                          call,
+                          Duration.ofNanos(System.nanoTime() - started)),
                   ignored -> {})
               .toCompletableFuture()
               .join();
@@ -262,17 +284,28 @@ public final class DelegationAdministration {
     } catch (InterruptedException stopped) {
       run.cancel().run();
       Thread.currentThread().interrupt();
-      throw new IllegalStateException("CANCEL_REQUESTED");
+      throw new DelegationProblem(Code.CANCEL_REQUESTED);
     } catch (ExecutionException error) {
-      throw new IllegalStateException("LOCAL_EXECUTION_FAILED");
+      var problem = DelegationProblem.find(error);
+      throw new DelegationProblem(problem == null ? Code.LOCAL_EXECUTION_FAILED : problem.code());
     }
   }
 
   private DelegationService.Plan prepare(
       DelegationDefinitions snapshot, String id, String task, String profile, String model) {
+    requireAgent(snapshot, id);
     var plan = executor.plan(snapshot, id, task, profile, model);
     config.requireAllowed(id, plan.summary().profile());
     return plan;
+  }
+
+  private DelegationDefinitions.Agent requireAgent(DelegationDefinitions snapshot, String id) {
+    var owned = config.migratedIds().contains(id);
+    var agent = snapshot.agents().get(id);
+    if (agent == null && owned)
+      throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+          dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.MIGRATED_AGENT_UNAVAILABLE);
+    return require(snapshot.agents(), id, Code.AGENT_UNKNOWN);
   }
 
   public String template(String kind, String id, String connection) {
@@ -289,7 +322,7 @@ public final class DelegationAdministration {
                   + "\n    system-prompt: 'Replace with instructions.'\n    result: {format: envelope-json}";
           case "profile" -> {
             if (connection != null && !connection.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"))
-              throw new IllegalArgumentException("CONNECTION_UNKNOWN");
+              throw new DelegationProblem(Code.CONNECTION_UNKNOWN);
             yield "profiles:\n  - id: "
                 + id
                 + "\n    enabled: false\n    type: rei"
@@ -307,22 +340,18 @@ public final class DelegationAdministration {
                   + id
                   + "\n    enabled: false"
                   + "\n    role: replace-role\n    policy: replace-policy\n    backend: {default: replace-profile}";
-          default -> throw new IllegalArgumentException("DEFINITION_KIND_UNKNOWN");
+          default -> throw new DelegationProblem(Code.DEFINITION_KIND_UNKNOWN);
         }
         + "\n";
-  }
-
-  private static String statusCode(RuntimeException error) {
-    return "PROFILE_REVOKED".equals(error.getMessage()) ? "PROFILE_REVOKED" : "UNVERIFIED";
   }
 
   private static List<String> keys(Map<String, ?> map) {
     return map.keySet().stream().sorted().toList();
   }
 
-  private static <T> T require(Map<String, T> map, String key, String code) {
+  private static <T> T require(Map<String, T> map, String key, Code code) {
     T value = map.get(key);
-    if (value == null) throw new IllegalArgumentException(code);
+    if (value == null) throw new DelegationProblem(code);
     return value;
   }
 }

@@ -3,6 +3,8 @@ package dev.mikoto2000.rei.subagent.delegation;
 import dev.mikoto2000.rei.modeloptions.ModelCallReservation;
 import dev.mikoto2000.rei.subagent.SubAgentDefinition;
 import dev.mikoto2000.rei.subagent.SubAgentToolPolicy;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.util.List;
 import java.util.Map;
@@ -23,7 +25,8 @@ public final class DelegationService {
       String backend,
       String requestedModel,
       String model,
-      List<String> tools) {
+      List<String> tools,
+      String runtimeFilesystem) {
     public Summary {
       tools = List.copyOf(tools);
     }
@@ -92,27 +95,29 @@ public final class DelegationService {
       String requestedProfile,
       String requestedModel) {
     if (task == null || task.isBlank() || task.length() > 32_768)
-      throw new IllegalArgumentException("INVALID_TASK");
-    var agent = require(snapshot.agents(), agentId, "AGENT_UNKNOWN");
-    var role = require(snapshot.roles(), agent.role(), "ROLE_UNKNOWN");
-    var policy = require(snapshot.policies(), agent.policy(), "POLICY_UNKNOWN");
+      throw new DelegationProblem(Code.INVALID_TASK);
+    var agent = require(snapshot.agents(), agentId, Code.AGENT_UNKNOWN);
+    var role = require(snapshot.roles(), agent.role(), Code.ROLE_UNKNOWN);
+    var policy = require(snapshot.policies(), agent.policy(), Code.POLICY_UNKNOWN);
     String selected = requestedProfile == null ? agent.defaultProfile() : requestedProfile;
     if (!agent.allowedProfiles().contains(selected))
-      throw new IllegalArgumentException("PROFILE_DENIED");
-    var profile = require(snapshot.profiles(), selected, "PROFILE_UNKNOWN");
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var profile = require(snapshot.profiles(), selected, Code.PROFILE_UNKNOWN);
     if (!agent.enabled() || !role.enabled() || !policy.enabled() || !profile.enabled())
-      throw new IllegalArgumentException("DISABLED");
+      throw new DelegationProblem(Code.DISABLED);
     if (requestedModel != null
         && (!agent.modelOverride() || !profile.allowedModels().contains(requestedModel)))
-      throw new IllegalArgumentException("MODEL_DENIED");
+      throw new DelegationProblem(Code.MODEL_DENIED);
+    if (policy.filesystem() != DelegationDefinitions.DirectFilesystem.NONE)
+      throw new DelegationProblem(Code.DIRECT_FILESYSTEM_UNSUPPORTED);
     var pinned =
         resolver.resolve(profile, requestedModel == null ? profile.model() : requestedModel);
     backends.validate(profile.type(), pinned);
     if (!profile.allowedModels().isEmpty()
         && !profile.allowedModels().contains(pinned.selectedModel()))
-      throw new IllegalArgumentException("MODEL_DENIED");
+      throw new DelegationProblem(Code.MODEL_DENIED);
     if (!pinned.capabilities().containsAll(role.required()))
-      throw new IllegalArgumentException("CAPABILITY_UNVERIFIED");
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
 
     var source = role.definition();
     tools.validate(source.requestedTools());
@@ -120,7 +125,7 @@ public final class DelegationService {
     if (!effective.containsAll(source.evidenceTools())
         || source.requiredToolCalls().stream().anyMatch(call -> !effective.contains(call.tool()))
         || (!effective.isEmpty() && !pinned.capabilities().contains("tool-callback")))
-      throw new IllegalArgumentException("CAPABILITY_UNVERIFIED");
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     var prompt =
         role.completion() == null
             ? source.systemPrompt()
@@ -150,7 +155,8 @@ public final class DelegationService {
             profile.type(),
             requestedModel,
             pinned.selectedModel(),
-            effective);
+            effective,
+            "none");
     return new Plan(this, summary, definition, task, pinned, role.textResult());
   }
 
@@ -161,19 +167,34 @@ public final class DelegationService {
       ModelCallReservation budget,
       Runnable checkActive,
       AgentBackend.ObservationSink sink) {
+    return startGuarded(
+        plan, manualOwner, parent, budget, (names, count) -> checkActive.run(), sink);
+  }
+
+  @FunctionalInterface
+  interface OperationGuard {
+    void check(List<String> tools, int modelCall);
+  }
+
+  CompletionStage<AgentBackend.Run> startGuarded(
+      Plan plan,
+      ReadingRun manualOwner,
+      ReadingRun parent,
+      ModelCallReservation budget,
+      OperationGuard checkActive,
+      AgentBackend.ObservationSink sink) {
     if (plan.origin != this
         || (parent != null && (manualOwner != null || budget == null))
         || (parent != null && parent.conversationId().startsWith("subagent:")))
-      throw new IllegalArgumentException("EXECUTION_OWNER_DENIED");
-    checkActive.run();
-    if (!plan.submitted.compareAndSet(false, true))
-      throw new IllegalStateException("Plan already submitted");
+      throw new DelegationProblem(Code.EXECUTION_OWNER_DENIED);
+    checkActive.check(List.of(), 0);
+    if (!plan.submitted.compareAndSet(false, true)) throw new DelegationProblem(Code.CONFLICT);
     return backends.start(plan, manualOwner, parent, budget, checkActive, sink);
   }
 
-  private static <V> V require(Map<String, V> values, String key, String code) {
+  private static <V> V require(Map<String, V> values, String key, Code code) {
     V value = values.get(key);
-    if (value == null) throw new IllegalArgumentException(code);
+    if (value == null) throw new DelegationProblem(code);
     return value;
   }
 }

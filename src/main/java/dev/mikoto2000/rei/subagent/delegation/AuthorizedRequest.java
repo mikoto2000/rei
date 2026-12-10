@@ -13,7 +13,7 @@ public final class AuthorizedRequest<P extends AgentBackend.BackendConfig> {
   private final ReadingRun parent;
   private final ModelCallReservation reservation;
   private final boolean textResult;
-  private final Runnable checkActive;
+  private final DelegationService.OperationGuard checkActive;
 
   AuthorizedRequest(
       P pinned,
@@ -21,7 +21,7 @@ public final class AuthorizedRequest<P extends AgentBackend.BackendConfig> {
       ReadingRun manualOwner,
       ReadingRun parent,
       ModelCallReservation reservation,
-      Runnable checkActive) {
+      DelegationService.OperationGuard checkActive) {
     this.pinned = pinned;
     this.definition = plan.definition();
     this.task = plan.task();
@@ -61,6 +61,14 @@ public final class AuthorizedRequest<P extends AgentBackend.BackendConfig> {
   }
 
   public void checkActive() {
-    checkActive.run();
+    checkActive.check(java.util.List.of(), 0);
+  }
+
+  public void checkTool(String name) {
+    checkActive.check(java.util.List.of(name), 0);
+  }
+
+  public void checkModel(java.util.List<String> replayedTools, int call) {
+    checkActive.check(replayedTools, call);
   }
 }

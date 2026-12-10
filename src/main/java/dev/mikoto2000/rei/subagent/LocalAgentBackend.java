@@ -5,6 +5,8 @@ import dev.mikoto2000.rei.modeloptions.LocalDelegationModels;
 import dev.mikoto2000.rei.subagent.delegation.AgentBackend;
 import dev.mikoto2000.rei.subagent.delegation.AuthorizedRequest;
 import dev.mikoto2000.rei.subagent.delegation.DelegationDefinitions;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -66,7 +68,7 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
   }
 
   public Config resolve(DelegationDefinitions.Profile profile, String model) {
-    if (!"rei".equals(profile.type())) throw new IllegalArgumentException("BACKEND_UNSUPPORTED");
+    if (!"rei".equals(profile.type())) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
     return new Config(connection(profile.connection(), model));
   }
 
@@ -79,7 +81,7 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
     request.checkActive();
     if (!request.definition().requestedTools().stream()
         .allMatch(LocalAgentBackend::supportsLocalTool))
-      throw new IllegalArgumentException("LOCAL_TOOL_DENIED");
+      throw new DelegationProblem(Code.LOCAL_TOOL_DENIED);
     var connection = request.pinned().connection();
     var observed = new AtomicReference<>(LlmModelName.UNKNOWN);
     var result = new CompletableFuture<SubAgentResult>();
@@ -91,7 +93,7 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
             var response =
                 runner.runPinned(
                     request,
-                    observeModel(connection.model().get(), observed::set),
+                    observeModel(connection.model().get(), observed::set, request),
                     connection.options());
             sink.observe(response.status().name());
             result.complete(response);
@@ -103,8 +105,22 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
         new Run(result.minimalCompletionStage(), worker::interrupt, observed::get));
   }
 
-  private static ChatModel observeModel(ChatModel delegate, Consumer<String> observation) {
+  private static ChatModel observeModel(
+      ChatModel delegate, Consumer<String> observation, AuthorizedRequest<Config> request) {
+    var calls = new java.util.concurrent.atomic.AtomicInteger();
     return new ChatModel() {
+      private void check(Prompt prompt) {
+        var tools =
+            prompt.getInstructions().stream()
+                .filter(org.springframework.ai.chat.messages.ToolResponseMessage.class::isInstance)
+                .map(org.springframework.ai.chat.messages.ToolResponseMessage.class::cast)
+                .flatMap(message -> message.getResponses().stream())
+                .map(org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse::name)
+                .distinct()
+                .toList();
+        request.checkModel(tools, calls.incrementAndGet());
+      }
+
       @Override
       public ChatOptions getOptions() {
         return delegate.getOptions();
@@ -112,6 +128,7 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
 
       @Override
       public ChatResponse call(Prompt prompt) {
+        check(prompt);
         var response = delegate.call(prompt);
         observed(response);
         return response;
@@ -119,7 +136,10 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
 
       @Override
       public Flux<ChatResponse> stream(Prompt prompt) {
-        return delegate.stream(prompt).doOnNext(this::observed);
+        return Flux.defer(() -> {
+          check(prompt);
+          return delegate.stream(prompt).doOnNext(this::observed);
+        });
       }
 
       private void observed(ChatResponse response) {
