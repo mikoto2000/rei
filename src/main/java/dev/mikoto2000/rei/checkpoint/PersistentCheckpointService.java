@@ -55,6 +55,12 @@ import org.springframework.stereotype.Service;
 @Service
 public class PersistentCheckpointService implements AutoCloseable {
   private dev.mikoto2000.rei.llm.discovery.ToolDiscovery toolDiscovery;
+  private ObjectProvider<dev.mikoto2000.rei.llm.ChatConnectionService> chatConnections;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void setChatConnections(ObjectProvider<dev.mikoto2000.rei.llm.ChatConnectionService> value) {
+    chatConnections = value;
+  }
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   void setToolDiscovery(dev.mikoto2000.rei.llm.discovery.ToolDiscovery value) {
@@ -597,13 +603,27 @@ public class PersistentCheckpointService implements AutoCloseable {
   public ResumeResult resume(
       String project, String task, AgentRunContext.RequestSource source, Long expectedRevision) {
     return resumeChecked(
-        project, task, source, expectedRevision, null, null, null, false, context -> {});
+        project, task, source, expectedRevision, null, null, null, false, false, context -> {});
   }
 
   /** Explicit user resume from the authenticated HTTP control used by the client CLI. */
   public ResumeResult resumeForUser(
       String project, String task, AgentRunContext.RequestSource source) {
-    return resumeChecked(project, task, source, null, null, null, null, true, context -> {});
+    return resumeChecked(project, task, source, null, null, null, null, true, false, context -> {});
+  }
+
+  public ResumeResult resumeWithCurrentChat(String project, String task) {
+    return resumeChecked(
+        project,
+        task,
+        AgentRunContext.RequestSource.WEB,
+        null,
+        null,
+        null,
+        null,
+        true,
+        true,
+        context -> {});
   }
 
   /** 実行開始前に表示先を切り替えて、Shell から保存タスクを再開する。 */
@@ -617,6 +637,7 @@ public class PersistentCheckpointService implements AutoCloseable {
         null,
         null,
         null,
+        true,
         true,
         beforeSubmit);
   }
@@ -643,6 +664,7 @@ public class PersistentCheckpointService implements AutoCloseable {
         previousRun,
         untrustedSummary,
         false,
+        false,
         context -> {});
   }
 
@@ -656,6 +678,7 @@ public class PersistentCheckpointService implements AutoCloseable {
       String expectedPrevious,
       String untrustedSummary,
       boolean explicitUserResume,
+      boolean rebuildInput,
       java.util.function.Consumer<String> beforeSubmit) {
     if (!checkpointsEnabled.getAsBoolean())
       throw new CheckpointException(
@@ -703,7 +726,17 @@ public class PersistentCheckpointService implements AutoCloseable {
       var next = state.resume(run);
       var fields = repository.fields(next);
       var progress = state.progress();
-      if (explicitUserResume && progress != null)
+      if (rebuildInput) {
+        var connections = chatConnections == null ? null : chatConnections.getIfAvailable();
+        if (connections == null) throw new IllegalStateException("Chat connection unavailable");
+        var connection = connections.captureCurrentChat();
+        var resumedProgress =
+            progress == null
+                ? new dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState(
+                    null, null, 0, 0, 0)
+                : progress.forExplicitResume();
+        fields.put("progress", resumedProgress.withNewModelInput(connection));
+      } else if (explicitUserResume && progress != null)
         fields.put("progress", progress.forExplicitResume());
       fields.put("reconciliation", result);
       if (expectedPrevious != null) {
@@ -741,10 +774,10 @@ public class PersistentCheckpointService implements AutoCloseable {
                       : next.toolScope());
       var registry = runs.getIfAvailable();
       var runner = lifecycle.getIfAvailable();
-      if (registry != null) registry.register(context);
       String prompt = resumePrompt(task);
       if (next.mode() != AgentRunContext.Mode.EXCLUSIVE) prompt = next.request();
       try {
+        if (registry != null) registry.register(context);
         beforeSubmit.accept(next.sessionId());
         router
             .getObject()
@@ -766,6 +799,13 @@ public class PersistentCheckpointService implements AutoCloseable {
                 });
       } catch (RuntimeException | Error e) {
         if (registry != null) registry.forget(run);
+        if (rebuildInput && active.containsKey(run)) {
+          try {
+            finish(context, "FAILED");
+          } catch (RuntimeException failure) {
+            e.addSuppressed(failure);
+          }
+        }
         throw e;
       }
       submitted = true;

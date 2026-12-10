@@ -746,7 +746,7 @@ public final class TerminalClient implements AutoCloseable {
                 + "/checkpoints/"
                 + BackendClient.segment(row.path("taskId").asText())
                 + "/resume",
-            Map.of());
+            Map.of("current", true));
     String resumedSession = response.path("sessionId").asText();
     String resumedRun = response.path("runId").asText();
     if (resumedSession.isBlank() || resumedRun.isBlank())
@@ -844,7 +844,7 @@ public final class TerminalClient implements AutoCloseable {
     if (name.equals("/resume")
         && (words.size() > 1 && words.get(1).startsWith("--")
             || words.size() == 1 && ApprovalDisplayState.interactive(terminal))) {
-      resumeCandidates(words);
+      resumeCandidates(words.equals(List.of("/resume", "--current")) ? List.of("/resume") : words);
       return;
     }
     if (name.equals("/resume") && action.equals("overview") && words.size() == 2) {

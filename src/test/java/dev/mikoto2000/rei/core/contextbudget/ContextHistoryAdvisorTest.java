@@ -115,6 +115,7 @@ class ContextHistoryAdvisorTest {
     "COMPLETED,false,mediaPdf",
     "FAILED,false,mediaPng",
     "COMPLETED,false,completedTool",
+    "COMPLETED,true,completedToolRebuild",
     "FAILED,false,completedTool",
     "COMPLETED,false,completedToolName",
     "COMPLETED,false,completedToolId",
@@ -333,6 +334,14 @@ class ContextHistoryAdvisorTest {
                     dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY,
                         origin))
             .build();
+    if (scenario.equals("completedToolRebuild")) {
+      var execution =
+          org.mockito.Mockito.mock(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.class);
+      org.mockito.Mockito.when(execution.rebuildsModelInput()).thenReturn(true);
+      var context = new java.util.HashMap<>(options.getToolContext());
+      context.put(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, execution);
+      options = options.mutate().toolContext(null).toolContext(context).build();
+    }
     AssistantMessage checkpointMessage = null;
     if (scenario.equals("checkpointGrant")) {
       var sourceRun =
@@ -457,7 +466,8 @@ class ContextHistoryAdvisorTest {
           .hasMessage("Model message persistence rejected");
       return;
     }
-    if (scenario.startsWith("completedTool") && !scenario.equals("completedTool")) {
+    if (scenario.startsWith("completedTool")
+        && !java.util.Set.of("completedTool", "completedToolRebuild").contains(scenario)) {
       org.assertj.core.api.Assertions.assertThatThrownBy(() -> advisor.before(request, null))
           .isInstanceOf(IllegalStateException.class)
           .hasMessageNotContaining("PRIVATE_RESULT")
@@ -547,7 +557,8 @@ class ContextHistoryAdvisorTest {
           .isEqualTo(original);
       return;
     }
-    if (scenario.equals("completedTool") && status == ConversationTurnStore.Status.COMPLETED) {
+    if (java.util.Set.of("completedTool", "completedToolRebuild").contains(scenario)
+        && status == ConversationTurnStore.Status.COMPLETED) {
       assertThat(projected.getContents())
           .contains(
               "old display request",

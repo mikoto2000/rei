@@ -34,6 +34,9 @@ public class CheckpointController {
   private final java.util.function.BiFunction<
           String, String, PersistentCheckpointService.ResumeResult>
       resumeCheckpoint;
+  private final java.util.function.BiFunction<
+          String, String, PersistentCheckpointService.ResumeResult>
+      resumeCurrentCheckpoint;
 
   /** 指定された値や利用先を使って、CheckpointControllerを初期化する。 */
   public CheckpointController(PersistentCheckpointService service) {
@@ -44,6 +47,7 @@ public class CheckpointController {
     this.saveCheckpoint = (project, session) -> service.saveCurrent(project, session);
     this.resumeCheckpoint =
         (project, task) -> service.resumeForUser(project, task, AgentRunContext.RequestSource.WEB);
+    this.resumeCurrentCheckpoint = service::resumeWithCurrentChat;
   }
 
   /** 条件に合う対象を一覧にして、呼び出し元が参照できるようにする。 */
@@ -125,9 +129,15 @@ public class CheckpointController {
   @PostMapping("/{taskId}/resume")
   @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
   public PersistentCheckpointService.ResumeResult resume(
-      @PathVariable String projectId, @PathVariable String taskId) {
+      @PathVariable String projectId,
+      @PathVariable String taskId,
+      @RequestBody(required = false) ResumeRequest request) {
+    if (request != null && Boolean.TRUE.equals(request.current()))
+      return resumeCurrentCheckpoint.apply(projectId, taskId);
     return resumeCheckpoint.apply(projectId, taskId);
   }
+
+  public record ResumeRequest(Boolean current) {}
 
   /** Web APIによる操作で用いるabandonを返す。 */
   @PostMapping("/{taskId}/abandon")

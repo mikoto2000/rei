@@ -382,6 +382,11 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
     var target = context == null ? null : context.get(ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY);
     var boundary =
         context == null ? null : context.get(ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY);
+    boolean rebuildInput =
+        context != null
+            && context.get(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY)
+                instanceof dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution
+            && execution.rebuildsModelInput();
     var byRun = new java.util.HashMap<String, ConversationTurnStore.Turn>();
     for (var turn : turns) {
       var previous = byRun.putIfAbsent(turn.runId(), turn);
@@ -422,7 +427,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
       if (last < first || endpoint == null || endpoint.isBlank())
         throw protocolRejected();
       if (!(target instanceof ModelMessagePayloadStore.Origin origin)) continue;
-      if (!origin.endpoint().equals(endpoint)) {
+      if (rebuildInput || !origin.endpoint().equals(endpoint)) {
         var rows = rowsByRun.getOrDefault(run, List.of());
         if (last * 3 + 1 > through) {
           if (!(boundary instanceof ModelMessagePayloadStore.Exchange exchange)

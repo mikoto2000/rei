@@ -1313,8 +1313,8 @@ public final class RemoteCommands {
         String path = base + "/" + id(words.get(2));
         return action.equals("show") ? get(path + "/report") : post(path + "/abandon", Map.of());
       }
-      exact(words, 2);
-      return post(base + "/" + id(action) + "/resume", Map.of());
+      if (words.size() != 3 || !words.getLast().equals("--current")) exact(words, 2);
+      return post(base + "/" + id(action) + "/resume", Map.of("current", true));
     }
     if (name.equals("/summarize")) {
       if (words.size() == 1) return get(scoped + "/summaries/latest");

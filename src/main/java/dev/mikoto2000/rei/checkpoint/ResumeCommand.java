@@ -57,6 +57,9 @@ public class ResumeCommand implements Callable<Integer> {
   @Parameters(index = "0", arity = "0..1", paramLabel = "taskId")
   String task;
 
+  @picocli.CommandLine.Option(names = "--current", description = "現在のチャット接続で再開（既定）")
+  boolean current;
+
   @picocli.CommandLine.Option(
       names = "--status",
       description = "running, waiting, waiting_approval, completed, failed, cancelled, interrupted")

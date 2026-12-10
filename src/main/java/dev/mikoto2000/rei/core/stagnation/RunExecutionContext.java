@@ -466,7 +466,31 @@ public class RunExecutionContext {
           dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History protocolHistory,
       @com.fasterxml.jackson.annotation.JsonInclude(
               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-          dev.mikoto2000.rei.llm.RunLlmConnection connection) {
+          dev.mikoto2000.rei.llm.RunLlmConnection connection,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+          boolean rebuildInput) {
+    public ProgressState(
+        InformationLedger.State information,
+        OutputLimitRunBudget.Snapshot budget,
+        int acquisitionOnlyIterations,
+        int unknownIterations,
+        int unknownReplanNotices,
+        Continuity continuity,
+        dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History protocolHistory,
+        dev.mikoto2000.rei.llm.RunLlmConnection connection) {
+      this(
+          information,
+          budget,
+          acquisitionOnlyIterations,
+          unknownIterations,
+          unknownReplanNotices,
+          continuity,
+          protocolHistory,
+          connection,
+          false);
+    }
+
     /** Returns the saved counters used to prepare a checkpoint handoff. */
     public Map<String, Integer> handoffProgressCounters() {
       var detector = continuity == null ? null : continuity.detector();
@@ -550,7 +574,8 @@ public class RunExecutionContext {
             unknownReplanNotices,
             null,
             protocolHistory,
-            connection);
+            connection,
+            rebuildInput);
       var d = c.detector();
       var batch = c.resumeBatch();
       return new ProgressState(
@@ -587,7 +612,22 @@ public class RunExecutionContext {
                       batch.reviewPageKeys(),
                       false)),
           protocolHistory,
-          connection);
+          connection,
+          rebuildInput);
+    }
+
+    /** Preserve task progress while starting a new model conversation input. */
+    public ProgressState withNewModelInput(dev.mikoto2000.rei.llm.RunLlmConnection current) {
+      return new ProgressState(
+          information,
+          budget,
+          acquisitionOnlyIterations,
+          unknownIterations,
+          unknownReplanNotices,
+          continuity,
+          null,
+          java.util.Objects.requireNonNull(current),
+          true);
     }
 
     /**
@@ -907,7 +947,8 @@ public class RunExecutionContext {
                 resumeReviewPageKeys,
                 reconciliationHandoffUsed)),
         protocolHistory,
-        acceptedConnection);
+        acceptedConnection,
+        rebuildInput && protocolHistory == null);
   }
 
   /** 保存済みの状態を引き継ぐため、進捗を復元する。 */
@@ -1025,6 +1066,7 @@ public class RunExecutionContext {
     finishResumeBatch();
     reviewPageReconciled = false;
     reconciliationHandoffUsed = false;
+    rebuildInput = saved != null && saved.rebuildInput();
     if (saved == null) {
       evaluator.restoreInformation(null);
       return;
@@ -1155,6 +1197,12 @@ public class RunExecutionContext {
 
   public synchronized boolean isResumedContext() {
     return resumedContext;
+  }
+
+  private boolean rebuildInput;
+
+  public synchronized boolean rebuildsModelInput() {
+    return rebuildInput;
   }
 
   /** A depleted resumed execution must use its handed-off evidence before broad discovery. */

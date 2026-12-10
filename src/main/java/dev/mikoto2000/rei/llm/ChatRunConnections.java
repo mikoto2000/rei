@@ -55,6 +55,13 @@ final class ChatRunConnections {
     return selection.get();
   }
 
+  RunLlmConnection snapshot() {
+    var chosen = selection.get();
+    var connection = factory.capture(chosen.endpoint(), chosen.models().get(chosen.endpoint()));
+    requireSupportedProfile(connection);
+    return connection;
+  }
+
   String selectedEndpoint() {
     return selection.get().endpoint();
   }
