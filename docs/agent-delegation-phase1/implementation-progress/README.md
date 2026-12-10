@@ -6,4 +6,5 @@
 | Phase 2 | [現行契約と保存境界](phase-02.md) |
 | Phase 3 | [Local の縦方向実装](phase-03.md) |
 | Phase 4 | [v1 設定・管理・CLI と検証](phase-04.md) |
+| 全体 | [統合検証と品質](verification.md) |
 | 利用者向け | [Local SubAgent の操作](../../local-delegation.md) · [同梱 Role の設定例](../../../config/delegation/local-review.yaml) |
