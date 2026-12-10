@@ -1,0 +1,35 @@
+# Phase 7 実装依頼書 — Codex CLI と Claude Code
+
+れいのエージェント委譲基盤で、Phase 7 の範囲を実装してください。依頼開始時に Git を fetch し、承認済みの前段成果を基準にした専用ブランチ・Worktree を用意してください。起点 SHA と対象入口を記録してください。
+
+| 項目 | 条件 |
+| --- | --- |
+| 規模 | L |
+| 着手前提 | P4、P5、各 executable/auth/version inventory |
+| 目的・利用者に届く成果 | 個別の CLI Profile で、実装・レビュー経路の選択に必要な能力を確認できる |
+| 対象 | 2 adapter、process cleanup、隔離 cwd/home、auth alias、限定 review |
+| 対象外 | 一般 Shell、非隔離の編集、未審査の merge、CLI 一括切替 |
+| 既存再利用・変更対象 | CodexExternalAgentExecutor、ClaudeCodeReviews、existing implementation adapters |
+| 新規実装と変更手順 | Codex と Claude を別コミット。executable と process boundary を固定し、Claude の session owner を保存 |
+| 中断条件 | 実行体 drift、分離不足、子プロセスの停止を証明できない |
+| 切り戻し | 種別単位で閉じる。未確定 process/session は照合待ち |
+| 残留依存とリスク | Windows と他 OS の process 管理の差、catalog unsupported |
+
+## 実装を始める前に
+
+[Phase 1 の確定方針](../../confirmed-decisions.md)、[レビュー反映](../../phase1-e/review-r10-r15.md)、[Phase 1-F 計画](../README.md) を確認してください。当該 Phase の主要参照は [component-and-backend-migration.md](../component-and-backend-migration.md) · [backend-contract-tests.md](../backend-contract-tests.md) です。fetch 後に最新 origin/main と前 Phase の成果 SHA を比較し、差分が触れる機能・設定 schema・DB・権限を確認してください。前提が変わっていた場合は影響を示して実装計画を更新し、契約の変更が必要な場合はレビューに戻してください。
+
+## 実装中に維持する条件
+
+登録済みの実行体・隔離環境だけを使用し、子プロセスを管理外で継続させない。 原作業ツリーは専用 Worktree に持ち込まず、現行契約と新挙動を t_wada 流の Red → Green → Refactor で固めてください。characterization、各縦切り、切替など論理単位で小さくコミットしてください。
+
+## 検証と完了の証跡
+
+1. 既存 test と [現行特性化](../test-strategy.md) の該当 fixture を実行し、変更前後の入口・権限・副作用を記録してください。
+2. 新規・回帰試験で次を示してください。fixture process、exit reason、stream 制限、descendant kill、owner mismatch、承認取り消し。
+3. 実装差分をレビューし、[設計](../README.md) の対象 gate と [切替・復旧](../workflow-and-rollout.md) の条件を満たした根拠を提出してください。未実施条件は保留理由と影響範囲を記載してください。
+4. 変更ファイル、基準と成果の SHA、結果の再現コマンド、運用で残る capability と rollback 操作を提示してください。上記の中断条件が成立した場合は先へ進まず、最後に証明できた状態と復旧条件を記載してください。
+
+Live や実データの処分を行う場合は、対象フェーズの gate と別途の実行承認が必要です。対象入口の所有者と既存 ID の継続を保ち、権限／課金／受付の unknown を成功扱いしないでください。
+
+自己レビューの結果と、保留項目・後続への影響も報告してください。この Phase を提出したら作業を止め、利用者から次 Phase の指示を待ってください。

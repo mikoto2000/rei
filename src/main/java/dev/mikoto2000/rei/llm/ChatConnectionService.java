@@ -3,6 +3,8 @@ package dev.mikoto2000.rei.llm;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.service.ModelHolderService;
 import dev.mikoto2000.rei.modeloptions.ChatModelSelection.Selection;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.model.openai.autoconfigure.OpenAiChatProperties;
@@ -15,6 +17,7 @@ import org.springframework.beans.factory.ObjectProvider;
 @org.springframework.stereotype.Component
 public final class ChatConnectionService
     implements AutoCloseable,
+        dev.mikoto2000.rei.modeloptions.LocalDelegationModels,
         dev.mikoto2000.rei.modeloptions.ChatModelSelection,
         dev.mikoto2000.rei.modeloptions.ChatEndpointSelection<ChatConnectionService.Endpoint> {
   public static final String SELECTION_SCOPE =
@@ -38,6 +41,7 @@ public final class ChatConnectionService
   private final RunLlmConnectionFactory factory;
   private final ChatRunConnections connections;
   private final PinnedChatModels modelCache;
+  private final PinnedChatModels localModelCache;
   private final ChatModel routed;
   private final java.util.concurrent.ConcurrentMap<ClientKey, ChatClient> clients =
       new java.util.concurrent.ConcurrentHashMap<>();
@@ -113,6 +117,14 @@ public final class ChatConnectionService
                                         connection.accountRef(), connection.accountRegistration());
                             })
                         : model));
+    this.localModelCache =
+        new PinnedChatModels(
+            this::credential,
+            this::requireLocalDelegation,
+            captures.getIfAvailable(),
+            32,
+            (connection, model) -> models.decorateRunChatModel(model),
+            LocalDelegationNetwork.restrictedDns(okhttp3.Dns.SYSTEM));
     this.routed = new RunLlmConnectionModel(modelCache::model, factory::verifyBinding);
   }
 
@@ -402,6 +414,79 @@ public final class ChatConnectionService
     connections.release(owner);
   }
 
+  @Override
+  public boolean knowsConnection(String id) {
+    return catalog.profiles().stream().anyMatch(profile -> profile.id().equals(id));
+  }
+
+  @Override
+  public Bound bindLocalModel(String endpoint, String model) {
+    var connection = captureLocalDelegation(endpoint, model);
+    var capabilities =
+        new java.util.HashSet<>(java.util.Set.of("local-only", "structured-result", "cancel"));
+    if (connection.capabilities().get(LlmEndpointCapabilities.Capability.FUNCTION_CALLING)
+        == LlmEndpointCapabilities.Support.SUPPORTED) capabilities.add("tool-callback");
+    return new Bound(
+        connection.profileId(),
+        connection.endpoint().model(),
+        connection.fingerprint(),
+        capabilities,
+        () -> localDelegationModel(connection),
+        owner -> localDelegationOptions(connection, AgentRunContext.class.cast(owner)),
+        () -> localDelegationModels(connection));
+  }
+
+  /** Resolve an existing named connection without mutating normal chat selection. */
+  public RunLlmConnection captureLocalDelegation(String endpoint, String model) {
+    var declared =
+        catalog.profiles().stream()
+            .filter(profile -> profile.id().equals(endpoint))
+            .findFirst()
+            .orElseThrow(() -> new DelegationProblem(Code.CONNECTION_UNKNOWN));
+    if (!catalog.hasNamedProfiles()
+        || declared.provider() != LlmProvider.OPENAI_COMPATIBLE
+        || declared.authentication() != LlmAuthentication.NONE)
+      throw new DelegationProblem(Code.LOCAL_CONNECTION_UNVERIFIED);
+    var connection = factory.capture(endpoint, model);
+    requireLocalDelegation(connection);
+    return connection;
+  }
+
+  /** Create the native options for an independently owned Local child. */
+  public ToolCallingChatOptions localDelegationOptions(
+      RunLlmConnection connection, AgentRunContext owner) {
+    requireLocalDelegation(connection);
+    return bindRunOptions.apply(RunNativeOptions.options(connection), owner);
+  }
+
+  /** Reuse the pinned provider without inheriting today's interactive selection. */
+  public ChatModel localDelegationModel(RunLlmConnection connection) {
+    requireLocalDelegation(connection);
+    return localModelCache.model(connection);
+  }
+
+  /** Query only the metadata of a previously validated Local connection. */
+  public java.util.List<String> localDelegationModels(RunLlmConnection connection) {
+    requireLocalDelegation(connection);
+    return localModelCache.models(connection);
+  }
+
+  private void requireLocalDelegation(RunLlmConnection connection) {
+    var uri = java.net.URI.create(connection.endpoint().baseUrl());
+    if (!connection.named()
+        || connection.provider() != LlmProvider.OPENAI_COMPATIBLE
+        || connection.authentication() != LlmAuthentication.NONE
+        || connection.endpoint().apiType() != LlmApiType.CHAT_COMPLETIONS
+        || connection.capabilities().get(LlmEndpointCapabilities.Capability.CHAT_COMPLETIONS)
+            != LlmEndpointCapabilities.Support.SUPPORTED
+        || connection.capabilities().get(LlmEndpointCapabilities.Capability.STREAMING)
+            != LlmEndpointCapabilities.Support.SUPPORTED)
+      throw new DelegationProblem(Code.LOCAL_CONNECTION_UNVERIFIED);
+    if (!LocalDelegationNetwork.permits(uri))
+      throw new DelegationProblem(Code.LOCAL_ENDPOINT_DENIED);
+    factory.verifyBinding(connection);
+  }
+
   public void select(String endpoint) {
     connections.select(endpoint);
   }
@@ -475,5 +560,6 @@ public final class ChatConnectionService
   public void close() {
     clients.clear();
     modelCache.close();
+    localModelCache.close();
   }
 }
