@@ -234,6 +234,29 @@ class SqliteDelegationLedgerTest {
         .isEqualTo(SqliteDelegationLedger.State.READY);
   }
 
+  @Test
+  void expiryDuringTheCommitCannotStartTheTransport() {
+    var attempt = approve("first");
+    var lease = ledger.acquire(OWNER, attempt.id(), "worker", NOW, Duration.ofSeconds(15));
+    var clock = org.mockito.Mockito.mock(java.time.Clock.class);
+    org.mockito.Mockito.when(clock.instant()).thenReturn(NOW, NOW.plusSeconds(16));
+    assertThatThrownBy(() ->
+            ledger.handoff(
+                lease,
+                1,
+                PAYLOAD,
+                clock,
+                () -> {},
+                () -> {
+                  throw new AssertionError("An expired lease reached transport");
+                }))
+        .hasMessageContaining("expired at transport handoff");
+    var restarted = reopen();
+    restarted.recoverExpired(OWNER, attempt.id(), NOW.plusSeconds(16));
+    assertThat(restarted.inspect(OWNER, attempt.id()).orElseThrow().state())
+        .isEqualTo(SqliteDelegationLedger.State.UNKNOWN);
+  }
+
   private SqliteDelegationLedger.Lease grantLease(String key, String activation, String lineage) {
     var attempt = reopen().prepare(OWNER, plan(key, "profile-1"));
     reopen().useGrant(OWNER, attempt.id(), attempt.digest(), lineage, activation, NOW);

@@ -332,6 +332,16 @@ public final class SqliteDelegationLedger {
     return database.withWriterLock(() -> {
       checkCurrentPolicy.run();
       var operation = claim(lease, ordinal, payloadDigest, clock.instant());
+      // The SQLite commit may have crossed the deadline. Preserve its intent without sending.
+      checkCurrentPolicy.run();
+      database.read(db -> {
+        var row = owned(db, lease.scope(), lease.attempt());
+        var now = clock.instant();
+        requireAllowed(db, row.exposureScope());
+        requireStillGranted(db, row, now);
+        if (!current(row, lease, now)) throw refused("Lease expired at transport handoff");
+        return null;
+      });
       return new Dispatch<>(operation, startTransport.get());
     });
   }
