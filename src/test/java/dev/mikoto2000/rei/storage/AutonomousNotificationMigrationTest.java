@@ -98,6 +98,7 @@ class AutonomousNotificationMigrationTest {
     var topic = sources.register("公開利用を許可した話題", true, "fixture");
     try (var db = connection();
         var sql = db.createStatement()) {
+      sql.execute("DROP TABLE delegation_dispatch_routes");
       sql.execute("DROP TABLE delegation_preparations");
       sql.execute("DROP TABLE delegation_protected_attempts");
       sql.execute("DROP TABLE delegation_snapshots");
@@ -180,6 +181,7 @@ class AutonomousNotificationMigrationTest {
     prepare();
     try (var db = connection();
         var sql = db.createStatement()) {
+      sql.execute("DROP TABLE delegation_dispatch_routes");
       sql.execute("DROP TABLE delegation_preparations");
       sql.execute("DROP TABLE delegation_protected_attempts");
       sql.execute("DROP TABLE delegation_snapshots");

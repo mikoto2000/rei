@@ -315,13 +315,18 @@ public final class ChatGptSubAgentBackend {
    * @param redacted 秘密情報を除いた内容
    * @param rawBytes 元のバイト数
    */
-  private record Source(
+  public record Source(
       String referenceId,
       String path,
       String sha256,
       String content,
       boolean redacted,
-      @com.fasterxml.jackson.annotation.JsonIgnore int rawBytes) {}
+      @com.fasterxml.jackson.annotation.JsonIgnore int rawBytes) {
+    @Override
+    public String toString() {
+      return "Source[protected]";
+    }
+  }
 
   /**
    * 補助エージェントへの委譲で受け渡す準備済みグループを表す。
@@ -830,34 +835,48 @@ public final class ChatGptSubAgentBackend {
                   nativeReservation,
                   snapshotReads ? Math.max(1, role.maxSteps() - roleCalls.get() + 1) : 1);
             phase = "MODEL_REQUEST";
+            Runnable onDispatch =
+                () -> {
+                  submitted.set(true);
+                  dispatchedCount.incrementAndGet();
+                };
             var response =
-                execution.enabled()
-                    ? client.inferHistory(
+                "chatgpt-plan".equals(backendId)
+                        && client instanceof PlanClient planClient
+                        && planClient.enforcesDelegationOwnership()
+                    ? planClient.inferLegacyDelegation(
                         request.account(),
                         request.modelId(),
                         instructions,
-                        List.copyOf(history),
+                        execution.enabled()
+                            ? List.copyOf(history)
+                            : List.of(new PlanClient.Input("user", task)),
                         remaining,
-                        execution.maxInputBytes(),
-                        execution.maxOutputBytes(),
+                        execution.enabled() ? execution.maxInputBytes() : 262144,
+                        execution.enabled() ? execution.maxOutputBytes() : 1048576,
                         stop,
-                        () -> {
-                          submitted.set(true);
-                          dispatchedCount.incrementAndGet();
-                        })
-                    : client.infer(
-                        request.account(),
-                        request.modelId(),
-                        instructions,
-                        task,
-                        remaining,
-                        262144,
-                        1048576,
-                        stop,
-                        () -> {
-                          submitted.set(true);
-                          dispatchedCount.incrementAndGet();
-                        });
+                        onDispatch)
+                    : execution.enabled()
+                        ? client.inferHistory(
+                            request.account(),
+                            request.modelId(),
+                            instructions,
+                            List.copyOf(history),
+                            remaining,
+                            execution.maxInputBytes(),
+                            execution.maxOutputBytes(),
+                            stop,
+                            onDispatch)
+                        : client.infer(
+                            request.account(),
+                            request.modelId(),
+                            instructions,
+                            task,
+                            remaining,
+                            262144,
+                            1048576,
+                            stop,
+                            onDispatch);
             callUsage = response.totalTokens();
             if (backendId.equals("codex-app-server")) externalTrace = client.takeTrace();
             knownTerminal = response.state() != PlanSseAssembler.State.OUTCOME_UNKNOWN;
@@ -1304,9 +1323,18 @@ public final class ChatGptSubAgentBackend {
 
   /** 必要な内容を参照できるよう、取得元一覧を読み取る。 */
   private List<Source> readSources(AgentRunContext owner, List<String> paths) {
+    return captureSources(
+        owner.projectRoot(), paths, (tool, input) -> authorize.apply(owner).accept(tool, input));
+  }
+
+  /** The existing Plan disclosure boundary, without credentials or network access. */
+  public static List<Source> captureSources(
+      Path projectRoot,
+      List<String> paths,
+      java.util.function.BiConsumer<String, String> authorizeRead) {
     Path root;
     try {
-      root = owner.projectRoot().toRealPath();
+      root = projectRoot.toRealPath();
     } catch (java.io.IOException | SecurityException failure) {
       throw ChatGptException.delegation(ChatGptException.DelegationFailure.SOURCE_ROOT_UNAVAILABLE);
     }
@@ -1331,7 +1359,7 @@ public final class ChatGptSubAgentBackend {
           throw ChatGptException.source(ChatGptException.SourceFailure.PATH_NOT_ALLOWED, index);
         if (Files.size(file) > 262144)
           throw ChatGptException.source(ChatGptException.SourceFailure.TOO_LARGE, index);
-        authorize.apply(owner).accept("readFile", file.toString());
+        authorizeRead.accept("readFile", file.toString());
         byte[] bytes;
         try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
           bytes = input.readNBytes(262145);

@@ -150,6 +150,31 @@ public final class PlanClient
     });
   }
 
+  private dev.mikoto2000.rei.toolcontract.PlanDispatchOwnership delegationOwnership;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void setDelegationOwnership(dev.mikoto2000.rei.toolcontract.PlanDispatchOwnership ownership) {
+    this.delegationOwnership = ownership;
+  }
+
+  public boolean enforcesDelegationOwnership() {
+    return delegationOwnership != null;
+  }
+
+  public record AccountBinding(String registration, String billingScope) {}
+
+  /** Reads the existing provider binding without refreshing credentials or requesting models. */
+  public AccountBinding delegationBinding(String account) {
+    return oauth.delegationBinding(account);
+  }
+
+  private enum Dispatch {
+    CHAT,
+    LEGACY,
+    FIXED,
+    MANAGED
+  }
+
   /** Observes local authorization without reading tokens into the common connection layer. */
   @Override
   public String registration(String account) {
@@ -427,6 +452,53 @@ public final class PlanClient
       int receiveLimit,
       BooleanSupplier cancelled,
       Runnable onDispatch) {
+    return inferHistory(
+        account,
+        model,
+        instructions,
+        input,
+        timeout,
+        sendLimit,
+        receiveLimit,
+        cancelled,
+        onDispatch,
+        Dispatch.CHAT);
+  }
+
+  public PlanSseAssembler.Result inferLegacyDelegation(
+      String account,
+      String model,
+      String instructions,
+      List<Input> input,
+      Duration timeout,
+      int sendLimit,
+      int receiveLimit,
+      BooleanSupplier cancelled,
+      Runnable onDispatch) {
+    return inferHistory(
+        account,
+        model,
+        instructions,
+        input,
+        timeout,
+        sendLimit,
+        receiveLimit,
+        cancelled,
+        onDispatch,
+        Dispatch.LEGACY);
+  }
+
+  private PlanSseAssembler.Result inferHistory(
+      String account,
+      String model,
+      String instructions,
+      List<Input> input,
+      Duration timeout,
+      int sendLimit,
+      int receiveLimit,
+      BooleanSupplier cancelled,
+      Runnable onDispatch,
+      Dispatch lane) {
     input = List.copyOf(input);
     // 扱える量を超える要求を検出し、上限に応じた扱いを選ぶ。
     if (input.isEmpty() || input.size() > 16) throw ChatGptException.of(SEND_LIMIT);
@@ -442,7 +514,7 @@ public final class PlanClient
     byte[] body = encodeRequest(model, instructions, input);
     if (body.length > sendLimit) throw ChatGptException.of(SEND_LIMIT);
     return inferEncoded(
-        account, registration, model, body, deadline, receiveLimit, stop, onDispatch, null);
+        account, registration, model, body, deadline, receiveLimit, stop, onDispatch, null, lane);
   }
 
   /** Immutable request bytes from the existing Plan encoder, with a fixed auth registration. */
@@ -505,6 +577,25 @@ public final class PlanClient
       int receiveLimit,
       BooleanSupplier cancelled,
       java.util.function.Consumer<Runnable> handoff) {
+    return inferFixed(fixed, timeout, receiveLimit, cancelled, handoff, Dispatch.FIXED);
+  }
+
+  public PlanSseAssembler.Result inferManagedDelegation(
+      FixedRequest fixed,
+      Duration timeout,
+      int receiveLimit,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Runnable> handoff) {
+    return inferFixed(fixed, timeout, receiveLimit, cancelled, handoff, Dispatch.MANAGED);
+  }
+
+  private PlanSseAssembler.Result inferFixed(
+      FixedRequest fixed,
+      Duration timeout,
+      int receiveLimit,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Runnable> handoff,
+      Dispatch lane) {
     if (!(transport instanceof PlanTransport.Guarded))
       throw ChatGptException.of(ChatGptException.Code.PERMISSION_DENIED);
     java.util.Objects.requireNonNull(handoff);
@@ -526,7 +617,8 @@ public final class PlanClient
         receiveLimit,
         cancelled,
         () -> {},
-        handoff);
+        handoff,
+        lane);
   }
 
   private PlanSseAssembler.Result inferEncoded(
@@ -538,13 +630,21 @@ public final class PlanClient
       int receiveLimit,
       BooleanSupplier stop,
       Runnable onDispatch,
-      java.util.function.Consumer<Runnable> handoff) {
+      java.util.function.Consumer<Runnable> handoff,
+      Dispatch lane) {
     try (var request = begin(account, registration, model)) {
       var invalidated = request.invalidated().toCompletableFuture();
       BooleanSupplier requestStop = () -> stop.getAsBoolean() || invalidated.isDone();
       var token = oauth.access(account, registration);
       if (requestStop.getAsBoolean()) throw ChatGptException.of(CANCELLED);
       if (System.nanoTime() >= deadline) throw ChatGptException.of(TIMEOUT);
+      if (lane == Dispatch.LEGACY && delegationOwnership != null)
+        delegationOwnership.requireLegacy(PlanOAuth.delegationScope(token));
+      if (lane == Dispatch.MANAGED) {
+        if (delegationOwnership == null)
+          throw ChatGptException.of(ChatGptException.Code.PERMISSION_DENIED);
+        delegationOwnership.requireManaged(PlanOAuth.delegationScope(token));
+      }
       onDispatch.run();
       var uri = URI.create(PlanOAuth.RESOURCE + "/responses");
       var headers =
