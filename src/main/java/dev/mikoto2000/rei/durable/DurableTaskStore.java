@@ -171,6 +171,11 @@ public final class DurableTaskStore {
     return read(db -> status(db, scope, id));
   }
 
+  /** Read-only lookup for optional references. Missing and out-of-scope tasks are indistinguishable. */
+  public java.util.Optional<Task> findStatus(Scope scope, String id) {
+    return read(db -> java.util.Optional.ofNullable(findStatus(db, scope, id)));
+  }
+
   public Source source(Scope scope, String task) {
     return read(db -> {
       var owner = status(db, scope, task);
@@ -188,6 +193,12 @@ public final class DurableTaskStore {
   }
 
   Task status(Connection db, Scope scope, String id) throws SQLException {
+    var task = findStatus(db, scope, id);
+    if (task == null) throw new IllegalArgumentException("TASK_ACCESS_DENIED");
+    return task;
+  }
+
+  private Task findStatus(Connection db, Scope scope, String id) throws SQLException {
     try (var query =
             statement(
                 db,
@@ -197,7 +208,7 @@ public final class DurableTaskStore {
                 scope.session(),
                 scope.root());
         var row = query.executeQuery()) {
-      if (!row.next()) throw new IllegalArgumentException("TASK_ACCESS_DENIED");
+      if (!row.next()) return null;
       return new Task(
           row.getString("id"),
           row.getString("snapshot"),

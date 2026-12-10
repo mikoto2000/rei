@@ -204,7 +204,9 @@ public class ToolDiscoveryStore {
           if (ledger != null) store = ledger.durableTasks();
         }
         yield store == null
-            || !"DONE".equals(store.status(new DurableTaskStore.Scope(p, s, r), id).state());
+            || store.findStatus(new DurableTaskStore.Scope(p, s, r), id)
+                .filter(task -> !"DONE".equals(task.state()))
+                .isPresent();
       }
       case "subagent" -> {
         var payload =
