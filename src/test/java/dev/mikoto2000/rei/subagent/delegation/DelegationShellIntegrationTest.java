@@ -49,14 +49,15 @@ class DelegationShellIntegrationTest {
 
   @Test
   void reloadPlanAndRunReachOnePinnedLocalRunnerFromTheShell() throws Exception {
-    Files.writeString(
-        root.resolve("local.yaml"),
+    var file = root.resolve("local.yaml");
+    var definition =
         """
         api-version: rei.delegation/v1
         roles:
           - id: role
             name: Fixture
             system-prompt: Inspect this fixture.
+            tools: [readMultiFile]
         profiles:
           - id: local
             type: rei
@@ -64,14 +65,25 @@ class DelegationShellIntegrationTest {
             model: {mode: backend-default}
         policies:
           - id: reads
-            access: {data-mode: local-only}
+            access: {data-mode: local-only, tool-allow: [readMultiFile]}
         agents:
           - id: review
             role: role
             policy: reads
             backend: {default: local}
-        """);
-    var toolPolicy = new SubAgentToolPolicy(Set.of());
+        """;
+    Files.writeString(file, definition);
+    var toolPolicy = new SubAgentToolPolicy(Set.of("readMultiFile"));
+    var tool = mock(org.springframework.ai.tool.ToolCallback.class);
+    when(tool.getToolMetadata())
+        .thenReturn(org.springframework.ai.tool.metadata.ToolMetadata.builder().build());
+    when(tool.getToolDefinition())
+        .thenReturn(
+            org.springframework.ai.tool.definition.ToolDefinition.builder()
+                .name("readMultiFile")
+                .description("Read fixture files")
+                .inputSchema("{}")
+                .build());
     var loader = new SubAgentDefinitionLoader(toolPolicy, ignored -> false);
     var legacy = new SubAgentRegistry(root.resolve("legacy"), loader);
     var clock = Clock.systemUTC();
@@ -86,12 +98,15 @@ class DelegationShellIntegrationTest {
             ignored -> {
               throw new AssertionError("Legacy options must not be reached");
             },
-            List::of,
+            () -> List.of(tool),
             new CommandCancellationService(clock),
             new AgentEventFactory(clock),
             bus::publish,
             clock);
     var calls = new AtomicInteger();
+    var delayed =
+        new java.util.concurrent.atomic.AtomicReference<
+            java.util.function.Supplier<ChatResponse>>();
     var connection = mock(RunLlmConnection.class);
     var endpoint = mock(ResolvedLlmEndpoint.class);
     when(connection.endpoint()).thenReturn(endpoint);
@@ -114,6 +129,8 @@ class DelegationShellIntegrationTest {
               public Flux<ChatResponse> stream(Prompt request) {
                 calls.incrementAndGet();
                 assertThat(request.getOptions().getModel()).isEqualTo("fixture-model");
+                var next = delayed.getAndSet(null);
+                if (next != null) return Flux.defer(() -> Flux.just(next.get()));
                 return Flux.just(
                     new ChatResponse(
                         List.of(
@@ -160,14 +177,40 @@ class DelegationShellIntegrationTest {
     assertThat(receipt.path("data").path("observedModel").asString()).isEqualTo("UNKNOWN");
     assertThat(receipt.path("data").path("resultStatus").asString()).isEqualTo("SUCCESS");
 
+    delayed.set(() -> {
+      try {
+        Files.writeString(
+            file, definition.replace("tool-allow: [readMultiFile]", "tool-allow: []"));
+      } catch (java.io.IOException error) {
+        throw new java.io.UncheckedIOException(error);
+      }
+      assertThat(administration.reload().valid()).isTrue();
+      return new ChatResponse(
+          List.of(
+              new Generation(
+                  AssistantMessage.builder()
+                      .content("")
+                      .toolCalls(
+                          List.of(
+                              new AssistantMessage.ToolCall(
+                                  "late", "function", "readMultiFile", "{}")))
+                      .build())));
+    });
+    output.getBuffer().setLength(0);
+    assertThat(shell.execute("run", "review", "--task", "Inspect", "--format", "json"))
+        .isEqualTo(3);
+    assertThat(output.toString()).contains("LOCAL_TOOL_DENIED");
+    org.mockito.Mockito.verify(tool, org.mockito.Mockito.never()).call(any(), any());
+    org.mockito.Mockito.verify(tool, org.mockito.Mockito.never()).call(any());
+
     Files.writeString(
-        root.resolve("local.yaml"),
+        file,
         "api-version: rei.delegation/v1\nroles: [{id: role, name: Role, system-prompt: Read}]\n");
     assertThat(shell.execute("config", "reload")).isZero();
     output.getBuffer().setLength(0);
     assertThat(shell.execute("run", "review", "--task", "Inspect", "--format", "json"))
         .isEqualTo(5);
     assertThat(output.toString()).contains("MIGRATED_AGENT_UNAVAILABLE");
-    assertThat(calls).hasValue(1);
+    assertThat(calls).hasValue(2);
   }
 }

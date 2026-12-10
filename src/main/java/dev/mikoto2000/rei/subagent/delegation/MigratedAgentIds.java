@@ -18,6 +18,7 @@ import java.util.Set;
 final class MigratedAgentIds {
   private static final LinkOption NOFOLLOW = LinkOption.NOFOLLOW_LINKS;
   private final Path directory;
+  private Set<String> observed = Set.of();
 
   MigratedAgentIds(Path directory) {
     this.directory = directory;
@@ -26,7 +27,9 @@ final class MigratedAgentIds {
   Set<String> read() {
     var file = directory.resolve(".local-owners");
     if (Files.notExists(file, NOFOLLOW)) {
-      if (!Files.notExists(directory.resolve(".local-owners.lock"), NOFOLLOW)) throw unavailable();
+      if (!observed.isEmpty()
+          || !Files.notExists(directory.resolve(".local-owners.lock"), NOFOLLOW))
+        throw unavailable();
       return Set.of();
     }
     try {
@@ -45,7 +48,9 @@ final class MigratedAgentIds {
       for (int i = 2; i < rows.length - 1; i++) {
         if (!ids.add(DelegationConfigLoader.id(rows[i], "owned-agent"))) throw unavailable();
       }
-      return Set.copyOf(ids);
+      if (!ids.containsAll(observed)) throw unavailable();
+      observed = Set.copyOf(ids);
+      return observed;
     } catch (IOException | IllegalArgumentException error) {
       throw unavailable();
     }
@@ -78,6 +83,7 @@ final class MigratedAgentIds {
         DelegationConfigFiles.directory(directory);
         Files.move(
             temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        observed = Set.copyOf(union);
       }
     } catch (IOException | java.nio.channels.OverlappingFileLockException failure) {
       throw unavailable();

@@ -174,6 +174,13 @@ class DelegationConfigTest {
             () -> config.requireOperation(initial, plan, List.of("webSearchAndRead"), 0, elapsed))
         .hasMessage("LOCAL_TOOL_DENIED");
     Files.writeString(
+        path, DEFINITION.replace("[readMultiFile]", "[readMultiFile, grepMultiQuery]"));
+    assertThat(config.reload().valid()).isTrue();
+    assertThat(config.snapshot().policies().get("reads").tools()).contains("grepMultiQuery");
+    assertThatThrownBy(
+            () -> config.requireOperation(initial, plan, List.of("grepMultiQuery"), 0, elapsed))
+        .hasMessage("LOCAL_TOOL_DENIED");
+    Files.writeString(
         path,
         DEFINITION.replace("data-mode: local-only,", "filesystem: read, data-mode: local-only,"));
     assertThat(config.reload().valid()).isTrue();
@@ -181,6 +188,46 @@ class DelegationConfigTest {
         .isEqualTo(DelegationDefinitions.DirectFilesystem.READ);
     assertThatThrownBy(() -> config.requireOperation(initial, plan, List.of(), 1, elapsed))
         .hasMessage("EXECUTION_DISABLED");
+  }
+
+  @Test
+  void operationsUseCurrentBudgetAndRejectChangedProfileAfterReload() throws Exception {
+    var file = root.resolve("agent.yaml");
+    Files.writeString(file, DEFINITION);
+    var config = config();
+    assertThat(config.reload().valid()).isTrue();
+    var initial = config.snapshot();
+    var plan =
+        new DelegationService.Summary(
+            initial.revision(),
+            "review",
+            "local",
+            "rei",
+            null,
+            "model",
+            List.of("readMultiFile"),
+            "none");
+    var zero = java.time.Duration.ZERO;
+    config.requireOperation(initial, plan, List.of(), 2, zero);
+    Files.writeString(
+        file,
+        DEFINITION.replace("    access:", "    limits: {max-steps: 1, timeout: 1s}\n    access:"));
+    assertThat(config.reload().valid()).isTrue();
+    assertThatThrownBy(() -> config.requireOperation(initial, plan, List.of(), 2, zero))
+        .hasMessage("PROFILE_DENIED");
+    assertThatThrownBy(() ->
+            config.requireOperation(initial, plan, List.of(), 1, java.time.Duration.ofSeconds(1)))
+        .hasMessage("TIMEOUT");
+    Files.writeString(
+        file, DEFINITION.replace("{mode: backend-default}", "{mode: explicit, id: replacement}"));
+    assertThat(config.reload().valid()).isTrue();
+    assertThatThrownBy(() -> config.requireOperation(initial, plan, List.of(), 1, zero))
+        .hasMessage("EXECUTION_DISABLED");
+    Files.writeString(file, DEFINITION.replace("role: review", "role: absent"));
+    assertThat(config.reload().valid()).isFalse();
+    config.setDenied("local", true);
+    assertThatThrownBy(() -> config.requireOperation(initial, plan, List.of(), 1, zero))
+        .hasMessage("PROFILE_REVOKED");
   }
 
   @Test
@@ -201,13 +248,15 @@ class DelegationConfigTest {
     assertThat(restarted.migratedIds()).doesNotContain("legacy");
     Files.delete(root.resolve(".local-owners"));
     assertThatThrownBy(restarted::migratedIds).hasMessage("OWNERSHIP_UNAVAILABLE");
+    Files.delete(root.resolve(".local-owners.lock"));
+    assertThatThrownBy(restarted::migratedIds).hasMessage("OWNERSHIP_UNAVAILABLE");
   }
 
   private DelegationConfiguration config() {
     return new DelegationConfiguration(
         new DelegationConfigLoader(
             root,
-            new SubAgentToolPolicy(Set.of("readMultiFile", "webSearchAndRead")),
+            new SubAgentToolPolicy(Set.of("readMultiFile", "webSearchAndRead", "grepMultiQuery")),
             "loopback"::equals));
   }
 }
