@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
@@ -24,8 +25,8 @@ class CheckpointProtocolResumeTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"compatible", "endpoint", "missing", "incomplete"})
-  void checkpointReferencesRestoreOnlyACompatibleCompletedProtocolPrefix(String condition) {
+      strings = {"compatible", "endpoint", "missing", "incomplete", "malformed"})
+  void checkpointReferencesRestoreACompatibleProtocolPrefix(String condition) {
     var source = new org.sqlite.SQLiteDataSource();
     source.setUrl("jdbc:sqlite:" + directory.resolve("protocol.db"));
     var store = new ModelMessagePayloadStore(source);
@@ -47,11 +48,16 @@ class CheckpointProtocolResumeTest {
             .build();
     var assistantRef = old.reference(assistant);
     var results =
-        condition.equals("incomplete")
-            ? List.of(new ToolResponseMessage.ToolResponse("one", "fixture", "first"))
-            : List.of(
-                new ToolResponseMessage.ToolResponse("one", "fixture", "first"),
-                new ToolResponseMessage.ToolResponse("two", "fixture", "second"));
+        switch (condition) {
+          case "incomplete" ->
+              List.of(new ToolResponseMessage.ToolResponse("one", "fixture", "first"));
+          case "malformed" ->
+              List.of(new ToolResponseMessage.ToolResponse("unknown", "fixture", "first"));
+          default ->
+              List.of(
+                  new ToolResponseMessage.ToolResponse("one", "fixture", "first"),
+                  new ToolResponseMessage.ToolResponse("two", "fixture", "second"));
+        };
     var resultRef = old.reference(ToolResponseMessage.builder().responses(results).build());
     var history =
         new ModelMessagePayloadStore.History(
@@ -98,6 +104,19 @@ class CheckpointProtocolResumeTest {
     var progress =
         new RunExecutionContext.ProgressState(
             null, new OutputLimitRunBudget(2, 8).snapshot(), 0, 0, 0, null, history);
+    if (condition.equals("incomplete")) {
+      assertThat(execution.restoreProgress(progress, references)).isEqualTo(2);
+      assertThat(execution.protocolHistorySnapshot().entries())
+          .containsExactly(history.entries().getFirst());
+      var restored = execution.takeResumeMessages();
+      assertThat(restored).hasSize(2);
+      assertThat(restored.getFirst()).isInstanceOf(UserMessage.class);
+      assertThat(restored.getLast())
+          .isInstanceOfSatisfying(
+              SystemMessage.class,
+              notice -> assertThat(notice.getText()).contains("Check recorded outcomes"));
+      return;
+    }
     if (!condition.equals("compatible")) {
       assertThatThrownBy(() -> execution.restoreProgress(progress, references))
           .isInstanceOf(IllegalStateException.class);
@@ -105,7 +124,7 @@ class CheckpointProtocolResumeTest {
       assertThat(execution.takeResumeMessages()).isEmpty();
       return;
     }
-    execution.restoreProgress(progress, references);
+    assertThat(execution.restoreProgress(progress, references)).isZero();
     assertThat(execution.protocolHistorySnapshot().run()).isEqualTo("new");
     assertThat(execution.protocolHistorySnapshot().entries()).isEqualTo(history.entries());
     execution.preserveUserMessage(new UserMessage("host checkpoint resume control"));
