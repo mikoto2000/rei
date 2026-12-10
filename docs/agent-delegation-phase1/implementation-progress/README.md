@@ -1,0 +1,9 @@
+# Phase 2〜4 実装記録
+
+| 工程 | 記録 |
+| --- | --- |
+| 設計準備 | [PR #686 と resume](resume-delta.md) · [R16〜R18](review-r16-r18.md) |
+| Phase 2 | [現行契約と保存境界](phase-02.md) |
+| Phase 3 | [Local の縦方向実装](phase-03.md) |
+| Phase 4 | [v1 設定・管理・CLI と検証](phase-04.md) |
+| 利用者向け | [Local SubAgent の操作](../../local-delegation.md) · [同梱 Role の設定例](../../../config/delegation/local-review.yaml) |
