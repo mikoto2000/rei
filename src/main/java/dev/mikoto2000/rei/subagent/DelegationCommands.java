@@ -81,6 +81,7 @@ public final class DelegationCommands {
 
   @Command(
       name = "config",
+      description = "Manage v1 delegation YAML and Local profile controls",
       subcommands = {
         Init.class,
         Validate.class,
@@ -174,6 +175,7 @@ public final class DelegationCommands {
 
   @Command(
       name = "backend",
+      description = "Inspect Local profiles and model metadata",
       subcommands = {Models.class, Status.class})
   public static final class Backend extends RootAction {
     @Override
