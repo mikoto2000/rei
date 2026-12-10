@@ -250,7 +250,7 @@ class SqliteDelegationLedgerTest {
                 () -> {
                   throw new AssertionError("An expired lease reached transport");
                 }))
-        .hasMessageContaining("expired at transport handoff");
+        .hasRootCauseMessage("Lease expired at transport handoff");
     var restarted = reopen();
     restarted.recoverExpired(OWNER, attempt.id(), NOW.plusSeconds(16));
     assertThat(restarted.inspect(OWNER, attempt.id()).orElseThrow().state())

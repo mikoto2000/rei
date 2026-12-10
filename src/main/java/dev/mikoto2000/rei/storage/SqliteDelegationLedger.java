@@ -59,7 +59,7 @@ public final class SqliteDelegationLedger {
       if (payloadDigests.isEmpty() || payloadDigests.size() > 16)
         throw new IllegalArgumentException("Invalid operation count");
       payloadDigests.forEach(SqliteDelegationLedger::requireDigest);
-      deadline.toEpochMilli();
+      deadline = Instant.ofEpochMilli(deadline.toEpochMilli());
     }
   }
 
@@ -604,21 +604,30 @@ public final class SqliteDelegationLedger {
 
   private static Optional<Row> find(Connection db, Scope scope, String key, String value)
       throws SQLException {
-    String filter = key.equals("id") ? "id" : "admission";
     try (var sql =
-            statement(
-                db,
-                """
-                SELECT id,digest,state,epoch,worker,lease_until,deadline,exposure_scope,approval,payload_digests,
-                  binding_digest,grant_lineage,activation,registration,model
-                FROM delegation_attempts WHERE project=? AND session=? AND principal=? AND
-                """
-                    + filter
-                    + "=?",
-                scope.project(),
-                scope.session(),
-                scope.principal(),
-                value);
+            key.equals("id")
+                ? statement(
+                    db,
+                    """
+                    SELECT id,digest,state,epoch,worker,lease_until,deadline,exposure_scope,approval,payload_digests,
+                      binding_digest,grant_lineage,activation,registration,model
+                    FROM delegation_attempts WHERE project=? AND session=? AND principal=? AND id=?
+                    """,
+                    scope.project(),
+                    scope.session(),
+                    scope.principal(),
+                    value)
+                : statement(
+                    db,
+                    """
+                    SELECT id,digest,state,epoch,worker,lease_until,deadline,exposure_scope,approval,payload_digests,
+                      binding_digest,grant_lineage,activation,registration,model
+                    FROM delegation_attempts WHERE project=? AND session=? AND principal=? AND admission=?
+                    """,
+                    scope.project(),
+                    scope.session(),
+                    scope.principal(),
+                    value);
         var rows = sql.executeQuery()) {
       if (!rows.next()) return Optional.empty();
       return Optional.of(
