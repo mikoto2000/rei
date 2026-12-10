@@ -72,15 +72,24 @@ Local の `filesystem: none` は Runtime 自身による直接アクセスを禁
 
 `--format json` は `apiVersion`、`code`、`message`、`data`、`diagnostics`、`actions`、`correlationId` を返します。text はコード、結果、次の操作を表示します。ひな形の text 出力は YAML のままです。
 
-| 終了 | 診断コードの例 |
+| 終了 | 主な診断コード |
 | --- | --- |
 | 0 | OK、ACCEPTED |
 | 1 | INTERNAL_ERROR、LOCAL_EXECUTION_FAILED |
-| 2 | INVALID_TASK、INVALID_FORMAT、PROFILE_UNKNOWN、設定診断 |
+| 2 | INVALID_TASK、INVALID_ARGUMENTS、INVALID_FORMAT、PROFILE_UNKNOWN、設定診断 |
 | 3 | PROFILE_DENIED、PROFILE_REVOKED、LOCAL_TOOL_DENIED、LOCAL_ENDPOINT_DENIED、APPROVAL_REQUIRED |
 | 4 | BACKEND_UNSUPPORTED、CAPABILITY_UNVERIFIED、DIRECT_FILESYSTEM_UNSUPPORTED |
 | 5 | UNAVAILABLE、TIMEOUT、MIGRATED_AGENT_UNAVAILABLE、OWNERSHIP_UNAVAILABLE |
 | 6 | POLICY_BUSY、CONFLICT、OUTCOME_UNKNOWN |
+
+出力形式を省略した場合の Profile 失効の出力例です。
+
+```text
+PROFILE_REVOKED | The operation is outside the effective authorization.
+Next: /subagent backend status <profile>
+```
+
+同じ診断を `--format json` で取得する例です。
 
 ```json
 {"apiVersion":"rei.delegation/v1","code":"PROFILE_REVOKED","message":"The operation is outside the effective authorization.","data":{},"diagnostics":[],"actions":["/subagent backend status <profile>"],"correlationId":"e0efa3dd-d05f-468a-a777-faacf8624013"}
