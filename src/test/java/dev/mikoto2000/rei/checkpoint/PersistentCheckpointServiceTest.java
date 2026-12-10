@@ -18,20 +18,30 @@ import dev.mikoto2000.rei.core.policy.InvalidToolArgumentsException;
 import dev.mikoto2000.rei.core.stagnation.ExecutionStoppedException;
 import dev.mikoto2000.rei.core.stagnation.ProgressEvaluator;
 import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
+import dev.mikoto2000.rei.core.stagnation.StagnationDetector;
 import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
 import dev.mikoto2000.rei.event.ToolEventCallbackDecorator;
+import dev.mikoto2000.rei.llm.LlmApiType;
+import dev.mikoto2000.rei.llm.LlmAuthentication;
+import dev.mikoto2000.rei.llm.LlmCapabilities;
+import dev.mikoto2000.rei.llm.LlmProvider;
 import dev.mikoto2000.rei.llm.OutputLimitRunBudget;
+import dev.mikoto2000.rei.llm.ReasoningReplayMode;
+import dev.mikoto2000.rei.llm.ResolvedLlmEndpoint;
+import dev.mikoto2000.rei.llm.RunLlmConnection;
 import dev.mikoto2000.rei.toolcontract.ArgumentIssue;
 import dev.mikoto2000.rei.toolcontract.ToolReadRejectedException;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -43,6 +53,66 @@ import org.sqlite.SQLiteDataSource;
 /** 保存される再開用の記録サービスの結果と状態の契約を検証するテスト。 */
 @Tag("integration")
 class PersistentCheckpointServiceTest {
+  @Test
+  void modelHandoffUsesSavedCountersWithoutSerializingTheConnection() {
+    var endpoint =
+        new ResolvedLlmEndpoint(
+            "fixture",
+            1,
+            LlmApiType.CHAT_COMPLETIONS,
+            "http://localhost",
+            "fixture-ref",
+            "fixture-model",
+            new LlmCapabilities(ReasoningReplayMode.NONE, null),
+            null,
+            null,
+            Duration.ofSeconds(30));
+    var connection =
+        new RunLlmConnection(
+            "fixture",
+            true,
+            LlmProvider.OPENAI_COMPATIBLE,
+            LlmAuthentication.NONE,
+            null,
+            null,
+            endpoint,
+            Map.of(),
+            Map.of());
+    var continuity =
+        new RunExecutionContext.Continuity(
+            new StagnationDetector.State(2, 0, false, null, null),
+            new ProgressEvaluator.State(null, 4, Set.of(), Set.of(), Set.of()),
+            0,
+            0,
+            null,
+            List.of(),
+            null);
+    var task = state().taskId();
+    service.finish(owner, "INTERRUPTED");
+    var resumed = service.resume("A", task, AgentRunContext.RequestSource.SHELL);
+    var resumedOwner = new AgentRunContext(resumed.runId(), "session", root, "A");
+    service.preserveResults(
+        resumedOwner,
+        List.of(),
+        new RunExecutionContext.ProgressState(
+            null,
+            new OutputLimitRunBudget.Snapshot(0, 0, 0, false, 3),
+            0,
+            0,
+            0,
+            continuity,
+            null,
+            connection));
+
+    var handoff = service.modelHandoff(resumed.runId()).text();
+
+    assertTrue(handoff.contains("\"noProgress\":2"));
+    assertTrue(handoff.contains("\"replansUsed\":3"));
+    assertTrue(handoff.contains("\"restorationUsed\":4"));
+    assertFalse(handoff.contains("readTimeout"));
+    assertFalse(handoff.contains("fixture-model"));
+  }
+
   /** 保存や復元を既存データから独立して検証するための一時ディレクトリ。 */
   @TempDir Path root;
 
@@ -72,7 +142,7 @@ class PersistentCheckpointServiceTest {
 
   /** 各検証を独立した状態で始められるよう、依存先と検証データを準備する。 */
   @Test
-  void nativeProgressUsesTheResumedCheckpointRevisionAsReplayAuthority() {
+  void nativeProgressUsesTheLatestCheckpointRevisionAcrossRepeatedResumes() {
     var source = new SQLiteDataSource();
     source.setUrl("jdbc:sqlite:" + root.resolve("protocol.db"));
     var payloads = new dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore(source);
@@ -168,6 +238,31 @@ class PersistentCheckpointServiceTest {
         () ->
             service.protocolReferences(
                 new AgentRunContext(context.runId(), "wrong-session", root, "A")));
+
+    // The first resume saves history under its own run; the next one fails before saving new input.
+    service.preserveResults(context, List.of(), execution.progressSnapshot());
+    var task = state().taskId();
+    var sourceRun = state().protocolHistory().run();
+    assertEquals(context.runId(), sourceRun);
+    service.finish(context, "FAILED");
+    payloads.releaseRun(exchange.scope(), context.runId());
+
+    var retry = service.resume("A", task, AgentRunContext.RequestSource.SHELL);
+    service.finish(new AgentRunContext(retry.runId(), "session", root, "A"), "FAILED");
+    assertEquals(sourceRun, state().protocolHistory().run());
+
+    var resumedAgain = service.resume("A", task, AgentRunContext.RequestSource.SHELL);
+    var resumedOwner = new AgentRunContext(resumedAgain.runId(), "session", root, "A");
+    var transferred = service.protocolReferences(resumedOwner);
+    assertEquals(sourceRun, state().protocolHistory().run());
+    assertEquals(references.size(), transferred.size());
+    var checkpointOwner =
+        dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.checkpointOwner(
+            "A", task, state().revision());
+    assertTrue(transferred.stream().allMatch(pointer -> checkpointOwner.equals(pointer.owner())));
+    for (var pointer : transferred) {
+      assertNotNull(payloads.load(exchange.scope(), pointer.reference(), pointer.kind(), pointer.owner()));
+    }
   }
 
   @Test

@@ -1,8 +1,11 @@
 package dev.mikoto2000.rei.modelmessage;
 
 import java.util.List;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 
 /** Pure transaction boundaries shared by context compression and checkpoint recovery. */
 public final class ModelMessageTransactions {
@@ -13,20 +16,41 @@ public final class ModelMessageTransactions {
    * reconciliation.
    */
   public static boolean completeProtocol(List<Message> messages) {
-    if (messages.isEmpty()) return false;
-    var first =
-        messages.stream()
-            .filter(
-                message -> !(message instanceof org.springframework.ai.chat.messages.SystemMessage))
-            .findFirst();
-    if (first.isEmpty()
-        || !(first.orElseThrow() instanceof org.springframework.ai.chat.messages.UserMessage))
-      return false;
-    var boundaries = completePrefixes(messages);
-    if (!boundaries.isEmpty() && boundaries.getLast() == messages.size()) return true;
-    return messages.getLast() instanceof org.springframework.ai.chat.messages.UserMessage
-        && (messages.size() == 1
-            || !boundaries.isEmpty() && boundaries.getLast() == messages.size() - 1);
+    var dialogue = messages.stream().filter(message -> !(message instanceof SystemMessage)).toList();
+    if (dialogue.isEmpty() || !(dialogue.getFirst() instanceof UserMessage)) return false;
+    var boundaries = completePrefixes(dialogue);
+    if (!boundaries.isEmpty() && boundaries.getLast() == dialogue.size()) return true;
+    return dialogue.getLast() instanceof UserMessage
+        && (dialogue.size() == 1
+            || !boundaries.isEmpty() && boundaries.getLast() == dialogue.size() - 1);
+  }
+
+  /** Locate an unfinished final tool batch following an otherwise replayable history. */
+  public static int incompleteToolTail(List<Message> messages) {
+    var responses = new java.util.ArrayList<ToolResponseMessage.ToolResponse>();
+    for (int index = messages.size() - 1; index >= 0; index--) {
+      var message = messages.get(index);
+      if (message instanceof SystemMessage) continue;
+      if (message instanceof ToolResponseMessage tool) {
+        if (tool.getResponses().isEmpty()) return -1;
+        responses.addAll(tool.getResponses());
+        continue;
+      }
+      if (!(message instanceof AssistantMessage assistant)
+          || assistant.getToolCalls().isEmpty()
+          || !completeProtocol(messages.subList(0, index))) return -1;
+      var pending = new java.util.HashMap<String, String>();
+      for (var call : assistant.getToolCalls())
+        if (call.id() == null
+            || call.id().isBlank()
+            || call.name() == null
+            || call.name().isBlank()
+            || pending.putIfAbsent(call.id(), call.name()) != null) return -1;
+      for (var result : responses)
+        if (result.name() == null || !result.name().equals(pending.remove(result.id()))) return -1;
+      return pending.isEmpty() ? -1 : index;
+    }
+    return -1;
   }
 
   public static List<Integer> completePrefixes(List<Message> messages) {

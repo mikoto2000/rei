@@ -300,8 +300,7 @@ public class RunExecutionContext {
                 dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY)
             instanceof dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Origin origin)
         || !origin.owner().equals(exchange.ownerKey())
-        || prompt.getInstructions().isEmpty()
-        || prompt.getInstructions().size() > 256)
+        || prompt.getInstructions().isEmpty())
       throw new IllegalStateException("Protocol input snapshot ownership mismatch");
     var input =
         new ArrayList<dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History.Entry>();
@@ -468,6 +467,16 @@ public class RunExecutionContext {
       @com.fasterxml.jackson.annotation.JsonInclude(
               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
           dev.mikoto2000.rei.llm.RunLlmConnection connection) {
+    /** Returns the saved counters used to prepare a checkpoint handoff. */
+    public Map<String, Integer> handoffProgressCounters() {
+      var detector = continuity == null ? null : continuity.detector();
+      var evaluator = continuity == null ? null : continuity.evaluator();
+      return Map.of(
+          "noProgress", detector == null ? 0 : detector.stagnationCount(),
+          "replansUsed", budget == null ? 0 : budget.stagnationReplans(),
+          "restorationUsed", evaluator == null ? 0 : evaluator.restorationReads());
+    }
+
     public ProgressState(
         InformationLedger.State information,
         OutputLimitRunBudget.Snapshot budget,
@@ -902,7 +911,7 @@ public class RunExecutionContext {
   }
 
   /** 保存済みの状態を引き継ぐため、進捗を復元する。 */
-  public synchronized void restoreProgress(
+  public synchronized int restoreProgress(
       ProgressState saved,
       List<dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ReplayReference> references) {
     if (saved != null) restoreConnection(saved.connection());
@@ -911,9 +920,10 @@ public class RunExecutionContext {
         || references == null
         || references.isEmpty()) {
       restoreProgress(saved);
-      return;
+      return 0;
     }
     var history = saved.protocolHistory();
+    var protectedEntries = history.protectedEntries();
     var context = modelOptions == null ? null : modelOptions.getToolContext();
     if (context == null
         || runContext == null
@@ -929,7 +939,7 @@ public class RunExecutionContext {
             .equals(
                 dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Scope.forOwner(runContext))
         || !origin.endpoint().equals(history.origin().endpoint())
-        || references.size() != history.protectedEntries().size())
+        || references.size() != protectedEntries.size())
       throw new IllegalStateException("Protocol checkpoint compatibility mismatch");
     var messages = new ArrayList<org.springframework.ai.chat.messages.Message>();
     String checkpoint = references.getFirst().owner();
@@ -938,7 +948,7 @@ public class RunExecutionContext {
       if (pointer.kind()
               != dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ReferenceKind.CHECKPOINT
           || !checkpoint.equals(pointer.owner())
-          || !pointer.reference().equals(history.protectedEntries().get(index).reference()))
+          || !pointer.reference().equals(protectedEntries.get(index).reference()))
         throw new IllegalStateException("Protocol checkpoint authority mismatch");
       messages.add(
           exchange
@@ -946,7 +956,8 @@ public class RunExecutionContext {
               .load(exchange.scope(), pointer.reference(), pointer.kind(), pointer.owner()));
     }
     messages.clear();
-    for (var entry : history.replayEntries())
+    var replayEntries = history.replayEntries();
+    for (var entry : replayEntries)
       messages.add(
           exchange
               .store()
@@ -955,8 +966,35 @@ public class RunExecutionContext {
                   entry,
                   dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ReferenceKind.CHECKPOINT,
                   checkpoint));
-    if (!dev.mikoto2000.rei.modelmessage.ModelMessageTransactions.completeProtocol(messages))
-      throw new IllegalStateException("Protocol checkpoint requires tool outcome reconciliation");
+    int omittedCalls = 0;
+    if (!dev.mikoto2000.rei.modelmessage.ModelMessageTransactions.completeProtocol(messages)) {
+      int tail = dev.mikoto2000.rei.modelmessage.ModelMessageTransactions.incompleteToolTail(messages);
+      if (tail < 0 || pendingApprovalTools != null || pendingInferenceInput)
+        throw new IllegalStateException("Protocol checkpoint requires tool outcome reconciliation");
+      omittedCalls =
+          ((org.springframework.ai.chat.messages.AssistantMessage) messages.get(tail))
+              .getToolCalls().size();
+      var omitted =
+          replayEntries.subList(tail, replayEntries.size()).stream()
+              .map(entry -> entry.reference())
+              .collect(java.util.stream.Collectors.toSet());
+      if (replayEntries.subList(0, tail).stream()
+          .anyMatch(entry -> omitted.contains(entry.reference())))
+        throw new IllegalStateException("Protocol checkpoint requires tool outcome reconciliation");
+      history = history.withoutReferences(omitted);
+      references =
+          references.stream().filter(pointer -> !omitted.contains(pointer.reference())).toList();
+      messages.subList(tail, messages.size()).clear();
+      messages.add(
+          org.springframework.ai.chat.messages.SystemMessage.builder()
+              .text(
+                  "An incomplete tool-call batch was removed from the restored conversation. "
+                      + "The saved operation records still apply. Check recorded outcomes and current state "
+                      + "before continuing. Do not repeat completed operations. Ask the user before "
+                      + "retrying a side effect whose outcome is unknown.")
+              .metadata(java.util.Map.of("rei.resumeContext", true))
+              .build());
+    }
     var grant = exchange.store().restoreReplayGrant(exchange, references, origin);
     var previousOptions = modelOptions;
     var restored = new java.util.HashMap<>(context);
@@ -975,6 +1013,7 @@ public class RunExecutionContext {
               new dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History(
                   1, exchange.run(), origin, history.entries(), history.input())));
       resumeMessages = List.copyOf(messages);
+      return omittedCalls;
     } catch (RuntimeException | Error failure) {
       modelOptions = previousOptions;
       throw failure;
@@ -1411,7 +1450,8 @@ public class RunExecutionContext {
   }
 
   /** 実行の停滞への対処で用いる取り出し待機中承認ツール一覧を返す。 */
-  public dev.mikoto2000.rei.core.chat.RunContinuation.PendingTools takePendingApprovalTools() {
+  public synchronized dev.mikoto2000.rei.core.chat.RunContinuation.PendingTools
+      takePendingApprovalTools() {
     var pending = pendingApprovalTools;
     pendingApprovalTools = null;
     return pending;

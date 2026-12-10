@@ -297,9 +297,6 @@ public class ApprovalContinuationStore {
         || guidance.stream().anyMatch(message -> !(message instanceof UserMessage)))
       throw new IllegalArgumentException("Human inference guidance required");
     var history = original.protocolHistory();
-    if (history.entries().size() + guidance.size() > 256
-        || history.input().entries().size() + guidance.size() > 256)
-      throw new IllegalArgumentException("Approval guidance capacity exceeded");
     var codec = new dev.mikoto2000.rei.modelmessage.ModelMessageCodec();
     var frozen = guidance.stream().map(codec::encode).map(codec::decode).toList();
     var messages = new ArrayList<>(saved(entry).messages());
@@ -424,12 +421,8 @@ public class ApprovalContinuationStore {
         || pending.calls().isEmpty()
         || pending.completed().size() >= pending.calls().size())
       throw new IllegalArgumentException("Pending Tool required");
-    if (pending.calls().size() > 32
-        || history.stream()
-                .filter(message -> !(message instanceof SystemMessage))
-                .limit(257)
-                .count()
-            > 256) throw new IllegalArgumentException("Approval continuation capacity exceeded");
+    if (pending.calls().size() > 32)
+      throw new IllegalArgumentException("Approval continuation capacity exceeded");
     if (pending.assistantReference() != null) {
       var scope = ModelMessagePayloadStore.Scope.forOwner(owner);
       payloads
@@ -538,7 +531,6 @@ public class ApprovalContinuationStore {
                 protocolHistory,
                 connection));
     if (encoded.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 1048576
-        || messages.size() > 256
         || pending.calls().size() > 32)
       throw new IllegalArgumentException("Approval continuation capacity exceeded");
     insert(id, owner, encoded);
@@ -888,9 +880,6 @@ public class ApprovalContinuationStore {
         var messages = new ArrayList<>(d.history());
         var history = d.protocolHistory();
         if (history != null && history.input() != null) {
-          if (history.entries().size() + guidance.size() > 256
-              || history.input().entries().size() + guidance.size() > 256)
-            throw new IllegalArgumentException("Approval guidance capacity exceeded");
           if (guidance.stream().anyMatch(message -> !(message instanceof UserMessage)))
             throw new IllegalArgumentException("Human guidance required");
           var ownEntries = new ArrayList<>(history.entries());
@@ -940,8 +929,7 @@ public class ApprovalContinuationStore {
                     d.connection(),
                     d.inference()));
         // 扱える量を超える要求を検出し、上限に応じた扱いを選ぶ。
-        if (encoded.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 1048576
-            || messages.size() > 256)
+        if (encoded.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 1048576)
           throw new IllegalArgumentException("Approval guidance capacity exceeded");
         db.sql("UPDATE approval_continuations SET document=? WHERE approval=? AND state=?")
             .params(encoded, entry.approvalId(), entry.state())

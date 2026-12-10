@@ -79,6 +79,45 @@ class ChatExecutionFailureDiagnosticsTest {
   }
 
   @Test
+  void checkpointResumeLogsPreStartExceptionAndKeepsTerminalSanitized() {
+    var checkpoints = mock(dev.mikoto2000.rei.checkpoint.PersistentCheckpointService.class);
+    when(checkpoints.hasProgressHistory(owner)).thenReturn(true);
+    var failure =
+        new IllegalStateException("resume setup failed", new IllegalStateException("saved state"));
+    org.mockito.Mockito.doThrow(failure).when(checkpoints).start(owner, "work");
+    var chat = service(new AssertionError("model should not run"));
+    chat.setCheckpoints(checkpoints);
+    var logger =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(ChatExecutionService.class);
+    var capture =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    capture.start();
+    logger.addAppender(capture);
+    try {
+      var result = chat.execute(owner, "work", new UserInterventionQueue());
+
+      assertThat(modelCalls).hasValue(0);
+      assertThat(result.stopCode()).isEqualTo("invalid_state");
+      assertThat(terminals()).hasSize(1);
+      assertThat(terminals().getFirst().payload().toString()).doesNotContain(failure.getMessage());
+      assertThat(capture.list)
+          .filteredOn(event -> event.getFormattedMessage().contains("Checkpoint resume failed"))
+          .singleElement()
+          .satisfies(event -> {
+            assertThat(event.getFormattedMessage()).endsWith("runId=" + owner.runId());
+            var trace = event.getThrowableProxy();
+            assertThat(trace.getMessage()).isEqualTo(failure.getMessage());
+            assertThat(trace.getStackTraceElementProxyArray()).isNotEmpty();
+            assertThat(trace.getCause().getMessage()).isEqualTo("saved state");
+          });
+    } finally {
+      logger.detachAppender(capture);
+      capture.stop();
+    }
+  }
+
+  @Test
   void unsupportedResponsesConfigurationBeforeStartHasAnActionableTerminal() {
     var checkpoints = mock(dev.mikoto2000.rei.checkpoint.PersistentCheckpointService.class);
     org.mockito.Mockito.doThrow(

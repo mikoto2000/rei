@@ -214,7 +214,6 @@ public final class ModelMessagePayloadStore {
       java.util.Objects.requireNonNull(origin);
       entries = java.util.List.copyOf(entries);
       if (schemaVersion != 1
-          || entries.size() > 256
           || input != null && input.traceSize() > entries.size()) throw rejected();
     }
 
@@ -240,6 +239,21 @@ public final class ModelMessagePayloadStore {
       return java.util.List.copyOf(result.values());
     }
 
+    /** Drop an incomplete replay batch while preserving the input's position in the trace. */
+    public History withoutReferences(java.util.Set<Ref> omitted) {
+      var retained = entries.stream().filter(entry -> !omitted.contains(entry.reference())).toList();
+      var retainedInput =
+          input == null
+              ? null
+              : new Input(
+                  input.entries().stream()
+                      .filter(entry -> !omitted.contains(entry.reference())).toList(),
+                  (int) entries.subList(0, input.traceSize()).stream()
+                      .filter(entry -> !omitted.contains(entry.reference())).count(),
+                  input.preparationFingerprint());
+      return new History(schemaVersion, run, origin, retained, retainedInput);
+    }
+
     public record Input(
         java.util.List<Entry> entries,
         int traceSize,
@@ -253,7 +267,6 @@ public final class ModelMessagePayloadStore {
       public Input {
         entries = java.util.List.copyOf(entries);
         if (entries.isEmpty()
-            || entries.size() > 256
             || traceSize < 0
             || preparationFingerprint != null && !preparationFingerprint.matches("[0-9a-f]{64}"))
           throw rejected();
@@ -439,7 +452,7 @@ public final class ModelMessagePayloadStore {
     validate(scope);
     identifier(owner);
     var refs = java.util.List.copyOf(references);
-    if (refs.isEmpty() || refs.size() > 256) throw rejected();
+    if (refs.isEmpty()) throw rejected();
     return transaction(db -> {
       int removed = 0;
       for (var ref : refs) {

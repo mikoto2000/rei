@@ -697,6 +697,7 @@ public class ChatExecutionService implements ChatRunAdmission {
     String assistantMessage = null;
     boolean suspended = false;
     boolean checkpointFinished = false;
+    boolean runStarted = false;
 
     try {
       if (!structuredCommand)
@@ -708,8 +709,13 @@ public class ChatExecutionService implements ChatRunAdmission {
       if (checkpoints != null) checkpoints.start(context, promptText);
       execution.capturePlanBaseline();
       if (checkpoints != null && checkpoints.hasProgressHistory(context)) {
-        execution.restoreProgress(
-            checkpoints.progress(context), checkpoints.protocolReferences(context));
+        int omittedToolCalls =
+            execution.restoreProgress(
+                checkpoints.progress(context), checkpoints.protocolReferences(context));
+        if (omittedToolCalls > 0) {
+          checkpoints.preserveResults(context, java.util.List.of(), execution.progressSnapshot());
+          eventPublisher.publish(eventFactory.checkpointProtocolRepaired(runId, omittedToolCalls));
+        }
         if (execution.needsProgressReconciliation()) {
           boolean corrected = false;
           for (String result : checkpoints.recentSkillResults(context))
@@ -734,6 +740,7 @@ public class ChatExecutionService implements ChatRunAdmission {
             "LLM call budget exhausted before initial prompt", "llm_call_budget_exceeded");
       }
       eventPublisher.publish(eventFactory.runStarted(runId, "user-request", null));
+      runStarted = true;
       activityTracker.ifPresent(
           tracker -> tracker.recordAgentStarted(java.time.Instant.now(clock)));
       ChatRunResult result;
@@ -949,6 +956,13 @@ public class ChatExecutionService implements ChatRunAdmission {
           && context.mode() == AgentRunContext.Mode.CONVERSATION
           && error instanceof IllegalArgumentException rejected) throw rejected;
       ErrorInformation knownFailure = checkpointError(error);
+      if (!runStarted
+          && checkpoints != null
+          && checkpoints.hasProgressHistory(context)
+          && !RunCancellation.isCancellation(error)
+          && !execution.isCancelled()) {
+        log.warn("Checkpoint resume failed before agent start: runId={}", runId, error);
+      }
       if (knownFailure == null)
         knownFailure = dev.mikoto2000.rei.chatgpt.ChatGptRunFailure.find(error);
       if (knownFailure != null
@@ -1017,16 +1031,7 @@ public class ChatExecutionService implements ChatRunAdmission {
                     : turnStatus == ConversationTurnStore.Status.COMPLETED
                         ? ChatExecutionResult.success("", false)
                         : ChatExecutionResult.failed("Run ended"));
-          if (!suspended
-              && !execution.isCancelled()
-              && workContext != null
-              && context.mode() == AgentRunContext.Mode.EXCLUSIVE
-              && !structuredCommand) workContext.afterTerminal(context);
-          if (!suspended
-              && !execution.isCancelled()
-              && autoSleep != null
-              && context.mode() == AgentRunContext.Mode.EXCLUSIVE
-              && !structuredCommand) autoSleep.afterTerminal(context);
+          if (!suspended) notifyTerminalServices(context, execution, structuredCommand);
           if (!suspended
               && !execution.isCancelled()
               && turnStatus == ConversationTurnStore.Status.COMPLETED)
@@ -1044,6 +1049,13 @@ public class ChatExecutionService implements ChatRunAdmission {
         }
       }
     }
+  }
+
+  private void notifyTerminalServices(
+      AgentRunContext context, RunExecutionContext execution, boolean structuredCommand) {
+    if (context.mode() != AgentRunContext.Mode.EXCLUSIVE || structuredCommand) return;
+    if (!execution.isCancelled() && workContext != null) workContext.afterTerminal(context);
+    if (!execution.isCancelled() && autoSleep != null) autoSleep.afterTerminal(context);
   }
 
   /** 既存の記録へ経緯を残すため、会話ログを追記する。 */

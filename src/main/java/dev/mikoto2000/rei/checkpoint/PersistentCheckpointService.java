@@ -1247,16 +1247,9 @@ public class PersistentCheckpointService implements AutoCloseable {
         "changed", check == null ? List.of() : check.changed().stream().limit(5).toList());
     essentials.put(
         "recheck", check == null ? List.of() : check.recheck().stream().limit(5).toList());
-    if (state.progress() != null) {
-      var progress = json.valueToTree(state.progress());
-      essentials.put(
-          "progressControl",
-          Map.of(
-              "noProgress",
-                  progress.path("continuity").path("detector").path("stagnationCount").asInt(),
-              "replansUsed", progress.path("budget").path("stagnationReplans").asInt(),
-              "restorationUsed",
-                  progress.path("continuity").path("evaluator").path("restorationReads").asInt()));
+    var progress = state.progress();
+    if (progress != null) {
+      essentials.put("progressControl", progress.handoffProgressCounters());
       essentials.put(
           "recoveryHint",
           "Host reconciliation is already reflected above. Re-reading known material alone is not"
@@ -1298,7 +1291,6 @@ public class PersistentCheckpointService implements AutoCloseable {
             && check.changed().isEmpty()
             && unknown.isEmpty();
     int coverageBudget = Math.max(2, Math.min(budget / 5, budget - text.length() - 64));
-    var progress = state.progress();
     text.append("fetchedCoverage: ")
         .append(
             progress == null

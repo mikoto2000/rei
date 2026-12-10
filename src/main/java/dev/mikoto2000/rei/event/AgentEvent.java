@@ -116,6 +116,11 @@ public record AgentEvent(
     }
   }
 
+  /** Returns the omitted tool-call count for a checkpoint protocol repair event. */
+  public int checkpointRepairOmittedToolCalls() {
+    return ((CheckpointProtocolRepairedPayload) payload).omittedToolCalls();
+  }
+
   /** sessionId と turnId を設定した複製を返す。 */
   public AgentEvent withContext(String sessionId, String turnId) {
     return new AgentEvent(

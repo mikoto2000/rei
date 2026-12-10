@@ -743,6 +743,14 @@ public class AgentEventFactory {
   }
 
   /** 実行状況の通知で用いる再開用の記録保存済みを返す。 */
+  public AgentEvent checkpointProtocolRepaired(String runId, int omittedToolCalls) {
+    return newEvent(
+        AgentEventType.CHECKPOINT_PROTOCOL_REPAIRED,
+        runId,
+        null,
+        new CheckpointProtocolRepairedPayload(omittedToolCalls));
+  }
+
   public AgentEvent checkpointSaved(String taskId, String reason, int workingFileCount) {
     return newEvent(
         AgentEventType.CHECKPOINT_SAVED,
