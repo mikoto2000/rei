@@ -111,6 +111,47 @@ class PinnedChatModelsTest {
   }
 
   @Test
+  void localTransportBypassesTheSystemProxy() throws Exception {
+    var previous = java.net.ProxySelector.getDefault();
+    var selected = new java.util.concurrent.atomic.AtomicInteger();
+    java.net.ProxySelector.setDefault(
+        new java.net.ProxySelector() {
+          @Override
+          public List<java.net.Proxy> select(java.net.URI uri) {
+            if (!"fixture.local".equals(uri.getHost()))
+              return previous == null ? List.of(java.net.Proxy.NO_PROXY) : previous.select(uri);
+            selected.incrementAndGet();
+            return List.of(
+                new java.net.Proxy(
+                    java.net.Proxy.Type.HTTP, new java.net.InetSocketAddress("127.0.0.1", 1)));
+          }
+
+          @Override
+          public void connectFailed(
+              java.net.URI uri, java.net.SocketAddress address, java.io.IOException failure) {
+            if (previous != null) previous.connectFailed(uri, address, failure);
+          }
+        });
+    try (var fixture = new Fixture();
+        var models =
+            new PinnedChatModels(
+                pin -> null,
+                pin -> {},
+                null,
+                2,
+                (pin, model) -> model,
+                LocalDelegationNetwork.restrictedDns(
+                    host -> List.of(java.net.InetAddress.ofLiteral("127.0.0.1"))))) {
+      var pin = fixture.pin("local", "fixture-model", LlmAuthentication.NONE, "fixture.local");
+      infer(models.model(pin), pin);
+      assertThat(fixture.bodies).hasSize(1);
+      assertThat(selected).hasValue(0);
+    } finally {
+      java.net.ProxySelector.setDefault(previous);
+    }
+  }
+
+  @Test
   void cachedModelsKeepTheirOwnReceiverAndReadTheFreshKey() throws Exception {
     try (var first = new Fixture();
         var second = new Fixture()) {
