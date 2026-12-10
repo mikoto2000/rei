@@ -116,7 +116,7 @@ class ManagedPlanPreparationTest {
               new SqliteDelegationLedger(db),
               new ProtectedDelegationSnapshots(db),
               approvals(clock),
-              new GoalDelegationReservations(goals(clock)),
+              new GoalDelegationReservations(goals(clock), java.util.Optional.of(ledger)),
               clock);
       var outcomes = fixtureOutcomes(review.attempt(), clock);
       assertThatThrownBy(() ->

@@ -15,7 +15,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 /** Records intent and evidence for the host. This store does not dispatch operations. */
-public final class SqliteDelegationLedger {
+@org.springframework.stereotype.Component
+public final class SqliteDelegationLedger
+    implements dev.mikoto2000.rei.toolcontract.UnissuedDelegationVerifier {
   public enum State {
     PREPARED,
     READY,
@@ -117,6 +119,11 @@ public final class SqliteDelegationLedger {
   }
 
   private final StorageDatabase database;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public SqliteDelegationLedger(StorageObjectRegistry registry) {
+    this(new StorageDatabase(registry.root()));
+  }
 
   public SqliteDelegationLedger(StorageDatabase database) {
     this.database = database;
@@ -692,28 +699,21 @@ public final class SqliteDelegationLedger {
     });
   }
 
-  public sealed interface UnissuedProof permits ClosedWithoutClaim {
-    String project();
-
-    String attempt();
-
-    String planDigest();
-  }
-
-  private record ClosedWithoutClaim(String project, String attempt, String planDigest)
-      implements UnissuedProof {}
-
-  /** Permanently fences a protected attempt before proving that no request was claimed. */
-  public UnissuedProof closeUnissued(Scope scope, String id) {
-    return database.transaction(db -> {
+  /** Permanently fences an owned protected attempt before proving that no request was claimed. */
+  @Override
+  public void closeUnissued(
+      String project, String session, String principal, String id, String digest) {
+    var scope = new Scope(project, session, principal);
+    database.transaction(db -> {
       var row = owned(db, scope, id);
-      if (!managed(db, id)
+      if (!row.digest().equals(digest)
+          || !managed(db, id)
           || !operations(db, id).isEmpty()
           || row.state() == State.UNKNOWN
           || row.state() == State.COMPLETE)
         throw refused("Cannot prove that this attempt was never issued");
       if (row.state() != State.STOPPED) fence(db, row, State.STOPPED);
-      return new ClosedWithoutClaim(scope.project(), id, row.digest());
+      return null;
     });
   }
 

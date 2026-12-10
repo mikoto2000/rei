@@ -219,12 +219,11 @@ final class ManagedPlanPreparation {
         || !saved.digest().equals(review.planDigest())
         || !owner.projectId().equals(goal.goal().projectId()))
       throw new IllegalStateException("Fixed Plan owner or quota changed");
-    var proof = ledger.closeUnissued(scope, review.attempt());
     return budget.releaseClosed(
         goal,
-        owner.runId(),
-        new GoalDelegationReservations.Binding(saved.id() + "-1", saved.id(), 1, saved.digest()),
-        proof);
+        owner,
+        PlanDisclosure.PRINCIPAL,
+        new GoalDelegationReservations.Binding(saved.id() + "-1", saved.id(), 1, saved.digest()));
   }
 
   private static DelegationApprovalPort.Binding binding(

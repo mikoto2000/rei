@@ -376,7 +376,7 @@ public class ToolApprovalRepository
 
   /** Human Shell decision, scoped to the selected project and session. */
   Request decideShellDelegation(String project, String session, String id, boolean approved) {
-    if (dev.mikoto2000.rei.core.chat.AgentRunScope.current() != null)
+    if (AgentRunContext.inExecutionScope())
       throw new IllegalStateException("Delegation decision requires the local operator");
     var request =
         findShellDelegation(project, session, id)

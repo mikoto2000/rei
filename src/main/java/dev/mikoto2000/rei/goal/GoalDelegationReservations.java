@@ -1,6 +1,7 @@
 package dev.mikoto2000.rei.goal;
 
-import dev.mikoto2000.rei.storage.SqliteDelegationLedger.UnissuedProof;
+import dev.mikoto2000.rei.toolcontract.UnissuedDelegationVerifier;
+import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.util.Objects;
 import java.util.Optional;
 import org.springframework.stereotype.Repository;
@@ -40,9 +41,17 @@ public class GoalDelegationReservations {
   private record Reservation(OwnedReceipt receipt, String status, Usage usage) {}
 
   private final GoalRepository goals;
+  private final Optional<UnissuedDelegationVerifier> unissuedVerifier;
 
   public GoalDelegationReservations(GoalRepository goals) {
+    this(goals, Optional.empty());
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public GoalDelegationReservations(
+      GoalRepository goals, Optional<UnissuedDelegationVerifier> unissuedVerifier) {
     this.goals = goals;
+    this.unissuedVerifier = unissuedVerifier;
     goals
         .jdbc()
         .sql(
@@ -130,12 +139,18 @@ public class GoalDelegationReservations {
   }
 
   public boolean releaseClosed(
-      GoalRepository.Claim claim, String run, Binding binding, UnissuedProof proof) {
-    var receipt = identity(claim, run, binding);
-    if (!proof.project().equals(receipt.project())
-        || !proof.attempt().equals(binding.attemptId())
-        || !proof.planDigest().equals(binding.planDigest())) throw unavailable();
-    return release(claim, run, receipt, true);
+      GoalRepository.Claim claim, ReadingRun owner, String principal, Binding binding) {
+    var receipt = identity(claim, owner.runId(), binding);
+    if (!owner.projectId().equals(receipt.project())) throw unavailable();
+    unissuedVerifier
+        .orElseThrow(GoalDelegationReservations::unavailable)
+        .closeUnissued(
+            owner.projectId(),
+            owner.conversationId(),
+            principal,
+            binding.attemptId(),
+            binding.planDigest());
+    return release(claim, owner.runId(), receipt, true);
   }
 
   private boolean release(GoalRepository.Claim claim, String run, Receipt receipt, boolean closed) {
