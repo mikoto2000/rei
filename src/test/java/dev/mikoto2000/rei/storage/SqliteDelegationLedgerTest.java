@@ -27,10 +27,49 @@ class SqliteDelegationLedgerTest {
   @BeforeEach
   void prepareDatabase() throws Exception {
     try (var migration = new StorageMigrationCoordinator(root)) {
-      assertThat(migration.prepare().schemaVersion()).isEqualTo(28);
+      assertThat(migration.prepare().schemaVersion())
+          .isEqualTo(StorageMigrationCoordinator.SCHEMA_VERSION);
     }
     ledger = reopen();
     ledger.registerExposureLimit("billing-registration", 1);
+  }
+
+  @Test
+  void aProtectedAdmissionRequiresOwnedSnapshotAndDurableSourceReceipts() {
+    var snapshots = new ProtectedDelegationSnapshots(new StorageDatabase(root));
+    var snapshot = snapshots.save(OWNER, new byte[] {42});
+    var plan =
+        new SqliteDelegationLedger.Plan(
+            "protected",
+            snapshot.id(),
+            snapshot.sha256(),
+            snapshot.id(),
+            "profile",
+            "account",
+            "billing-registration",
+            "model",
+            NOW.plusSeconds(90),
+            java.util.List.of(PAYLOAD));
+    var other = new SqliteDelegationLedger.Scope("project", "another-session", "operator");
+    assertThatThrownBy(() -> ledger.prepareProtected(other, plan))
+        .isInstanceOf(IllegalStateException.class);
+    var saved = ledger.prepareProtected(OWNER, plan);
+    assertThat(reopen().protectedPlan(OWNER, saved.id())).isEqualTo(plan);
+    assertThatThrownBy(() -> reopen().prepare(OWNER, plan))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> ledger.approve(OWNER, saved.id(), saved.digest(), "raw", NOW))
+        .isInstanceOf(IllegalStateException.class);
+    var expires = NOW.plusSeconds(5);
+    ledger.approveProtected(
+        OWNER, saved.id(), saved.digest(), "approval-receipt", "budget-receipt", expires, NOW);
+    var resumed = reopen();
+    resumed.approveProtected(
+        OWNER, saved.id(), saved.digest(), "approval-receipt", "budget-receipt", expires, NOW);
+    var lease = resumed.acquire(OWNER, saved.id(), "worker", NOW, Duration.ofSeconds(15));
+    assertThatThrownBy(() -> resumed.claim(lease, 1, PAYLOAD, expires))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("expired");
+    assertThat(resumed.inspect(OWNER, saved.id()).orElseThrow().operations()).isEmpty();
   }
 
   @Test

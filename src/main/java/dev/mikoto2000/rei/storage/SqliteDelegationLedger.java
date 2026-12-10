@@ -141,6 +141,14 @@ public final class SqliteDelegationLedger {
   }
 
   public Attempt prepare(Scope scope, Plan plan) {
+    return prepare(scope, plan, false);
+  }
+
+  public Attempt prepareProtected(Scope scope, Plan plan) {
+    return prepare(scope, plan, true);
+  }
+
+  private Attempt prepare(Scope scope, Plan plan, boolean protectedSnapshot) {
     var payloads = String.join("\",\"", plan.payloadDigests());
     var payloadJson = "[\"" + payloads + "\"]";
     var digest = digest(scope, plan);
@@ -175,6 +183,29 @@ public final class SqliteDelegationLedger {
           find(db, scope, "admission", plan.admissionKey())
               .orElseThrow(() -> refused("Admission missing"));
       if (!row.digest().equals(digest)) throw refused("Admission digest differs");
+      if (protectedSnapshot) {
+        boolean alreadyManaged = managed(db, row.id());
+        if (!alreadyManaged) {
+          if (row.state() != State.PREPARED)
+            throw refused("Admission belongs to another execution path");
+          requireChanged(
+              update(
+                  db,
+                  """
+                  INSERT INTO delegation_protected_attempts(attempt_id,snapshot_id)
+                  SELECT ?, id FROM delegation_snapshots
+                  WHERE id=? AND digest=? AND project=? AND session=? AND principal=?
+                  """,
+                  row.id(),
+                  plan.snapshotRef(),
+                  plan.snapshotDigest(),
+                  scope.project(),
+                  scope.session(),
+                  scope.principal()));
+        }
+      } else if (managed(db, row.id())) {
+        throw refused("Protected delegation requires the managed execution path");
+      }
       return view(db, row);
     });
   }
@@ -192,6 +223,7 @@ public final class SqliteDelegationLedger {
     database.transaction(db -> {
       var row = owned(db, scope, id);
       requireAllowed(db, row.exposureScope());
+      if (managed(db, id)) throw refused("Protected delegation requires source receipts");
       if (!row.digest().equals(digest) || row.deadline() <= now.toEpochMilli())
         throw refused("Plan digest differs or deadline elapsed");
       if (approval.equals(row.approval()) && row.state() == State.READY) return null;
@@ -205,6 +237,125 @@ public final class SqliteDelegationLedger {
               id));
       return null;
     });
+  }
+
+  /** The persisted plan metadata. Protected content must still be read by owner and hash. */
+  public Plan protectedPlan(Scope scope, String id) {
+    return database.read(db -> {
+      var row = owned(db, scope, id);
+      if (!managed(db, id)) throw refused("Protected attempt unavailable");
+      try (var sql =
+              statement(
+                  db,
+                  """
+                  SELECT admission,plan_ref,snapshot_digest,snapshot_ref,profile_revision
+                  FROM delegation_attempts WHERE id=?
+                  """,
+                  id);
+          var fields = sql.executeQuery()) {
+        if (!fields.next()) throw refused("Protected attempt unavailable");
+        var plan =
+            new Plan(
+                fields.getString(1),
+                fields.getString(2),
+                fields.getString(3),
+                fields.getString(4),
+                fields.getString(5),
+                row.registration(),
+                row.exposureScope(),
+                row.model(),
+                Instant.ofEpochMilli(row.deadline()),
+                payloads(row));
+        if (!row.digest().equals(digest(scope, plan))) throw refused("Stored plan changed");
+        return plan;
+      }
+    });
+  }
+
+  /**
+   * Attaches already reserved source receipts to this exact plan. The host supplies verified
+   * receipts from the owning repositories, on which this local transaction does not depend.
+   */
+  public void approveProtected(
+      Scope scope,
+      String id,
+      String digest,
+      String approvalReceipt,
+      String budgetReceipt,
+      Instant validUntil,
+      Instant now) {
+    requireReference(approvalReceipt);
+    requireReference(budgetReceipt);
+    database.transaction(db -> {
+      var row = owned(db, scope, id);
+      requireAllowed(db, row.exposureScope());
+      long until = Math.min(row.deadline(), validUntil.toEpochMilli());
+      if (!managed(db, id) || !row.digest().equals(digest) || until <= now.toEpochMilli())
+        throw refused("Protected plan or source receipts are unavailable");
+      if (row.state() == State.READY) {
+        try (var match =
+                statement(
+                    db,
+                    """
+                    SELECT 1 FROM delegation_preparations WHERE attempt_id=? AND approval_receipt=?
+                      AND budget_receipt=? AND valid_until=?
+                    """,
+                    id,
+                    approvalReceipt,
+                    budgetReceipt,
+                    until);
+            var rows = match.executeQuery()) {
+          if (rows.next()) return null;
+        }
+      }
+      if (row.state() != State.PREPARED) throw refused("Protected attempt already decided");
+      recordDecision(db, approvalReceipt, id, "ATTEMPT");
+      requireChanged(
+          update(
+              db,
+              """
+              INSERT INTO delegation_preparations(attempt_id,approval_receipt,budget_receipt,snapshot_id,valid_until)
+              SELECT attempt_id,?,?,snapshot_id,? FROM delegation_protected_attempts WHERE attempt_id=?
+              """,
+              approvalReceipt,
+              budgetReceipt,
+              until,
+              id));
+      requireChanged(
+          update(
+              db,
+              """
+              UPDATE delegation_attempts SET approval=?,state='READY' WHERE id=? AND state='PREPARED'
+              """,
+              approvalReceipt,
+              id));
+      return null;
+    });
+  }
+
+  private static boolean managed(Connection db, String id) throws SQLException {
+    try (var sql =
+            statement(db, "SELECT 1 FROM delegation_protected_attempts WHERE attempt_id=?", id);
+        var rows = sql.executeQuery()) {
+      return rows.next();
+    }
+  }
+
+  private static void requireManagedReceipts(Connection db, Row row, Instant now)
+      throws SQLException {
+    if (!managed(db, row.id())) return;
+    try (var sql =
+            statement(
+                db,
+                """
+                SELECT 1 FROM delegation_preparations WHERE attempt_id=? AND approval_receipt=? AND valid_until>?
+                """,
+                row.id(),
+                row.approval(),
+                now.toEpochMilli());
+        var rows = sql.executeQuery()) {
+      if (!rows.next()) throw refused("Protected source receipts are missing or expired");
+    }
   }
 
   /** Records a standing decision without resetting previous debits or a revocation. */
@@ -240,6 +391,7 @@ public final class SqliteDelegationLedger {
     database.transaction(db -> {
       var row = owned(db, scope, id);
       requireAllowed(db, row.exposureScope());
+      if (managed(db, id)) throw refused("Protected standing grant needs a managed budget receipt");
       var grant = grant(db, lineage, now).orElseThrow(() -> refused("Standing grant unavailable"));
       if (!row.digest().equals(digest)
           || !row.binding().equals(grant.bindingDigest())
@@ -339,6 +491,7 @@ public final class SqliteDelegationLedger {
         var now = clock.instant();
         requireAllowed(db, row.exposureScope());
         requireStillGranted(db, row, now);
+        requireManagedReceipts(db, row, now);
         if (!current(row, lease, now)) throw refused("Lease expired at transport handoff");
         return null;
       });
@@ -382,6 +535,7 @@ public final class SqliteDelegationLedger {
       if (!current(row, lease, now) || (row.approval() == null && row.grant() == null))
         throw refused("Lease or approval is not current");
       int cap = requireAllowed(db, row.exposureScope());
+      requireManagedReceipts(db, row, now);
       var allowed = payloads(row);
       var operations = operations(db, row.id());
       if (ordinal <= 0
