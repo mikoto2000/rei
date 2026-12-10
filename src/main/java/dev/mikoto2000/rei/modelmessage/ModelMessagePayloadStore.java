@@ -447,6 +447,33 @@ public final class ModelMessagePayloadStore {
     });
   }
 
+  /** Verify that an older summary's entire history unit has released its scoped references. */
+  public boolean historyWasReleased(Scope scope, String owner, java.util.List<Ref> references) {
+    validate(scope);
+    identifier(owner);
+    var refs = java.util.List.copyOf(references);
+    return transaction(db -> {
+      for (var ref : refs) {
+        if (scalar(
+                    db,
+                    "SELECT COUNT(*) FROM model_message_receipts WHERE project=? AND root_path=? AND conversation=? AND payload_id=? AND sha256=?",
+                    scope.project(),
+                    scope.root(),
+                    scope.conversation(),
+                    ref.id(),
+                    ref.sha256())
+                != 1
+            || scalar(
+                    db,
+                    "SELECT COUNT(*) FROM model_message_references WHERE payload_id=? AND kind='HISTORY' AND owner=?",
+                    ref.id(),
+                    owner)
+                != 0) return false;
+      }
+      return !refs.isEmpty();
+    });
+  }
+
   /** Retire one fully summarized history unit without loading a private protocol body. */
   public int releaseHistory(Scope scope, String owner, java.util.List<Ref> references) {
     validate(scope);

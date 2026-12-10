@@ -129,6 +129,9 @@ class ContextHistoryAdvisorTest {
     "COMPLETED,true,covered",
     "COMPLETED,true,coveredPinned",
     "COMPLETED,true,coveredPinnedPlain",
+    "COMPLETED,true,retired",
+    "COMPLETED,false,retired",
+    "COMPLETED,false,retiredPartial",
     "COMPLETED,true,missing",
     "COMPLETED,true,count",
     "COMPLETED,true,range",
@@ -380,6 +383,26 @@ class ContextHistoryAdvisorTest {
     }
     var loads = new java.util.concurrent.atomic.AtomicInteger();
     var summaries = new ConversationSummaryRepository(dir);
+    if (scenario.startsWith("retired")) {
+      var scope = previousExchange.scope();
+      payloads.releaseHistory(
+          scope,
+          "turn:old",
+          scenario.equals("retiredPartial")
+              ? java.util.List.of(userRef)
+              : java.util.List.of(userRef, assistantRef));
+      var archived = new AgentRunContext("archived", "chat", dir, "project");
+      var laterArchive = new AgentRunContext("later-archive", "chat", dir, "project");
+      var archiveTime =
+          logs.readConversation("chat").getLast().timestamp().toInstant().plusSeconds(1);
+      turns.start(archived, "archived input", archiveTime);
+      turns.finish(archived, ConversationTurnStore.Status.CANCELLED, null);
+      turns.start(laterArchive, "failed input", archiveTime.plusSeconds(1));
+      turns.finish(laterArchive, ConversationTurnStore.Status.FAILED, null);
+      summaries.save(
+          dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey("chat/log", archived.runId()),
+          new ConversationSummary("old generation summary", 10, java.time.Instant.now()));
+    }
     if (scenario.equals("legacyApi"))
       options = org.springframework.ai.model.tool.ToolCallingChatOptions.builder().build();
     if (scenario.equals("count"))
@@ -459,7 +482,8 @@ class ContextHistoryAdvisorTest {
           .isEqualTo(original);
       return;
     }
-    if (java.util.Set.of("missing", "count", "range", "version", "scope", "missingLog")
+    if (java.util.Set.of(
+            "missing", "count", "range", "version", "scope", "missingLog", "retiredPartial")
         .contains(scenario)) {
       org.assertj.core.api.Assertions.assertThatThrownBy(() -> advisor.before(request, null))
           .isInstanceOf(IllegalStateException.class)
@@ -477,6 +501,19 @@ class ContextHistoryAdvisorTest {
       return;
     }
     var projected = advisor.before(request, null).prompt();
+    if (scenario.equals("retired")) {
+      assertThat(projected.getInstructions())
+          .extracting(Message::getText)
+          .contains("old display request", "old display answer", "current request")
+          .doesNotContain(
+              "old actual input", "old actual answer", "old generation summary", "failed input");
+      assertThat(
+              ((org.springframework.ai.model.tool.ToolCallingChatOptions) projected.getOptions())
+                  .getToolContext())
+          .doesNotContainKey(
+              dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.HISTORY_GRANT_CONTEXT_KEY);
+      return;
+    }
     if (checkpointMessage != null) {
       var grant =
           (dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.HistoryReplayGrant)

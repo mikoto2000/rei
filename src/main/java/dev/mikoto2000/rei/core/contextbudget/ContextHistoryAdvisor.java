@@ -132,13 +132,15 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
         !logEntries.isEmpty() || history.stream().anyMatch(t -> hasProtocolManifest(t.metadata()));
     ModelMessagePayloadStore.HistoryReplayGrant historyGrant = null;
     if (useLogs) {
-      String historyKey = id;
-      if (request.prompt().getOptions()
-          instanceof org.springframework.ai.model.tool.ToolCallingChatOptions) historyKey += "/log";
-      historyKey =
+      String historyKey =
+          request.prompt().getOptions()
+                  instanceof org.springframework.ai.model.tool.ToolCallingChatOptions
+              ? id + "/log"
+              : id;
+      String summaryKey =
           dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(
               historyKey, cancelled.generation());
-      long through = summaries.read(historyKey).throughSequence();
+      long through = summaries.read(summaryKey).throughSequence();
       var hiddenAt = cancelled.indexedTimestampFilter();
       var timeline = new java.util.TreeMap<java.time.Instant, ConversationTurnStore.Turn>();
       var ambiguousProtocolTimes = new java.util.HashSet<java.time.Instant>();
@@ -158,7 +160,13 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
               ? Optional.<ConversationTurnStore.Turn>empty()
               : history.stream().filter(t -> t.runId().equals(owner.runId())).findFirst();
       var protocol =
-          protocolProjection(owner, request.prompt().getOptions(), history, logEntries, through);
+          protocolProjection(
+              owner,
+              request.prompt().getOptions(),
+              history,
+              logEntries,
+              through,
+              () -> earlierSummaryCoverage(historyKey, cancelled));
       historyGrant = protocol.grant();
       int historicalStart = messages.size();
       messages.addAll(protocol.messages().values());
@@ -221,6 +229,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
           messages.add(
               historical(
                   sequence > through
+                          && !(protocolRun != null && protocol.retired().contains(protocolRun))
                       ? restore(owner, modelMetadata, entry.speaker(), message)
                       : message,
                   sequence));
@@ -344,6 +353,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
   private record ProtocolProjection(
       java.util.Set<String> hidden,
       java.util.Set<String> replaced,
+      java.util.Set<String> retired,
       java.util.Map<Long, Message> messages,
       ModelMessagePayloadStore.HistoryReplayGrant grant) {}
 
@@ -368,13 +378,35 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
     }
   }
 
+  private long earlierSummaryCoverage(
+      String historyKey, dev.mikoto2000.rei.context.CancelledTaskHistory cancelled) {
+    if (cancelled.generation().isEmpty()) return 0;
+    var generations = new java.util.HashSet<>(cancelled.runIds());
+    generations.remove(cancelled.generation());
+    generations.add("");
+    long coverage = 0;
+    // Older summaries only establish which turns could have been retired. Their text may include
+    // attempts that the current archive generation must hide.
+    for (String generation : generations) {
+      String key =
+          dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(historyKey, generation);
+      try {
+        coverage = Math.max(coverage, summaries.read(key).throughSequence());
+      } catch (IllegalStateException unreadable) {
+        // An unreadable older summary cannot establish coverage.
+      }
+    }
+    return coverage;
+  }
+
   /** Completed lifecycle metadata owns visibility; protocol pointers do not publish a Run. */
   private ProtocolProjection protocolProjection(
       AgentRunContext owner,
       org.springframework.ai.chat.prompt.ChatOptions requestOptions,
       List<ConversationTurnStore.Turn> turns,
       List<ConversationLogEntry> logs,
-      long through) {
+      long through,
+      java.util.function.LongSupplier earlierCoverage) {
     var context =
         requestOptions instanceof org.springframework.ai.model.tool.ToolCallingChatOptions tools
             ? tools.getToolContext()
@@ -406,9 +438,11 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
     for (var turn : turns) if (hasProtocolManifest(turn.metadata())) nativeRuns.add(turn.runId());
     var hidden = new java.util.HashSet<String>();
     var replaced = new java.util.HashSet<String>();
+    var retired = new java.util.HashSet<String>();
     var projected = new java.util.TreeMap<Long, Message>();
     var references = new ArrayList<Map<String, String>>();
     ModelMessagePayloadStore store = null;
+    Long retiredThrough = null;
     for (String run : nativeRuns) {
       var turn = byRun.get(run);
       if (turn == null || !turn.completed() || owner != null && owner.runId().equals(run)) {
@@ -427,15 +461,23 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
       if (last < first || endpoint == null || endpoint.isBlank())
         throw protocolRejected();
       if (!(target instanceof ModelMessagePayloadStore.Origin origin)) continue;
+      var rows = rowsByRun.getOrDefault(run, List.of());
+      long end = last * 3 + 1;
+      if (end > through) {
+        if (retiredThrough == null) retiredThrough = earlierCoverage.getAsLong();
+        if (end <= retiredThrough) {
+          var exchange = historyExchange(boundary, owner, origin);
+          var refs = historyReferences(run, rows, first, last, count);
+          if (!refs.isEmpty()
+              && exchange.store().historyWasReleased(exchange.scope(), "turn:" + run, refs)) {
+            retired.add(run);
+            continue;
+          }
+        }
+      }
       if (rebuildInput || !origin.endpoint().equals(endpoint)) {
-        var rows = rowsByRun.getOrDefault(run, List.of());
-        if (last * 3 + 1 > through) {
-          if (!(boundary instanceof ModelMessagePayloadStore.Exchange exchange)
-              || owner == null
-              || !exchange.run().equals(owner.runId())
-              || !origin.owner().equals(exchange.ownerKey())
-              || !exchange.scope().equals(ModelMessagePayloadStore.Scope.forOwner(owner)))
-            throw protocolRejected();
+        if (end > through) {
+          var exchange = historyExchange(boundary, owner, origin);
           if (store == null) store = payloads.get();
           if (store == null) throw protocolRejected();
           var operations =
@@ -448,15 +490,9 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
         // and their history leases stay with the source connection.
         continue;
       }
-      if (!(boundary instanceof ModelMessagePayloadStore.Exchange exchange)
-          || owner == null
-          || !exchange.run().equals(owner.runId())
-          || !origin.owner().equals(exchange.ownerKey())
-          || !exchange.scope().equals(ModelMessagePayloadStore.Scope.forOwner(owner)))
-        throw protocolRejected();
+      var exchange = historyExchange(boundary, owner, origin);
       replaced.add(run);
-      var rows = rowsByRun.getOrDefault(run, List.of());
-      if (last * 3 + 1 <= through) {
+      if (end <= through) {
         retireCoveredHistory(exchange, run, rows, first, last, count);
         projected.put(last * 3 + 1, historical(new AssistantMessage(""), last * 3 + 1));
       } else {
@@ -514,8 +550,20 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
     return new ProtocolProjection(
         java.util.Set.copyOf(hidden),
         java.util.Set.copyOf(replaced),
+        java.util.Set.copyOf(retired),
         java.util.Collections.unmodifiableMap(projected),
         grant);
+  }
+
+  private static ModelMessagePayloadStore.Exchange historyExchange(
+      Object boundary, AgentRunContext owner, ModelMessagePayloadStore.Origin origin) {
+    if (!(boundary instanceof ModelMessagePayloadStore.Exchange exchange)
+        || owner == null
+        || !exchange.run().equals(owner.runId())
+        || !origin.owner().equals(exchange.ownerKey())
+        || !exchange.scope().equals(ModelMessagePayloadStore.Scope.forOwner(owner)))
+      throw protocolRejected();
+    return exchange;
   }
 
   private static String commonHistory(
@@ -629,34 +677,40 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
       long count) {
     // Missing or damaged log evidence keeps pins. An already committed summary remains usable.
     try {
-      if (rows.size() != count
-          || rows.isEmpty()
-          || rows.getFirst().sequence() != first
-          || rows.getLast().sequence() != last) return;
-      String anchor = "turn:" + run;
-      var refs = new ArrayList<ModelMessagePayloadStore.Ref>();
-      var ids = new java.util.HashSet<String>();
-      long previous = 0;
-      for (var row : rows) {
-        var metadata = row.metadata();
-        String role = metadata.get(ModelMessagePayloadStore.HISTORY_ROLE);
-        String id = metadata.get(ModelMessagePayloadStore.HISTORY_ID);
-        if (!run.equals(metadata.get(ModelMessagePayloadStore.HISTORY_RUN))
-            || !anchor.equals(metadata.get(ModelMessagePayloadStore.HISTORY_OWNER))
-            || role == null
-            || !java.util.Set.of("user", "assistant", "tool").contains(role)
-            || row.sequence() <= previous
-            || !ids.add(id)) return;
-        previous = row.sequence();
-        refs.add(
-            new ModelMessagePayloadStore.Ref(
-                id, metadata.get(ModelMessagePayloadStore.HISTORY_HASH)));
-      }
-      exchange.store().releaseHistory(exchange.scope(), anchor, refs);
+      var refs = historyReferences(run, rows, first, last, count);
+      if (!refs.isEmpty()) exchange.store().releaseHistory(exchange.scope(), "turn:" + run, refs);
     } catch (RuntimeException failure) {
       org.slf4j.LoggerFactory.getLogger(ContextHistoryAdvisor.class)
           .warn("Model message history retirement deferred");
     }
+  }
+
+  private static List<ModelMessagePayloadStore.Ref> historyReferences(
+      String run, List<ConversationLogEntry> rows, long first, long last, long count) {
+    if (rows.size() != count
+        || rows.isEmpty()
+        || rows.getFirst().sequence() != first
+        || rows.getLast().sequence() != last) return List.of();
+    String anchor = "turn:" + run;
+    var refs = new ArrayList<ModelMessagePayloadStore.Ref>();
+    var ids = new java.util.HashSet<String>();
+    long previous = 0;
+    for (var row : rows) {
+      var metadata = row.metadata();
+      String role = metadata.get(ModelMessagePayloadStore.HISTORY_ROLE);
+      String id = metadata.get(ModelMessagePayloadStore.HISTORY_ID);
+      if (!run.equals(metadata.get(ModelMessagePayloadStore.HISTORY_RUN))
+          || !anchor.equals(metadata.get(ModelMessagePayloadStore.HISTORY_OWNER))
+          || role == null
+          || !java.util.Set.of("user", "assistant", "tool").contains(role)
+          || row.sequence() <= previous
+          || !ids.add(id)) return List.of();
+      previous = row.sequence();
+      refs.add(
+          new ModelMessagePayloadStore.Ref(
+              id, metadata.get(ModelMessagePayloadStore.HISTORY_HASH)));
+    }
+    return refs;
   }
 
   private Message restore(
