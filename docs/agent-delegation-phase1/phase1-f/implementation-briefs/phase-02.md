@@ -7,7 +7,7 @@
 | 規模 | M |
 | 着手前提 | 設計レビューと着手承認 |
 | 目的・利用者に届く成果 | 既存入口で現行保証を再現し、DB 別の所有者と予約原資を確定する |
-| 対象 | characterization fixture、復元 fixture、入口と legacy storage inventory |
+| 対象 | Local・同梱 Role、Tool 認可・承認、親子 Run/予算、durable SubAgent・checkpoint、通常 chat/resume の characterization と保存配線 |
 | 対象外 | Runtime 実装、YAML 切替、スキーマ変更、外部通信 |
 | 既存再利用・変更対象 | 既存 SubAgent/ExternalAgent/Workflow テスト、DataSource、StorageMigrationCoordinator |
 | 新規実装と変更手順 | 入口→所有者→DB 接続→副作用を表にし、主キー・件数と接続の同一性を実コードで示す |
@@ -26,7 +26,7 @@
 ## 検証と完了の証跡
 
 1. 既存 test と [現行特性化](../test-strategy.md) の該当 fixture を実行し、変更前後の入口・権限・副作用を記録してください。
-2. 新規・回帰試験で次を示してください。Role・承認・Run・予算・回復/取消・外部 adapter の既存挙動を保存する。
+2. 新規・回帰試験で次を示してください。Local の Role・承認・Run・予算・回復/取消・通常 resume の既存挙動を保存する。外部の契約固定は対象 Backend を変更する Phase 5〜10 に置く。
 3. 実装差分をレビューし、[設計](../README.md) の対象 gate と [切替・復旧](../workflow-and-rollout.md) の条件を満たした根拠を提出してください。未実施条件は保留理由と影響範囲を記載してください。
 4. 変更ファイル、基準と成果の SHA、結果の再現コマンド、運用で残る capability と rollback 操作を提示してください。上記の中断条件が成立した場合は先へ進まず、最後に証明できた状態と復旧条件を記載してください。
 

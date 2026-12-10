@@ -55,10 +55,12 @@ routing table は `entrypoint + operation + rollout cohort` をキーとし、cr
 
 | データ | 既存 owner | 読取停止・処分条件 |
 | --- | --- | --- |
-| subagent checkpoints、checkpoint heads/revisions/event keys | Durable SubAgent・persistent checkpoint repository | 実行中・再開可能・参照中を除外し、FK と child 件数を照合。新 Run と共用する table は対象行を明示。 |
+| 通常チャットと Local SubAgent の checkpoint、checkpoint heads/revisions/event keys | 通常チャット・Durable SubAgent | U4 対象外。既存の通常 retention だけを適用する。 |
 | external review、review continuation、Claude session | Review repository・各 session ディレクトリ | 参照/再レビュー/export の需要を確認。client/session 外部側は別扱い。token や認証キャッシュを含めない。 |
 | implementation request/evaluation、worktree metadata、merge claims | Implementation repository・Git executor | 残存 claims と対象 upstream を照合。dirty/unmerged/他ユーザー所有は保全。Git refs、外部 Worktree、既存成果物は処分対象から除外。 |
-| Tool approval/continuation、Goal/attempt/history、RunRegistry | 既存承認、Goal/Scheduler、Run | 有効なものを保持。共有テーブルを drop しない。独立保存規約が満了した旧 scope 行だけ審査。 |
+| Tool approval/continuation、Goal/attempt/history、RunRegistry | 既存承認、Goal/Scheduler、Run | 共有テーブルと共有データは U4 対象外。既存の通常 retention だけを適用する。 |
 | legacy YAML/旧 exporter | 管理者 | 実効構成・rollback 参照・利用状況を照合し、再現・復元できる版を保管。 |
+
+U4 は明示的な所有関係と allowlist を満たす旧 ExternalAgent 固有データに限る。認証、共有の承認・予算、安全記録・未確定操作、未マージ成果物は保護する。Phase 9 の独立した承認後にだけ実行し、通常 retention と別に運用する。
 
 候補生成は dry-run。DB/テーブルごとの実在位置、ID allowlist、件数、関連、保持期限、backup checksum、法的・運用 hold を manifest に出す。実行時は同じ manifest を再計算し差があれば停止、参照順を検証して DB ごとに transaction、他 DB への処理は checkpoint 後に許す。ファイルは許可済み root の path と owner を再確認して同一 volume quarantine に移し、復元可能な状態で保持期間満了を待つ。再実行は manifest key で skip/reconcile。drop や物理削除の承認は dry-run と別で、今回の設計作業では実行しない。

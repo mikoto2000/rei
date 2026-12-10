@@ -73,7 +73,7 @@ disable/revoke は対象を覆う発行 gate に即時適用し、再起動後�
 
 ## R14 業務 Workflow の入口
 
-`delegateTask` に Git 操作を加える案と比較し、実装は **`/implementation` をホスト Workflow の入口**とする。`/implementation draft`、`plan <id> --agent <id> [--profile <id>]`、`start <id> --plan <id>`、`show <id>`、`verify <id>`、`evaluate <id>`、`accept <id> --artifact <hash>`、`commit <id> --artifact <hash>`、`merge <id> --plan <id>`、`reconcile <id>`。承認、仕様/plan の版、base/ref、差分 hash を個別に束縛。`ImplementationRequestService` と `IsolatedImplementationService` を境界に再利用し、独立評価後の人間による採否、commit 権限、merge の個別承認を維持する。Worktree の作成と提案の委譲は承認済み start の後。
+`delegateTask` に Git 操作を加える案と比較し、実装は **`/implementation` をホスト Workflow の入口**とする。`/implementation request`、`plan <id>`、`status <id>`、`approve-run <id>`、`run <id>`、`cancel <id>`、`diff <id>`、`test <id>`、`evaluate <id>`、`accept <id>`、`reject <id>`、`commit <id>`、`merge <id>`、`reconcile <id>`。承認、仕様/plan の版、base/ref、差分 hash を個別に束縛。`ImplementationRequestService` と `IsolatedImplementationService` を境界に再利用し、独立評価後の人間による採否、commit 権限、merge の個別承認を維持する。Worktree の作成と提案の委譲は承認済み run の後。
 
 自然言語からは `prepareImplementation` と読み取りの `getImplementationStatus` を利用できる。仕様・実行・成果の preview を提示し、親 Tool が accept/commit/merge を自己承認できない。Web 側は version/idempotency key と同じサービス、Native は状態と承認導線。教材レビュー、再レビュー、修正提案はホスト側の `review` 操作群へ残す。[既存 Workflow](../../../src/main/java/dev/mikoto2000/rei/externalagent/ImplementationRequestService.java)
 
