@@ -43,7 +43,7 @@ class ChatConnectionServiceTest {
           service(properties, new ModelHolderService("holder"), new ArrayList<>(), true)) {
         service.select("second");
         assertThatThrownBy(() -> service.captureLocalDelegation("second", null))
-            .hasMessageContaining("LOCAL_CONNECTION_UNVERIFIED");
+            .hasMessageContaining("LOCAL_ENDPOINT_DENIED");
         var pinned = service.captureLocalDelegation("first", null);
         assertThat(pinned.endpoint().model()).isEqualTo("first-model");
         var owner = owner("local-delegation", AgentRunContext.Mode.READ_ONLY);

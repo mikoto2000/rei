@@ -3,6 +3,8 @@ package dev.mikoto2000.rei.llm;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.service.ModelHolderService;
 import dev.mikoto2000.rei.modeloptions.ChatModelSelection.Selection;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.model.openai.autoconfigure.OpenAiChatProperties;
@@ -39,6 +41,7 @@ public final class ChatConnectionService
   private final RunLlmConnectionFactory factory;
   private final ChatRunConnections connections;
   private final PinnedChatModels modelCache;
+  private final PinnedChatModels localModelCache;
   private final ChatModel routed;
   private final java.util.concurrent.ConcurrentMap<ClientKey, ChatClient> clients =
       new java.util.concurrent.ConcurrentHashMap<>();
@@ -114,6 +117,14 @@ public final class ChatConnectionService
                                         connection.accountRef(), connection.accountRegistration());
                             })
                         : model));
+    this.localModelCache =
+        new PinnedChatModels(
+            this::credential,
+            this::requireLocalDelegation,
+            captures.getIfAvailable(),
+            32,
+            (connection, model) -> models.decorateRunChatModel(model),
+            LocalDelegationNetwork.restrictedDns(okhttp3.Dns.SYSTEM));
     this.routed = new RunLlmConnectionModel(modelCache::model, factory::verifyBinding);
   }
 
@@ -424,11 +435,11 @@ public final class ChatConnectionService
         catalog.profiles().stream()
             .filter(profile -> profile.id().equals(endpoint))
             .findFirst()
-            .orElseThrow(() -> new IllegalArgumentException("CONNECTION_UNKNOWN"));
+            .orElseThrow(() -> new DelegationProblem(Code.CONNECTION_UNKNOWN));
     if (!catalog.hasNamedProfiles()
         || declared.provider() != LlmProvider.OPENAI_COMPATIBLE
         || declared.authentication() != LlmAuthentication.NONE)
-      throw new IllegalArgumentException("LOCAL_CONNECTION_UNVERIFIED");
+      throw new DelegationProblem(Code.LOCAL_CONNECTION_UNVERIFIED);
     var connection = factory.capture(endpoint, model);
     requireLocalDelegation(connection);
     return connection;
@@ -444,13 +455,13 @@ public final class ChatConnectionService
   /** Reuse the pinned provider without inheriting today's interactive selection. */
   public ChatModel localDelegationModel(RunLlmConnection connection) {
     requireLocalDelegation(connection);
-    return modelCache.model(connection);
+    return localModelCache.model(connection);
   }
 
   /** Query only the metadata of a previously validated Local connection. */
   public java.util.List<String> localDelegationModels(RunLlmConnection connection) {
     requireLocalDelegation(connection);
-    return modelCache.models(connection);
+    return localModelCache.models(connection);
   }
 
   private void requireLocalDelegation(RunLlmConnection connection) {
@@ -458,18 +469,14 @@ public final class ChatConnectionService
     if (!connection.named()
         || connection.provider() != LlmProvider.OPENAI_COMPATIBLE
         || connection.authentication() != LlmAuthentication.NONE
-        || !"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme())
-        || uri.getHost() == null
-        || !java.util.Set.of("127.0.0.1", "[::1]").contains(uri.getHost())
-        || uri.getRawUserInfo() != null
-        || uri.getRawQuery() != null
-        || uri.getRawFragment() != null
         || connection.endpoint().apiType() != LlmApiType.CHAT_COMPLETIONS
         || connection.capabilities().get(LlmEndpointCapabilities.Capability.CHAT_COMPLETIONS)
             != LlmEndpointCapabilities.Support.SUPPORTED
         || connection.capabilities().get(LlmEndpointCapabilities.Capability.STREAMING)
             != LlmEndpointCapabilities.Support.SUPPORTED)
-      throw new IllegalArgumentException("LOCAL_CONNECTION_UNVERIFIED");
+      throw new DelegationProblem(Code.LOCAL_CONNECTION_UNVERIFIED);
+    if (!LocalDelegationNetwork.permits(uri))
+      throw new DelegationProblem(Code.LOCAL_ENDPOINT_DENIED);
     factory.verifyBinding(connection);
   }
 
@@ -531,5 +538,6 @@ public final class ChatConnectionService
   public void close() {
     clients.clear();
     modelCache.close();
+    localModelCache.close();
   }
 }
