@@ -7,12 +7,21 @@ import org.springframework.ai.openai.responses.OpenAiResponsesMetadata;
 
 /** Pure send-view validation. Storage and execution remain with the existing application. */
 final class ResponsesReasoningReplay {
+  private static final org.slf4j.Logger LOG =
+      org.slf4j.LoggerFactory.getLogger(ResponsesReasoningReplay.class);
   static final String OWNER_CONTEXT_KEY = "rei.llm.replay-owner";
   static final String ORIGIN_OWNER = "rei.llm.replay-origin-owner";
   static final String ORIGIN_ENDPOINT = "rei.llm.replay-origin-endpoint";
   static final String USAGE_KEY = dev.mikoto2000.rei.modelmessage.ModelTokenUsage.METADATA_KEY;
 
   private ResponsesReasoningReplay() {}
+
+  /** Only fixed validation messages may be written to the log. */
+  private static final class ValidationFailure extends IllegalArgumentException {
+    private ValidationFailure(String reason) {
+      super(reason);
+    }
+  }
 
   static String identity(
       org.springframework.ai.chat.prompt.ChatOptions options, ResolvedLlmEndpoint endpoint) {
@@ -22,7 +31,7 @@ final class ResponsesReasoningReplay {
       if (context != null && context.containsKey(key)) {
         if (!(context.get(key) instanceof RunLlmConnection connection)
             || !connection.endpoint().equals(endpoint))
-          throw new IllegalArgumentException("Responses accepted connection mismatch");
+          throw new ValidationFailure("Responses accepted connection mismatch");
         return connection.fingerprint();
       }
     }
@@ -42,7 +51,7 @@ final class ResponsesReasoningReplay {
       if (!(context.get(dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY)
               instanceof dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Origin origin)
           || !origin.endpoint().equals(identity))
-        throw new IllegalArgumentException("Responses replay endpoint mismatch");
+        throw new ValidationFailure("Responses replay endpoint mismatch");
     }
     String requestOwner =
         endpoint.capabilities().reasoningReplay() != ReasoningReplayMode.NONE
@@ -55,7 +64,7 @@ final class ResponsesReasoningReplay {
       if (metadata.containsKey(ORIGIN_OWNER) || metadata.containsKey(ORIGIN_ENDPOINT)) {
         if (!(metadata.get(ORIGIN_OWNER) instanceof String originOwner)
             || !(metadata.get(ORIGIN_ENDPOINT) instanceof String originEndpoint))
-          throw new IllegalArgumentException("Responses replay origin is required");
+          throw new ValidationFailure("Responses replay origin is required");
         var authority =
             context == null
                 ? null
@@ -69,19 +78,20 @@ final class ResponsesReasoningReplay {
                         dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.HistoryReplayGrant
                             grant
                     && grant.permits(assistant, requestOwner, identity));
-        if (!ownerPermitted) throw new IllegalArgumentException("Responses replay owner mismatch");
+        if (!ownerPermitted) throw new ValidationFailure("Responses replay owner mismatch");
         if (!originEndpoint.equals(identity))
-          throw new IllegalArgumentException("Responses replay endpoint mismatch");
+          throw new ValidationFailure("Responses replay endpoint mismatch");
       }
       for (var part : assistant.getParts()) {
         if (!(part instanceof org.springframework.ai.chat.messages.part.TextPart
                 || part instanceof ReasoningPart
-                || part instanceof org.springframework.ai.chat.messages.part.ToolCallPart)
-            || org.springframework.ai.chat.messages.part.StreamingParts.isPartial(part))
-          throw new IllegalArgumentException("Responses replay part is not supported or complete");
+                || part instanceof org.springframework.ai.chat.messages.part.ToolCallPart))
+          throw new ValidationFailure("Unsupported response part type");
+        if (org.springframework.ai.chat.messages.part.StreamingParts.isPartial(part))
+          throw new ValidationFailure("Response contains a partial part at completion");
         var status = part.attributes().get(OpenAiResponsesMetadata.ITEM_STATUS_ATTRIBUTE);
         if (status != null && !"completed".equals(status))
-          throw new IllegalArgumentException("Responses replay part is not complete");
+          throw new ValidationFailure("Response part status is not completed");
         if (!(part instanceof ReasoningPart reasoning)) continue;
         if (endpoint.apiType() == LlmApiType.CHAT_COMPLETIONS) {
           var text = reasoning.text();
@@ -93,11 +103,12 @@ final class ResponsesReasoningReplay {
               || text.isBlank()
               || text.length() > 4_194_304
               || summary != null && !summary.isBlank())
-            throw new IllegalArgumentException("Chat Completions reasoning is incompatible");
+            throw new ValidationFailure("Chat Completions reasoning is incompatible");
           continue;
         }
         if (endpoint.capabilities().reasoningReplay() == ReasoningReplayMode.NONE)
-          throw new IllegalArgumentException("Responses reasoning replay mode is incompatible");
+          throw new ValidationFailure(
+              "Response contains a reasoning part with reasoning replay disabled");
         var payload = reasoning.payload();
         if (endpoint.capabilities().reasoningReplay() == ReasoningReplayMode.PLAINTEXT) {
           var text = reasoning.text();
@@ -111,24 +122,24 @@ final class ResponsesReasoningReplay {
               || text.isBlank()
               || text.length() > 4_194_304
               || summary != null && !summary.isBlank())
-            throw new IllegalArgumentException("Responses plaintext reasoning is incompatible");
+            throw new ValidationFailure("Responses plaintext reasoning is incompatible");
         } else {
           if (payload == null || payload.data().isBlank())
-            throw new IllegalArgumentException("Responses reasoning payload is required");
+            throw new ValidationFailure("Responses reasoning payload is required");
           if (!OpenAiResponsesMetadata.PROVIDER.equals(payload.provider())
               || !OpenAiResponsesMetadata.ENCRYPTED_CONTENT_KIND.equals(payload.kind()))
-            throw new IllegalArgumentException("Responses reasoning payload is incompatible");
+            throw new ValidationFailure("Responses reasoning payload is incompatible");
         }
         var itemId = reasoning.attributes().get(OpenAiResponsesMetadata.ITEM_ID_ATTRIBUTE);
         if (itemId == null || itemId.isBlank())
-          throw new IllegalArgumentException("Responses reasoning item id is required");
+          throw new ValidationFailure("Responses reasoning item id is required");
         if (!(metadata.get(ORIGIN_OWNER) instanceof String)
             || !(metadata.get(ORIGIN_ENDPOINT) instanceof String originEndpoint))
-          throw new IllegalArgumentException("Responses reasoning replay origin is required");
+          throw new ValidationFailure("Responses reasoning replay origin is required");
         if (!ownerPermitted)
-          throw new IllegalArgumentException("Responses reasoning replay owner mismatch");
+          throw new ValidationFailure("Responses reasoning replay owner mismatch");
         if (!originEndpoint.equals(identity))
-          throw new IllegalArgumentException("Responses reasoning replay endpoint mismatch");
+          throw new ValidationFailure("Responses reasoning replay endpoint mismatch");
       }
     }
     if (endpoint.capabilities().reasoningReplay() != ReasoningReplayMode.PLAINTEXT) return prompt;
@@ -168,7 +179,7 @@ final class ResponsesReasoningReplay {
                                   null,
                                   java.util.Map.of());
                         } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
-                          throw new IllegalArgumentException(
+                          throw new ValidationFailure(
                               "Responses plaintext send view is invalid");
                         }
                       })
@@ -227,6 +238,14 @@ final class ResponsesReasoningReplay {
               .toList();
       prepare(new Prompt(messages, request.getOptions()), endpoint);
     } catch (IllegalArgumentException invalid) {
+      LOG.warn(
+          "Responses completion validation failed: endpoint={}, model={}, reasoningReplay={}, reason={}",
+          endpoint.endpointId(),
+          endpoint.model(),
+          endpoint.capabilities().reasoningReplay(),
+          invalid instanceof ValidationFailure
+              ? invalid.getMessage()
+              : "Invalid response message structure");
       throw new ResponsesTransportException(
           ResponsesTransportException.Category.INVALID_RESPONSE,
           ResponsesTransportException.usage(response));
@@ -235,7 +254,7 @@ final class ResponsesReasoningReplay {
 
   private static String owner(Prompt prompt) {
     String owner = optionalOwner(prompt);
-    if (owner == null) throw new IllegalArgumentException("Responses replay owner is required");
+    if (owner == null) throw new ValidationFailure("Responses replay owner is required");
     return owner;
   }
 
@@ -252,12 +271,12 @@ final class ResponsesReasoningReplay {
       if (!(context.get(dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY)
               instanceof dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Origin origin)
           || (value != null && !origin.owner().equals(value)))
-        throw new IllegalArgumentException("Responses replay owner mismatch");
+        throw new ValidationFailure("Responses replay owner mismatch");
       return origin.owner();
     }
     if (value == null) return null;
     if (!(value instanceof String owner) || owner.isBlank())
-      throw new IllegalArgumentException("Responses replay owner is required");
+      throw new ValidationFailure("Responses replay owner is required");
     return owner;
   }
 }
