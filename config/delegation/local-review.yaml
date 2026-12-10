@@ -1,5 +1,5 @@
 # Example only. Put a reviewed copy in REI_DATA_DIR/config/delegation.
-# local must be an existing, explicitly configured loopback LLM connection.
+# local must be an existing, explicitly configured LAN or loopback LLM connection.
 api-version: rei.delegation/v1
 roles:
   - id: researcher
@@ -89,6 +89,7 @@ policies:
   - id: local-read
     access:
       data-mode: local-only
+      filesystem: none
       tool-allow: [readMultiFile, grepMultiQuery, searchAndRead, readPdfFile]
     limits:
       timeout: 30m

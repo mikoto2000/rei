@@ -101,3 +101,7 @@ flowchart TD
 ```
 
 [R5〜R9 の詳細](review-r5-r9.md)が発行・起動・観測の改訂契約。
+
+## Phase 2〜4 Local の実効能力
+
+Local の `local-only` は [接続先クラスの制限](../../local-delegation.md#既存接続を確認する)。サーバーの内部動作や推論データの下流転送は観測しない。Runtime 直接ファイルアクセスの提供範囲とホスト Tool の能力を別々に評価し、YAML の設定から能力を推測しない。

@@ -47,3 +47,7 @@ text は要約と次に可能な一操作。JSON は `{ apiVersion, code, messag
 | 既存 Run／EventBus／SSE | 保存済み revision を通知。SSE 途切れは UI が照会を再開し、外部操作を再送しない。認可／予算の管理写像を共通 DTO で表示 |
 
 [管理サービス](management-and-discovery.md) · [利用者向け状態と復旧](recovery-and-tools.md) · [現行 SubAgent API](../../../src/main/java/dev/mikoto2000/rei/web/SubAgentController.java)
+
+## Phase 2〜4 の具体化
+
+Local CLI の `apiVersion` は `rei.delegation/v1`。`data` は結果または空オブジェクト、`diagnostics` と `actions` は配列、`correlationId` は Run ID または操作発行時に生成した UUID。終了コードの詳細は [利用手順](../../local-delegation.md#診断と実行経路) を参照。

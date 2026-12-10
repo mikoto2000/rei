@@ -4,11 +4,11 @@
 
 ## 既存接続を確認する
 
-既存の `rei.llm.features.chat.endpoints` の登録名を使います。Local の実行対象は、利用者・管理者がローカルで動作することを確認した、認証なしの名前付き loopback 接続です。次の設定は既存 `endpoints` 配下の `local` の例です。管理済みの LLM が実際に待機するアドレスとポート、モデル、対応能力を指定してください。通常チャットの `active` は変更不要です。
+既存の `rei.llm.features.chat.endpoints` の登録名を使います。Local の実行対象は、利用者・管理者がローカルで動作することを確認した、認証なしの名前付き LAN または loopback 接続です。次の設定は既存 `endpoints` 配下の `local` の例です。管理済みの LLM が実際に待機するアドレスとポート、モデル、対応能力を指定してください。通常チャットの `active` は変更不要です。
 
 ```yaml
 local:
-  base-url: http://127.0.0.1:8080/v1
+  base-url: http://gx10-707e.local:11434/v1
   model: your-configured-model
   authentication: none
   server-capabilities:
@@ -21,6 +21,8 @@ local:
 /subagent backend models --type rei --connection local
 /subagent backend models --type rei --connection local --offline
 ```
+
+許可範囲は IPv4/IPv6 loopback、RFC 1918、IPv6 ULA、これらだけに解決する `.local` です。`192.168.1.100` のように IP を直接指定できます。共有アドレス空間 `100.64.0.0/10`、link-local、公開 IP は含みません。IPv4-mapped IPv6 は埋め込まれた IPv4 と同じ条件です。DNS 検査は実際の接続で行い、混在した回答はすべて拒否します。プロキシとリダイレクトを使わず、同一ソケットの再利用は検査済みの接続に限ります。静的検証・補完・offline は DNS を問い合わせません。`local-only` は通信先制限を表します。サーバーの管理主体やサーバーから先の転送は、この制限の保証対象外です。
 
 `models` は有効なキャッシュを優先し、無ければ対象接続のメタデータを取得します。`--refresh` は再取得、`--offline` は保存済みキャッシュのみ。キャッシュなしは `UNVERIFIED`、取得できた空リストは `EMPTY`、取得失敗は `UNAVAILABLE` です。モデル名の一覧と実行能力は独立です。
 
@@ -61,3 +63,25 @@ local:
 許可 Profile は `--profile` で指定できます。モデルの上書きは `allow-model-override` と `allowed-ids` の両方で許可した場合だけです。新設定の登録 ID がローカル手動入口に存在する場合、既存 runner には新経路から 1 回だけ到達します。通常チャットの `/resume` は既存の操作です。
 
 対象機能と未導入の拡張は [Phase 4 の検証記録](agent-delegation-phase1/implementation-progress/phase-04.md) を参照してください。
+
+## 診断と実行経路
+
+Local の `filesystem: none` は Runtime 自身による直接アクセスを禁止します。ホストが仲介する `readMultiFile` は `tool-allow` と既存の Project・パス・承認の制約内で使用できます。`filesystem: read` を要求した場合、Local の計画は `DIRECT_FILESYSTEM_UNSUPPORTED` を返します。実行中に Tool の許可が縮小された場合、その Tool の新規実行と結果の送信を拒否します。追加許可は後続の新規実行から有効です。
+
+移行済み ID は YAML を削除して再起動しても予約されます。`show` と `run` は現在の定義が無ければ `MIGRATED_AGENT_UNAVAILABLE` を返し、`list` には利用不能と表示します。未移行 ID は既存どおり利用できます。
+
+`--format json` は `apiVersion`、`code`、`message`、`data`、`diagnostics`、`actions`、`correlationId` を返します。text はコード、結果、次の操作を表示します。ひな形の text 出力は YAML のままです。
+
+| 終了 | 診断コードの例 |
+| --- | --- |
+| 0 | OK、ACCEPTED |
+| 1 | INTERNAL_ERROR、LOCAL_EXECUTION_FAILED |
+| 2 | INVALID_TASK、INVALID_FORMAT、PROFILE_UNKNOWN、設定診断 |
+| 3 | PROFILE_DENIED、PROFILE_REVOKED、LOCAL_TOOL_DENIED、LOCAL_ENDPOINT_DENIED、APPROVAL_REQUIRED |
+| 4 | BACKEND_UNSUPPORTED、CAPABILITY_UNVERIFIED、DIRECT_FILESYSTEM_UNSUPPORTED |
+| 5 | UNAVAILABLE、TIMEOUT、MIGRATED_AGENT_UNAVAILABLE、OWNERSHIP_UNAVAILABLE |
+| 6 | POLICY_BUSY、CONFLICT、OUTCOME_UNKNOWN |
+
+```json
+{"apiVersion":"rei.delegation/v1","code":"PROFILE_REVOKED","message":"The operation is outside the effective authorization.","data":{},"diagnostics":[],"actions":["/subagent backend status <profile>"],"correlationId":"e0efa3dd-d05f-468a-a777-faacf8624013"}
+```

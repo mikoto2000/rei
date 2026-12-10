@@ -8,3 +8,5 @@
 | Phase 4 | [v1 設定・管理・CLI と検証](phase-04.md) |
 | 全体 | [統合検証と品質](verification.md) |
 | 利用者向け | [Local SubAgent の操作](../../local-delegation.md) · [同梱 Role の設定例](../../../config/delegation/local-review.yaml) |
+
+[レビュー R19〜R24](review-r19-r24.md)

@@ -75,3 +75,7 @@ agents:
 2. `validate` は外部通信・Runtime 起動なし。`diagnose` は選択した runtime/version、認証、モデル一覧や capability の検査。`test` は別の明示操作で推論を実行する。未確定の能力は不明。ひとまとめの検証操作から暗黙に課金通信を行わない。
 3. `reload` は候補全体が通ったときだけ比較更新で切替。フォルダの書込が途中なら拒否し、直前の正常版を保持。Runtime 更新、明示的な無効化・失効は別の資格・権限判定でも評価する。Policy の縮小・登録失効・恒常許可取消は最後に読めた YAML を根拠に迂回しない。
 4. 実行中は元計画を維持し、次の外部操作で実効許可・登録・期限を照合。承認待ちは固定版が引き続き有効なら同一計画を再検査し、変更版を採る場合は新計画へ。失効受付済みの外部試行は停止／照合を行う。[Phase 1-D の発行契約](../phase1-d/review-r5-r9.md)
+
+## Phase 2〜4 見直し
+
+`access.filesystem` は Runtime 側の直接アクセス。`none` はホストの Tool 権限とは独立し、`read` を宣言しても Local がその機能を持つとは判定しない。Local 接続の判定と v1 CLI 診断は [実装レビュー](../implementation-progress/review-r19-r24.md) を参照。

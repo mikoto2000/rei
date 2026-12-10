@@ -33,3 +33,7 @@
 Live や実データの処分を行う場合は、対象フェーズの gate と別途の実行承認が必要です。対象入口の所有者と既存 ID の継続を保ち、権限／課金／受付の unknown を成功扱いしないでください。
 
 自己レビューの結果と、保留項目・後続への影響も報告してください。この Phase を提出したら作業を止め、利用者から次 Phase の指示を待ってください。
+
+## R21 の移行フェンス撤去
+
+旧 Shell の手動受付を停止し、移行済み・旧実行中・再開対象の ID を照合してから、新基盤が単独で受付を所有することを試験する。成立後に `MigratedAgentIds`、`DelegationConfiguration` の所有権永続化、`DelegationAdministration` と `SubAgentCommand` の新旧ルーティング、および `.local-owners` と `.local-owners.lock` を撤去対象にする。実運用ファイルの処分は独立の承認ゲートで扱い、deny overlay や Run・Checkpoint・承認・予算・安全記録へ適用しない。

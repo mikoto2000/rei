@@ -64,3 +64,7 @@ routing table は `entrypoint + operation + rollout cohort` をキーとし、cr
 U4 は明示的な所有関係と allowlist を満たす旧 ExternalAgent 固有データに限る。認証、共有の承認・予算、安全記録・未確定操作、未マージ成果物は保護する。Phase 9 の独立した承認後にだけ実行し、通常 retention と別に運用する。
 
 候補生成は dry-run。DB/テーブルごとの実在位置、ID allowlist、件数、関連、保持期限、backup checksum、法的・運用 hold を manifest に出す。実行時は同じ manifest を再計算し差があれば停止、参照順を検証して DB ごとに transaction、他 DB への処理は checkpoint 後に許す。ファイルは許可済み root の path と owner を再確認して同一 volume quarantine に移し、復元可能な状態で保持期間満了を待つ。再実行は manifest key で skip/reconcile。drop や物理削除の承認は dry-run と別で、今回の設計作業では実行しない。
+
+## R21 の移行時フェンス
+
+従来 Shell の Local 手動入口では、v1 ID を `.local-owners` に確定してから設定を公開する。削除・無効化した ID も予約を保持し、破損・読み取り失敗の場合は旧手動経路への切り替えを拒否する。未移行の親 Tool・上位機能と旧作業の復旧には適用しない。Phase 9 で旧受付の停止を証明して [移行フェンスを撤去](implementation-briefs/phase-09.md#r21-の移行フェンス撤去) する。

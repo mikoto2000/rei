@@ -67,3 +67,7 @@ Policy 内上限と grant の範囲の積集合を計画に固定し、登録世
 | `exposure` と `add-parallel` | ホスト枠、外部稼働、停止未確認、サービス上限を別表示。対象の未知曝露と版、追加枠、対象 scope、有効期限を固定して人間承認。Strict を維持する作業には適用せず、管理者・サービス制限と U3 を迂回しない |
 
 [操作の構文と承認](cli-and-api.md) · [R1 の会計](../phase1-d/budget-integration.md) · [R8 の曝露契約](../phase1-d/review-r5-r9.md)
+
+## Phase 2〜4 見直し
+
+Local の `access.filesystem` は Runtime 直接アクセスを宣言する。`none` でも `tool-allow` で許可されたホスト Tool を通せる。`read` は要求として保持し、直接機能を持たない Local Backend の計画は拒否する。操作開始時に固定した Tool/予算と現在の Role、Policy、deny overlay、既存の ToolPermissionGuard の積集合を適用する。既存の計画に新しい Tool・宛先・モデルを付与しない。
