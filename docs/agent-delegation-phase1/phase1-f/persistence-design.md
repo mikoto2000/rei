@@ -112,3 +112,7 @@ CREATE INDEX delegation_pending_notices ON delegation_notices(published_at)
 初期の容量検証は 1 万 Delegation、各 1〜3 Attempt、各 1〜5 Operation と 1〜8 quota transfer を fixture にする。2 KiB の Attempt と 0.5 KiB の operation/quota row を仮定すると主要行は数十〜数百 MiB 規模で、索引・WAL・保護 blob は別枠になる。P5 で実測し、ディスク警戒水位と Project ごとの active cap、保護ファイルの別 quota、バックアップ余裕を確定する。
 
 migration は新テーブル・索引を追加していったん無効、旧 store とバックアップの restore 検証、読取りのみの projection、新規 writer 有効化、別 release の旧専用データ撤去の順。既存 migration の番号は当該フェーズの main で決める。SQLite WAL を含む整合済みバックアップと別ホスト restore を小さな fixture で試す。本番の古いバックアップ復元は、外部操作・消費・deny epoch の喪失を招くので、復元後の照合と派遣停止を解除条件とする。
+
+## Phase 5 の現行差分
+
+migration 28 の実際のテーブル・取引・保持境界は [Phase 5 の物理永続化](../implementation-progress/phase-05.md#物理永続化と所有権) を参照。

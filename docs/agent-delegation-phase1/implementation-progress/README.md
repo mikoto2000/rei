@@ -10,3 +10,7 @@
 | 利用者向け | [Local SubAgent の操作](../../local-delegation.md) · [同梱 Role の設定例](../../../config/delegation/local-review.yaml) |
 
 [レビュー R19〜R24](review-r19-r24.md)
+
+## Phase 5 の現行差分
+
+[Phase 5 の main 統合記録](phase-05-delta.md) と [外部実行の実装記録](phase-05.md) を参照。

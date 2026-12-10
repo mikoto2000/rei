@@ -105,3 +105,7 @@ flowchart TD
 ## Phase 2〜4 Local の実効能力
 
 Local の `local-only` は [接続先クラスの制限](../../local-delegation.md#既存接続を確認する)。サーバーの内部動作や推論データの下流転送は観測しない。Runtime 直接ファイルアクセスの提供範囲とホスト Tool の能力を別々に評価し、YAML の設定から能力を推測しない。
+
+## Phase 5 の現行差分
+
+固定単一操作の Plan HTTP 接続と現行の能力境界を [Phase 5 の実装記録](../implementation-progress/phase-05.md#plan-http-と現行の制約) に記録した。
