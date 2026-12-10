@@ -1,0 +1,165 @@
+package dev.mikoto2000.rei.subagent;
+
+import java.util.Map;
+import java.util.concurrent.Callable;
+import picocli.CommandLine.Command;
+import picocli.CommandLine.Option;
+import picocli.CommandLine.Parameters;
+import picocli.CommandLine.ParentCommand;
+
+/** Shell adapters for the explicitly authorized Local delegation application service. */
+public final class DelegationCommands {
+  private DelegationCommands() {}
+
+  abstract static class RootAction implements Callable<Integer> {
+    @ParentCommand SubAgentCommand root;
+  }
+
+  abstract static class Definitions extends RootAction {
+    @Parameters(index = "0", arity = "0..1") String id;
+    abstract String kind();
+
+    @Override
+    public Integer call() {
+      return root.delegationOutput(() -> root.administration().definitions(kind(), id));
+    }
+  }
+
+  @Command(name = "roles", description = "Show delegation roles")
+  public static final class Roles extends Definitions {
+    @Override String kind() { return "roles"; }
+  }
+
+  @Command(name = "profiles", description = "Show delegation profiles")
+  public static final class Profiles extends Definitions {
+    @Override String kind() { return "profiles"; }
+  }
+
+  @Command(name = "policies", description = "Show delegation policies")
+  public static final class Policies extends Definitions {
+    @Override String kind() { return "policies"; }
+  }
+
+  @Command(name = "backends", description = "List installed delegation backends")
+  public static final class Backends extends RootAction {
+    @Override
+    public Integer call() {
+      return root.delegationOutput(() -> root.administration().types());
+    }
+  }
+
+  @Command(name = "plan", description = "Preview a Local delegation without executing")
+  public static final class Plan extends RootAction {
+    @Parameters(index = "0") String id;
+    @Option(names = "--task", required = true) String task;
+    @Option(names = "--profile") String profile;
+    @Option(names = "--model") String model;
+
+    @Override
+    public Integer call() {
+      return root.delegationOutput(() -> root.administration().plan(id, task, profile, model));
+    }
+  }
+
+  @Command(name = "config", subcommands = {
+      Init.class, Validate.class, Reload.class, DisableProfile.class, EnableProfile.class
+  })
+  public static final class Config extends RootAction {
+    @Override
+    public Integer call() {
+      return root.delegationOutput(() -> "Use config init, validate, reload, disable-profile or enable-profile");
+    }
+  }
+
+  abstract static class ConfigAction implements Callable<Integer> {
+    @ParentCommand Config group;
+  }
+
+  @Command(name = "init", description = "Write a disabled v1 YAML template to standard output")
+  public static final class Init extends ConfigAction {
+    @Parameters(index = "0") String kind;
+    @Parameters(index = "1") String id;
+    @Option(names = "--type", defaultValue = "rei") String type;
+    @Option(names = "--connection") String connection;
+
+    @Override
+    public Integer call() {
+      return group.root.delegationOutput(() -> {
+        if (!"rei".equals(type)) throw new IllegalArgumentException("BACKEND_UNSUPPORTED");
+        return group.root.administration().template(kind, id, connection);
+      });
+    }
+  }
+
+  @Command(name = "validate", description = "Validate v1 YAML without runtime I/O")
+  public static final class Validate extends ConfigAction {
+    @Override
+    public Integer call() {
+      return group.root.delegationOutput(() -> group.root.administration().validate());
+    }
+  }
+
+  @Command(name = "reload", description = "Replace the effective snapshot only after complete validation")
+  public static final class Reload extends ConfigAction {
+    @Override
+    public Integer call() {
+      return group.root.delegationOutput(() -> group.root.administration().reload());
+    }
+  }
+
+  abstract static class ProfileControl extends ConfigAction {
+    @Parameters(index = "0") String id;
+    abstract boolean deny();
+
+    @Override
+    public Integer call() {
+      return group.root.delegationOutput(() -> {
+        group.root.administration().denyProfile(id, deny());
+        return Map.of("profile", id, "denied", deny());
+      });
+    }
+  }
+
+  @Command(name = "disable-profile", description = "Persist an independent Local profile denial")
+  public static final class DisableProfile extends ProfileControl {
+    @Override boolean deny() { return true; }
+  }
+
+  @Command(name = "enable-profile", description = "Remove an independent Local profile denial")
+  public static final class EnableProfile extends ProfileControl {
+    @Override boolean deny() { return false; }
+  }
+
+  @Command(name = "backend", subcommands = {Models.class, Status.class})
+  public static final class Backend extends RootAction {
+    @Override
+    public Integer call() { return root.delegationOutput(() -> root.administration().types()); }
+  }
+
+  @Command(name = "models", description = "List metadata from one Local connection")
+  public static final class Models implements Callable<Integer> {
+    @ParentCommand Backend group;
+    @Parameters(index = "0", arity = "0..1") String profile;
+    @Option(names = "--type") String type;
+    @Option(names = "--connection") String connection;
+    @Option(names = "--refresh") boolean refresh;
+    @Option(names = "--offline") boolean offline;
+
+    @Override
+    public Integer call() {
+      return group.root.delegationOutput(() ->
+          group.root.administration().models(profile, type, connection, refresh, offline));
+    }
+  }
+
+  @Command(name = "status", description = "Inspect a profile without probing its Runtime")
+  public static final class Status implements Callable<Integer> {
+    @ParentCommand Backend group;
+    @Parameters(index = "0") String profile;
+
+    @Override
+    public Integer call() {
+      return group.root.delegationOutput(() -> group.root.administration().status(profile));
+    }
+  }
+}

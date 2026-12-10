@@ -1,6 +1,9 @@
 package dev.mikoto2000.rei.subagent;
 
 import dev.mikoto2000.rei.output.CommandOutput;
+import dev.mikoto2000.rei.subagent.delegation.DelegationAdministration;
+import dev.mikoto2000.rei.subagent.delegation.DelegationConfiguration;
+import java.util.Map;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -22,7 +25,11 @@ import picocli.CommandLine.Spec;
       SubAgentCommand.ListCommand.class, SubAgentCommand.ShowCommand.class,
           SubAgentCommand.ReloadCommand.class,
       SubAgentCommand.RunCommand.class, SubAgentCommand.ValidateCommand.class,
-          SubAgentCommand.InitCommand.class
+          SubAgentCommand.InitCommand.class,
+      DelegationCommands.Roles.class, DelegationCommands.Profiles.class,
+      DelegationCommands.Policies.class, DelegationCommands.Backends.class,
+      DelegationCommands.Config.class, DelegationCommands.Backend.class,
+      DelegationCommands.Plan.class
     })
 public class SubAgentCommand implements Callable<Integer> {
   /** 登録台帳。 */
@@ -42,6 +49,52 @@ public class SubAgentCommand implements Callable<Integer> {
       runExternal;
 
   private java.util.function.Supplier<OwnerSelection> selectedOwner;
+  private DelegationAdministration administration;
+
+  @Option(names = "--format", defaultValue = "text", scope = picocli.CommandLine.ScopeType.INHERIT)
+  private String format = "text";
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  public void configureDelegation(DelegationAdministration administration) {
+    this.administration = administration;
+  }
+
+  DelegationAdministration administration() {
+    if (administration == null) throw new IllegalStateException("DELEGATION_UNAVAILABLE");
+    return administration;
+  }
+
+  int delegationOutput(java.util.function.Supplier<?> operation) {
+    try {
+      if (!java.util.Set.of("text", "json").contains(format))
+        throw new IllegalArgumentException("INVALID_FORMAT");
+      var result = operation.get();
+      emitDelegation(result);
+      if (result instanceof DelegationConfiguration.Report report && !report.valid()) return 2;
+      if (result instanceof DelegationAdministration.Result run && !"COMPLETED".equals(run.state())) return 2;
+      return 0;
+    } catch (RuntimeException error) {
+      String code = error.getMessage();
+      if (code == null || !code.matches("[A-Z][A-Z0-9_]{2,63}")) code = "DELEGATION_FAILED";
+      emitDelegation(Map.of("code", code, "hint", "Check config validate, list or backend status."));
+      return 2;
+    } finally {
+      output().flush();
+    }
+  }
+
+  private void emitDelegation(Object result) {
+    if ("json".equals(format))
+      out(tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(result));
+    else out(dev.mikoto2000.rei.event.CredentialRedactor.redact(result.toString()));
+  }
+
+  private dev.mikoto2000.rei.core.chat.AgentRunContext manualDelegationOwner() {
+    if (selectedOwner == null) throw new IllegalStateException("MANUAL_SHELL_OWNER_REQUIRED");
+    var selection = selectedOwner.get();
+    return new dev.mikoto2000.rei.core.chat.AgentRunContext(
+        java.util.UUID.randomUUID().toString(), selection.session(), selection.root(), selection.project());
+  }
 
   @FunctionalInterface
   private interface LocalDelegation {
@@ -82,8 +135,16 @@ public class SubAgentCommand implements Callable<Integer> {
   /** サブエージェントの定義を管理しますを行う。 */
   public Integer call() {
     return execute(() -> {
-      if (registry.list().isEmpty()) out("SubAgents: none");
-      for (var d : registry.list()) out(d.id() + " | " + d.name() + " | " + d.description());
+      var local = administration == null ? java.util.List.<String>of() : administration.agents();
+      if ("json".equals(format)) {
+        emitDelegation(Map.of("delegation", local, "legacy",
+            registry.list().stream().map(SubAgentDefinition::id).filter(id -> !local.contains(id)).toList()));
+        return;
+      }
+      if (registry.list().isEmpty() && local.isEmpty()) out("SubAgents: none");
+      for (var id : local) out(id + " | delegation v1");
+      for (var d : registry.list())
+        if (!local.contains(d.id())) out(d.id() + " | " + d.name() + " | " + d.description());
     });
   }
 
@@ -223,6 +284,9 @@ public class SubAgentCommand implements Callable<Integer> {
     @Option(names = "--model")
     String model;
 
+    @Option(names = "--profile")
+    String profile;
+
     /** アカウント。 */
     @Option(names = "--account", defaultValue = "default")
     String account;
@@ -245,6 +309,15 @@ public class SubAgentCommand implements Callable<Integer> {
 
     /** 補助エージェントへの委譲の要求を実行し、呼び出し元へ結果を返す。 */
     public Integer call() {
+      if (profile != null || "local".equals(backend) && parent.administration != null
+          && parent.administration.owns(role)) {
+        return parent.delegationOutput(() -> {
+          if (!"local".equals(backend) || !"default".equals(account) || !sources.isEmpty()
+              || expected != null || context != null)
+            throw new IllegalArgumentException("LOCAL_OPTIONS_CONFLICT");
+          return parent.administration().run(role, task, profile, model, parent.manualDelegationOwner());
+        });
+      }
       return parent.execute(() -> {
         if (parent.runLocal == null)
           throw new IllegalArgumentException("SubAgent runtime unavailable");
@@ -321,9 +394,12 @@ public class SubAgentCommand implements Callable<Integer> {
 
     /** 補助エージェントへの委譲の要求を実行し、呼び出し元へ結果を返す。 */
     public Integer call() {
-      return requireParent(parent)
+      var root = requireParent(parent);
+      if (root.administration != null && root.administration.owns(id))
+        return root.delegationOutput(() -> root.administration().definitions("agents", id));
+      return root
           .execute(() -> {
-            var command = requireParent(parent);
+            var command = root;
             var d =
                 command
                     .registry
