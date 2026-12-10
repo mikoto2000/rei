@@ -14,6 +14,37 @@ import org.springframework.ai.chat.model.ChatModel;
 class AgentSkillImplicitSelectorTest {
 
   @Test
+  void omittedSelectorSettingsUseTheSelectedChatRequest() {
+    var provider = Mockito.mock(dev.mikoto2000.rei.llm.LlmModelProvider.class);
+    var model = Mockito.mock(ChatModel.class);
+    var options =
+        org.springframework.ai.openai.OpenAiChatOptions.builder()
+            .model("selected-chat")
+            .toolContext(
+                java.util.Map.of(
+                    dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY,
+                    "fixture-binding"))
+            .build();
+    when(provider.inheritedChatRequest("agent-skills", null))
+        .thenReturn(new dev.mikoto2000.rei.llm.AuxiliaryChatRequest(model, options));
+    when(model.stream(Mockito.any(org.springframework.ai.chat.prompt.Prompt.class)))
+        .thenAnswer(invocation -> {
+          var prompt = (org.springframework.ai.chat.prompt.Prompt) invocation.getArgument(0);
+          assertThat(prompt.getOptions().getModel()).isEqualTo("selected-chat");
+          var sent = (org.springframework.ai.model.tool.ToolCallingChatOptions) prompt.getOptions();
+          assertThat(sent.getToolCallbacks()).isEmpty();
+          assertThat(sent.getToolContext()).containsEntry("rei.modelCallPurpose", "agent-skills");
+          return reactor.core.publisher.Flux.just(response("[\"skill-a\"]"));
+        });
+    var candidate = skill("skill-a");
+    var selector =
+        new AgentSkillImplicitSelector(
+            provider, new InMemoryAgentSkillRepository(List.of(candidate)));
+    assertThat(selector.select("request", Set.of(), List.of(candidate))).containsExactly(candidate);
+    Mockito.verify(provider, Mockito.never()).chatModel(Mockito.anyString());
+  }
+
+  @Test
   void nativeSelectionPreservesTheFeatureLimitAndUsesAnIndependentRequestOwner() {
     var provider = Mockito.mock(dev.mikoto2000.rei.llm.LlmModelProvider.class);
     var model = Mockito.mock(ChatModel.class);

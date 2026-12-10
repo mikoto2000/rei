@@ -419,6 +419,21 @@ public final class ChatConnectionService
     return routed;
   }
 
+  /** Auxiliary inference follows the accepted parent, or the current selection without a parent. */
+  public AuxiliaryChatRequest auxiliaryRequest(ToolCallingChatOptions parent) {
+    var context = parent == null ? null : parent.getToolContext();
+    var connection =
+        context != null
+                && context.get(
+                        dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY)
+                    instanceof RunLlmConnection captured
+            ? captured
+            : connections.find(dev.mikoto2000.rei.core.chat.AgentRunScope.current());
+    if (connection == null) connection = connections.snapshot();
+    factory.verifyBinding(connection);
+    return new AuxiliaryChatRequest(routed, RunNativeOptions.options(connection));
+  }
+
   public ChatClient client(
       LlmChatClientProvider provider, AgentRunContext.Mode mode, RunLlmConnection connection) {
     return clients.computeIfAbsent(

@@ -20,6 +20,53 @@ import org.springframework.ai.openai.responses.OpenAiResponsesChatOptions;
 
 /** SDK serialization fixtures only: no account, DNS, public HTTP or real inference. */
 class PlanResponsesRequestTest {
+  @Test
+  void summaryUsesSelectedPlanTransportWithoutParentReplayOrUnsupportedOutputLimit() {
+    try (var fixture = new Fixture()) {
+      var base = RunNativeOptions.options(fixture.pin);
+      var request =
+          new AuxiliaryChatRequest(
+              ResponsesAdapter.createForRun(
+                  fixture.pin, (OpenAiResponsesChatOptions) base, fixture.client),
+              base);
+      var models = org.mockito.Mockito.mock(LlmModelProvider.class);
+      org.mockito.Mockito.when(
+              models.inheritedChatRequest(
+                  org.mockito.Mockito.eq("chat"), org.mockito.Mockito.any()))
+          .thenReturn(request);
+      var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+      beans.addBean("models", models);
+      var compressor =
+          new dev.mikoto2000.rei.core.contextbudget.LlmConversationCompressor(
+              beans.getBeanProvider(LlmModelProvider.class),
+              new dev.mikoto2000.rei.core.contextbudget.ContextCompressionProperties());
+      var parentContext = new java.util.HashMap<>(base.getToolContext());
+      parentContext.put("rei.llm.replay-owner", "parent-owner");
+      parentContext.put(
+          dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY, "parent-origin");
+      parentContext.put(
+          dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY, "parent-exchange");
+      var parent = base.mutate().toolContext(null).toolContext(parentContext).build();
+      assertThat(
+              compressor.summarize(
+                  "", List.of(new UserMessage("history")), 100, new Prompt("owner", parent)))
+          .isEqualTo("done");
+      assertThat(fixture.requests).hasSize(1);
+      assertThat(fixture.requests.getFirst().path("model").asText()).isEqualTo("fixture-model");
+      assertThat(fixture.requests.getFirst().has("max_output_tokens")).isFalse();
+      var first = request.singleRequest(base, parentContext);
+      var second = request.singleRequest(base, parentContext);
+      assertThat(first.getToolContext()).doesNotContainKeys(
+          dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY,
+          dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY);
+      assertThat(first.getToolContext().get("rei.llm.replay-owner"))
+          .asString()
+          .startsWith("feature:")
+          .isNotEqualTo("parent-owner")
+          .isNotEqualTo(second.getToolContext().get("rei.llm.replay-owner"));
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void planAlwaysUsesStreamingStatelessRequestsWithExplicitHistory(boolean streaming)

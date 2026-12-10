@@ -145,12 +145,20 @@ public class LlmConversationCompressor implements ConversationCompressor {
     try {
       var provider = models.getObject();
       String feature = summaryModelFeature.get();
-      var model =
-          LlmFeature.CHAT.equals(feature)
-              ? provider.chatModel(feature)
-              : provider.isolatedChatModel(feature);
-      dev.mikoto2000.rei.core.chat.ToolLoopSupport.requireNoDefaultTools(model);
       var ownerOptions = owner.getOptions();
+      var inherited =
+          provider.inheritedChatRequest(
+              feature,
+              ownerOptions instanceof org.springframework.ai.model.tool.ToolCallingChatOptions tools
+                  ? tools
+                  : null);
+      var model =
+          inherited != null
+              ? inherited.model()
+              : LlmFeature.CHAT.equals(feature)
+                  ? provider.chatModel(feature)
+                  : provider.isolatedChatModel(feature);
+      dev.mikoto2000.rei.core.chat.ToolLoopSupport.requireNoDefaultTools(model);
       var ownerContext =
           ownerOptions
                   instanceof org.springframework.ai.model.tool.ToolCallingChatOptions nativeOptions
@@ -162,12 +170,14 @@ public class LlmConversationCompressor implements ConversationCompressor {
                       dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY)
                   instanceof dev.mikoto2000.rei.modeloptions.AcceptedRunOptions;
       var baseOptions =
-          provider.requestOptions(
-              feature,
-              !LlmFeature.CHAT.equals(feature) || ownerOptions == null || pinnedMain
-                  ? null
-                  : ownerOptions.getModel(),
-              false);
+          inherited != null
+              ? inherited.options()
+              : provider.requestOptions(
+                  feature,
+                  !LlmFeature.CHAT.equals(feature) || ownerOptions == null || pinnedMain
+                      ? null
+                      : ownerOptions.getModel(),
+                  false);
       var requested =
           dev.mikoto2000.rei.modeloptions.ModelOptions.withOutputLimit(
               dev.mikoto2000.rei.modeloptions.ModelOptions.withLocalThinking(
@@ -181,7 +191,9 @@ public class LlmConversationCompressor implements ConversationCompressor {
       }
       toolContext.put("rei.modelCallPurpose", "context-summary");
       var options =
-          dev.mikoto2000.rei.modeloptions.ModelOptions.singleRequest(requested, toolContext);
+          inherited == null
+              ? dev.mikoto2000.rei.modeloptions.ModelOptions.singleRequest(requested, toolContext)
+              : inherited.singleRequest(requested, toolContext);
       dev.mikoto2000.rei.core.chat.ToolLoopSupport.requireNoRawTools(options);
       StringBuilder data = new StringBuilder();
       String task = selectionContext(execution == null ? null : execution.userRequest());

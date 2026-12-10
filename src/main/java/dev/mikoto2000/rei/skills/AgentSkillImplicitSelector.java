@@ -36,6 +36,9 @@ public class AgentSkillImplicitSelector implements AgentSkillImplicitSelection {
 
   private final java.time.Duration selectorTimeout;
 
+  private final java.util.function.Supplier<dev.mikoto2000.rei.llm.AuxiliaryChatRequest>
+      inheritedRequest;
+
   /** スキルの利用を利用するため、指定を補って共通の初期化へ引き渡す。 */
   public AgentSkillImplicitSelector(ChatModel chatModel, AgentSkillRepository repository) {
     this(new FixedLlmModelProvider(chatModel), repository);
@@ -54,6 +57,7 @@ public class AgentSkillImplicitSelector implements AgentSkillImplicitSelection {
       AgentSkillsProperties properties) {
     this.selectorModel = () -> modelProvider.chatModel(LlmFeature.AGENT_SKILLS);
     this.selectorOptions = () -> modelProvider.requestOptions(LlmFeature.AGENT_SKILLS, null, true);
+    this.inheritedRequest = () -> modelProvider.inheritedChatRequest(LlmFeature.AGENT_SKILLS, null);
     this.enabledSkills = () -> repository.findEnabled();
     this.selectorTimeout = properties.getSelectorTimeout();
   }
@@ -94,12 +98,18 @@ public class AgentSkillImplicitSelector implements AgentSkillImplicitSelection {
             : null;
     org.springframework.ai.chat.model.ChatResponse response;
     try {
-      var model = selectorModel.get();
+      var inherited = inheritedRequest.get();
+      var model = inherited == null ? selectorModel.get() : inherited.model();
       dev.mikoto2000.rei.core.chat.ToolLoopSupport.requireNoDefaultTools(model);
       // Apply feature options on every path; a plain String call uses model defaults instead.
       // Per-request output limits are independent of the optional total-token Run budget.
+      var context =
+          java.util.Map.<String, Object>of("rei.modelCallPurpose", LlmFeature.AGENT_SKILLS);
       var options =
-          dev.mikoto2000.rei.modeloptions.ModelOptions.singleRequest(selectorOptions.get());
+          inherited == null
+              ? dev.mikoto2000.rei.modeloptions.ModelOptions.singleRequest(
+                  selectorOptions.get(), context)
+              : inherited.singleRequest(inherited.options(), context);
       dev.mikoto2000.rei.core.chat.ToolLoopSupport.requireNoRawTools(options);
       var request =
           new org.springframework.ai.chat.prompt.Prompt(

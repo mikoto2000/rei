@@ -62,6 +62,10 @@ final class ChatRunConnections {
     return connection;
   }
 
+  RunLlmConnection find(AgentRunContext owner) {
+    return owner == null || !accepted.containsKey(owner.runId()) ? null : require(owner);
+  }
+
   String selectedEndpoint() {
     return selection.get().endpoint();
   }

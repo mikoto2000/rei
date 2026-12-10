@@ -15,6 +15,39 @@ import org.springframework.stereotype.Component;
 /** 言語モデルモデルを用途や設定に応じて提供する窓口。 */
 @Component
 public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryPrivateModel {
+  private java.util.function.Supplier<ChatConnectionService> chatConnections = () -> null;
+
+  @Autowired(required = false)
+  void setChatConnections(
+      org.springframework.beans.factory.ObjectProvider<ChatConnectionService> connections) {
+    chatConnections = connections::getIfAvailable;
+  }
+
+  /** Null means the caller must retain its explicitly configured feature path. */
+  public AuxiliaryChatRequest inheritedChatRequest(
+      String feature, org.springframework.ai.model.tool.ToolCallingChatOptions parent) {
+    var server = resolvedServer(feature);
+    if (!LlmFeature.CHAT.equals(feature)
+        && server != null
+        && (server.hasCustomServer() || server.getModel() != null && !server.getModel().isBlank()))
+      return null;
+    var connections = chatConnections.get();
+    if (connections == null) return null;
+    var request = connections.auxiliaryRequest(parent);
+    var options = request.options();
+    if (LlmFeature.AGENT_SKILLS.equals(feature) && options instanceof OpenAiChatOptions chat)
+      options = chat.mutate().streamUsage(true).build();
+    if (!LlmFeature.CHAT.equals(feature) && server != null) {
+      if (server.getMaxOutputTokens() != null)
+        options =
+            dev.mikoto2000.rei.modeloptions.ModelOptions.capOutputLimit(
+                options, server.getMaxOutputTokens());
+      if (server.getTemperature() != null)
+        options = options.mutate().temperature(server.getTemperature()).build();
+    }
+    return new AuxiliaryChatRequest(request.model(), options);
+  }
+
   /** 時間計測。 */
   private dev.mikoto2000.rei.timing.TimingExecution timing;
 
