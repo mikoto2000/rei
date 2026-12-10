@@ -1,0 +1,126 @@
+package dev.mikoto2000.rei.subagent.delegation;
+
+import dev.mikoto2000.rei.core.chat.AgentRunContext;
+import dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation;
+import dev.mikoto2000.rei.subagent.SubAgentDefinition;
+import dev.mikoto2000.rei.subagent.SubAgentToolPolicy;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Resolves an explicit host request once. Dispatch cannot widen the resulting plan. */
+public final class DelegationService {
+  @FunctionalInterface
+  public interface ProfileResolver {
+    AgentBackend.BackendConfig resolve(DelegationDefinitions.Profile profile, String model);
+  }
+
+  public record Summary(
+      String revision, String agent, String profile, String backend, String requestedModel,
+      String model, List<String> tools) {
+    public Summary { tools = List.copyOf(tools); }
+  }
+
+  public static final class Plan {
+    private final DelegationService origin;
+    private final Summary summary;
+    private final SubAgentDefinition definition;
+    private final String task;
+    private final AgentBackend.BackendConfig pinned;
+    private final boolean textResult;
+    private final AtomicBoolean submitted = new AtomicBoolean();
+
+    private Plan(
+        DelegationService origin, Summary summary, SubAgentDefinition definition, String task,
+        AgentBackend.BackendConfig pinned, boolean textResult) {
+      this.origin = origin;
+      this.summary = summary;
+      this.definition = definition;
+      this.task = task;
+      this.pinned = pinned;
+      this.textResult = textResult;
+    }
+
+    public Summary summary() { return summary; }
+    SubAgentDefinition definition() { return definition; }
+    String task() { return task; }
+    AgentBackend.BackendConfig pinned() { return pinned; }
+    boolean textResult() { return textResult; }
+  }
+
+  private final BackendRegistry backends;
+  private final ProfileResolver resolver;
+  private final SubAgentToolPolicy tools;
+
+  public DelegationService(
+      BackendRegistry backends, ProfileResolver resolver, SubAgentToolPolicy tools) {
+    this.backends = backends;
+    this.resolver = resolver;
+    this.tools = tools;
+  }
+
+  public Plan plan(
+      DelegationDefinitions snapshot, String agentId, String task, String requestedProfile,
+      String requestedModel) {
+    if (task == null || task.isBlank() || task.length() > 32_768)
+      throw new IllegalArgumentException("INVALID_TASK");
+    var agent = require(snapshot.agents(), agentId, "AGENT_UNKNOWN");
+    var role = require(snapshot.roles(), agent.role(), "ROLE_UNKNOWN");
+    var policy = require(snapshot.policies(), agent.policy(), "POLICY_UNKNOWN");
+    String selected = requestedProfile == null ? agent.defaultProfile() : requestedProfile;
+    if (!agent.allowedProfiles().contains(selected))
+      throw new IllegalArgumentException("PROFILE_DENIED");
+    var profile = require(snapshot.profiles(), selected, "PROFILE_UNKNOWN");
+    if (!agent.enabled() || !role.enabled() || !policy.enabled() || !profile.enabled())
+      throw new IllegalArgumentException("DISABLED");
+    if (requestedModel != null
+        && (!agent.modelOverride() || !profile.allowedModels().contains(requestedModel)))
+      throw new IllegalArgumentException("MODEL_DENIED");
+    var pinned = resolver.resolve(profile, requestedModel == null ? profile.model() : requestedModel);
+    backends.validate(profile.type(), pinned);
+    if (!pinned.capabilities().containsAll(role.required()))
+      throw new IllegalArgumentException("CAPABILITY_UNVERIFIED");
+
+    var source = role.definition();
+    tools.validate(source.requestedTools());
+    var effective = source.requestedTools().stream().filter(policy.tools()::contains).toList();
+    if (!effective.containsAll(source.evidenceTools())
+        || source.requiredToolCalls().stream().anyMatch(call -> !effective.contains(call.tool()))
+        || (!effective.isEmpty() && !pinned.capabilities().contains("tool-callback")))
+      throw new IllegalArgumentException("CAPABILITY_UNVERIFIED");
+    var prompt = role.completion() == null
+        ? source.systemPrompt()
+        : source.systemPrompt() + "\n\nCompletion requirements:\n" + role.completion();
+    var definition =
+        new SubAgentDefinition(
+            agent.id(), source.name(), source.description(), prompt, effective, pinned.selectedModel(),
+            Math.min(source.maxSteps(), policy.maxSteps()),
+            source.timeout().compareTo(policy.timeout()) <= 0 ? source.timeout() : policy.timeout(),
+            source.source(), source.resultSchema(), source.evidenceTools(), source.maxRepairs(),
+            source.requiredToolCalls(), source.semanticValidation(),
+            source.inheritApprovals() && policy.inheritApprovals());
+    var summary = new Summary(
+        snapshot.revision(), agentId, selected, profile.type(), requestedModel,
+        pinned.selectedModel(), effective);
+    return new Plan(this, summary, definition, task, pinned, role.textResult());
+  }
+
+  public CompletionStage<AgentBackend.Run> start(
+      Plan plan, AgentRunContext manualOwner, AgentRunContext parent, LlmCallReservation budget,
+      Runnable checkActive, AgentBackend.ObservationSink sink) {
+    if (plan.origin != this || (parent != null && (manualOwner != null || budget == null))
+        || (parent != null && parent.conversationId().startsWith("subagent:")))
+      throw new IllegalArgumentException("EXECUTION_OWNER_DENIED");
+    checkActive.run();
+    if (!plan.submitted.compareAndSet(false, true))
+      throw new IllegalStateException("Plan already submitted");
+    return backends.start(plan, manualOwner, parent, budget, checkActive, sink);
+  }
+
+  private static <V> V require(Map<String, V> values, String key, String code) {
+    V value = values.get(key);
+    if (value == null) throw new IllegalArgumentException(code);
+    return value;
+  }
+}
