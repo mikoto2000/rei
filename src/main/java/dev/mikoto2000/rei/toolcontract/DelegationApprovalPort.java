@@ -1,0 +1,18 @@
+package dev.mikoto2000.rei.toolcontract;
+
+import dev.mikoto2000.rei.tooldelivery.ReadingRun;
+import java.time.Instant;
+
+/** Host-only bridge to the existing human approval repository for fixed disclosure. */
+public interface DelegationApprovalPort {
+  record Binding(String attempt, String digest, Instant deadline) {}
+
+  record Receipt(String id, String approver, Instant deadline) {}
+
+  String requestFixed(ReadingRun owner, Binding binding, String disclosureSummary);
+
+  Receipt prepareFixed(ReadingRun owner, Binding binding, String approvalId);
+
+  /** Orders the asynchronous start against revocation on the authoritative approval row. */
+  void withPreparedFence(ReadingRun owner, Binding binding, String approvalId, Runnable start);
+}

@@ -20,7 +20,9 @@ import org.springframework.stereotype.Repository;
  * <p>Exact, expiring grants. Atomic SQL consumption happens before the side effect, never after it.
  */
 @Repository
-public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.SecretaryPermissions {
+public class ToolApprovalRepository
+    implements dev.mikoto2000.rei.secretary.SecretaryPermissions,
+        dev.mikoto2000.rei.toolcontract.DelegationApprovalPort {
   static final String DELEGATION_TOOL = "delegation:plan-http";
   private static final String LOCAL_OPERATOR = "local-shell";
 
@@ -244,6 +246,8 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
   /** データベースへのアクセス。 */
   private final JdbcClient db;
 
+  private final org.springframework.transaction.support.TransactionTemplate approvalTransaction;
+
   /** 期限や記録日時の判定に使う時刻の取得元。 */
   private final Clock clock;
 
@@ -251,6 +255,9 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
   public ToolApprovalRepository(
       @Qualifier("memoryConsolidationDataSource") DataSource source, Clock clock) {
     this.db = JdbcClient.create(source);
+    this.approvalTransaction =
+        new org.springframework.transaction.support.TransactionTemplate(
+            new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
     this.clock = clock;
     db.sql(
             "CREATE TABLE IF NOT EXISTS tool_approvals(id TEXT PRIMARY KEY,project TEXT NOT NULL,session TEXT NOT NULL,run TEXT NOT NULL,tool TEXT NOT NULL,digest TEXT NOT NULL,preview TEXT NOT NULL,status TEXT NOT NULL,expires INTEGER NOT NULL,UNIQUE(project,session,run,tool,digest))")
@@ -283,14 +290,18 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
    * Creates a pending decision through the ordinary approval store without persisting the payload.
    */
   public Request requestDelegation(
-      AgentRunContext owner, DelegationBinding binding, String summary) {
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner, DelegationBinding binding, String summary) {
     if (!binding.expiresAt().isAfter(clock.instant()))
       throw new IllegalStateException("Delegation approval has expired");
     return request(DELEGATION_TOOL, delegationInput(binding), summary, owner, binding.expiresAt());
   }
 
   private Request request(
-      String tool, String input, String summary, AgentRunContext owner, Instant expiresAt) {
+      String tool,
+      String input,
+      String summary,
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
+      Instant expiresAt) {
     validate(owner);
     Objects.requireNonNull(tool);
     Objects.requireNonNull(input);
@@ -375,7 +386,7 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
         db.sql(
                 """
                 UPDATE tool_approvals SET status=? WHERE project=? AND session=? AND id=? AND tool=?
-                AND expires>? AND (status='PENDING' OR (?=0 AND status='APPROVED'))
+                AND expires>? AND (status='PENDING' OR (?=0 AND status IN ('APPROVED','DELEGATION_PREPARED')))
                 """)
             .params(
                 approved ? "APPROVED" : "DENIED",
@@ -398,7 +409,7 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
    * reserved row itself is the restartable receipt. No legacy consumer can use it.
    */
   public DelegationReceipt prepareDelegation(
-      String id, AgentRunContext owner, DelegationBinding binding) {
+      String id, dev.mikoto2000.rei.tooldelivery.ReadingRun owner, DelegationBinding binding) {
     validate(owner);
     var digest = actionDigest(delegationInput(binding), owner);
     db.sql(
@@ -440,6 +451,68 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
         binding.attemptId(),
         binding.planDigest(),
         prepared.expiresAt());
+  }
+
+  @Override
+  public String requestFixed(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
+      dev.mikoto2000.rei.toolcontract.DelegationApprovalPort.Binding binding,
+      String disclosureSummary) {
+    return requestDelegation(
+            owner,
+            new DelegationBinding(binding.attempt(), binding.digest(), binding.deadline()),
+            disclosureSummary)
+        .id();
+  }
+
+  @Override
+  public dev.mikoto2000.rei.toolcontract.DelegationApprovalPort.Receipt prepareFixed(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
+      dev.mikoto2000.rei.toolcontract.DelegationApprovalPort.Binding binding,
+      String approvalId) {
+    var prepared =
+        prepareDelegation(
+            approvalId,
+            owner,
+            new DelegationBinding(binding.attempt(), binding.digest(), binding.deadline()));
+    return new dev.mikoto2000.rei.toolcontract.DelegationApprovalPort.Receipt(
+        prepared.approvalId(), prepared.approver(), prepared.expiresAt());
+  }
+
+  @Override
+  public void withPreparedFence(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
+      dev.mikoto2000.rei.toolcontract.DelegationApprovalPort.Binding binding,
+      String approvalId,
+      Runnable start) {
+    validate(owner);
+    var digest =
+        actionDigest(
+            delegationInput(
+                new DelegationBinding(binding.attempt(), binding.digest(), binding.deadline())),
+            owner);
+    approvalTransaction.executeWithoutResult(transaction -> {
+      // Acquire this DB's writer lock without changing the receipt. A concurrent Shell denial
+      // takes effect either before this handoff, or once the asynchronous transport has started.
+      int current =
+          db.sql(
+                  """
+                  UPDATE tool_approvals SET status=status WHERE id=? AND project=? AND session=? AND run=?
+                  AND tool=? AND digest=? AND status='DELEGATION_PREPARED' AND expires>?
+                  """)
+              .params(
+                  approvalId,
+                  owner.projectId(),
+                  owner.conversationId(),
+                  owner.runId(),
+                  DELEGATION_TOOL,
+                  digest,
+                  clock.millis())
+              .update();
+      if (current != 1 || !binding.deadline().isAfter(clock.instant()))
+        throw new IllegalStateException("Delegation approval is revoked or expired");
+      start.run();
+    });
   }
 
   private static String delegationInput(DelegationBinding binding) {
@@ -522,7 +595,7 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
   }
 
   /** 利用条件に合わない指定を受け付けないよう、入力内容を検証する。 */
-  private static void validate(AgentRunContext owner) {
+  private static void validate(dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {
     if (owner == null
         || owner.projectId() == null
         || owner.projectId().isBlank()
@@ -543,7 +616,8 @@ public class ToolApprovalRepository implements dev.mikoto2000.rei.secretary.Secr
   }
 
   /** ツール利用の権限制御で用いる操作内容の照合値を返す。 */
-  private static String actionDigest(String input, AgentRunContext owner) {
+  private static String actionDigest(
+      String input, dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {
     return digest(owner.projectRoot() + "\u0000" + input);
   }
 }

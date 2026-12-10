@@ -75,6 +75,30 @@ class DelegationApprovalReceiptTest {
         .isInstanceOf(IllegalStateException.class);
   }
 
+  @Test
+  void revocationOfAPreparedApprovalBlocksLaterTransportHandoff() {
+    var repo = reopen();
+    var owner = owner("project", "session");
+    var binding =
+        new dev.mikoto2000.rei.toolcontract.DelegationApprovalPort.Binding(
+            "attempt", "a".repeat(64), NOW.plusSeconds(50));
+    String id = repo.requestFixed(owner, binding, "fixed summary");
+    repo.decideShellDelegation("project", "session", id, true);
+    repo.prepareFixed(owner, binding, id);
+    assertThat(repo.decideShellDelegation("project", "session", id, false).status())
+        .isEqualTo("DENIED");
+    assertThatThrownBy(() ->
+            reopen()
+                .withPreparedFence(
+                    owner,
+                    binding,
+                    id,
+                    () -> {
+                      throw new AssertionError("must not hand off after revocation");
+                    }))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
   private ToolApprovalRepository.DelegationBinding binding(String attempt, String hex) {
     return new ToolApprovalRepository.DelegationBinding(
         attempt, hex.repeat(64), NOW.plus(Duration.ofMinutes(1)));
