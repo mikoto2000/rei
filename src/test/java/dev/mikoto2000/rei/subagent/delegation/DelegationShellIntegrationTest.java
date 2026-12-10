@@ -13,6 +13,8 @@ import dev.mikoto2000.rei.core.service.CommandCancellationService;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
 import dev.mikoto2000.rei.llm.ChatConnectionService;
+import dev.mikoto2000.rei.llm.LlmEndpointCapabilities.Capability;
+import dev.mikoto2000.rei.llm.LlmEndpointCapabilities.Support;
 import dev.mikoto2000.rei.llm.ResolvedLlmEndpoint;
 import dev.mikoto2000.rei.llm.RunLlmConnection;
 import dev.mikoto2000.rei.subagent.LocalAgentBackend;
@@ -110,7 +112,8 @@ class DelegationShellIntegrationTest {
     var connection = mock(RunLlmConnection.class);
     var endpoint = mock(ResolvedLlmEndpoint.class);
     when(connection.endpoint()).thenReturn(endpoint);
-    when(connection.capabilities()).thenReturn(Map.of());
+    when(connection.capabilities())
+        .thenReturn(Map.of(Capability.FUNCTION_CALLING, Support.SUPPORTED));
     when(endpoint.model()).thenReturn("fixture-model");
     var connections = mock(ChatConnectionService.class);
     when(connections.captureLocalDelegation("loopback", null)).thenReturn(connection);
@@ -165,7 +168,9 @@ class DelegationShellIntegrationTest {
     var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
 
     assertThat(shell.execute("config", "reload")).isZero();
-    assertThat(shell.execute("plan", "review", "--task", "Inspect")).isZero();
+    assertThat(shell.execute("plan", "review", "--task", "Inspect"))
+        .withFailMessage(output.toString())
+        .isZero();
     assertThat(calls).hasValue(0);
     output.getBuffer().setLength(0);
     assertThat(shell.execute("run", "review", "--task", "Inspect", "--format", "json")).isZero();
