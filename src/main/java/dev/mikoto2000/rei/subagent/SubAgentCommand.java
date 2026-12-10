@@ -10,6 +10,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import org.springframework.stereotype.Component;
+import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
@@ -70,6 +71,33 @@ public class SubAgentCommand implements Callable<Integer> {
     return administration;
   }
 
+  /** Give the delegation-only commands safe diagnostics even when parsing stops early. */
+  public static void installInputDiagnostics(CommandLine command) {
+    var previous = command.getParameterExceptionHandler();
+    command.setParameterExceptionHandler((error, arguments) -> {
+      var branch = error.getCommandLine();
+      while (branch.getParent() != null
+          && !(branch.getParent().getCommand() instanceof SubAgentCommand)) {
+        branch = branch.getParent();
+      }
+      if (branch.getParent() == null
+          || !(branch.getCommand() instanceof DelegationCommands.RootAction)) {
+        return previous.handleParseException(error, arguments);
+      }
+      SubAgentCommand owner = branch.getParent().getCommand();
+      boolean json = false;
+      for (int i = 0; i < arguments.length && !"--".equals(arguments[i]); i++) {
+        if (arguments[i].startsWith("--format=")) {
+          json = "--format=json".equals(arguments[i]);
+        } else if ("--format".equals(arguments[i]) && i + 1 < arguments.length) {
+          json = "json".equals(arguments[++i]);
+        }
+      }
+      return owner.writeDelegationResult(
+          DelegationCliResult.failed(new DelegationProblem(Code.INVALID_ARGUMENTS)), json);
+    });
+  }
+
   int delegationOutput(java.util.function.Supplier<?> operation) {
     DelegationCliResult result;
     try {
@@ -87,9 +115,13 @@ public class SubAgentCommand implements Callable<Integer> {
     } catch (RuntimeException error) {
       result = DelegationCliResult.failed(error);
     }
+    return writeDelegationResult(result, "json".equals(format));
+  }
+
+  private int writeDelegationResult(DelegationCliResult result, boolean json) {
     try {
       var envelope = result.envelope();
-      if ("json".equals(format)) {
+      if (json) {
         out(tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(envelope));
       } else {
         out(envelope.code() + " | " + envelope.message());

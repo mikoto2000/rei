@@ -97,9 +97,26 @@ class DelegationCommandsTest {
     assertThat(output.toString()).contains("INTERNAL_ERROR").doesNotContain("SECRET_DEBUG_BODY");
   }
 
+  @Test
+  void parseErrorsUseSafeEnvelopeOnlyForNewCommands() {
+    var error = new StringWriter();
+    var cli = command().setErr(new PrintWriter(error, true));
+    assertThat(cli.execute("plan", "reviewer", "--format=json")).isEqualTo(2);
+    var json = tools.jackson.databind.json.JsonMapper.builder().build().readTree(output.toString());
+    assertThat(json.path("code").asString()).isEqualTo("INVALID_ARGUMENTS");
+    assertThat(error.toString()).isEmpty();
+
+    output.getBuffer().setLength(0);
+    assertThat(cli.execute("show", "--format=json")).isEqualTo(2);
+    assertThat(output.toString()).isEmpty();
+    assertThat(error.toString()).contains("Missing required parameter");
+  }
+
   private CommandLine command() {
     var command = new SubAgentCommand();
     command.configureDelegation(administration);
-    return new CommandLine(command).setOut(new PrintWriter(output, true));
+    var line = new CommandLine(command).setOut(new PrintWriter(output, true));
+    SubAgentCommand.installInputDiagnostics(line);
+    return line;
   }
 }

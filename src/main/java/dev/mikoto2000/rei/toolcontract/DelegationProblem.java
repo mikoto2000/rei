@@ -10,6 +10,7 @@ public final class DelegationProblem extends IllegalArgumentException {
     INTERNAL_ERROR(1),
     LOCAL_EXECUTION_FAILED(1),
     INVALID_TASK(2),
+    INVALID_ARGUMENTS(2),
     INVALID_FORMAT(2),
     MODEL_FLAGS_CONFLICT(2),
     MODEL_TARGET_CONFLICT(2),
