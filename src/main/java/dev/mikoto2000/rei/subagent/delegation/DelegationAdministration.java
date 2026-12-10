@@ -186,7 +186,8 @@ public final class DelegationAdministration {
           false,
           latest.models());
     } catch (RuntimeException error) {
-      if ("PROFILE_REVOKED".equals(error.getMessage())) throw error;
+      if ("PROFILE_REVOKED".equals(error.getMessage()))
+        throw new IllegalStateException("PROFILE_REVOKED");
       return new Catalog(
           "UNAVAILABLE",
           prior == null ? "NONE" : "CACHE",

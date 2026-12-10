@@ -68,10 +68,11 @@ final class DelegationConfigLoader {
       var paths = files();
       var inputs = new LinkedHashMap<Path, byte[]>();
       for (Path file : paths) {
+        String filename = filename(file);
         try {
           byte[] bytes = DelegationConfigFiles.read(file);
           inputs.put(file, digest().digest(bytes));
-          update(digest, file.getFileName().toString(), bytes);
+          update(digest, filename, bytes);
           var doc = parse(bytes);
           for (var item : doc.items("roles")) {
             var value = role(file, item, digest, inputs);
@@ -95,20 +96,14 @@ final class DelegationConfigLoader {
           var mark = error.getProblemMark();
           throw new Diagnostic(
               "INVALID_YAML",
-              file.getFileName().toString(),
+              filename,
               mark == null ? 1 : mark.getLine() + 1,
               mark == null ? 1 : mark.getColumn() + 1,
               "yaml");
         } catch (Diagnostic error) {
-          throw new Diagnostic(
-              error.code(),
-              file.getFileName().toString(),
-              error.line(),
-              error.column(),
-              error.field());
+          throw new Diagnostic(error.code(), filename, error.line(), error.column(), error.field());
         } catch (IOException | RuntimeException error) {
-          throw new Diagnostic(
-              "INVALID_CONFIGURATION", file.getFileName().toString(), 1, 1, "document");
+          throw new Diagnostic("INVALID_CONFIGURATION", filename, 1, 1, "document");
         }
       }
       if (!paths.equals(files())) throw invalid("CONFIG_CHANGED_DURING_READ", "directory");
@@ -136,14 +131,16 @@ final class DelegationConfigLoader {
     }
   }
 
+  private static String filename(Path path) {
+    var name = path.getFileName();
+    if (name == null) throw invalid("UNSAFE_CONFIG_PATH", "file");
+    return name.toString();
+  }
+
   private List<Path> files() throws IOException {
     try (var entries = Files.list(directory)) {
       var result =
-          entries
-              .filter(path -> path.getFileName().toString().endsWith(".yaml"))
-              .sorted()
-              .limit(257)
-              .toList();
+          entries.filter(path -> filename(path).endsWith(".yaml")).sorted().limit(257).toList();
       if (result.size() > 256) throw invalid("FILE_LIMIT", "directory");
       return result;
     }

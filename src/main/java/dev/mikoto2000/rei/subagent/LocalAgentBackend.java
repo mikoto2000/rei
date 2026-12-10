@@ -44,6 +44,9 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
   private final SubAgentRunner runner;
   private final LocalDelegationModels models;
 
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "The injected runner is the shared execution service and owns cancellation.")
   public LocalAgentBackend(SubAgentRunner runner, LocalDelegationModels models) {
     this.runner = runner;
     this.models = models;

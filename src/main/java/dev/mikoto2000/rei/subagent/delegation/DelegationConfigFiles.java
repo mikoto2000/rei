@@ -16,6 +16,7 @@ final class DelegationConfigFiles {
 
   static void directory(Path path) throws IOException {
     var cursor = path.getRoot();
+    if (cursor == null) throw new IOException("UNSAFE_CONFIG_PATH");
     for (Path part : path) {
       cursor = cursor.resolve(part);
       var attributes = Files.readAttributes(cursor, BasicFileAttributes.class, NOFOLLOW);
@@ -27,13 +28,15 @@ final class DelegationConfigFiles {
   }
 
   static byte[] read(Path path) throws IOException {
-    directory(path.getParent());
+    var parent = path.getParent();
+    if (parent == null) throw new IOException("UNSAFE_CONFIG_PATH");
+    directory(parent);
     var before = attributes(path);
     byte[] bytes;
     try (var input = Files.newInputStream(path, NOFOLLOW)) {
       bytes = input.readNBytes(MAX_BYTES + 1);
     }
-    directory(path.getParent());
+    directory(parent);
     var after = attributes(path);
     if (bytes.length > MAX_BYTES
         || bytes.length != before.size()
