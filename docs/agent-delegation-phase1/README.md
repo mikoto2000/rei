@@ -4,6 +4,8 @@ Phase 1-A〜1-C のレビュー反映版。U1〜U4 は確定済み。設計対�
 
 [Phase 1-E レビュー R10〜R15](phase1-e/review-r10-r15.md) · [Phase 1-F 着手時の差分](phase1-f-delta-assessment.md)
 
+[Phase 1-F 実装・移行・テスト計画](phase1-f/README.md) · [実装ロードマップと依頼書](phase1-f/implementation-roadmap.md)
+
 ## 決定済み方針
 
 SubAgent を共通の委譲主体とする。Role、Backend Profile、Policy、Workflow を分離する。Rei の LLM Provider と通常チャットを維持し、外部 Runtime は独自の推論基盤を使える。隔離実装・評価・取り込みはホスト Workflow が所有する。仕様変更が可能な既存操作と、保全が必要な既存データ・安全契約をそれぞれ扱う。
