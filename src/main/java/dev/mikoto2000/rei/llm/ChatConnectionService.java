@@ -395,6 +395,60 @@ public final class ChatConnectionService
     connections.release(owner);
   }
 
+  /** Resolve an existing named connection without mutating normal chat selection. */
+  public RunLlmConnection captureLocalDelegation(String endpoint, String model) {
+    var declared = catalog.profiles().stream()
+        .filter(profile -> profile.id().equals(endpoint))
+        .findFirst()
+        .orElseThrow(() -> new IllegalArgumentException("CONNECTION_UNKNOWN"));
+    if (!catalog.hasNamedProfiles()
+        || declared.provider() != LlmProvider.OPENAI_COMPATIBLE
+        || declared.authentication() != LlmAuthentication.NONE)
+      throw new IllegalArgumentException("LOCAL_CONNECTION_UNVERIFIED");
+    var connection = factory.capture(endpoint, model);
+    requireLocalDelegation(connection);
+    return connection;
+  }
+
+  /** Create the native options for an independently owned Local child. */
+  public ToolCallingChatOptions localDelegationOptions(
+      RunLlmConnection connection, AgentRunContext owner) {
+    requireLocalDelegation(connection);
+    return bindRunOptions.apply(RunNativeOptions.options(connection), owner);
+  }
+
+  /** Reuse the pinned provider without inheriting today's interactive selection. */
+  public ChatModel localDelegationModel(RunLlmConnection connection) {
+    requireLocalDelegation(connection);
+    return modelCache.model(connection);
+  }
+
+  /** Query only the metadata of a previously validated Local connection. */
+  public java.util.List<String> localDelegationModels(RunLlmConnection connection) {
+    requireLocalDelegation(connection);
+    return modelCache.models(connection);
+  }
+
+  private void requireLocalDelegation(RunLlmConnection connection) {
+    var uri = java.net.URI.create(connection.endpoint().baseUrl());
+    if (!connection.named()
+        || connection.provider() != LlmProvider.OPENAI_COMPATIBLE
+        || connection.authentication() != LlmAuthentication.NONE
+        || !"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme())
+        || uri.getHost() == null
+        || !java.util.Set.of("127.0.0.1", "[::1]").contains(uri.getHost())
+        || uri.getRawUserInfo() != null
+        || uri.getRawQuery() != null
+        || uri.getRawFragment() != null
+        || connection.endpoint().apiType() != LlmApiType.CHAT_COMPLETIONS
+        || connection.capabilities().get(LlmEndpointCapabilities.Capability.CHAT_COMPLETIONS)
+            != LlmEndpointCapabilities.Support.SUPPORTED
+        || connection.capabilities().get(LlmEndpointCapabilities.Capability.STREAMING)
+            != LlmEndpointCapabilities.Support.SUPPORTED)
+      throw new IllegalArgumentException("LOCAL_CONNECTION_UNVERIFIED");
+    factory.verifyBinding(connection);
+  }
+
   public void select(String endpoint) {
     connections.select(endpoint);
   }
