@@ -34,3 +34,7 @@ sleep に依存せず latch、fake clock、forked process、実 SQLite temporary
 5. Live は [別枠](live-and-copilot.md)。CI 必須 job は既定で通信・実アカウント・実課金を要求しない。
 
 失敗結果と再現キーを証跡に含める。fixture が赤い場合は削除や skip で通さず、既存回帰か仕様の変更かを明示して review に戻す。
+
+## Phase 5 の継続検証
+
+固定送信に実際の Shell 承認、別 connection の Goal 予約、保護本文と登録済み Plan のテスト Transport を接続する。claim の直前・直後で取消と未発行の扱いを比較し、再起動後の重複発行と予算の回復を確認する。[実施結果と残課題](../implementation-progress/phase-05-continuation.md)

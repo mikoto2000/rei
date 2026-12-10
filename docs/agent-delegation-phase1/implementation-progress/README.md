@@ -14,3 +14,5 @@
 ## Phase 5 の現行差分
 
 [Phase 5 の main 統合記録](phase-05-delta.md) と [外部実行の実装記録](phase-05.md) を参照。
+
+[Phase 5 の継続実装、再検証、製品有効化に残る条件](phase-05-continuation.md)。

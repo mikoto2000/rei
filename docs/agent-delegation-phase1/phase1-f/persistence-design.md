@@ -1,5 +1,7 @@
 # SQLite の物理設計案
 
+Phase 5 の実装では `storage.db` migration 28〜30 と `memory-consolidation.db` の承認・Goal 予約を使用する。既存計画の提案 DDL、実装済みのテーブル、複数 connection をまたぐ準備・確定、および保持上限は [継続実装の物理境界](../implementation-progress/phase-05-continuation.md#phase-5-i-の物理境界) を参照。
+
 既存ファイルと変更境界を先に固定する。既存 `DataSourceConfiguration.dataSource()` は `ReiPaths.memoryDbPath()` を使い、`StorageDatabase` はデータルートの `storage.db` を管理する。現行にはさらに `memoryConsolidationDataSource` の `memory-consolidation.db` がある。`subagent_checkpoints` は `memory.db`、実行時の永続 `RunRegistry`、persistent checkpoint、Goal、Tool 承認、外部レビューと実装依頼は `memory-consolidation.db`、Project event store は `StorageDatabase` 経由。DB が同じ既存リポジトリ同士も、新規 connection から同一 transaction を共有できると仮定しない。[DB 名](../../../src/main/java/dev/mikoto2000/rei/core/datasource/ReiPaths.java#L107) · [SubAgent の配線](../../../src/main/java/dev/mikoto2000/rei/subagent/DurableSubAgentConfiguration.java#L15) · [既存外部レビュー](../../../src/main/java/dev/mikoto2000/rei/externalagent/ExternalReviewRepository.java#L65) · [既存実装依頼](../../../src/main/java/dev/mikoto2000/rei/externalagent/ImplementationRequestRepository.java#L72)`StorageDatabase.transaction` は同一 connection の commit/rollback を提供し、入れ子は拒否する。`StorageMigrationCoordinator` は `storage_migrations`、instance lock、バックアップと schema 版を管理する。実装時には、各 Bean が本当にどの DataSource を参照するかを fixture 検証する。以下のテーブルは新設候補で、実ファイルに変更を加えない。
 
 | 既存資産 | 確認した構造と再利用 |

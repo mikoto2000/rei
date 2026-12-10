@@ -37,3 +37,5 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 ## Phase 5 の現行差分
 
 最新 main との調整は [統合記録](../../implementation-progress/phase-05-delta.md)、実装済み境界と保留は [実装記録](../../implementation-progress/phase-05.md) に記録する。
+
+継続分の承認・Goal 予約・Snapshot の接続、および次の作業単位へ進む条件は [Phase 5 継続実装](../../implementation-progress/phase-05-continuation.md) に記録する。
