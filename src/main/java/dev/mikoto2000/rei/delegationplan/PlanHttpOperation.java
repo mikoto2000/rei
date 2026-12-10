@@ -27,6 +27,7 @@ final class PlanHttpOperation implements PlanHttpDelegationBackend.Operation {
   private final Clock clock;
   private final Duration timeout;
   private final int receiveLimit;
+  private final java.util.function.Consumer<Runnable> managedApprovalFence;
   private final AtomicBoolean cancelled = new AtomicBoolean();
   private final AtomicBoolean started = new AtomicBoolean();
 
@@ -39,6 +40,20 @@ final class PlanHttpOperation implements PlanHttpDelegationBackend.Operation {
       Clock clock,
       Duration timeout,
       int receiveLimit) {
+    this(client, request, ledger, lease, outcomes, clock, timeout, receiveLimit, null);
+  }
+
+  PlanHttpOperation(
+      PlanClient client,
+      PlanClient.FixedRequest request,
+      SqliteDelegationLedger ledger,
+      SqliteDelegationLedger.Lease lease,
+      Outcomes outcomes,
+      Clock clock,
+      Duration timeout,
+      int receiveLimit,
+      java.util.function.Consumer<Runnable> managedApprovalFence) {
+    this.managedApprovalFence = managedApprovalFence;
     this.client = client;
     this.request = request;
     this.ledger = ledger;
@@ -54,27 +69,28 @@ final class PlanHttpOperation implements PlanHttpDelegationBackend.Operation {
     if (!started.compareAndSet(false, true)) throw new IllegalStateException("Already submitted");
     var issued = new AtomicReference<SqliteDelegationLedger.Operation>();
     try {
+      java.util.function.Consumer<Runnable> handoff =
+          start ->
+              issued.set(
+                  ledger
+                      .handoffFixedInference(
+                          lease,
+                          request.registration(),
+                          request.selectedModel(),
+                          request.payloadDigest(),
+                          clock,
+                          recheck,
+                          () -> {
+                            if (managedApprovalFence == null) start.run();
+                            else managedApprovalFence.accept(start);
+                            return null;
+                          })
+                      .operation());
       var result =
-          client.inferFixed(
-              request,
-              timeout,
-              receiveLimit,
-              cancelled::get,
-              start ->
-                  issued.set(
-                      ledger
-                          .handoffFixedInference(
-                              lease,
-                              request.registration(),
-                              request.selectedModel(),
-                              request.payloadDigest(),
-                              clock,
-                              recheck,
-                              () -> {
-                                start.run();
-                                return null;
-                              })
-                          .operation()));
+          managedApprovalFence != null
+              ? client.inferManagedDelegation(
+                  request, timeout, receiveLimit, cancelled::get, handoff)
+              : client.inferFixed(request, timeout, receiveLimit, cancelled::get, handoff);
       // Preserve terminal evidence even if cancellation raced with receipt. Without a proven
       // terminal response, keep the exposure and usage unresolved.
       var operation = issued.get();
@@ -88,7 +104,12 @@ final class PlanHttpOperation implements PlanHttpDelegationBackend.Operation {
       if (validated.result().status() != SubAgentResult.Status.COMPLETED)
         throw new IllegalStateException("Plan result failed host validation");
       recheck.run();
-      ledger.adoptValidated(lease, operation.id(), validated.reference(), clock.instant());
+      if (managedApprovalFence == null) {
+        ledger.adoptValidated(lease, operation.id(), validated.reference(), clock.instant());
+      } else {
+        ledger.adoptProtected(
+            lease, operation.id(), validated.reference(), clock, managedApprovalFence);
+      }
       return validated.result();
     } catch (RuntimeException | Error failure) {
       try {

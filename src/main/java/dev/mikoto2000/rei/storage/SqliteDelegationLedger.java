@@ -145,6 +145,8 @@ public final class SqliteDelegationLedger {
   }
 
   public Attempt prepareProtected(Scope scope, Plan plan) {
+    if (plan.payloadDigests().size() != 1)
+      throw new IllegalArgumentException("A protected operation needs its own budget receipt");
     return prepare(scope, plan, true);
   }
 
@@ -644,14 +646,35 @@ public final class SqliteDelegationLedger {
     });
   }
 
+  /** Uses the same lock order as dispatch when checking approval before adoption. */
+  public void adoptProtected(
+      Lease lease,
+      String operation,
+      String validationRef,
+      java.time.Clock clock,
+      java.util.function.Consumer<Runnable> approvalFence) {
+    database.withWriterLock(() -> {
+      approvalFence.accept(
+          () -> adoptValidated(lease, operation, validationRef, clock.instant(), true));
+      return null;
+    });
+  }
+
   /** Records a validated result under current ownership before it may be returned to the caller. */
   public void adoptValidated(Lease lease, String operation, String validationRef, Instant now) {
+    adoptValidated(lease, operation, validationRef, now, false);
+  }
+
+  private void adoptValidated(
+      Lease lease, String operation, String validationRef, Instant now, boolean protectedPath) {
     requireReference(validationRef);
     database.transaction(db -> {
       var row = owned(db, lease.scope(), lease.attempt());
       requireAllowed(db, row.exposureScope());
+      if (managed(db, row.id()) != protectedPath) throw refused("Wrong result adoption path");
       if (!current(row, lease, now)) throw refused("Attempt is fenced");
       requireStillGranted(db, row, now);
+      requireManagedReceipts(db, row, now);
       requireChanged(
           update(
               db,
@@ -666,6 +689,31 @@ public final class SqliteDelegationLedger {
       var history = operations(db, row.id());
       if (history.size() == payloads(row).size()) fence(db, row, State.COMPLETE);
       return null;
+    });
+  }
+
+  public sealed interface UnissuedProof permits ClosedWithoutClaim {
+    String project();
+
+    String attempt();
+
+    String planDigest();
+  }
+
+  private record ClosedWithoutClaim(String project, String attempt, String planDigest)
+      implements UnissuedProof {}
+
+  /** Permanently fences a protected attempt before proving that no request was claimed. */
+  public UnissuedProof closeUnissued(Scope scope, String id) {
+    return database.transaction(db -> {
+      var row = owned(db, scope, id);
+      if (!managed(db, id)
+          || !operations(db, id).isEmpty()
+          || row.state() == State.UNKNOWN
+          || row.state() == State.COMPLETE)
+        throw refused("Cannot prove that this attempt was never issued");
+      if (row.state() != State.STOPPED) fence(db, row, State.STOPPED);
+      return new ClosedWithoutClaim(scope.project(), id, row.digest());
     });
   }
 

@@ -70,6 +70,11 @@ class SqliteDelegationLedgerTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("expired");
     assertThat(resumed.inspect(OWNER, saved.id()).orElseThrow().operations()).isEmpty();
+    var proof = resumed.closeUnissued(OWNER, saved.id());
+    assertThat(proof.planDigest()).isEqualTo(saved.digest());
+    assertThat(reopen().closeUnissued(OWNER, saved.id())).isEqualTo(proof);
+    assertThatThrownBy(() -> reopen().claim(lease, 1, PAYLOAD, NOW))
+        .isInstanceOf(IllegalStateException.class);
   }
 
   @Test
@@ -116,6 +121,8 @@ class SqliteDelegationLedgerTest {
     var first = approve("first");
     var lease = ledger.acquire(OWNER, first.id(), "first-worker", NOW, Duration.ofSeconds(15));
     var issued = ledger.claim(lease, 1, PAYLOAD, NOW);
+    assertThatThrownBy(() -> ledger.closeUnissued(OWNER, first.id()))
+        .isInstanceOf(IllegalStateException.class);
     var reopened = reopen();
     var later = NOW.plusSeconds(30);
     reopened.recoverExpired(OWNER, first.id(), later);

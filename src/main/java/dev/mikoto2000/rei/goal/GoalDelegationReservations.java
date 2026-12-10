@@ -1,6 +1,8 @@
 package dev.mikoto2000.rei.goal;
 
+import dev.mikoto2000.rei.storage.SqliteDelegationLedger.UnissuedProof;
 import java.util.Objects;
+import java.util.Optional;
 import org.springframework.stereotype.Repository;
 
 /** Restartable external reservations backed by the same quota used by ordinary Goal calls. */
@@ -124,17 +126,34 @@ public class GoalDelegationReservations {
    */
   public boolean releaseBeforeCommit(GoalRepository.Claim claim, String run, Receipt receipt) {
     requireIdentity(claim, run, receipt);
+    return release(claim, run, receipt, false);
+  }
+
+  public boolean releaseClosed(
+      GoalRepository.Claim claim, String run, Binding binding, UnissuedProof proof) {
+    var receipt = identity(claim, run, binding);
+    if (!proof.project().equals(receipt.project())
+        || !proof.attempt().equals(binding.attemptId())
+        || !proof.planDigest().equals(binding.planDigest())) throw unavailable();
+    return release(claim, run, receipt, true);
+  }
+
+  private boolean release(GoalRepository.Claim claim, String run, Receipt receipt, boolean closed) {
     return goals.atomic(() -> {
-      if (!get(receipt).status().equals("PREPARED")) return false;
+      var saved = find(receipt).orElse(null);
+      if (saved == null
+          || saved.status().equals("RELEASED")
+          || (!closed && !saved.status().equals("PREPARED"))
+          || saved.usage().reported()) return false;
       requireActiveObserved(claim, run);
       int released =
           goals
               .jdbc()
               .sql(
                   """
-                  UPDATE goal_delegation_reservations SET state='RELEASED' WHERE id=? AND state='PREPARED'
+                  UPDATE goal_delegation_reservations SET state='RELEASED' WHERE id=? AND state=? AND reported=0
                   """)
-              .param(receipt.binding().key())
+              .params(receipt.binding().key(), saved.status())
               .update();
       int restored =
           goals
@@ -185,6 +204,10 @@ public class GoalDelegationReservations {
   }
 
   private Reservation get(Receipt receipt) {
+    return find(receipt).orElseThrow(GoalDelegationReservations::unavailable);
+  }
+
+  private Optional<Reservation> find(Receipt receipt) {
     return goals
         .jdbc()
         .sql(
@@ -213,8 +236,7 @@ public class GoalDelegationReservations {
                         row.getString("digest"))),
                 row.getString("state"),
                 new Usage(row.getBoolean("reported"), observedTokens(row))))
-        .optional()
-        .orElseThrow(GoalDelegationReservations::unavailable);
+        .optional();
   }
 
   private static Long observedTokens(java.sql.ResultSet row) throws java.sql.SQLException {

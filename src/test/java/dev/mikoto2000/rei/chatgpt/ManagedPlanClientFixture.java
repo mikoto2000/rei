@@ -1,0 +1,72 @@
+package dev.mikoto2000.rei.chatgpt;
+
+import dev.mikoto2000.rei.toolcontract.PlanDispatchOwnership;
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+/** A registered Plan client with fixture credentials, catalog and guarded wire bytes. */
+public final class ManagedPlanClientFixture {
+  private ManagedPlanClientFixture() {}
+
+  public static PlanClient create(
+      Path root, Clock clock, PlanDispatchOwnership ownership, Consumer<byte[]> capture) {
+    var store = new ProtectedCredentialStore(root, ProtectedCredentialStoreTest.TEST_PROTECTION);
+    store.locked(s -> {
+      s.save("default", ProtectedCredentialStoreTest.tokens("mock-access", "mock-refresh"));
+      return null;
+    });
+    PlanTransport.Guarded transport =
+        new PlanTransport.Guarded() {
+          @Override
+          public Response send(
+              URI uri,
+              String method,
+              Map<String, String> headers,
+              byte[] body,
+              Duration timeout,
+              BooleanSupplier cancelled) {
+            if (!uri.getPath().equals("/v1/models"))
+              throw new AssertionError("Only guarded requests can dispatch inference");
+            return response(PlanClientTest.MODELS, "application/json");
+          }
+
+          @Override
+          public Response sendGuarded(
+              URI uri,
+              String method,
+              Map<String, String> headers,
+              byte[] body,
+              Duration timeout,
+              BooleanSupplier cancelled,
+              Consumer<Runnable> handoff) {
+            if (!uri.getPath().equals("/v1/responses")
+                || !"POST".equals(method)
+                || !"Bearer mock-access".equals(headers.get("Authorization")))
+              throw new AssertionError("Unexpected Plan transport request");
+            handoff.accept(() -> capture.accept(body.clone()));
+            String stream =
+                PlanSseAssemblerTest.delta("Fixture result")
+                    + PlanSseAssemblerTest.event(
+                        "response.completed", PlanSseAssemblerTest.EMPTY_COMPLETED);
+            return response(stream, "text/event-stream");
+          }
+        };
+    var client =
+        new PlanClient(new PlanOAuth(store, transport, (i, c, n) -> null, clock), transport, clock);
+    client.setDelegationOwnership(ownership);
+    client.models("default", true);
+    return client;
+  }
+
+  private static PlanTransport.Response response(String body, String type) {
+    return new PlanTransport.Response(
+        200, new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)), null, type);
+  }
+}
