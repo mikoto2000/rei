@@ -79,6 +79,8 @@ public final class DelegationService {
       throw new IllegalArgumentException("MODEL_DENIED");
     var pinned = resolver.resolve(profile, requestedModel == null ? profile.model() : requestedModel);
     backends.validate(profile.type(), pinned);
+    if (!profile.allowedModels().isEmpty() && !profile.allowedModels().contains(pinned.selectedModel()))
+      throw new IllegalArgumentException("MODEL_DENIED");
     if (!pinned.capabilities().containsAll(role.required()))
       throw new IllegalArgumentException("CAPABILITY_UNVERIFIED");
 
