@@ -441,6 +441,104 @@ public final class PlanClient
       throw ChatGptException.of(MODEL_UNAVAILABLE);
     byte[] body = encodeRequest(model, instructions, input);
     if (body.length > sendLimit) throw ChatGptException.of(SEND_LIMIT);
+    return inferEncoded(
+        account, registration, model, body, deadline, receiveLimit, stop, onDispatch, null);
+  }
+
+  /** Immutable request bytes from the existing Plan encoder, with a fixed auth registration. */
+  public static final class FixedRequest {
+    private final String account;
+    private final String registration;
+    private final String model;
+    private final byte[] body;
+
+    private FixedRequest(String account, String registration, String model, byte[] body) {
+      this.account = account;
+      this.registration = registration;
+      this.model = model;
+      this.body = body;
+    }
+
+    public String registration() {
+      return registration;
+    }
+
+    public String selectedModel() {
+      return model;
+    }
+
+    public String payloadDigest() {
+      try {
+        return java.util.HexFormat.of()
+            .formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(body));
+      } catch (java.security.NoSuchAlgorithmException error) {
+        throw new IllegalStateException("SHA-256 unavailable", error);
+      }
+    }
+  }
+
+  /**
+   * Freezes the actual bytes to be approved. This operation does not use credentials or network.
+   */
+  public static FixedRequest fixRequest(
+      String account,
+      String registration,
+      String model,
+      String instructions,
+      List<Input> input,
+      int sendLimit) {
+    requireRegistration(registration);
+    input = List.copyOf(input);
+    if (input.isEmpty() || input.size() > 16) throw ChatGptException.of(SEND_LIMIT);
+    byte[] body = encodeRequest(model, instructions, input);
+    if (body.length > sendLimit) throw ChatGptException.of(SEND_LIMIT);
+    return new FixedRequest(account, registration, model, body);
+  }
+
+  /**
+   * Sends a fixed request only when the existing registration and cached visible model still match.
+   * The caller provides a host-owned fence around actual asynchronous dispatch.
+   */
+  public PlanSseAssembler.Result inferFixed(
+      FixedRequest fixed,
+      Duration timeout,
+      int receiveLimit,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Runnable> handoff) {
+    if (!(transport instanceof PlanTransport.Guarded))
+      throw ChatGptException.of(ChatGptException.Code.PERMISSION_DENIED);
+    java.util.Objects.requireNonNull(handoff);
+    long deadline = System.nanoTime() + timeout.toNanos();
+    if (!fixed.registration.equals(oauth.registration(fixed.account)))
+      throw ChatGptException.of(AUTH_REQUIRED);
+    var saved = catalog.get(fixed.account);
+    if (saved == null
+        || !fixed.registration.equals(saved.registrationId())
+        || !clock.instant().isBefore(saved.expires())
+        || saved.models().stream().noneMatch(model -> model.id().equals(fixed.model)))
+      throw ChatGptException.of(MODEL_UNAVAILABLE);
+    return inferEncoded(
+        fixed.account,
+        fixed.registration,
+        fixed.model,
+        fixed.body,
+        deadline,
+        receiveLimit,
+        cancelled,
+        () -> {},
+        handoff);
+  }
+
+  private PlanSseAssembler.Result inferEncoded(
+      String account,
+      String registration,
+      String model,
+      byte[] body,
+      long deadline,
+      int receiveLimit,
+      BooleanSupplier stop,
+      Runnable onDispatch,
+      java.util.function.Consumer<Runnable> handoff) {
     try (var request = begin(account, registration, model)) {
       var invalidated = request.invalidated().toCompletableFuture();
       BooleanSupplier requestStop = () -> stop.getAsBoolean() || invalidated.isDone();
@@ -448,22 +546,33 @@ public final class PlanClient
       if (requestStop.getAsBoolean()) throw ChatGptException.of(CANCELLED);
       if (System.nanoTime() >= deadline) throw ChatGptException.of(TIMEOUT);
       onDispatch.run();
+      var uri = URI.create(PlanOAuth.RESOURCE + "/responses");
+      var headers =
+          Map.of(
+              "Authorization", "Bearer " + token.accessToken(),
+              "Content-Type", "application/json",
+              "Accept", "text/event-stream",
+              "Accept-Encoding", "identity");
+      var sendTimeout = Duration.ofNanos(deadline - System.nanoTime());
       try (var response =
-          transport.send(
-              URI.create(PlanOAuth.RESOURCE + "/responses"),
-              "POST",
-              Map.of(
-                  "Authorization",
-                  "Bearer " + token.accessToken(),
-                  "Content-Type",
-                  "application/json",
-                  "Accept",
-                  "text/event-stream",
-                  "Accept-Encoding",
-                  "identity"),
-              body,
-              Duration.ofNanos(deadline - System.nanoTime()),
-              requestStop)) {
+          handoff == null
+              ? transport.send(uri, "POST", headers, body, sendTimeout, requestStop)
+              : ((PlanTransport.Guarded) transport)
+                  .sendGuarded(
+                      uri,
+                      "POST",
+                      headers,
+                      body.clone(),
+                      sendTimeout,
+                      requestStop,
+                      start ->
+                          handoff.accept(() -> {
+                            if (requestStop.getAsBoolean()) throw ChatGptException.of(CANCELLED);
+                            if (!registration.equals(oauth.registration(account)))
+                              throw ChatGptException.of(AUTH_REQUIRED);
+                            if (System.nanoTime() >= deadline) throw ChatGptException.of(TIMEOUT);
+                            start.run();
+                          }))) {
         var remaining = Duration.ofNanos(Math.max(1, deadline - System.nanoTime()));
         if (response.status() != 200) {
           var failure = httpError(response, "responses", remaining, requestStop);
