@@ -98,12 +98,18 @@ class AutonomousNotificationMigrationTest {
     var topic = sources.register("公開利用を許可した話題", true, "fixture");
     try (var db = connection();
         var sql = db.createStatement()) {
+      sql.execute("DROP TABLE delegation_operations");
+      sql.execute("DROP TABLE delegation_grant_debits");
+      sql.execute("DROP TABLE delegation_attempts");
+      sql.execute("DROP TABLE delegation_grants");
+      sql.execute("DROP TABLE delegation_decisions");
+      sql.execute("DROP TABLE delegation_exposure");
       sql.execute("DROP TABLE IF EXISTS autonomous_notification_outbox");
       sql.execute("DELETE FROM storage_migrations WHERE version>=27");
       sql.execute("PRAGMA user_version=26");
     }
     var result = prepare();
-    assertThat(result.schemaVersion()).isEqualTo(27);
+    assertThat(result.schemaVersion()).isEqualTo(StorageMigrationCoordinator.SCHEMA_VERSION);
     assertThat(result.backup()).isNotNull();
     assertThat(store.get(pending.id())).isEqualTo(pending);
     assertThat(store.get(rejected.id())).isEqualTo(rejected);
@@ -171,6 +177,12 @@ class AutonomousNotificationMigrationTest {
     prepare();
     try (var db = connection();
         var sql = db.createStatement()) {
+      sql.execute("DROP TABLE delegation_operations");
+      sql.execute("DROP TABLE delegation_grant_debits");
+      sql.execute("DROP TABLE delegation_attempts");
+      sql.execute("DROP TABLE delegation_grants");
+      sql.execute("DROP TABLE delegation_decisions");
+      sql.execute("DROP TABLE delegation_exposure");
       sql.execute("DROP TABLE IF EXISTS autonomous_notification_outbox");
     }
     assertThatThrownBy(this::prepare).isInstanceOf(java.io.IOException.class);
