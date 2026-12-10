@@ -467,6 +467,16 @@ public class RunExecutionContext {
       @com.fasterxml.jackson.annotation.JsonInclude(
               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
           dev.mikoto2000.rei.llm.RunLlmConnection connection) {
+    /** Returns the saved counters used to prepare a checkpoint handoff. */
+    public Map<String, Integer> handoffProgressCounters() {
+      var detector = continuity == null ? null : continuity.detector();
+      var evaluator = continuity == null ? null : continuity.evaluator();
+      return Map.of(
+          "noProgress", detector == null ? 0 : detector.stagnationCount(),
+          "replansUsed", budget == null ? 0 : budget.stagnationReplans(),
+          "restorationUsed", evaluator == null ? 0 : evaluator.restorationReads());
+    }
+
     public ProgressState(
         InformationLedger.State information,
         OutputLimitRunBudget.Snapshot budget,
@@ -1440,7 +1450,8 @@ public class RunExecutionContext {
   }
 
   /** 実行の停滞への対処で用いる取り出し待機中承認ツール一覧を返す。 */
-  public dev.mikoto2000.rei.core.chat.RunContinuation.PendingTools takePendingApprovalTools() {
+  public synchronized dev.mikoto2000.rei.core.chat.RunContinuation.PendingTools
+      takePendingApprovalTools() {
     var pending = pendingApprovalTools;
     pendingApprovalTools = null;
     return pending;

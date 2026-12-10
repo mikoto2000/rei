@@ -1249,16 +1249,7 @@ public class PersistentCheckpointService implements AutoCloseable {
         "recheck", check == null ? List.of() : check.recheck().stream().limit(5).toList());
     var progress = state.progress();
     if (progress != null) {
-      var continuity = progress.continuity();
-      var detector = continuity == null ? null : continuity.detector();
-      var evaluator = continuity == null ? null : continuity.evaluator();
-      var runBudget = progress.budget();
-      essentials.put(
-          "progressControl",
-          Map.of(
-              "noProgress", detector == null ? 0 : detector.stagnationCount(),
-              "replansUsed", runBudget == null ? 0 : runBudget.stagnationReplans(),
-              "restorationUsed", evaluator == null ? 0 : evaluator.restorationReads()));
+      essentials.put("progressControl", progress.handoffProgressCounters());
       essentials.put(
           "recoveryHint",
           "Host reconciliation is already reflected above. Re-reading known material alone is not"

@@ -312,10 +312,9 @@ public final class ShellAgentEventRenderer implements AgentEventListener {
         output.println("[memory.sleep] " + payload.status() + " (" + payload.sleepRunId() + ")");
       }
       case CHECKPOINT_PROTOCOL_REPAIRED -> {
-        var payload = (dev.mikoto2000.rei.event.CheckpointProtocolRepairedPayload) event.payload();
         output.println(
             "[resume] 応答が揃わないツール呼び出し "
-                + payload.omittedToolCalls()
+                + event.checkpointRepairOmittedToolCalls()
                 + " 件を再生用履歴から除外し、操作記録を保持して再開します。");
       }
       case CONTEXT_COMPRESSION_FAILED, CONTEXT_COMPRESSION_SKIPPED -> {

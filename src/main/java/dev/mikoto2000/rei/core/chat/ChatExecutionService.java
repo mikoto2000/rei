@@ -1031,16 +1031,7 @@ public class ChatExecutionService implements ChatRunAdmission {
                     : turnStatus == ConversationTurnStore.Status.COMPLETED
                         ? ChatExecutionResult.success("", false)
                         : ChatExecutionResult.failed("Run ended"));
-          if (!suspended
-              && !execution.isCancelled()
-              && workContext != null
-              && context.mode() == AgentRunContext.Mode.EXCLUSIVE
-              && !structuredCommand) workContext.afterTerminal(context);
-          if (!suspended
-              && !execution.isCancelled()
-              && autoSleep != null
-              && context.mode() == AgentRunContext.Mode.EXCLUSIVE
-              && !structuredCommand) autoSleep.afterTerminal(context);
+          if (!suspended) notifyTerminalServices(context, execution, structuredCommand);
           if (!suspended
               && !execution.isCancelled()
               && turnStatus == ConversationTurnStore.Status.COMPLETED)
@@ -1058,6 +1049,13 @@ public class ChatExecutionService implements ChatRunAdmission {
         }
       }
     }
+  }
+
+  private void notifyTerminalServices(
+      AgentRunContext context, RunExecutionContext execution, boolean structuredCommand) {
+    if (context.mode() != AgentRunContext.Mode.EXCLUSIVE || structuredCommand) return;
+    if (!execution.isCancelled() && workContext != null) workContext.afterTerminal(context);
+    if (!execution.isCancelled() && autoSleep != null) autoSleep.afterTerminal(context);
   }
 
   /** 既存の記録へ経緯を残すため、会話ログを追記する。 */
