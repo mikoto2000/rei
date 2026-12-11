@@ -8,6 +8,8 @@ Phase 1-A〜1-C のレビュー反映版。U1〜U4 は確定済み。設計対�
 
 [Phase 2〜4 の実装記録](implementation-progress/README.md) · [Local SubAgent の利用手順](../local-delegation.md)
 
+[Phase 5 独立レビュー（条件付き PASS）](implementation-progress/review-r33-r36.md) · [Phase 8 の恒常許可レビュー](phase1-f/implementation-briefs/phase-08.md#r34-の設計レビューゲート) · [Phase 9 の既存環境移行](phase1-f/implementation-briefs/phase-09.md#r33-の移行完了条件)
+
 ## 決定済み方針
 
 SubAgent を共通の委譲主体とする。Role、Backend Profile、Policy、Workflow を分離する。Rei の LLM Provider と通常チャットを維持し、外部 Runtime は独自の推論基盤を使える。隔離実装・評価・取り込みはホスト Workflow が所有する。仕様変更が可能な既存操作と、保全が必要な既存データ・安全契約をそれぞれ扱う。

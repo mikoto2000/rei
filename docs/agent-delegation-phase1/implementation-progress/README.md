@@ -16,3 +16,5 @@
 [Phase 5 の main 統合記録](phase-05-delta.md) と [外部実行の実装記録](phase-05.md) を参照。
 
 [Phase 5 の継続実装、再検証、製品有効化に残る条件](phase-05-continuation.md)。
+
+[Phase 5 の製品接続・検証結果](phase-05-product.md) · [独立レビュー R33〜R36](review-r33-r36.md)。R33 は Phase 9 の既存環境移行、R34 は Phase 8 の恒常許可設計レビューで扱う。R35・R36 は後続への引き継ぎ。
