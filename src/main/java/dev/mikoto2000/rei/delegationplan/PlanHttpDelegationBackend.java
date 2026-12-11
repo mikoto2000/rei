@@ -11,7 +11,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 /** SPI adapter for a host-prepared Plan HTTP operation. It has no unrestricted transport. */
-final class PlanHttpDelegationBackend implements AgentBackend<PlanHttpDelegationBackend.Binding> {
+@org.springframework.stereotype.Component
+public final class PlanHttpDelegationBackend implements AgentBackend<PlanHttpDelegationBackend.Binding> {
   interface Operation {
     SubAgentResult execute(Runnable recheck);
 

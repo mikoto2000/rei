@@ -71,8 +71,12 @@ public final class PlanClient
 
   /** 受け渡し先の形式に合わせて、要求を変換する。 */
   private static byte[] encodeRequest(String model, String instructions, List<Input> input) {
+    return encodeRequest(model, instructions, input, false);
+  }
+
+  private static byte[] encodeRequest(String model, String instructions, List<Input> input, boolean fixed) {
     try {
-      return new ObjectMapper()
+      return new ObjectMapper().configure(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, fixed)
           .writeValueAsBytes(
               Map.of(
                   "model",
@@ -555,7 +559,7 @@ public final class PlanClient
     var registration = oauth.access(account).registrationId();
     if (!models(account, registration).contains(model))
       throw ChatGptException.of(MODEL_UNAVAILABLE);
-    byte[] body = encodeRequest(model, instructions, input);
+    byte[] body = encodeRequest(model, instructions, input, true);
     if (body.length > sendLimit) throw ChatGptException.of(SEND_LIMIT);
     return inferEncoded(
         account, registration, model, body, deadline, receiveLimit, stop, onDispatch, null, lane);
@@ -606,7 +610,7 @@ public final class PlanClient
     requireRegistration(registration);
     input = List.copyOf(input);
     if (input.isEmpty() || input.size() > 16) throw ChatGptException.of(SEND_LIMIT);
-    byte[] body = encodeRequest(model, instructions, input);
+    byte[] body = encodeRequest(model, instructions, input, true);
     if (body.length > sendLimit) throw ChatGptException.of(SEND_LIMIT);
     return new FixedRequest(account, registration, model, body);
   }

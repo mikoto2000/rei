@@ -61,7 +61,18 @@ public record DelegationDefinitions(
       Duration timeout,
       boolean inheritApprovals,
       boolean enabled,
-      DirectFilesystem filesystem) {
+      DirectFilesystem filesystem,
+      Set<String> sourcePaths) {
+    public Policy(String id, Set<String> tools, int maxSteps, Duration timeout,
+        boolean inheritApprovals, boolean enabled, DirectFilesystem filesystem) {
+      this(id, tools, maxSteps, timeout, inheritApprovals, enabled, filesystem, Set.of());
+    }
+
+    public boolean permitsSource(String relative) {
+      return sourcePaths.stream().anyMatch(rule -> rule.endsWith("/**")
+          ? relative.startsWith(rule.substring(0, rule.length() - 2))
+          : relative.equals(rule));
+    }
     public Policy(
         String id,
         Set<String> tools,
@@ -73,6 +84,7 @@ public record DelegationDefinitions(
     }
 
     public Policy {
+      sourcePaths = Set.copyOf(sourcePaths);
       tools = Set.copyOf(tools);
     }
   }

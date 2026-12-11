@@ -62,7 +62,7 @@ public final class DelegationCommands {
   }
 
   @Command(name = "attempt", description = "Inspect and fence an owned Plan attempt",
-      subcommands = {ShowAttempt.class, StopAttempt.class, ReconcileAttempt.class})
+      subcommands = {ShowAttempt.class, StopAttempt.class, ReconcileAttempt.class, RunAgain.class})
   public static final class Attempt extends RootAction {
     public Integer call() {
       return root.delegationOutput(() -> { throw new DelegationProblem(Code.INVALID_ARGUMENTS); });
@@ -99,6 +99,15 @@ public final class DelegationCommands {
     }
   }
 
+  @Command(name = "run-again", description = "Propose an independent human-approved execution after reconciliation")
+  public static final class RunAgain implements Callable<Integer> {
+    @ParentCommand Attempt group;
+    @Parameters(index = "0") String id;
+    public Integer call() {
+      return group.root.delegationOutput(() -> group.root.fixedPlans().runAgain(group.root.manualDelegationOwner(), id));
+    }
+  }
+
   @Command(name = "plan", description = "Preview a Local delegation without executing")
   public static final class Plan extends RootAction {
     @Parameters(index = "0")
@@ -113,9 +122,16 @@ public final class DelegationCommands {
     @Option(names = "--model")
     String model;
 
+    @Option(names = "--source")
+    java.util.List<String> sources = new java.util.ArrayList<>();
+
     @Override
     public Integer call() {
-      return root.delegationOutput(() -> root.administration().plan(id, task, profile, model));
+      return root.delegationOutput(() -> {
+        if (sources.isEmpty()) return root.administration().plan(id, task, profile, model);
+        if (model != null) throw new DelegationProblem(Code.MODEL_DENIED);
+        return root.fixedPlans().prepare(root.manualDelegationOwner(), id, task, profile, sources);
+      });
     }
   }
 

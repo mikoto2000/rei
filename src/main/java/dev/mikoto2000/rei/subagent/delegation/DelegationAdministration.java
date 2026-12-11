@@ -271,6 +271,47 @@ public final class DelegationAdministration {
     catalogs.clear();
   }
 
+  public record External(DelegationDefinitions snapshot, DelegationDefinitions.Profile profile,
+      DelegationDefinitions.Role role, DelegationDefinitions.Policy policy, String agent) {}
+
+  public External external(String id, String requestedProfile) {
+    var snapshot = config.snapshot();
+    var agent = requireAgent(snapshot, id);
+    String profileId = requestedProfile == null ? agent.defaultProfile() : requestedProfile;
+    config.requireAllowed(id, profileId);
+    var profile = snapshot.profiles().get(profileId);
+    var role = snapshot.roles().get(agent.role());
+    var policy = snapshot.policies().get(agent.policy());
+    if (!"plan-http".equals(profile.type()) || policy.sourcePaths().isEmpty()
+        || role.textResult() || !role.definition().requiredToolCalls().isEmpty()
+        || !role.definition().evidenceTools().isEmpty())
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    return new External(snapshot, profile, role, policy, id);
+  }
+
+  public void requireExternal(External fixed) {
+    config.requireAllowed(fixed.agent(), fixed.profile().id());
+    if (!config.snapshot().revision().equals(fixed.snapshot().revision()))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+  }
+
+  public void withExternalFence(External fixed, Runnable action) {
+    synchronized (config) {
+      requireExternal(fixed);
+      action.run();
+    }
+  }
+
+  public AgentBackend.Run startExternal(External fixed, String task, ReadingRun owner,
+      AgentBackend.BackendConfig binding) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    requireExternal(fixed);
+    var plan = executor.plan(fixed.snapshot(), fixed.agent(), task, fixed.profile().id(), null,
+        (profile, model) -> binding);
+    return executor.start(plan, owner, null, null, () -> requireExternal(fixed), ignored -> {})
+        .toCompletableFuture().join();
+  }
+
   public DelegationService.Summary plan(String id, String task, String profile, String model) {
     return prepare(config.snapshot(), id, task, profile, model).summary();
   }

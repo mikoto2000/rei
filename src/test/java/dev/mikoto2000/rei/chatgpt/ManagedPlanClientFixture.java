@@ -69,6 +69,36 @@ public final class ManagedPlanClientFixture {
     return client;
   }
 
+  /** Redirects only the fixture client's whitelisted endpoints to a loopback HTTP server. */
+  public static PlanClient loopback(Path root, Clock clock, PlanDispatchOwnership ownership, int port) {
+    var store = new ProtectedCredentialStore(root, ProtectedCredentialStoreTest.TEST_PROTECTION);
+    store.locked(s -> {
+      s.save("default", ProtectedCredentialStoreTest.tokens("mock-access", "mock-refresh"));
+      return null;
+    });
+    PlanTransport.Guarded transport = new PlanTransport.Guarded() {
+      private final PlanTransport.Http http = new PlanTransport.Http();
+      @Override public Response send(URI uri, String method, Map<String, String> headers, byte[] body,
+          Duration timeout, BooleanSupplier cancelled) {
+        return sendGuarded(uri, method, headers, body, timeout, cancelled, Runnable::run);
+      }
+      @Override public Response sendGuarded(URI uri, String method, Map<String, String> headers, byte[] body,
+          Duration timeout, BooleanSupplier cancelled, Consumer<Runnable> handoff) {
+        if (!java.util.Set.of("/v1/models", "/v1/responses").contains(uri.getPath()))
+          throw new AssertionError("Unexpected fixture request");
+        URI target = URI.create("http://127.0.0.1:" + port + uri.getPath());
+        return http.sendGuarded(target, method, headers, body, timeout, cancelled, handoff);
+      }
+    };
+    return new PlanClient(new PlanOAuth(store, transport, (i,c,n) -> null, clock), transport, clock, 1, ownership);
+  }
+
+  public static String stream(String text) {
+    String encoded = tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(text);
+    return PlanSseAssemblerTest.delta(encoded.substring(1, encoded.length() - 1)) +
+        PlanSseAssemblerTest.event("response.completed", PlanSseAssemblerTest.EMPTY_COMPLETED);
+  }
+
   private static PlanTransport.Response response(String body, String type) {
     return new PlanTransport.Response(
         200, new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)), null, type);

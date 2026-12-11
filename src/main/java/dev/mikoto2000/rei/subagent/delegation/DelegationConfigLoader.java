@@ -121,6 +121,10 @@ final class DelegationConfigLoader {
             || profile == null
             || !profiles.keySet().containsAll(value.allowedProfiles()))
           throw invalid("REFERENCE_UNKNOWN", "agents." + value.id());
+        for (var profileId : value.allowedProfiles()) {
+          if ("plan-http".equals(profiles.get(profileId).type()) != !policy.sourcePaths().isEmpty())
+            throw invalid("POLICY_BACKEND_MISMATCH", "agents." + value.id());
+        }
         if (value.enabled() && (!role.enabled() || !policy.enabled() || !profile.enabled()))
           throw invalid("DISABLED_DEFAULT", "agents." + value.id());
       }
@@ -330,22 +334,32 @@ final class DelegationConfigLoader {
         p.mapping(
             "access",
             "data-mode",
+            "paths",
             "tool-allow",
             "filesystem",
             "shell",
             "network",
             "redelegate",
             "inherit-approvals");
-    if (!"local-only".equals(access.text("data-mode", "local-only"))
+    String mode = access.text("data-mode", "local-only");
+    boolean fixed = "fixed-snapshot".equals(mode);
+    Set<String> paths = access.strings("paths", 32);
+    if (fixed != !paths.isEmpty() || paths.stream().anyMatch(path ->
+        !path.matches("(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\*\\*)")
+            || path.equals("**"))) throw invalid("INVALID_SOURCE_PATHS", "access.paths");
+    if ((!fixed && !"local-only".equals(mode))
         || !Set.of("none", "read").contains(access.text("filesystem", "none"))
         || access.flag("shell", false)
         || access.flag("network", false)
         || access.flag("redelegate", false)) throw invalid("POLICY_UNSUPPORTED", "policy.access");
     var approval = p.mapping("approval", "external", "side-effects");
-    if (!"deny".equals(approval.text("external", "deny"))
+    if (!(fixed ? "per-run" : "deny").equals(approval.text("external", "deny"))
         || !"deny".equals(approval.text("side-effects", "deny")))
       throw invalid("POLICY_UNSUPPORTED", "policy.approval");
     var tools = access.strings("tool-allow", 32);
+    if (fixed && (!tools.isEmpty() || access.flag("inherit-approvals", false)
+        || !"none".equals(access.text("filesystem", "none"))))
+      throw invalid("POLICY_UNSUPPORTED", "policy.access");
     if (!tools.stream().allMatch(LocalAgentBackend::supportsLocalTool))
       throw invalid("LOCAL_TOOL_DENIED", "access.tool-allow");
     var limits = p.mapping("limits", "timeout", "max-steps", "max-attempts", "host-parallel");
@@ -360,7 +374,7 @@ final class DelegationConfigLoader {
         p.flag("enabled", true),
         "read".equals(access.text("filesystem", "none"))
             ? DelegationDefinitions.DirectFilesystem.READ
-            : DelegationDefinitions.DirectFilesystem.NONE);
+            : DelegationDefinitions.DirectFilesystem.NONE, paths);
   }
 
   private static DelegationDefinitions.Agent agent(Object input) {

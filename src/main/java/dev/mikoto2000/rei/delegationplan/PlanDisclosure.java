@@ -96,12 +96,20 @@ final class PlanDisclosure {
       var document =
           new Document(
               root.toString(), owner.runId(), goal, profile, agent, instructions, task, sources);
+      return save(owner, document);
+    } catch (IOException error) {
+      throw new IllegalStateException("Cannot freeze requested Plan snapshot", error);
+    }
+  }
+
+  Frozen save(ReadingRun owner, Document document) {
+    try {
       var request = fixed(document);
       var ref = snapshots.save(scope(owner), StorageDatabase.JSON.writeValueAsBytes(document));
       return new Frozen(
           ref,
           request.payloadDigest(),
-          sources.stream().map(source -> new Entry(source.path(), source.sha256())).toList());
+          document.sources().stream().map(source -> new Entry(source.path(), source.sha256())).toList());
     } catch (IOException error) {
       throw new IllegalStateException("Cannot freeze requested Plan snapshot", error);
     }

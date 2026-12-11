@@ -1,0 +1,64 @@
+package dev.mikoto2000.rei.delegationplan;
+
+import dev.mikoto2000.rei.chatgpt.PlanSseAssembler;
+import dev.mikoto2000.rei.storage.ProtectedDelegationSnapshots;
+import dev.mikoto2000.rei.storage.SqliteDelegationLedger;
+import dev.mikoto2000.rei.storage.StorageDatabase;
+import dev.mikoto2000.rei.subagent.ExternalDelegationContentGuard;
+import dev.mikoto2000.rei.subagent.PlanReviewResultContract;
+import dev.mikoto2000.rei.subagent.SubAgentDefinition;
+import dev.mikoto2000.rei.subagent.SubAgentOutput;
+import dev.mikoto2000.rei.subagent.SubAgentResult;
+import dev.mikoto2000.rei.subagent.ValidationError;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Raw terminal evidence and a host-validated result are independent protected records. */
+final class ProtectedPlanOutcomes implements PlanHttpOperation.Outcomes {
+  private final ProtectedDelegationSnapshots storage;
+  private final SqliteDelegationLedger.Scope owner;
+  private final String attempt;
+  private final PlanDisclosure.Document document;
+  private final SubAgentDefinition definition;
+  private final Clock clock;
+  private final Instant started;
+
+  ProtectedPlanOutcomes(ProtectedDelegationSnapshots storage, SqliteDelegationLedger.Scope owner,
+      String attempt, PlanDisclosure.Document document, SubAgentDefinition definition, Clock clock) {
+    this.storage = storage;
+    this.owner = owner;
+    this.attempt = attempt;
+    this.document = document;
+    this.definition = definition;
+    this.clock = clock;
+    this.started = clock.instant();
+  }
+
+  @Override public String preserve(PlanSseAssembler.Result result) {
+    return save(result);
+  }
+
+  @Override public PlanHttpOperation.Validation validate(PlanSseAssembler.Result result) {
+    if (result.text() == null || ExternalDelegationContentGuard.hasUnmaskedCredentials(result.text()))
+      throw new IllegalArgumentException("Restricted review result");
+    var errors = new ArrayList<ValidationError>();
+    var expected = tools.jackson.databind.json.JsonMapper.builder().build().createObjectNode();
+    var parsed = PlanReviewResultContract.verify(result.text(), definition, expected,
+        document.sources(), errors, definition.semanticValidation());
+    if (!errors.isEmpty() || parsed == null || parsed.status() != SubAgentOutput.Status.SUCCESS)
+      throw new IllegalArgumentException("Review failed its role or evidence contract");
+    var accepted = new SubAgentResult(document.agent(), attempt, SubAgentResult.Status.COMPLETED,
+        parsed.summary(), started, clock.instant(), parsed, List.of());
+    return new PlanHttpOperation.Validation(save(parsed.summary()), accepted);
+  }
+
+  private String save(Object value) {
+    try {
+      return storage.save(owner, StorageDatabase.JSON.writeValueAsBytes(value)).encoded();
+    } catch (java.io.IOException error) {
+      throw new IllegalStateException("Cannot preserve protected result", error);
+    }
+  }
+}

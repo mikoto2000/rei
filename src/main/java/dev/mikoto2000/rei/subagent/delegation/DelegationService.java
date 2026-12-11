@@ -94,6 +94,11 @@ public final class DelegationService {
       String task,
       String requestedProfile,
       String requestedModel) {
+    return plan(snapshot, agentId, task, requestedProfile, requestedModel, resolver);
+  }
+
+  Plan plan(DelegationDefinitions snapshot, String agentId, String task, String requestedProfile,
+      String requestedModel, ProfileResolver pinnedResolver) {
     if (task == null || task.isBlank() || task.length() > 32_768)
       throw new DelegationProblem(Code.INVALID_TASK);
     var agent = require(snapshot.agents(), agentId, Code.AGENT_UNKNOWN);
@@ -111,7 +116,7 @@ public final class DelegationService {
     if (policy.filesystem() != DelegationDefinitions.DirectFilesystem.NONE)
       throw new DelegationProblem(Code.DIRECT_FILESYSTEM_UNSUPPORTED);
     var pinned =
-        resolver.resolve(profile, requestedModel == null ? profile.model() : requestedModel);
+        pinnedResolver.resolve(profile, requestedModel == null ? profile.model() : requestedModel);
     backends.validate(profile.type(), pinned);
     if (!profile.allowedModels().isEmpty()
         && !profile.allowedModels().contains(pinned.selectedModel()))

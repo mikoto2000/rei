@@ -16,6 +16,14 @@ public final class ProtectedDelegationSnapshots {
   private static final int MAX_STORE_ROWS = 4096;
 
   public record Ref(String id, String sha256) {
+    public String encoded() { return id + ":" + sha256; }
+
+    public static Ref parse(String encoded) {
+      var parts = encoded.split(":", -1);
+      if (parts.length != 2) throw new IllegalArgumentException("Invalid protected reference");
+      return new Ref(parts[0], parts[1]);
+    }
+
     public Ref {
       if (id == null
           || !id.matches("[a-f0-9-]{36}")

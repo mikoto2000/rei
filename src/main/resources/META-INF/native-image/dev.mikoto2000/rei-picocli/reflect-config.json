@@ -1939,6 +1939,12 @@
     "allDeclaredMethods" : true
   },
   {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$RunAgain",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
     "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$ReconcileAttempt",
     "allDeclaredConstructors" : true,
     "allDeclaredFields" : true,
@@ -1954,6 +1960,7 @@
       { "name" : "id" },
       { "name" : "model" },
       { "name" : "profile" },
+      { "name" : "sources" },
       { "name" : "task" }
     ]
   },
@@ -2129,6 +2136,7 @@
     "allPublicMethods" : true,
     "fields" : [
       { "name" : "account" },
+      { "name" : "approvedPlan" },
       { "name" : "backend" },
       { "name" : "context" },
       { "name" : "expected" },

@@ -58,6 +58,17 @@ public class SubAgentCommand implements Callable<Integer> {
 
   private java.util.function.Supplier<OwnerSelection> selectedOwner;
   private DelegationAdministration administration;
+  private dev.mikoto2000.rei.toolcontract.FixedPlanShell fixedPlans;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  public void configureFixedPlans(dev.mikoto2000.rei.toolcontract.FixedPlanShell service) {
+    this.fixedPlans = service;
+  }
+
+  dev.mikoto2000.rei.toolcontract.FixedPlanShell fixedPlans() {
+    if (fixedPlans == null) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    return fixedPlans;
+  }
 
   @Option(names = "--format", defaultValue = "text", scope = picocli.CommandLine.ScopeType.INHERIT)
   private String format = "text";
@@ -154,7 +165,7 @@ public class SubAgentCommand implements Callable<Integer> {
     this.selectedOwner = () -> RunCommand.selectedOwner(projects);
   }
 
-  private dev.mikoto2000.rei.core.chat.AgentRunContext manualDelegationOwner() {
+  dev.mikoto2000.rei.core.chat.AgentRunContext manualDelegationOwner() {
     if (selectedOwner == null)
       throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
 
@@ -351,8 +362,11 @@ public class SubAgentCommand implements Callable<Integer> {
     @ParentCommand SubAgentCommand parent;
 
     /** 役割。 */
-    @Parameters(index = "0")
+    @Parameters(index = "0", arity = "0..1")
     String role;
+
+    @Option(names = "--plan")
+    String approvedPlan;
 
     /** バックエンド。 */
     @Option(names = "--backend", defaultValue = "local")
@@ -370,7 +384,7 @@ public class SubAgentCommand implements Callable<Integer> {
     String account;
 
     /** タスク。 */
-    @Option(names = "--task", required = true)
+    @Option(names = "--task")
     String task;
 
     /** 取得元一覧。 */
@@ -387,6 +401,14 @@ public class SubAgentCommand implements Callable<Integer> {
 
     /** 補助エージェントへの委譲の要求を実行し、呼び出し元へ結果を返す。 */
     public Integer call() {
+      if (approvedPlan != null || role == null || task == null) {
+        return parent.delegationOutput(() -> {
+          if (approvedPlan == null || role != null || task != null || profile != null || model != null
+              || !"local".equals(backend) || !"default".equals(account) || !sources.isEmpty()
+              || expected != null || context != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+          return parent.fixedPlans().execute(parent.manualDelegationOwner(), approvedPlan);
+        });
+      }
       if (profile != null
           || "local".equals(backend)
               && parent.administration != null

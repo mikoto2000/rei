@@ -38,8 +38,8 @@ class DelegationExecutionConfiguration {
   }
 
   @Bean
-  BackendRegistry delegationBackends(LocalAgentBackend backend) {
-    return new BackendRegistry(List.of(backend));
+  BackendRegistry delegationBackends(List<AgentBackend<?>> installed) {
+    return new BackendRegistry(installed);
   }
 
   @Bean
