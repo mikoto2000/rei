@@ -24,22 +24,23 @@ import java.util.function.Consumer;
 
 /** Executes an approved ordered set of frozen groups. Only a known invalid reply can enter repair. */
 final class PlanReviewWorkflow implements PlanHttpDelegationBackend.Operation {
-  record Rules(List<PlanDisclosure.Document> groups, List<String> slots, int repairs) {
+  record Rules(List<PlanDisclosure.Document> groups, List<String> slots, int repairs,int maxInput,int maxOutput) {
     Rules { groups=List.copyOf(groups); slots=List.copyOf(slots); }
   }
 
-  static Rules rules(PlanDisclosure.Document document, int maxCalls, int maxRepairs) {
+  static Rules rules(PlanDisclosure.Document document, int maxCalls, int maxRepairs,int maxInput,int maxOutput) {
     var groups = ExternalSourcePartitioner.split(document.sources(), subset ->
-        subset.size()==1 || subset.stream().mapToLong(s -> s.content().getBytes(StandardCharsets.UTF_8).length).sum() <= 65536)
+        PlanDisclosure.fixed(document.withInput(document.task(),subset)).sizeBytes()<=maxInput && (subset.size()==1 || subset.stream().mapToLong(s -> s.content().getBytes(StandardCharsets.UTF_8).length).sum() <= 65536))
         .stream().map(s -> document.withInput(document.task(),s)).toList();
     int ceiling = Math.min(16,maxCalls);
     if (groups.size() > ceiling) throw new IllegalArgumentException("Review groups exceed the strict call budget");
     int repairs = Math.min(maxRepairs, ceiling-groups.size());
+    if(groups.stream().anyMatch(group->PlanDisclosure.fixed(group).sizeBytes()>maxInput)) throw new IllegalArgumentException("Source exceeds the host input limit");
     var hashes = groups.stream().map(group -> PlanDisclosure.fixed(group).payloadDigest()).toList();
     var slots = new ArrayList<String>();
     for (int i=1; i<=groups.size()+repairs; i++)
       slots.add(hash("group-review-v1/citation-schema-repair-v1/" + hashes + "/" + repairs + "/" + i));
-    return new Rules(groups,slots,repairs);
+    return new Rules(groups,slots,repairs,maxInput,maxOutput);
   }
 
   private static String hash(String value) {
@@ -81,19 +82,21 @@ final class PlanReviewWorkflow implements PlanHttpDelegationBackend.Operation {
           int number = ++ordinal;
           var fixed = new PlanDisclosure(snapshots).save(owner,input);
           var request = PlanDisclosure.fixed(input);
+          if(request.sizeBytes()>rules.maxInput()) throw new IllegalArgumentException("Derived request exceeds the host input limit");
           ledger.stageReview(lease, number, cohort, input != group, rules.slots().get(number-1),
               request.payloadDigest(), fixed.reference(), clock.instant());
           var issued = new AtomicReference<SqliteDelegationLedger.Operation>();
-          var result = client.inferManagedDelegation(request,timeout,ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES,
+          var result = client.inferManagedDelegation(request,timeout,Math.min(rules.maxOutput(),ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
               cancelled::get, start -> issued.set(ledger.handoff(lease,number,request.payloadDigest(),clock,active,
                   () -> { fence.accept(start); return null; }).operation()));
-          if (issued.get()==null || result.state()!=PlanSseAssembler.State.COMPLETED)
+          if (issued.get()==null || !result.confirmsTermination())
             throw new IllegalStateException("Missing terminal review evidence");
           var outcomes = new ProtectedPlanOutcomes(snapshots,lease.scope(),lease.attempt(),group,role,clock);
           String evidence = outcomes.preserve(result);
           String operation = issued.get().id();
           if (!ledger.observeTerminal(lease,operation,evidence,result.totalTokens()==null ? null : result.totalTokens().longValue(),clock.instant()))
             throw new IllegalStateException("Review fenced at receipt");
+          if(result.state()!=PlanSseAssembler.State.COMPLETED) throw new IllegalStateException("Provider confirmed unsuccessful review");
           PlanHttpOperation.Validation checked;
           try {
             checked = outcomes.validate(result);

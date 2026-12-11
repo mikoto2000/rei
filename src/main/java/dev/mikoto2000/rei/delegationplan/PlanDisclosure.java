@@ -38,13 +38,17 @@ final class PlanDisclosure {
       String agent,
       String instructions,
       String task,
-      List<ChatGptSubAgentBackend.Source> sources) {
+      List<ChatGptSubAgentBackend.Source> sources,String expectedResult) {
+    Document(String root,String run,String goal, Profile profile,String agent,String instructions,String task,
+        List<ChatGptSubAgentBackend.Source> sources) {
+      this(root,run,goal,profile,agent,instructions,task,sources,null);
+    }
     Document {
       sources = List.copyOf(sources);
     }
 
     Document withInput(String nextTask, List<ChatGptSubAgentBackend.Source> fixedSources) {
-      return new Document(root,run,goal,profile,agent,instructions,nextTask,fixedSources);
+      return new Document(root,run,goal,profile,agent,instructions,nextTask,fixedSources,expectedResult);
     }
 
     @Override
@@ -77,6 +81,11 @@ final class PlanDisclosure {
       String task,
       List<String> paths,
       BiConsumer<String, String> authorizeRead) {
+    return freeze(owner,goal,profile,agent,instructions,task,paths,authorizeRead,null);
+  }
+
+  Frozen freeze(ReadingRun owner,String goal,Profile profile,String agent,String instructions,String task,
+      List<String> paths,BiConsumer<String,String> authorizeRead,String expectedResult) {
     paths = List.copyOf(paths);
     if (paths.isEmpty()
         || paths.size() > 16
@@ -99,7 +108,7 @@ final class PlanDisclosure {
       rejectAliases(root, paths);
       var document =
           new Document(
-              root.toString(), owner.runId(), goal, profile, agent, instructions, task, sources);
+              root.toString(), owner.runId(), goal, profile, agent, instructions, task, sources,expectedResult);
       return save(owner, document);
     } catch (IOException error) {
       throw new IllegalStateException("Cannot freeze requested Plan snapshot", error);

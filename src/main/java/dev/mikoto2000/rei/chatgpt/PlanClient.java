@@ -587,6 +587,8 @@ public final class PlanClient
       return model;
     }
 
+    public int sizeBytes() { return body.length; }
+
     public String payloadDigest() {
       try {
         return java.util.HexFormat.of()

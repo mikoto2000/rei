@@ -44,9 +44,10 @@ final class ProtectedPlanOutcomes implements PlanHttpOperation.Outcomes {
     if (result.text() == null || ExternalDelegationContentGuard.hasUnmaskedCredentials(result.text()))
       throw new IllegalArgumentException("Restricted review result");
     var errors = new ArrayList<ValidationError>();
-    var expected = tools.jackson.databind.json.JsonMapper.builder().build().createObjectNode();
+    var expected = document.expectedResult()==null ? tools.jackson.databind.json.JsonMapper.builder().build().createObjectNode()
+        : dev.mikoto2000.rei.subagent.ExpectedOutputConditions.validate(document.expectedResult(),definition.resultSchema());
     var parsed = PlanReviewResultContract.verify(result.text(), definition, expected,
-        document.sources(), errors, definition.semanticValidation());
+        document.sources(), errors, true);
     if (!errors.isEmpty() || parsed == null || parsed.status() != SubAgentOutput.Status.SUCCESS)
       throw new dev.mikoto2000.rei.subagent.SubAgentValidationException(errors);
     var accepted = new SubAgentResult(document.agent(), attempt, SubAgentResult.Status.COMPLETED,

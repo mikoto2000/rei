@@ -72,6 +72,10 @@ public final class PlanSseAssembler {
           "textLength=" + (text == null ? 0 : text.length()) + ", textSource=unavailable");
     }
 
+    public boolean confirmsTermination() {
+      return state==State.COMPLETED || ((state==State.FAILED || state==State.INCOMPLETE) && responseId!=null && !responseId.isBlank());
+    }
+
     /** ChatGPTとの連携の情報を、表示や診断で確認できる文字列表現にする。 */
     @Override
     public String toString() {
@@ -339,10 +343,10 @@ public final class PlanSseAssembler {
                 ? node.path("code").asText()
                 : response.path("error").path("code").asText();
         confirmedAppUsageLimit = code.equals("subscription_sharing_usage_limit_exceeded");
-        return result(State.FAILED, "", usage(response), null, classify(code, 0), "none");
+        return result(State.FAILED, "", usage(response), type.equals("response.failed") && response.path("status").asText().equals("failed") ? response.path("id").asText(null) : null, classify(code, 0), "none");
       }
       if (type.equals("response.incomplete"))
-        return result(State.INCOMPLETE, "", usage(response), null, null, "none");
+        return result(State.INCOMPLETE, "", usage(response), response.path("status").asText().equals("incomplete") ? response.path("id").asText(null) : null, null, "none");
       if (!type.equals("response.completed")) return null;
       if (!response.path("status").asText().equals("completed")
           || !response.path("output").isArray()) throw ChatGptException.of(PROTOCOL);
