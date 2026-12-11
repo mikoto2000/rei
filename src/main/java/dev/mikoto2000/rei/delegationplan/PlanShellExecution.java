@@ -35,6 +35,7 @@ public final class PlanShellExecution
   private final PlanDisclosure disclosure;
   private final PlanShellActivations activations;
   private final boolean independentWitness;
+  private final dev.mikoto2000.rei.storage.PlanSafetyControls safety;
   private final DelegationApprovalPort approvals;
   private final FixedPlanPermissions permissions;
   private final PlanStandingGrants grants;
@@ -74,6 +75,7 @@ public final class PlanShellExecution
     this.disclosure = new PlanDisclosure(snapshots);
     this.independentWitness = database.usePlanCredentialDirectory(settings.credentialDirectory());
     this.activations = new PlanShellActivations(database);
+    this.safety = new dev.mikoto2000.rei.storage.PlanSafetyControls(database);
     this.approvals = approvals;
     this.management = new PlanBudgetManagement(database, ledger, approvals, clock);
     this.grants = new PlanStandingGrants(ledger, approvals, clock);
@@ -106,7 +108,7 @@ public final class PlanShellExecution
         && (!resolved.snapshot().agents().get(agent).autoSelect()
             || resolved.policy().grants().isEmpty()))
       throw new DelegationProblem(Code.PROFILE_DENIED);
-    var profile = binding(resolved);
+    var profile = binding(resolved, owner);
     ledger.requireAdmission(PlanDisclosure.scope(owner), profile.billingScope());
     var role = resolved.role();
     String instructions =
@@ -264,6 +266,20 @@ public final class PlanShellExecution
   }
 
   @Override
+  public Object safety(
+      ReadingRun owner, String action, String scope, String id, String expectedRevision) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    if ("project".equals(scope) && !owner.projectId().equals(id))
+      throw new DelegationProblem(Code.EXECUTION_OWNER_DENIED);
+    return safety.manage(
+        action,
+        scope,
+        id,
+        expectedRevision,
+        () -> administration.safetyRevision("enable".equals(action)));
+  }
+
+  @Override
   public Object grants(ReadingRun selected, String action, String id, String expect) {
     SubAgentRunner.requireShellDelegationOwner(selected);
     var owner = selected;
@@ -288,7 +304,8 @@ public final class PlanShellExecution
       throw new DelegationProblem(Code.CONFLICT);
     var grant = target.policy().grants().get(id);
     return grants.apply(
-        grants.prepare(owner, target, binding(target), grant, true, PlanDisclosure.PRINCIPAL));
+        grants.prepare(
+            owner, target, binding(target, owner), grant, true, PlanDisclosure.PRINCIPAL));
   }
 
   @Override
@@ -309,7 +326,7 @@ public final class PlanShellExecution
     var resolved = administration.external(old.agent(), old.profile());
     if (resolved.policy().strictConcurrency())
       throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
-    var profile = binding(resolved);
+    var profile = binding(resolved, owner);
     if (!profile.equals(document.profile())) throw new DelegationProblem(Code.PROFILE_REVOKED);
     for (var source : document.sources()) {
       if (!resolved.policy().permitsSource(source.path()))
@@ -439,7 +456,8 @@ public final class PlanShellExecution
         execution.maxOutputBytes());
   }
 
-  private PlanDisclosure.Profile binding(DelegationAdministration.External resolved) {
+  private PlanDisclosure.Profile binding(
+      DelegationAdministration.External resolved, ReadingRun owner) {
     if (!settings.enabled() || !settings.allowedRoles().contains(resolved.role().definition().id()))
       throw new DelegationProblem(Code.PROFILE_DENIED);
     var yaml = resolved.profile();
@@ -452,7 +470,7 @@ public final class PlanShellExecution
         yaml.account(),
         account.registration(),
         yaml.model(),
-        resolved.snapshot().revision(),
+        safety.bind(resolved.snapshot().revision(), yaml.id(), yaml.account(), owner.projectId()),
         account.billingScope());
   }
 
@@ -517,7 +535,7 @@ public final class PlanShellExecution
     if ((parentBudget != null) != frozen.goal().equals("parent-run")
         || !frozen.run().equals(owner.runId())
         || !frozen.agent().equals(activation.agent())
-        || !frozen.profile().equals(binding(resolved)))
+        || !frozen.profile().equals(binding(resolved, owner)))
       throw new DelegationProblem(Code.PROFILE_REVOKED);
     var request = PlanDisclosure.fixed(frozen);
     var rules = rules(resolved, frozen);
@@ -534,7 +552,7 @@ public final class PlanShellExecution
           if (tokenCeiling.getAsLong() > 0
               || (callCeiling.getAsInt() > 0 && callCeiling.getAsInt() < expectedSlots.size()))
             throw new DelegationProblem(Code.PROFILE_DENIED);
-          if (!frozen.profile().equals(binding(resolved)))
+          if (!frozen.profile().equals(binding(resolved, owner)))
             throw new DelegationProblem(Code.PROFILE_REVOKED);
           for (var source : frozen.sources()) {
             if (!resolved.policy().permitsSource(source.path()))

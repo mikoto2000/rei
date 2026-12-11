@@ -82,7 +82,12 @@ final class PlanStandingGrants {
         ledger.grantRequest(
             PlanDisclosure.scope(owner),
             new SqliteDelegationLedger.GrantRequest(
-                lineage, grant.id(), profile.revision(), digest, owner.runId(), grant.expires()),
+                lineage,
+                grant.id(),
+                resolved.snapshot().revision(),
+                digest,
+                owner.runId(),
+                grant.expires()),
             boot,
             create);
     var approver =

@@ -315,6 +315,19 @@ class PlanShellExecutionTest {
             concurrent.set(
                 org.assertj.core.api.Assertions.catchThrowable(
                     () -> fixedPlans.execute(stoppingOwner, second.plan())));
+            var state =
+                (Map<?, ?>) fixedPlans.safety(stoppingOwner, "disable", "account", "default", null);
+            assertThat(
+                    ledger
+                        .inspect(
+                            new SqliteDelegationLedger.Scope(
+                                stoppingOwner.projectId(), "test-shell", "local-shell"),
+                            id)
+                        .orElseThrow()
+                        .state())
+                .isEqualTo(SqliteDelegationLedger.State.UNKNOWN);
+            fixedPlans.safety(
+                stoppingOwner, "enable", "account", "default", (String) state.get("revision"));
             new PlanAttemptAdministration(ledger, clock)
                 .apply(
                     stoppingOwner,
@@ -500,6 +513,21 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.grants(otherOwner, "apply", "renamed", null))
               .hasStackTraceContaining("Grant revision differs");
+          assertThat(shell.execute("safety", "disable", "project", projectId, "--format", "json"))
+              .isZero();
+          assertThat(shell.execute(plan)).isNotZero();
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute("safety", "show", "--format", "json")).isZero();
+          String safetyRevision =
+              JSON.readTree(output.toString()).path("data").path("revision").asString();
+          assertThat(shell.execute("safety", "enable", "project", projectId, "--expect", "stale"))
+              .isNotZero();
+          assertThat(
+                  shell.execute(
+                      "safety", "enable", "project", projectId, "--expect", safetyRevision))
+              .isZero();
+          assertThat(shell.execute("run", "--plan", renamedId)).isNotZero();
+          assertThat(wire).hasSize(3);
           assertThat(shell.execute("grant", "revoke", "renamed")).isZero();
           assertThat(shell.execute(plan)).isEqualTo(3);
           output.getBuffer().setLength(0);

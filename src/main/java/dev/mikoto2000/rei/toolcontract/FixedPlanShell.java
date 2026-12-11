@@ -31,6 +31,8 @@ public interface FixedPlanShell {
 
   Object route(ReadingRun owner, String action, String profile);
 
+  Object safety(ReadingRun owner, String action, String scope, String id, String expectedRevision);
+
   Object budget(
       ReadingRun owner,
       String action,

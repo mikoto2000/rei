@@ -90,6 +90,27 @@ public final class DelegationCommands {
     }
   }
 
+  @Command(name = "safety", description = "Show, disable or re-enable managed Plan HTTP scopes")
+  public static final class Safety extends RootAction {
+    @Parameters(index = "0")
+    String action;
+
+    @Parameters(index = "1", arity = "0..1")
+    String scope;
+
+    @Parameters(index = "2", arity = "0..1")
+    String id;
+
+    @Option(names = "--expect")
+    String revision;
+
+    @Override
+    public Integer call() {
+      return root.delegationOutput(() ->
+          root.fixedPlans().safety(root.manualDelegationOwner(), action, scope, id, revision));
+    }
+  }
+
   @Command(name = "grant", description = "Manage scoped standing Plan grants")
   public static final class Grants extends RootAction {
     @Parameters(index = "0")

@@ -88,6 +88,18 @@ public final class DelegationAdministration {
     return config.validate();
   }
 
+  public String safetyRevision(boolean enabling) {
+    synchronized (config) {
+      String revision = config.snapshot().revision();
+      if (enabling) {
+        var checked = config.validate();
+        if (!checked.valid() || !revision.equals(checked.candidateRevision()))
+          throw new DelegationProblem(Code.CONFLICT);
+      }
+      return revision;
+    }
+  }
+
   public DelegationConfiguration.Report reload() {
     return config.reload();
   }
