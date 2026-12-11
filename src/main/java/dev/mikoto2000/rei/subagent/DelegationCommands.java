@@ -298,8 +298,13 @@ public final class DelegationCommands {
     public Integer call() {
       return group.root.delegationOutput(() -> {
         if ("codex-app-server".equals(type) && "profile".equals(kind) && connection == null)
-          return group.root.administration().planProfileTemplate(id, account).replace("type: plan-http",
-              "type: codex-app-server\n    settings: {environment-ref: replace-environment}");
+          return group
+              .root
+              .administration()
+              .planProfileTemplate(id, account)
+              .replace(
+                  "type: plan-http",
+                  "type: codex-app-server\n    settings: {environment-ref: replace-environment}");
         if ("plan-http".equals(type) && "profile".equals(kind) && connection == null)
           return group.root.administration().planProfileTemplate(id, account);
         if (account != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);

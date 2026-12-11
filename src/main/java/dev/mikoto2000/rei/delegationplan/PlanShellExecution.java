@@ -23,11 +23,34 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 @Service
-@org.springframework.boot.context.properties.EnableConfigurationProperties(VerifiedPlanRoutes.class)
+@org.springframework.boot.context.properties.EnableConfigurationProperties({
+  VerifiedPlanRoutes.class,
+  VerifiedAppServerEnvironments.class
+})
 @ConditionalOnProperty(name = "rei.chatgpt-plan.enabled", havingValue = "true")
 public final class PlanShellExecution
     implements FixedPlanShell, dev.mikoto2000.rei.toolcontract.StandingPlanDispatch {
-  private static final String TOOL = "requestChatGptPlanSubAgent";
+  private VerifiedAppServerEnvironments environments = new VerifiedAppServerEnvironments(List.of());
+  private dev.mikoto2000.rei.chatgpt.PlanAppServerClient.Launcher launcher;
+  private final java.util.concurrent.ConcurrentMap<String, String> activeBackend =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public void configureAppServer(
+      VerifiedAppServerEnvironments configured,
+      java.util.Optional<dev.mikoto2000.rei.chatgpt.PlanAppServerClient.Launcher> runtime) {
+    this.environments = configured;
+    this.launcher = runtime.orElse(null);
+  }
+
+  private static boolean app(DelegationAdministration.External resolved) {
+    return "codex-app-server".equals(resolved.profile().type());
+  }
+
+  private static String tool(DelegationAdministration.External resolved) {
+    return app(resolved) ? "requestCodexAppServerSubAgent" : "requestChatGptPlanSubAgent";
+  }
+
   private final DelegationAdministration administration;
   private final PlanClient client;
   private final SqliteDelegationLedger ledger;
@@ -130,7 +153,7 @@ public final class PlanShellExecution
       // disclosure.
       if (!parent) instructions += "\nExact expected result conditions: " + expectedResult;
     }
-    permissions.recheckPlan(TOOL, profile.model(), owner);
+    permissions.recheckPlan(tool(resolved), profile.model(), owner);
     var frozen =
         disclosure.freeze(
             owner,
@@ -206,17 +229,22 @@ public final class PlanShellExecution
     if (!Boolean.TRUE.equals(profile.get("enabled"))
         || !"REGISTERED".equals(profile.get("authentication"))) return result;
     var account = client.delegationBinding((String) profile.get("account"));
-    if (verifiedRoutes.stream()
-        .noneMatch(r ->
-            r.matches(
-                (String) profile.get("account"),
-                account.registration(),
-                account.billingScope(),
-                (String) profile.get("billingRoute")))) return result;
-    result.put("billingVerification", "OPERATOR_ATTESTED");
+    var yaml = administration.planProfile((String) profile.get("profile"));
     try {
+      String route = evidence(yaml, account);
+      result.put("billingVerification", "OPERATOR_ATTESTED");
+      if ("codex-app-server".equals(yaml.type())) {
+        result.put("runtimeVersion", launcher.version());
+        result.put("platform", launcher.platform());
+        result.put(
+            "installationRef",
+            environments
+                .require(yaml, account.registration(), account.billingScope(), launcher)
+                .installationRef());
+      }
+      if (!route.equals(activeBackend.get(account.billingScope()))) return result;
       activations.requireVerified(
-          account.billingScope(), account.registration(), (String) profile.get("billingRoute"));
+          account.billingScope(), account.registration(), yaml.billingRoute());
       result.put("dispatch", "MANAGED");
     } catch (DelegationProblem unavailable) {
       if (unavailable.code() != Code.CAPABILITY_UNVERIFIED) throw unavailable;
@@ -231,16 +259,12 @@ public final class PlanShellExecution
     var account = client.delegationBinding(yaml.account());
     if ("activate".equals(action)) {
       if (!independentWitness) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
-      if (verifiedRoutes.stream()
-          .noneMatch(r ->
-              r.matches(
-                  yaml.account(),
-                  account.registration(),
-                  account.billingScope(),
-                  yaml.billingRoute()))) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+      String identity = evidence(yaml, account);
       activations.activate(account.billingScope(), account.registration(), yaml.billingRoute());
       ledger.registerExposureLimit(account.billingScope(), 1);
+      activeBackend.put(account.billingScope(), identity);
     } else {
+      activeBackend.remove(account.billingScope());
       activations.suspend(account.billingScope(), "rollback".equals(action));
     }
     return Map.of("profile", id, "action", action);
@@ -334,7 +358,7 @@ public final class PlanShellExecution
       permissions.authorizeSource(
           "readFile", owner.projectRoot().resolve(source.path()).toString(), owner);
     }
-    permissions.recheckPlan(TOOL, profile.model(), owner);
+    permissions.recheckPlan(tool(resolved), profile.model(), owner);
     var oldRules = rules(resolved, document);
     if (plan.planRef().startsWith("review-v1:") && !oldRules.slots().equals(plan.payloadDigests()))
       throw new DelegationProblem(Code.PROFILE_REVOKED);
@@ -373,11 +397,13 @@ public final class PlanShellExecution
             ? grants.matching(owner, resolved, profile, document)
             : null;
     var rules = rules(resolved, document);
+    boolean nativeTurn = app(resolved);
+    String payload = nativeTurn ? rules.slots().getFirst() : frozen.payloadDigest();
     boolean workflow = rules.slots().size() > 1;
     var plan =
         new SqliteDelegationLedger.Plan(
             owner.runId(),
-            workflow ? "review-v1:" + ref.id() : ref.id(),
+            nativeTurn ? "app-v1:" + ref.id() : workflow ? "review-v1:" + ref.id() : ref.id(),
             ref.sha256(),
             ref.id(),
             profile.revision(),
@@ -385,7 +411,7 @@ public final class PlanShellExecution
             profile.billingScope(),
             profile.model(),
             clock.instant().plusSeconds(300),
-            workflow ? rules.slots() : List.of(frozen.payloadDigest()));
+            workflow ? rules.slots() : List.of(payload));
     var saved =
         workflow
             ? ledger.prepareReview(PlanDisclosure.scope(owner), plan)
@@ -397,20 +423,22 @@ public final class PlanShellExecution
     var summary =
         String.join(
             " | ",
-            "Plan HTTP",
-            "Maximum "
-                + rules.slots().size()
-                + " strict calls; "
-                + rules.groups().size()
-                + " frozen groups; at most "
-                + rules.repairs()
-                + " schema repairs using the same group's sources and its previous response; "
-                + "token usage and cost are observed and may be unknown; no token or cost ceiling",
+            nativeTurn ? "Codex App Server / " + resolved.profile().environment() : "Plan HTTP",
+            nativeTurn
+                ? "One isolated process and turn. Internal calls and billing are unobservable. No tools. Usage may be unknown."
+                : "Maximum "
+                    + rules.slots().size()
+                    + " strict calls; "
+                    + rules.groups().size()
+                    + " frozen groups; at most "
+                    + rules.repairs()
+                    + " schema repairs using the same group's sources and its previous response; "
+                    + "token usage and cost are observed and may be unknown; no token or cost ceiling",
             agent,
             profile.account(),
             resolved.profile().billingRoute(),
             profile.model(),
-            frozen.payloadDigest(),
+            payload,
             sources.toString());
     if (predecessor != null)
       summary +=
@@ -430,7 +458,7 @@ public final class PlanShellExecution
         standing == null ? approval : standing.decision(),
         profile.model(),
         resolved.profile().billingRoute(),
-        frozen.payloadDigest(),
+        payload,
         sources);
   }
 
@@ -440,6 +468,22 @@ public final class PlanShellExecution
     var role = resolved.role().definition();
     if (doc.sources().stream().mapToLong(s -> s.rawBytes()).sum()
         > resolved.policy().maxSnapshotBytes()) throw new DelegationProblem(Code.PROFILE_DENIED);
+    if (app(resolved)) {
+      if (callCeiling.getAsInt() > 0
+          || resolved.policy().strictCalls()
+          || resolved.policy().strictConcurrency()
+          || !resolved.policy().grants().isEmpty())
+        throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+      var environment =
+          environments.require(
+              resolved.profile(),
+              doc.profile().registration(),
+              doc.profile().billingScope(),
+              launcher);
+      String digest = AppServerSnapshot.digest(doc, environment, execution.maxInputBytes());
+      return new PlanReviewWorkflow.Rules(
+          List.of(doc), List.of(digest), 0, execution.maxInputBytes(), execution.maxOutputBytes());
+    }
     int cap =
         Math.min(
             resolved.policy().callLimit(), Math.min(role.maxSteps(), resolved.policy().maxSteps()));
@@ -456,6 +500,24 @@ public final class PlanShellExecution
         execution.maxOutputBytes());
   }
 
+  private String evidence(
+      dev.mikoto2000.rei.subagent.delegation.DelegationDefinitions.Profile yaml,
+      PlanClient.AccountBinding account) {
+    if ("codex-app-server".equals(yaml.type())) {
+      var environment =
+          environments.require(yaml, account.registration(), account.billingScope(), launcher);
+      return "codex-app-server/" + yaml.id() + "/" + environment.evidenceSha256();
+    }
+    if (verifiedRoutes.stream()
+        .noneMatch(r ->
+            r.matches(
+                yaml.account(),
+                account.registration(),
+                account.billingScope(),
+                yaml.billingRoute()))) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    return "plan-http";
+  }
+
   private PlanDisclosure.Profile binding(
       DelegationAdministration.External resolved, ReadingRun owner) {
     if (!settings.enabled() || !settings.allowedRoles().contains(resolved.role().definition().id()))
@@ -466,6 +528,8 @@ public final class PlanShellExecution
     var account = client.delegationBinding(yaml.account());
     activations.requireVerified(
         account.billingScope(), account.registration(), yaml.billingRoute());
+    if (!evidence(yaml, account).equals(activeBackend.get(account.billingScope())))
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     return new PlanDisclosure.Profile(
         yaml.account(),
         account.registration(),
@@ -540,7 +604,10 @@ public final class PlanShellExecution
     var request = PlanDisclosure.fixed(frozen);
     var rules = rules(resolved, frozen);
     boolean workflow = plan.planRef().startsWith("review-v1:");
-    var expectedSlots = workflow ? rules.slots() : List.of(request.payloadDigest());
+    boolean nativeTurn = app(resolved);
+    if (nativeTurn != plan.planRef().startsWith("app-v1:"))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    var expectedSlots = workflow || nativeTurn ? rules.slots() : List.of(request.payloadDigest());
     if (!plan.payloadDigests().equals(expectedSlots)) throw new DelegationProblem(Code.CONFLICT);
     var decision = approval(attempt, plan);
     Runnable recheck =
@@ -560,7 +627,10 @@ public final class PlanShellExecution
             permissions.recheckPlan(
                 "readFile", owner.projectRoot().resolve(source.path()).toString(), owner);
           }
-          permissions.recheckPlan(TOOL, request.payloadDigest(), owner);
+          permissions.recheckPlan(
+              tool(resolved),
+              nativeTurn ? expectedSlots.getFirst() : request.payloadDigest(),
+              owner);
         };
     recheck.run();
     var standing =
@@ -626,39 +696,56 @@ public final class PlanShellExecution
                     approvals.withPreparedFence(owner, decision, activation.approval(), current);
                   else grants.withFence(standing, current);
                 });
-    PlanHttpDelegationBackend.Operation operation =
-        workflow
-            ? new PlanReviewWorkflow(
+    var outcomes =
+        new ProtectedPlanOutcomes(
+            snapshots, scope, id, frozen, resolved.role().definition(), clock);
+    FixedSnapshotBackend.Operation operation =
+        nativeTurn
+            ? AppServerSnapshot.operation(
                 client,
-                ledger,
-                snapshots,
-                lease,
-                owner,
-                resolved.role().definition(),
-                rules,
-                clock,
-                timeout,
-                fence)
-            : new PlanHttpOperation(
-                client,
-                request,
+                launcher,
                 ledger,
                 lease,
-                new ProtectedPlanOutcomes(
-                    snapshots, scope, id, frozen, resolved.role().definition(), clock),
+                frozen,
+                expectedSlots.getFirst(),
+                outcomes,
                 clock,
                 timeout,
                 Math.min(
                     execution.maxOutputBytes(), ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
-                fence);
+                fence)
+            : workflow
+                ? new PlanReviewWorkflow(
+                    client,
+                    ledger,
+                    snapshots,
+                    lease,
+                    owner,
+                    resolved.role().definition(),
+                    rules,
+                    clock,
+                    timeout,
+                    fence)
+                : new PlanHttpOperation(
+                    client,
+                    request,
+                    ledger,
+                    lease,
+                    outcomes,
+                    clock,
+                    timeout,
+                    Math.min(
+                        execution.maxOutputBytes(), ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
+                    fence);
     var bound =
-        new PlanHttpDelegationBackend.Binding(
+        new FixedSnapshotBackend.Binding(
             plan.model(),
             activation.agent(),
             frozen.task(),
             scope.project(),
             scope.session(),
-            operation);
+            operation,
+            resolved.profile().type());
     dev.mikoto2000.rei.subagent.delegation.AgentBackend.Run running;
     try {
       running = administration.startExternal(resolved, frozen.task(), owner, bound, parentBudget);

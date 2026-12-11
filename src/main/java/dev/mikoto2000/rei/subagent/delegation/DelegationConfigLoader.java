@@ -124,7 +124,10 @@ final class DelegationConfigLoader {
         for (var profileId : value.allowedProfiles()) {
           var candidate = profiles.get(profileId);
           if ("codex-app-server".equals(candidate.type())
-              && (policy.strictCalls() || policy.strictConcurrency() || !policy.grants().isEmpty() || value.autoSelect()))
+              && (policy.strictCalls()
+                  || policy.strictConcurrency()
+                  || !policy.grants().isEmpty()
+                  || value.autoSelect()))
             throw invalid("POLICY_UNSUPPORTED", "agents." + value.id());
           if (candidate.fixedExternal() != !policy.sourcePaths().isEmpty())
             throw invalid("POLICY_BACKEND_MISMATCH", "agents." + value.id());
@@ -321,8 +324,12 @@ final class DelegationConfigLoader {
       }
       case "plan-http", "codex-app-server" -> {
         if ("codex-app-server".equals(type)) {
-          environment = id(p.mapping("settings", "environment-ref").required("environment-ref"), "settings.environment-ref");
-        } else if (!p.mapping("settings").values().isEmpty()) throw invalid("INVALID_FIELDS", "settings");
+          environment =
+              id(
+                  p.mapping("settings", "environment-ref").required("environment-ref"),
+                  "settings.environment-ref");
+        } else if (!p.mapping("settings").values().isEmpty())
+          throw invalid("INVALID_FIELDS", "settings");
         var auth = p.mapping("auth", "method", "ref");
         if (!auth.required("method").equals("plan-registration"))
           throw invalid("INVALID_AUTH_METHOD", "auth.method");
@@ -344,7 +351,15 @@ final class DelegationConfigLoader {
     if (chosen != null && !allowed.isEmpty() && !allowed.contains(chosen))
       throw invalid("MODEL_DENIED", "model.id");
     return new DelegationDefinitions.Profile(
-        id, type, connection, chosen, allowed, p.flag("enabled", true), account, route, environment);
+        id,
+        type,
+        connection,
+        chosen,
+        allowed,
+        p.flag("enabled", true),
+        account,
+        route,
+        environment);
   }
 
   private static DelegationDefinitions.Policy policy(Object input) {
@@ -443,7 +458,8 @@ final class DelegationConfigLoader {
         Math.min(snapshotBytes, 262144),
         grants,
         calls,
-        units.values().containsKey("external-concurrency"), units.values().containsKey("llm-calls"));
+        units.values().containsKey("external-concurrency"),
+        units.values().containsKey("llm-calls"));
   }
 
   private static DelegationDefinitions.Grant readGrant(Object input, Set<String> policyPaths) {

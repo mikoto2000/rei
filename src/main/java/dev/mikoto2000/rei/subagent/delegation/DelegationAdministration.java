@@ -165,38 +165,39 @@ public final class DelegationAdministration {
 
   public DelegationDefinitions.Profile planProfile(String id) {
     var profile = require(config.snapshot().profiles(), id, Code.PROFILE_UNKNOWN);
-    if (!"plan-http".equals(profile.type())) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
+    if (!profile.fixedExternal()) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
     return profile;
   }
 
   public Map<String, Object> status(String id) {
     var profile = require(config.snapshot().profiles(), id, Code.PROFILE_UNKNOWN);
     if (profile.fixedExternal()) {
-      var status = new java.util.LinkedHashMap<String,Object>();
+      var status = new java.util.LinkedHashMap<String, Object>();
       if (profile.environment() != null) status.put("environment", profile.environment());
-      status.putAll(Map.of(
-          "profile",
-          id,
-          "backend",
-          profile.type(),
-          "account",
-          profile.account(),
-          "model",
-          profile.model(),
-          "enabled",
-          profile.enabled(),
-          "authentication",
-          planCatalog != null && planCatalog.registration(profile.account()) != null
-              ? "REGISTERED"
-              : "UNAVAILABLE",
-          "billingRoute",
-          profile.billingRoute(),
-          "billingVerification",
-          "UNVERIFIED",
-          "dispatch",
-          "DISABLED",
-          "remoteStop",
-          "UNSUPPORTED"));
+      status.putAll(
+          Map.of(
+              "profile",
+              id,
+              "backend",
+              profile.type(),
+              "account",
+              profile.account(),
+              "model",
+              profile.model(),
+              "enabled",
+              profile.enabled(),
+              "authentication",
+              planCatalog != null && planCatalog.registration(profile.account()) != null
+                  ? "REGISTERED"
+                  : "UNAVAILABLE",
+              "billingRoute",
+              profile.billingRoute(),
+              "billingVerification",
+              "UNVERIFIED",
+              "dispatch",
+              "DISABLED",
+              "remoteStop",
+              "UNSUPPORTED"));
       return Map.copyOf(status);
     }
     if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
@@ -253,7 +254,8 @@ public final class DelegationAdministration {
       var profile = require(config.snapshot().profiles(), profileId, Code.PROFILE_UNKNOWN);
       if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
       config.requireProfileAllowed(profileId);
-      if ("codex-app-server".equals(profile.type())) return new Catalog("UNVERIFIED", "NONE", profile.environment(), null, false, List.of());
+      if ("codex-app-server".equals(profile.type()))
+        return new Catalog("UNVERIFIED", "NONE", profile.environment(), null, false, List.of());
       if ("plan-http".equals(profile.type()))
         return planModels(profile.account(), refresh, offline);
       connection = profile.connection();
@@ -340,8 +342,7 @@ public final class DelegationAdministration {
   public boolean ownsPlanDefault(String id) {
     var snapshot = config.snapshot();
     var agent = snapshot.agents().get(id);
-    return agent != null
-        && "plan-http".equals(snapshot.profiles().get(agent.defaultProfile()).type());
+    return agent != null && snapshot.profiles().get(agent.defaultProfile()).fixedExternal();
   }
 
   public External external(String id, String requestedProfile) {
@@ -352,7 +353,7 @@ public final class DelegationAdministration {
     var profile = snapshot.profiles().get(profileId);
     var role = snapshot.roles().get(agent.role());
     var policy = snapshot.policies().get(agent.policy());
-    if (!"plan-http".equals(profile.type())
+    if (!profile.fixedExternal()
         || policy.sourcePaths().isEmpty()
         || role.textResult()
         || !role.definition().requestedTools().isEmpty()

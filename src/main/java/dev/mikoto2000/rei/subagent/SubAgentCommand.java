@@ -193,7 +193,9 @@ public class SubAgentCommand implements Callable<Integer> {
 
   Object profileStatus(String id) {
     var status = administration().status(id);
-    if (fixedPlans == null || !"plan-http".equals(status.get("backend"))) return status;
+    if (fixedPlans == null
+        || !java.util.Set.of("plan-http", "codex-app-server")
+            .contains(status.getOrDefault("backend", ""))) return status;
     return fixedPlans.status(status);
   }
 
