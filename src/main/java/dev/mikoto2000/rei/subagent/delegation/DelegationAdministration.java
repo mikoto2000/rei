@@ -50,7 +50,12 @@ public final class DelegationAdministration {
   private final BackendRegistry backends;
   private final BiFunction<String, String, LocalDelegationModels.Bound> connections;
   private final Clock clock;
-  private final dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog planCatalog;
+  private dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog planCatalog;
+
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  void configurePlanCatalog(dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog catalog) {
+    this.planCatalog=catalog;
+  }
   private final Map<String, Cached> catalogs = new ConcurrentHashMap<>();
   private final java.util.Set<String> runningPolicies = ConcurrentHashMap.newKeySet();
 
@@ -247,7 +252,7 @@ public final class DelegationAdministration {
   }
 
   private Catalog planModels(String account, boolean refresh, boolean offline) {
-    if (!account.matches("[a-z][a-z0-9-]{0,62}")) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+    if (!account.matches("[A-Za-z0-9_-]{1,64}")) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
     if (planCatalog == null) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     try {
       var view = planCatalog.discover(account, refresh, offline);
@@ -289,7 +294,7 @@ public final class DelegationAdministration {
     var role = snapshot.roles().get(agent.role());
     var policy = snapshot.policies().get(agent.policy());
     if (!"plan-http".equals(profile.type()) || policy.sourcePaths().isEmpty()
-        || role.textResult() || !role.definition().requiredToolCalls().isEmpty()
+        || role.textResult() || !role.definition().requestedTools().isEmpty() || !role.definition().requiredToolCalls().isEmpty()
         || !role.definition().evidenceTools().isEmpty())
       throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     return new External(snapshot, profile, role, policy, id);
@@ -413,14 +418,14 @@ public final class DelegationAdministration {
 
   public String planProfileTemplate(String id, String account) {
     DelegationConfigLoader.id(id, "id");
-    String ref = account == null ? "replace-account" : DelegationConfigLoader.id(account, "account");
+    String ref = account == null ? "replace-account" : DelegationConfigLoader.accountRef(account);
     return """
         api-version: rei.delegation/v1
         profiles:
           - id: %s
             enabled: false
             type: plan-http
-            auth: {method: plan-registration, ref: %s}
+            auth: {method: plan-registration, ref: '%s'}
             billing-route: replace-route
             model: {mode: explicit, id: replace-model}
         """.formatted(id, ref);

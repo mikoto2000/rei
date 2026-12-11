@@ -10,8 +10,10 @@ public interface FixedPlanShell {
     public Review { sources = List.copyOf(sources); }
   }
 
-  Review prepare(ReadingRun owner, String agent, String task, String profile, List<String> sources);
+  Review prepare(ReadingRun owner, String agent, String task, String profile, List<String> sources,String expectedResult);
+  Object status(java.util.Map<String,Object> profile);
   Object route(ReadingRun owner,String action,String profile);
+  Object budget(ReadingRun owner,String action,String attempt,Integer limit,String unit,java.time.Instant until,String reason);
   Object grants(ReadingRun owner, String action, String id, String expect);
   Review runAgain(ReadingRun owner, String prior);
   Object execute(ReadingRun owner, String plan);

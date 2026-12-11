@@ -308,7 +308,7 @@ final class DelegationConfigLoader {
         var auth = p.mapping("auth", "method", "ref");
         if (!auth.required("method").equals("plan-registration"))
           throw invalid("INVALID_AUTH_METHOD", "auth.method");
-        account = id(auth.required("ref"), "auth.ref");
+        account = accountRef(auth.required("ref"));
         route = id(p.required("billing-route"), "billing-route");
       }
       default -> throw invalid("BACKEND_UNSUPPORTED", "profile.type");
@@ -400,7 +400,7 @@ final class DelegationConfigLoader {
         p.flag("enabled", true),
         "read".equals(access.text("filesystem", "none"))
             ? DelegationDefinitions.DirectFilesystem.READ
-            : DelegationDefinitions.DirectFilesystem.NONE, paths, Math.min(snapshotBytes,262144),grants,calls);
+            : DelegationDefinitions.DirectFilesystem.NONE, paths, Math.min(snapshotBytes,262144),grants,calls,units.values().containsKey("external-concurrency"));
   }
 
   private static DelegationDefinitions.Grant readGrant(Object input, Set<String> policyPaths) {
@@ -438,6 +438,11 @@ final class DelegationConfigLoader {
         entries,
         backend.flag("allow-model-override", false),
         a.flag("enabled", true));
+  }
+
+  static String accountRef(String value) {
+    if (!value.matches("[A-Za-z0-9_-]{1,64}")) throw invalid("INVALID_AUTH_REF","auth.ref");
+    return value;
   }
 
   static String id(String value, String field) {

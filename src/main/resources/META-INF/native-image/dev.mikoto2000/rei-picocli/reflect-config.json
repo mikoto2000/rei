@@ -1915,6 +1915,66 @@
     ]
   },
   {
+    "name" : "dev.mikoto2000.rei.delegationplan.PlanDisclosure$Document",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.delegationplan.PlanDisclosure$Profile",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.ChatGptSubAgentBackend$Source",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.chatgpt.PlanSseAssembler$Result",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.toolcontract.FixedPlanShell$Review",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.toolcontract.DelegationAttemptControl$Report",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.toolcontract.DelegationAttemptControl$Operation",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.delegation.DelegationDefinitions$Grant",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.delegationplan.VerifiedPlanRoutes$Route",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Budget",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
     "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Grants",
     "allDeclaredConstructors" : true,
     "allDeclaredFields" : true,
@@ -1958,6 +2018,7 @@
   },
   {
     "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Plan",
+    "allDeclaredFields" : true,
     "allDeclaredConstructors" : true,
     "allPublicConstructors" : true,
     "allDeclaredMethods" : true,

@@ -61,6 +61,19 @@ public final class DelegationCommands {
     }
   }
 
+  @Command(name="budget",description="Inspect usage and exposure or propose a human-approved recovery allowance")
+  public static final class Budget extends RootAction {
+    @Parameters(index="0") String action;
+    @Parameters(index="1") String attempt;
+    @Option(names="--limit") Integer limit;
+    @Option(names="--unit") String unit;
+    @Option(names="--until") java.time.Instant until;
+    @Option(names="--reason") String reason;
+    public Integer call() {
+      return root.delegationOutput(()->root.fixedPlans().budget(root.manualDelegationOwner(),action,attempt,limit,unit,until,reason));
+    }
+  }
+
   @Command(name = "grant", description = "Manage scoped standing Plan grants")
   public static final class Grants extends RootAction {
     @Parameters(index="0") String action;
@@ -136,15 +149,20 @@ public final class DelegationCommands {
     @Option(names = "--model")
     String model;
 
+    @Option(names="--expected-result") String expectedResult;
+
     @Option(names = "--source")
     java.util.List<String> sources = new java.util.ArrayList<>();
 
     @Override
     public Integer call() {
       return root.delegationOutput(() -> {
-        if (sources.isEmpty()) return root.administration().plan(id, task, profile, model);
+        if (sources.isEmpty()) {
+          if(expectedResult!=null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+          return root.administration().plan(id,task,profile,model);
+        }
         if (model != null) throw new DelegationProblem(Code.MODEL_DENIED);
-        return root.fixedPlans().prepare(root.manualDelegationOwner(), id, task, profile, sources);
+        return root.fixedPlans().prepare(root.manualDelegationOwner(), id, task, profile, sources,expectedResult);
       });
     }
   }
@@ -317,7 +335,7 @@ public final class DelegationCommands {
 
     @Override
     public Integer call() {
-      return group.root.delegationOutput(() -> group.root.administration().status(profile));
+      return group.root.delegationOutput(() -> group.root.profileStatus(profile));
     }
   }
 }

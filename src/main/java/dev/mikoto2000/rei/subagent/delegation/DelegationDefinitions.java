@@ -72,10 +72,10 @@ public record DelegationDefinitions(
       boolean inheritApprovals,
       boolean enabled,
       DirectFilesystem filesystem,
-      Set<String> sourcePaths, int maxSnapshotBytes, Map<String,Grant> grants, int callLimit) {
+      Set<String> sourcePaths, int maxSnapshotBytes, Map<String,Grant> grants, int callLimit,boolean strictConcurrency) {
     public Policy(String id, Set<String> tools, int maxSteps, Duration timeout,
         boolean inheritApprovals, boolean enabled, DirectFilesystem filesystem) {
-      this(id, tools, maxSteps, timeout, inheritApprovals, enabled, filesystem, Set.of(), 262144, Map.of(), 16);
+      this(id, tools, maxSteps, timeout, inheritApprovals, enabled, filesystem, Set.of(), 262144, Map.of(), 16,false);
     }
 
     public boolean permitsSource(String relative) {

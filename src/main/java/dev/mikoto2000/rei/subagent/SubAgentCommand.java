@@ -36,6 +36,7 @@ import picocli.CommandLine.Spec;
       DelegationCommands.Backends.class,
       DelegationCommands.Config.class,
       DelegationCommands.Backend.class,
+      DelegationCommands.Budget.class,
       DelegationCommands.Grants.class,
       DelegationCommands.Attempt.class,
       DelegationCommands.Plan.class
@@ -166,7 +167,7 @@ public class SubAgentCommand implements Callable<Integer> {
     this.selectedOwner = () -> RunCommand.selectedOwner(projects);
   }
 
-  dev.mikoto2000.rei.core.chat.AgentRunContext manualDelegationOwner() {
+  dev.mikoto2000.rei.tooldelivery.ReadingRun manualDelegationOwner() {
     if (selectedOwner == null)
       throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
 
@@ -176,7 +177,7 @@ public class SubAgentCommand implements Callable<Integer> {
     } catch (IllegalArgumentException unavailable) {
       throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
     }
-    return new dev.mikoto2000.rei.core.chat.AgentRunContext(
+    return SubAgentRunner.shellDelegationOwner(
         java.util.UUID.randomUUID().toString(),
         selection.session(),
         selection.root(),
@@ -188,6 +189,12 @@ public class SubAgentCommand implements Callable<Integer> {
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   public void configureAttempts(dev.mikoto2000.rei.toolcontract.DelegationAttemptControl attempts) {
     this.attempts = attempts;
+  }
+
+  Object profileStatus(String id) {
+    var status=administration().status(id);
+    if (fixedPlans==null || !"plan-http".equals(status.get("backend"))) return status;
+    return fixedPlans.status(status);
   }
 
   Object pruneSnapshots() {
