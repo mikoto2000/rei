@@ -39,3 +39,5 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 最新 main との調整は [統合記録](../../implementation-progress/phase-05-delta.md)、実装済み境界と保留は [実装記録](../../implementation-progress/phase-05.md) に記録する。
 
 継続分の承認・Goal 予約・Snapshot の接続、および次の作業単位へ進む条件は [Phase 5 継続実装](../../implementation-progress/phase-05-continuation.md) に記録する。
+
+製品接続には手動 Shell と、承認済みの恒常許可を利用する既存 `delegateTask` を使用する。外部口座の切替、独立実行、障害注入と後続 Backend の適用条件は[製品接続の記録](../../implementation-progress/phase-05-product.md)を参照。

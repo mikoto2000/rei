@@ -25,6 +25,10 @@ Agent Backend SPI、`DelegationService`、`DelegationAdministration`、設定と
 
 `ChatGptSubAgentBackendTest` は承認拒否、Snapshot の fingerprint と引用、分割や修復、使用量・期限・共有予算、送信後不明を確認する。`PlanClientTest` は認証世代、モデル一覧、許可された JSON、HTTP/SSE 応答の分類、および発行ガードが拒否したときに POST が起きないことを確認する。`ChatConnectionServiceTest` と `CheckpointProtocolResumeTest` は通常接続と再開の非回帰を確認する。
 
-## 最終検証と提出
+## 製品接続の継続分
+
+継続実装の起点は `3bfbe96403d9ff4f18915f13e9589339ac82ad70`、Phase 2〜4 承認済みは `588b348b7e23ded07c532ac8ee8bff5452ac3942`。作業開始時と最終検証開始時の `origin/main` は `ee4020ac10269042baa1a4140d040222a8692321`。双方を含む起点から専用 Worktree で実装した。前回提出後の main 追加差分、重複取り込み、上流との競合はない。製品接続の対象コードは `1af54df6406ef9ed0605ea0ec886c787f1b0362b`。[利用例・制約・検証結果](phase-05-product.md)
+
+## 初回の最終検証と提出
 
 最終検証前および提出前の `origin/main` は `ee4020ac10269042baa1a4140d040222a8692321`。作業中の fetch で追加コミットは確認されず、最新 main からの未取り込み変更はない。最終検証コードは `80ff66d6468b7b6dc60bb45f1bafc86c9ecf3607`。Phase 5 の実装、再利用、未接続の安全境界は [実装記録](phase-05.md)、Characterization、障害・並行処理試験、失敗分類、残存リスクは [検証記録](phase-05-verification.md) に記載した。

@@ -118,3 +118,5 @@ migration は新テーブル・索引を追加していったん無効、旧 sto
 ## Phase 5 の現行差分
 
 migration 28 の実際のテーブル・取引・保持境界は [Phase 5 の物理永続化](../implementation-progress/phase-05.md#物理永続化と所有権) を参照。
+
+スキーマ 31 は既存の承認 DB、Goal 予約と migration 28〜30 を保持し、activation、固定グループ、管理決定、通知のテーブルを加える。管理対象口座の発行記録は資格情報側にも同期して残す。データ DB と承認 DB を同時に復元しても、保存済みの operation ID が台帳から欠けた場合は両経路の発行を拒否する。[対応する復元手順と制限](../implementation-progress/phase-05-product.md)

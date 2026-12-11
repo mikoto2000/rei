@@ -23,3 +23,5 @@ Contract test kit は全 Runtime に同じ fixture を適用し、capability mat
 - CLI / Web API /親 Tool は同一入力・principal で同一 action と safe error。親 Tool から accept/commit/merge、無権限の live/reenable を拒否。許可主体の API 再送が生成する durable effect は 1。
 
 test kit に実 account は不要。live の追加証跡は [外部運用](live-and-copilot.md) を参照。CLI/API、parent Tool と Workflow も同じ fixture contract に対して authz と side effect を比較する。
+
+Phase 5 の製品試験は `PlanShellExecutionTest`。固定送信、分割・修復、親 Run の恒常許可、停止後の終端証拠、両 DB の巻き戻り、U3 を実際の Shell・HTTP・SQLite に接続する。`SqliteDelegationLedgerTest` と `SqlitePlanDispatchOwnershipTest` の競合試験は別 worker と接続を使用する。[検証記録](../implementation-progress/phase-05-product.md)
