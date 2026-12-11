@@ -27,6 +27,17 @@ import java.util.function.Function;
  * <p>Pinned Linux 0.154.0 / Windows 0.162.1 stdio schemas. No raw RPC is persisted.
  */
 public final class PlanAppServerRpc {
+  /** Bind only verified identities and put each external mutation behind its host fence. */
+  public interface Journal {
+    void submit(String method, Runnable send);
+
+    void accepted(String method, String id);
+
+    void interrupt(String turn);
+  }
+
+  private final Journal journal;
+
   /** 形式のバージョン／実行環境。 */
   private final String version, platform;
 
@@ -37,6 +48,11 @@ public final class PlanAppServerRpc {
 
   /** 指定された値や利用先を使って、PlanAppServerRpcを初期化する。 */
   public PlanAppServerRpc(String version, String platform) {
+    this(version, platform, null);
+  }
+
+  public PlanAppServerRpc(String version, String platform, Journal journal) {
+    this.journal = journal;
     if (!(version.equals("0.154.0") && platform.equals("linux"))
         && !(version.equals("0.162.1") && platform.equals("windows")))
       throw new IllegalArgumentException("Unsupported Codex protocol");
@@ -239,6 +255,7 @@ public final class PlanAppServerRpc {
           || !started.path("instructionSources").isArray()
           || !started.path("instructionSources").isEmpty())
         throw ChatGptException.of(PERMISSION_DENIED);
+      if (journal != null) journal.accepted("thread/start", thread);
       check();
       dispatch.run();
       dispatched = true;
@@ -256,6 +273,7 @@ public final class PlanAppServerRpc {
       turn = id(running.path("turn").path("id"));
       if (!running.path("turn").path("status").asText().equals("inProgress"))
         throw ChatGptException.of(PROTOCOL);
+      if (journal != null) journal.accepted("turn/start", turn);
       for (; ; ) {
         JsonNode frame = pendingTurnFrames.isEmpty() ? next() : pendingTurnFrames.removeFirst();
         var method = frame.path("method").asText();
@@ -443,7 +461,10 @@ public final class PlanAppServerRpc {
 
   /** ChatGPTとの連携の要求を実行し、呼び出し元へ結果を返す。 */
   private JsonNode call(int id, String method, Object params) {
-    send(Map.of("id", id, "method", method, "params", params));
+    Runnable submit = () -> send(Map.of("id", id, "method", method, "params", params));
+    if (journal != null && ("thread/start".equals(method) || "turn/start".equals(method)))
+      journal.submit(method, submit);
+    else submit.run();
     for (int count = 0; count < 100; count++) {
       var n = next();
       if (n.has("id")) {
@@ -511,6 +532,7 @@ public final class PlanAppServerRpc {
     if (turn != null && !interruptRequested) {
       interruptRequested = true;
       try {
+        if (journal != null) journal.interrupt(turn);
         send(
             Map.of(
                 "id",

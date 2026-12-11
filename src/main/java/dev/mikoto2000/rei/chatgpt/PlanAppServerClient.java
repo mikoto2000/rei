@@ -200,6 +200,7 @@ public final class PlanAppServerClient implements PlanInference {
       if (stop.getAsBoolean()) throw ChatGptException.of(CANCELLED);
       var remaining = Duration.ofNanos(Math.max(1, deadline - System.nanoTime()));
       if (System.nanoTime() >= deadline) throw ChatGptException.of(TIMEOUT);
+      accounts.requireAppOwner(lease, false);
       var started = launcher.start(lease.tokens(), remaining, stop);
       var result =
           new PlanAppServerRpc(launcher.version(), launcher.platform())

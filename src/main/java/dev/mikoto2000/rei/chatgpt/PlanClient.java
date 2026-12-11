@@ -192,6 +192,35 @@ public final class PlanClient
     return oauth.delegationBinding(account);
   }
 
+  Lease managedAppLease(String account, String registration, String model, String billingScope) {
+    var binding = delegationBinding(account);
+    if (!new AccountBinding(registration, billingScope).equals(binding))
+      throw ChatGptException.of(AUTH_REQUIRED);
+    var token = oauth.access(account, registration);
+    if (!registration.equals(token.registrationId())
+        || !billingScope.equals(PlanOAuth.delegationScope(token)))
+      throw ChatGptException.of(AUTH_REQUIRED);
+    var lease =
+        new Lease(
+            token,
+            () ->
+                clock.instant().getEpochSecond() < token.expiresAt()
+                    && registrationMatches(account, registration));
+    requireAppOwner(lease, true);
+    return lease;
+  }
+
+  void requireAppOwner(Lease lease, boolean managed) {
+    if (!lease.valid().getAsBoolean()) throw ChatGptException.of(AUTH_REQUIRED);
+    if (delegationOwnership == null) {
+      if (managed) throw ChatGptException.of(ChatGptException.Code.PERMISSION_DENIED);
+      return;
+    }
+    String scope = PlanOAuth.delegationScope(lease.tokens());
+    if (managed) delegationOwnership.requireManaged(scope);
+    else delegationOwnership.requireLegacy(scope);
+  }
+
   private enum Dispatch {
     CHAT,
     LEGACY,
