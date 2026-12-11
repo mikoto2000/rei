@@ -67,18 +67,26 @@ class PlanShellExecutionTest {
 
   @org.junit.jupiter.api.Test
   void appServerProfileRequiresAnEnvironmentAndFixedSnapshot() throws Exception {
-    String configured = YAML.replace("type: plan-http", "type: codex-app-server\n    settings: {environment-ref: fixture}");
+    String configured =
+        YAML.replace(
+            "type: plan-http", "type: codex-app-server\n    settings: {environment-ref: fixture}");
     Path file = root.resolve("profile.yaml");
     Files.writeString(file, configured);
-    var loader = new DelegationConfigLoader(root, new SubAgentToolPolicy(Set.of()), ignored -> false);
+    var loader =
+        new DelegationConfigLoader(root, new SubAgentToolPolicy(Set.of()), ignored -> false);
     assertThat(loader.load().profiles().get("personal").type()).isEqualTo("codex-app-server");
-    for (String invalid : List.of(
-        configured.replace("environment-ref: fixture", "executable: fixture"),
-        configured.replace("environment-ref: fixture", "environment-ref: ../other"),
-        configured.replace("data-mode: fixed-snapshot, paths: [docs/**]", "data-mode: local-only"),
-        configured.replace("approval: {external: per-run}", "approval: {external: per-run}\n    budget: {units: {llm-calls: {mode: strict, limit: 1}}}"))) {
+    for (String invalid :
+        List.of(
+            configured.replace("environment-ref: fixture", "executable: fixture"),
+            configured.replace("environment-ref: fixture", "environment-ref: ../other"),
+            configured.replace(
+                "data-mode: fixed-snapshot, paths: [docs/**]", "data-mode: local-only"),
+            configured.replace(
+                "approval: {external: per-run}",
+                "approval: {external: per-run}\n    budget: {units: {llm-calls: {mode: strict, limit: 1}}}"))) {
       Files.writeString(file, invalid);
-      org.assertj.core.api.Assertions.assertThatThrownBy(loader::load).isInstanceOf(DelegationConfigLoader.Diagnostic.class);
+      org.assertj.core.api.Assertions.assertThatThrownBy(loader::load)
+          .isInstanceOf(DelegationConfigLoader.Diagnostic.class);
     }
   }
 
@@ -92,6 +100,18 @@ class PlanShellExecutionTest {
   })
   void approvedShellPlanUsesClaimedTransportAndNeverReissues(
       boolean disconnect, boolean grouped, boolean stopped) throws Exception {
+    scenario(disconnect, grouped, stopped, null);
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"complete", "disconnect", "stop", "tool"})
+  void approvedAppServerTurnUsesOnlyItsOwnedChannel(String mode) throws Exception {
+    scenario(mode.equals("disconnect") || mode.equals("tool"), false, mode.equals("stop"), mode);
+  }
+
+  private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
+      throws Exception {
     var onReceipt = new java.util.concurrent.atomic.AtomicReference<Runnable>(() -> {});
     var wire = new CopyOnWriteArrayList<String>();
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -118,39 +138,7 @@ class PlanShellExecutionTest {
             var input =
                 JSON.readTree(JSON.readTree(body).path("input").get(0).path("content").asString());
             var source = input.path("sources").get(0);
-            var result =
-                Map.of(
-                    "conclusion",
-                    "checked",
-                    "subagent",
-                    Map.of(
-                        "status",
-                        "SUCCESS",
-                        "summary",
-                        "checked",
-                        "result",
-                        Map.of("checked", true),
-                        "warnings",
-                        List.of()),
-                    "findings",
-                    List.of(),
-                    "proposals",
-                    List.of(),
-                    "unverified",
-                    List.of(),
-                    "scope",
-                    List.of(source.path("path").asString()),
-                    "references",
-                    List.of(
-                        Map.of(
-                            "referenceId",
-                            source.path("referenceId").asString(),
-                            "path",
-                            source.path("path").asString(),
-                            "quote",
-                            "original",
-                            "sha256",
-                            source.path("sha256").asString())));
+            var result = review(source);
             byte[] bytes =
                 ManagedPlanClientFixture.stream(
                         grouped && !disconnect && wire.size() == 1
@@ -180,12 +168,20 @@ class PlanShellExecutionTest {
               ? YAML.replace(
                   "system-prompt: Review sources",
                   "system-prompt: Review sources, limits: {max-repairs: 1}")
-              : YAML);
+              : appMode == null
+                  ? YAML
+                  : YAML.replace(
+                      "type: plan-http",
+                      "type: codex-app-server\n    settings: {environment-ref: fixture}"));
       var policy = new SubAgentToolPolicy(Set.of());
       var config =
           new DelegationConfiguration(
               new DelegationConfigLoader(configDir, policy, ignored -> false));
-      var backends = new BackendRegistry(List.of(new PlanHttpDelegationBackend()));
+      var backends =
+          new BackendRegistry(
+              List.of(
+                  new PlanHttpDelegationBackend(),
+                  new dev.mikoto2000.rei.delegationplan.CodexAppServerBackend()));
       var service =
           new DelegationService(
               backends,
@@ -251,6 +247,42 @@ class PlanShellExecutionTest {
                     true, 4, 1, 1, null, null, null, true),
                 new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
                     true, Set.of("default"), Set.of("allowed")));
+        if (appMode != null) {
+          var launcher =
+              dev.mikoto2000.rei.chatgpt.AppServerTurnFixture.launcher(
+                  appMode,
+                  body -> {
+                    wire.add(body);
+                    var text =
+                        JSON.readTree(body)
+                            .path("params")
+                            .path("input")
+                            .get(0)
+                            .path("text")
+                            .asString();
+                    var input =
+                        JSON.readTree(JSON.readTree(text).get(0).path("content").asString());
+                    return JSON.writeValueAsString(review(input.path("sources").get(0)));
+                  },
+                  () -> onReceipt.get().run());
+          fixedPlans.configureAppServer(
+              new dev.mikoto2000.rei.delegationplan.VerifiedAppServerEnvironments(
+                  List.of(
+                      new dev.mikoto2000.rei.delegationplan.VerifiedAppServerEnvironments
+                          .Environment(
+                          "fixture",
+                          "fixture-install",
+                          launcher.authority(),
+                          launcher.platform(),
+                          launcher.version(),
+                          "default",
+                          account.registration(),
+                          account.billingScope(),
+                          "fixture-plan",
+                          "allowed",
+                          "b".repeat(64)))),
+              java.util.Optional.of(launcher));
+        }
         command.configureFixedPlans(fixedPlans);
         var output = new StringWriter();
         var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
@@ -371,11 +403,30 @@ class PlanShellExecutionTest {
         assertThat(report.path("state").asString())
             .isEqualTo(disconnect || stopped ? "UNKNOWN" : "COMPLETE");
         var op = report.path("operations").get(sent - 1);
-        if (disconnect) assertThat(op.path("observedTokens").isNull()).isTrue();
+        if (disconnect || stopped && appMode != null)
+          assertThat(op.path("observedTokens").isNull()).isTrue();
         else assertThat(op.path("observedTokens").asInt()).isEqualTo(34);
         assertThat(op.path("adopted").asBoolean()).isEqualTo(!disconnect && !stopped);
         assertThat(shell.execute(run)).isEqualTo(6);
         assertThat(wire).hasSize(sent);
+        if (appMode != null) {
+          assertThat(report.path("runtime").path("thread").asString()).isEqualTo("thread-1");
+          assertThat(report.path("runtime").path("turn").asString()).isEqualTo("turn-1");
+          var reopened =
+              new PlanAttemptAdministration(
+                  new SqliteDelegationLedger(new StorageDatabase(root.resolve("data"))), clock);
+          var observation =
+              reopened.apply(
+                  stoppingOwner,
+                  id,
+                  dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.RECONCILE);
+          assertThat(observation.state()).isEqualTo(report.path("state").asString());
+          assertThat(observation.remoteLookup()).isEqualTo("UNSUPPORTED");
+          org.assertj.core.api.Assertions.assertThatThrownBy(
+                  () -> ownership.requireLegacy(account.billingScope()))
+              .isInstanceOf(IllegalStateException.class);
+          return;
+        }
         var notices = new CopyOnWriteArrayList<String>();
         var storage = new StorageObjectRegistry(root.resolve("data"));
         var firstDelivery =
@@ -692,6 +743,41 @@ class PlanShellExecutionTest {
     } finally {
       server.stop(0);
     }
+  }
+
+  private static Map<String, Object> review(tools.jackson.databind.JsonNode source) {
+    return Map.of(
+        "conclusion",
+        "checked",
+        "subagent",
+        Map.of(
+            "status",
+            "SUCCESS",
+            "summary",
+            "checked",
+            "result",
+            Map.of("checked", true),
+            "warnings",
+            List.of()),
+        "findings",
+        List.of(),
+        "proposals",
+        List.of(),
+        "unverified",
+        List.of(),
+        "scope",
+        List.of(source.path("path").asString()),
+        "references",
+        List.of(
+            Map.of(
+                "referenceId",
+                source.path("referenceId").asString(),
+                "path",
+                source.path("path").asString(),
+                "quote",
+                "original",
+                "sha256",
+                source.path("sha256").asString())));
   }
 
   private static Path dbFile(Path directory) {
