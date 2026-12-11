@@ -154,6 +154,7 @@ class ManagedPlanPreparationTest {
               8192);
       assertThat(goals.reserveLlm(claim, run)).isFalse();
       if (action == Action.RESTART_CANCEL_BEFORE_CLAIM) {
+        goals.stop(claim, "PAUSED", "cancelled before dispatch");
         assertThat(reconnected.cancelUnissued(owner, claim, review)).isTrue();
         assertThat(reconnected.cancelUnissued(owner, claim, review)).isFalse();
         assertThat(goals.get(projectId, goal.id()).llmCallsUsed()).isZero();

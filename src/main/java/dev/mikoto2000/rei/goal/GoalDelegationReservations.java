@@ -160,7 +160,7 @@ public class GoalDelegationReservations {
           || saved.status().equals("RELEASED")
           || (!closed && !saved.status().equals("PREPARED"))
           || saved.usage().reported()) return false;
-      requireActiveObserved(claim, run);
+      if (!closed) requireActiveObserved(claim, run);
       int released =
           goals
               .jdbc()
@@ -176,9 +176,10 @@ public class GoalDelegationReservations {
               .sql(
                   """
                   UPDATE agent_goals SET used=used-1
-                  WHERE id=? AND project=? AND token=? AND run=? AND status='RUNNING' AND used>0 AND max_tokens=0
+                  WHERE id=? AND project=? AND used>0 AND max_tokens=0
+                    AND (?=1 OR (token=? AND run=? AND status='RUNNING'))
                   """)
-              .params(receipt.goal(), receipt.project(), claim.token(), run)
+              .params(receipt.goal(), receipt.project(), closed ? 1 : 0, claim.token(), run)
               .update();
       if (released != 1 || restored != 1) throw unavailable();
       return true;
