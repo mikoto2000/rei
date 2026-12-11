@@ -154,7 +154,19 @@ public record DelegationDefinitions(
       String defaultProfile,
       Set<String> allowedProfiles,
       boolean modelOverride,
-      boolean enabled) {
+      boolean enabled,
+      boolean autoSelect) {
+    public Agent(
+        String id,
+        String role,
+        String policy,
+        String defaultProfile,
+        Set<String> allowedProfiles,
+        boolean modelOverride,
+        boolean enabled) {
+      this(id, role, policy, defaultProfile, allowedProfiles, modelOverride, enabled, false);
+    }
+
     public Agent {
       allowedProfiles = Set.copyOf(allowedProfiles);
     }

@@ -1969,6 +1969,12 @@
     "allDeclaredMethods" : true
   },
   {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Disclosure",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
     "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Budget",
     "allDeclaredConstructors" : true,
     "allDeclaredFields" : true,

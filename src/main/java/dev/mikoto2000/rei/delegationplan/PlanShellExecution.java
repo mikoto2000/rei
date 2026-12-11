@@ -25,7 +25,8 @@ import org.springframework.stereotype.Service;
 @Service
 @org.springframework.boot.context.properties.EnableConfigurationProperties(VerifiedPlanRoutes.class)
 @ConditionalOnProperty(name = "rei.chatgpt-plan.enabled", havingValue = "true")
-public final class PlanShellExecution implements FixedPlanShell {
+public final class PlanShellExecution
+    implements FixedPlanShell, dev.mikoto2000.rei.toolcontract.StandingPlanDispatch {
   private static final String TOOL = "requestChatGptPlanSubAgent";
   private final DelegationAdministration administration;
   private final PlanClient client;
@@ -33,12 +34,14 @@ public final class PlanShellExecution implements FixedPlanShell {
   private final ProtectedDelegationSnapshots snapshots;
   private final PlanDisclosure disclosure;
   private final PlanShellActivations activations;
+  private final boolean independentWitness;
   private final DelegationApprovalPort approvals;
   private final FixedPlanPermissions permissions;
   private final PlanStandingGrants grants;
   private final PlanBudgetManagement management;
   private final dev.mikoto2000.rei.chatgpt.PlanProperties settings;
   private final dev.mikoto2000.rei.chatgpt.PlanExecutionProperties execution;
+  private final dev.mikoto2000.rei.chatgpt.PlanDelegationProperties automatic;
   private final java.util.List<VerifiedPlanRoutes.Route> verifiedRoutes;
   private final Clock clock;
   private final dev.mikoto2000.rei.subagent.SubAgentProperties budgets;
@@ -54,7 +57,9 @@ public final class PlanShellExecution implements FixedPlanShell {
       dev.mikoto2000.rei.subagent.SubAgentProperties budgets,
       dev.mikoto2000.rei.chatgpt.PlanProperties settings,
       VerifiedPlanRoutes verifiedRoutes,
-      dev.mikoto2000.rei.chatgpt.PlanExecutionProperties execution) {
+      dev.mikoto2000.rei.chatgpt.PlanExecutionProperties execution,
+      dev.mikoto2000.rei.chatgpt.PlanDelegationProperties automatic) {
+    this.automatic = automatic;
     this.execution = execution;
     this.settings = settings;
     this.verifiedRoutes = verifiedRoutes.routes();
@@ -65,6 +70,7 @@ public final class PlanShellExecution implements FixedPlanShell {
     var database = new StorageDatabase(storage.root());
     this.snapshots = new ProtectedDelegationSnapshots(database);
     this.disclosure = new PlanDisclosure(snapshots);
+    this.independentWitness = database.usePlanCredentialDirectory(settings.credentialDirectory());
     this.activations = new PlanShellActivations(database);
     this.approvals = approvals;
     this.management = new PlanBudgetManagement(database, ledger, approvals, clock);
@@ -82,8 +88,22 @@ public final class PlanShellExecution implements FixedPlanShell {
       List<String> paths,
       String expectedResult) {
     SubAgentRunner.requireShellDelegationOwner(selected);
-    var owner = selected;
+    return prepare(selected, agent, task, profileId, paths, expectedResult, false);
+  }
+
+  private Review prepare(
+      ReadingRun owner,
+      String agent,
+      String task,
+      String profileId,
+      List<String> paths,
+      String expectedResult,
+      boolean parent) {
     var resolved = administration.external(agent, profileId);
+    if (parent
+        && (!resolved.snapshot().agents().get(agent).autoSelect()
+            || resolved.policy().grants().isEmpty()))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
     var profile = binding(resolved);
     var role = resolved.role();
     String instructions =
@@ -101,13 +121,15 @@ public final class PlanShellExecution implements FixedPlanShell {
           dev.mikoto2000.rei.subagent.ExpectedOutputConditions.validate(
                   expectedResult, role.definition().resultSchema())
               .toString();
-      instructions += "\nExact expected result conditions: " + expectedResult;
+      // A parent may assert local acceptance criteria, but cannot include them in a standing
+      // disclosure.
+      if (!parent) instructions += "\nExact expected result conditions: " + expectedResult;
     }
     permissions.recheckPlan(TOOL, profile.model(), owner);
     var frozen =
         disclosure.freeze(
             owner,
-            "manual",
+            parent ? "parent-run" : "manual",
             profile,
             agent,
             instructions,
@@ -128,6 +150,49 @@ public final class PlanShellExecution implements FixedPlanShell {
             },
             expectedResult);
     return offer(owner, resolved, profile, frozen, null);
+  }
+
+  @Override
+  public Object disclosure(ReadingRun selected, String id, String sourceId) {
+    SubAgentRunner.requireShellDelegationOwner(selected);
+    var scope = PlanDisclosure.scope(selected);
+    var old = activations.previous(scope, id);
+    var plan = ledger.protectedPlan(scope, id);
+    var snapshot =
+        disclosure.restore(
+            selected,
+            new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
+    if (sourceId != null)
+      return snapshot.sources().stream()
+          .filter(s -> s.referenceId().equals(sourceId))
+          .findFirst()
+          .orElseThrow(() -> new DelegationProblem(Code.INVALID_ARGUMENTS));
+    return Map.of(
+        "attempt",
+        id,
+        "agent",
+        old.agent(),
+        "task",
+        snapshot.task(),
+        "instructions",
+        snapshot.instructions(),
+        "model",
+        plan.model(),
+        "snapshotSha256",
+        plan.snapshotDigest(),
+        "operations",
+        plan.payloadDigests(),
+        "sources",
+        snapshot.sources().stream()
+            .map(entry ->
+                Map.of(
+                    "referenceId",
+                    entry.referenceId(),
+                    "path",
+                    entry.path(),
+                    "sha256",
+                    entry.sha256()))
+            .toList());
   }
 
   @Override
@@ -160,6 +225,7 @@ public final class PlanShellExecution implements FixedPlanShell {
     var yaml = administration.planProfile(id);
     var account = client.delegationBinding(yaml.account());
     if ("activate".equals(action)) {
+      if (!independentWitness) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
       if (verifiedRoutes.stream()
           .noneMatch(r ->
               r.matches(
@@ -209,7 +275,8 @@ public final class PlanShellExecution implements FixedPlanShell {
     if (expect != null && !expect.equals(target.snapshot().revision()))
       throw new DelegationProblem(Code.CONFLICT);
     var grant = target.policy().grants().get(id);
-    return grants.apply(grants.prepare(owner, target, binding(target), grant, true));
+    return grants.apply(
+        grants.prepare(owner, target, binding(target), grant, true, PlanDisclosure.PRINCIPAL));
   }
 
   @Override
@@ -382,9 +449,52 @@ public final class PlanShellExecution implements FixedPlanShell {
   @Override
   public Object execute(ReadingRun selected, String id) {
     SubAgentRunner.requireShellDelegationOwner(selected);
+    return execute(selected, id, null, () -> {});
+  }
+
+  @Override
+  public boolean owns(String agent) {
+    return administration.ownsPlanDefault(agent);
+  }
+
+  @Override
+  public Object dispatch(
+      ReadingRun parent,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation reservation,
+      Runnable active,
+      dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.Input input) {
+    SubAgentRunner.requireStandingParent(parent);
+    automatic.check(input.account(), input.model());
+    if (reservation == null || reservation.tokenLimitEnabled() || input.expected() == null)
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    active.run();
+    var target = administration.external(input.agent(), null);
+    if (!target.profile().account().equals(input.account())
+        || !target.profile().model().equals(input.model()))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var review =
+        prepare(
+            parent,
+            input.agent(),
+            input.task(),
+            target.profile().id(),
+            input.sources(),
+            input.expected(),
+            true);
+    return execute(parent, review.plan(), reservation, active);
+  }
+
+  private Object execute(
+      ReadingRun selected,
+      String id,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation parentBudget,
+      Runnable active) {
     var scope = PlanDisclosure.scope(selected);
     var activation = activations.get(scope, id);
-    var owner = SubAgentRunner.shellDelegationOwner(selected, activation.run());
+    var owner =
+        parentBudget == null
+            ? SubAgentRunner.shellDelegationOwner(selected, activation.run())
+            : selected;
     var plan = ledger.protectedPlan(scope, id);
     var attempt = ledger.inspect(scope, id).orElseThrow();
     if (attempt.state() != SqliteDelegationLedger.State.PREPARED
@@ -394,7 +504,8 @@ public final class PlanShellExecution implements FixedPlanShell {
     var frozen =
         disclosure.restore(
             owner, new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
-    if (!frozen.run().equals(owner.runId())
+    if ((parentBudget != null) != frozen.goal().equals("parent-run")
+        || !frozen.run().equals(owner.runId())
         || !frozen.agent().equals(activation.agent())
         || !frozen.profile().equals(binding(resolved)))
       throw new DelegationProblem(Code.PROFILE_REVOKED);
@@ -406,6 +517,7 @@ public final class PlanShellExecution implements FixedPlanShell {
     var decision = approval(attempt, plan);
     Runnable recheck =
         () -> {
+          active.run();
           administration.requireExternal(resolved);
           if (budgets.getStandaloneMaxTotalTokens() > 0
               || (budgets.getStandaloneMaxLlmCalls() > 0
@@ -426,9 +538,12 @@ public final class PlanShellExecution implements FixedPlanShell {
         activation.approval().equals("standing-" + id)
             ? grants.matching(owner, resolved, frozen.profile(), frozen)
             : null;
+    if (parentBudget != null && standing == null) throw new DelegationProblem(Code.PROFILE_DENIED);
     var counters =
-        dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(
-            expectedSlots.size(), budgets);
+        parentBudget != null
+            ? parentBudget
+            : dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(
+                expectedSlots.size(), budgets);
     if (standing == null) {
       DelegationApprovalPort.Receipt receipt;
       try {
@@ -515,7 +630,7 @@ public final class PlanShellExecution implements FixedPlanShell {
             scope.project(),
             scope.session(),
             operation);
-    var running = administration.startExternal(resolved, frozen.task(), owner, bound);
+    var running = administration.startExternal(resolved, frozen.task(), owner, bound, parentBudget);
     try {
       var result = running.result().toCompletableFuture().get();
       return Map.of("attempt", id, "state", result.status().name(), "summary", result.output());
@@ -529,6 +644,10 @@ public final class PlanShellExecution implements FixedPlanShell {
           saved.state() == SqliteDelegationLedger.State.UNKNOWN
               ? Code.OUTCOME_UNKNOWN
               : Code.UNAVAILABLE);
+    } finally {
+      if (parentBudget != null)
+        activations.reportParentUsage(
+            activation, ledger.inspect(scope, id).orElseThrow(), parentBudget);
     }
   }
 

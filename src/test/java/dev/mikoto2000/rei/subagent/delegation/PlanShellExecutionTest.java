@@ -196,7 +196,7 @@ class PlanShellExecutionTest {
         command.configureExecution(null, projects);
         command.configureDelegation(administration);
         command.configureAttempts(new PlanAttemptAdministration(ledger, clock));
-        command.configureFixedPlans(
+        var fixedPlans =
             new PlanShellExecution(
                 administration,
                 client,
@@ -217,7 +217,10 @@ class PlanShellExecutionTest {
                             "fixture-plan",
                             "a".repeat(64)))),
                 new dev.mikoto2000.rei.chatgpt.PlanExecutionProperties(
-                    true, 4, 1, 1, null, null, null, true)));
+                    true, 4, 1, 1, null, null, null, true),
+                new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
+                    true, Set.of("default"), Set.of("allowed")));
+        command.configureFixedPlans(fixedPlans);
         var output = new StringWriter();
         var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
         assertThat(shell.execute("config", "reload")).isZero();
@@ -265,6 +268,13 @@ class PlanShellExecutionTest {
         assertThat(shell.execute(plan)).as(output.toString()).isZero();
         var data = JSON.readTree(output.toString()).path("data");
         var id = data.path("plan").asString();
+        output.getBuffer().setLength(0);
+        assertThat(
+                shell.execute(
+                    "attempt", "disclosure", id, "--source", "source-1", "--format", "json"))
+            .isZero();
+        assertThat(JSON.readTree(output.toString()).path("data").path("content").asString())
+            .startsWith("original");
         String[] run = {"run", "--plan", id, "--format", "json"};
         assertThat(shell.execute(run)).isEqualTo(3);
         assertThat(wire).isEmpty();
@@ -339,7 +349,7 @@ class PlanShellExecutionTest {
                           standing-grants:
                             - id: docs-review
                               scope:
-                                subjects: [local-shell]
+                                subjects: [local-shell, parent-run]
                                 projects: [%s]
                                 roles: [inspect]
                                 agents: [inspect]
@@ -351,11 +361,14 @@ class PlanShellExecutionTest {
                               paths: [docs/**]
                               operations: [dispatch, snapshot-send]
                               expires-at: "%s"
-                              limits: {per-activation-attempts: 1, lifetime-attempts: 1}
+                              limits: {per-activation-attempts: 1, lifetime-attempts: 2}
                       agents: [{id: inspect\
                       """
                           .formatted(projectId, clock.instant().plusSeconds(600)));
-          Files.writeString(configDir.resolve("plan.yaml"), standing);
+          Files.writeString(
+              configDir.resolve("plan.yaml"),
+              standing.replace(
+                  "role: inspect, policy: docs", "role: inspect, auto-select: true, policy: docs"));
           assertThat(shell.execute("config", "reload")).as(output.toString()).isZero();
           assertThat(shell.execute(plan)).isEqualTo(3);
           output.getBuffer().setLength(0);
@@ -372,29 +385,72 @@ class PlanShellExecutionTest {
           String grantedId = JSON.readTree(output.toString()).path("data").path("plan").asString();
           assertThat(shell.execute("run", "--plan", grantedId)).as(output.toString()).isZero();
           assertThat(wire).hasSize(2);
+          var parent =
+              new dev.mikoto2000.rei.core.chat.AgentRunContext(
+                  "parent", "test-shell", project, projectId);
+          var parentRun =
+              new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
+                  "parent",
+                  new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 2),
+                  new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(project),
+                  new AgentEventFactory(clock),
+                  event -> {});
+          parentRun.setRunContext(parent);
+          var parentQuota = parentRun.sharedLlmReservation();
+          var input =
+              new dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.Input(
+                  "inspect",
+                  "review",
+                  "default",
+                  "allowed",
+                  List.of("docs/a.md"),
+                  "{\"checked\":true}");
+          org.assertj.core.api.Assertions.assertThatThrownBy(
+                  () -> fixedPlans.dispatch(parent, parentQuota, parentRun::checkActive, input))
+              .isInstanceOf(IllegalArgumentException.class);
+          try (var runScope = dev.mikoto2000.rei.core.chat.AgentRunScope.open(parent)) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                    () -> fixedPlans.grants(parent, "apply", "docs-review", null))
+                .isInstanceOf(IllegalArgumentException.class);
+            var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+            beans.registerSingleton("standingPlanDispatch", fixedPlans);
+            var tools = new dev.mikoto2000.rei.subagent.SubAgentTools(null, null);
+            tools.standingPlanDispatch(
+                beans.getBeanProvider(dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.class));
+            var context =
+                new org.springframework.ai.chat.model.ToolContext(
+                    Map.of(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, parentRun));
+            tools.delegateTask(
+                input.agent(),
+                input.task(),
+                null,
+                "chatgpt-plan",
+                input.account(),
+                input.model(),
+                input.sources(),
+                List.of(),
+                List.of(),
+                input.expected(),
+                context);
+          }
+          assertThat(parentQuota.remaining()).isEqualTo(1);
+          assertThat(wire).hasSize(3);
+          assertThat(wire.get(2)).doesNotContain("Exact expected result conditions");
           output.getBuffer().setLength(0);
           assertThat(shell.execute(plan)).isZero();
           String exhaustedId =
               JSON.readTree(output.toString()).path("data").path("plan").asString();
           assertThat(shell.execute("run", "--plan", exhaustedId)).isNotZero();
-          assertThat(wire).hasSize(2);
+          assertThat(wire).hasSize(3);
           assertThat(shell.execute("grant", "revoke", "docs-review")).isZero();
           assertThat(shell.execute(plan)).isEqualTo(3);
         }
         if (disconnect) {
           if (!grouped) {
-            var witnesses = root.resolve("data/.storage/plan-route-witnesses");
-            try (var entries = Files.walk(witnesses)) {
-              for (var entry : entries.toList()) {
-                var to =
-                    restoredRoot
-                        .resolve(".storage/plan-route-witnesses")
-                        .resolve(witnesses.relativize(entry));
-                if (Files.isDirectory(entry)) Files.createDirectories(to);
-                else Files.copy(entry, to);
-              }
-            }
+            var witnesses = root.resolve("credentials/delegation-witnesses");
+            assertThat(Files.isDirectory(witnesses)).isTrue();
             var restoredDb = new StorageDatabase(restoredRoot);
+            assertThat(restoredDb.usePlanCredentialDirectory(root.resolve("credentials"))).isTrue();
             var restoredLedger = new SqliteDelegationLedger(restoredDb);
             var restoredApprovals =
                 new ToolApprovalRepository(
@@ -421,12 +477,18 @@ class PlanShellExecutionTest {
                         .id())
                 .isEqualTo(historical.approval());
             assertThat(proposal.operations()).isEmpty();
-            org.assertj.core.api.Assertions.assertThatThrownBy(() -> activation.get(scope, id))
-                .isInstanceOf(IllegalArgumentException.class);
-            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            var ownerDenied =
+                org.assertj.core.api.Assertions.catchThrowable(() -> activation.get(scope, id));
+            assertThat(dev.mikoto2000.rei.toolcontract.DelegationProblem.find(ownerDenied).code())
+                .isEqualTo(
+                    dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.EXECUTION_OWNER_DENIED);
+            var routeDenied =
+                org.assertj.core.api.Assertions.catchThrowable(() ->
                     activation.activate(
-                        account.billingScope(), account.registration(), "fixture-plan"))
-                .isInstanceOf(IllegalArgumentException.class);
+                        account.billingScope(), account.registration(), "fixture-plan"));
+            assertThat(dev.mikoto2000.rei.toolcontract.DelegationProblem.find(routeDenied).code())
+                .isEqualTo(
+                    dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.OWNERSHIP_UNAVAILABLE);
             assertThat(wire).hasSize(sent);
           }
           output.getBuffer().setLength(0);

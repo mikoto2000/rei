@@ -500,7 +500,6 @@ final class DelegationConfigLoader {
     if (!backend.values().containsKey("allowed")) entries = Set.of(def);
     if (!entries.contains(def)) throw invalid("INVALID_DEFAULT", "backend.default");
     entries.forEach(it -> id(it, "backend.allowed"));
-    a.flag("auto-select", false);
     return new DelegationDefinitions.Agent(
         id(a.required("id"), "agent.id"),
         id(a.required("role"), "role"),
@@ -508,7 +507,8 @@ final class DelegationConfigLoader {
         def,
         entries,
         backend.flag("allow-model-override", false),
-        a.flag("enabled", true));
+        a.flag("enabled", true),
+        a.flag("auto-select", false));
   }
 
   static String accountRef(String value) {

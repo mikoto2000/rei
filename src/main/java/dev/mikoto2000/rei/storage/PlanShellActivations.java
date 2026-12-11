@@ -62,7 +62,8 @@ public final class PlanShellActivations {
         permit.setString(5, installation);
         permit.setString(6, scope);
         if (permit.executeUpdate() != 1) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
-        new PlanRouteWitness(db.root(), scope).activate(connection, scope, installation, existing);
+        new PlanRouteWitness(db.planWitnessDirectory(), scope)
+            .activate(connection, scope, installation, existing);
       }
       return null;
     });
@@ -93,7 +94,7 @@ public final class PlanShellActivations {
         sql.setString(3, boot);
         sql.setString(4, scope);
         if (sql.executeUpdate() != 1) throw new DelegationProblem(Code.CONFLICT);
-        new PlanRouteWitness(db.root(), scope).retire(connection, scope);
+        new PlanRouteWitness(db.planWitnessDirectory(), scope).retire(connection, scope);
       }
       return null;
     });
@@ -194,6 +195,37 @@ public final class PlanShellActivations {
       }
       return java.util.Set.copyOf(groups);
     });
+  }
+
+  /** Keep the durable observation when the owning live Run has already ended. */
+  public void reportParentUsage(
+      Activation activation,
+      SqliteDelegationLedger.Attempt attempt,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation parent) {
+    for (var operation : attempt.operations()) {
+      boolean first =
+          db.transaction(c -> {
+            try (var insert =
+                c.prepareStatement(
+                    """
+                    INSERT INTO delegation_parent_usage(operation,activation,tokens)
+                    SELECT o.id,s.run,o.observed_tokens FROM delegation_operations o JOIN delegation_shell_activations s ON o.attempt_id=s.attempt
+                    WHERE s.attempt=? AND s.run=? AND s.boot=? AND o.id=?
+                    ON CONFLICT(operation) DO NOTHING
+                    """)) {
+              insert.setString(1, activation.attempt());
+              insert.setString(2, activation.run());
+              insert.setString(3, boot);
+              insert.setString(4, operation.id());
+              return insert.executeUpdate() == 1;
+            }
+          });
+      if (first)
+        parent.recordTotalTokens(
+            operation.observedTokens() == null
+                ? null
+                : Math.toIntExact(operation.observedTokens()));
+    }
   }
 
   /**

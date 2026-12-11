@@ -577,6 +577,16 @@ public final class SubAgentRunner {
         run.toolScope());
   }
 
+  public static void requireStandingParent(dev.mikoto2000.rei.tooldelivery.ReadingRun selected) {
+    if (!(selected instanceof AgentRunContext owner)
+        || AgentRunScope.current() != owner
+        || owner.projectId() == null
+        || owner.conversationId().startsWith("subagent:")
+        || owner.requestSource() == AgentRunContext.RequestSource.MCP
+        || owner.mode() != AgentRunContext.Mode.EXCLUSIVE)
+      throw new DelegationProblem(Code.EXECUTION_OWNER_DENIED);
+  }
+
   public static void requireShellDelegationOwner(dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {
     if (AgentRunScope.current() != null
         || !(owner instanceof AgentRunContext run)

@@ -47,10 +47,10 @@ public final class PlanHttpDelegationBackend
   @Override
   public CompletionStage<Run> start(AuthorizedRequest<Binding> request, ObservationSink sink) {
     var plan = request.pinned();
-    ReadingRun owner = request.manualOwner();
+    ReadingRun owner = request.parent() == null ? request.manualOwner() : request.parent();
     if (owner == null
-        || request.parent() != null
-        || request.reservation() != null
+        || (request.parent() != null) != (request.reservation() != null)
+        || (request.parent() != null && request.manualOwner() != null)
         || !owner.projectId().equals(plan.project())
         || !owner.conversationId().equals(plan.session())
         || !request.definition().id().equals(plan.agent())

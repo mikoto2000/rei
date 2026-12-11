@@ -114,12 +114,36 @@ public final class DelegationCommands {
   @Command(
       name = "attempt",
       description = "Inspect and fence an owned Plan attempt",
-      subcommands = {ShowAttempt.class, StopAttempt.class, ReconcileAttempt.class, RunAgain.class})
+      subcommands = {
+        ShowAttempt.class,
+        StopAttempt.class,
+        ReconcileAttempt.class,
+        RunAgain.class,
+        Disclosure.class
+      })
   public static final class Attempt extends RootAction {
     public Integer call() {
       return root.delegationOutput(() -> {
         throw new DelegationProblem(Code.INVALID_ARGUMENTS);
       });
+    }
+  }
+
+  @Command(
+      name = "disclosure",
+      description = "Read the protected task, instructions and manifest, or one frozen source")
+  public static final class Disclosure implements Callable<Integer> {
+    @ParentCommand Attempt group;
+
+    @Parameters(index = "0")
+    String attempt;
+
+    @Option(names = "--source")
+    String source;
+
+    public Integer call() {
+      return group.root.delegationOutput(() ->
+          group.root.fixedPlans().disclosure(group.root.manualDelegationOwner(), attempt, source));
     }
   }
 

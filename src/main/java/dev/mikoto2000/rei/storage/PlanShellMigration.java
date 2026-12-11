@@ -46,6 +46,12 @@ final class PlanShellMigration {
           """);
       sql.execute(
           """
+          CREATE TABLE delegation_parent_usage(
+              operation TEXT PRIMARY KEY REFERENCES delegation_operations(id), activation TEXT NOT NULL,
+              tokens INTEGER CHECK(tokens IS NULL OR tokens>=0)) STRICT
+          """);
+      sql.execute(
+          """
           CREATE TABLE delegation_budget_actions(
             id TEXT PRIMARY KEY,attempt TEXT NOT NULL REFERENCES delegation_attempts(id),
             operation TEXT NOT NULL REFERENCES delegation_operations(id),kind TEXT NOT NULL CHECK(kind IN ('release-hold','add-budget','add-parallel')),
@@ -90,6 +96,16 @@ final class PlanShellMigration {
 
   static void verify(Connection db) throws SQLException {
     try (var sql = db.createStatement()) {
+      for (var projection :
+          java.util.List.of(
+              "pristine FROM delegation_rollout_origin",
+              "boot,installation FROM delegation_verified_plan_routes",
+              "operation,activation,tokens FROM delegation_parent_usage",
+              "operation,approval,applied,child FROM delegation_budget_actions",
+              "run,revision,boot FROM delegation_grant_requests",
+              "snapshot,boot FROM delegation_snapshot_writers",
+              "call_slots,predecessor FROM delegation_shell_activations"))
+        sql.executeQuery("SELECT " + projection + " LIMIT 0").close();
       sql.executeQuery(
               "SELECT attempt,ordinal,cohort,kind,digest,source,rejected FROM delegation_review_steps LIMIT 0")
           .close();

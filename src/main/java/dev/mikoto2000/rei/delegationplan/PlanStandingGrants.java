@@ -54,10 +54,11 @@ final class PlanStandingGrants {
       DelegationAdministration.External resolved,
       PlanDisclosure.Profile profile,
       DelegationDefinitions.Grant grant,
-      boolean create) {
+      boolean create,
+      String subject) {
     if (!grant.expires().isAfter(clock.instant())
         || !grant.projects().contains(owner.projectId())
-        || !grant.subjects().contains(PlanDisclosure.PRINCIPAL)
+        || (!create && !grant.subjects().contains(subject))
         || !grant.roles().contains(resolved.role().definition().id())
         || !grant.agents().contains(resolved.agent())
         || !grant.profiles().contains(resolved.profile().id())
@@ -84,7 +85,9 @@ final class PlanStandingGrants {
                 lineage, grant.id(), profile.revision(), digest, owner.runId(), grant.expires()),
             boot,
             create);
-    var approver = SubAgentRunner.shellDelegationOwner(owner, record.run());
+    var approver =
+        SubAgentRunner.shellDelegationOwner(
+            record.run(), owner.conversationId(), owner.projectRoot(), owner.projectId());
     var binding = new DelegationApprovalPort.Binding(lineage, digest, record.deadline());
     String summary =
         String.join(
@@ -146,11 +149,14 @@ final class PlanStandingGrants {
       DelegationAdministration.External resolved,
       PlanDisclosure.Profile profile,
       PlanDisclosure.Document document) {
-    if (document.expectedResult() != null) throw new DelegationProblem(Code.PROFILE_DENIED);
+    boolean parent = document.goal().equals("parent-run");
+    if (document.expectedResult() != null && !parent)
+      throw new DelegationProblem(Code.PROFILE_DENIED);
     var matches =
         resolved.policy().grants().values().stream()
             .filter(g ->
-                g.purposes().contains(document.task())
+                g.subjects().contains(parent ? "parent-run" : PlanDisclosure.PRINCIPAL)
+                    && g.purposes().contains(document.task())
                     && document.sources().stream()
                         .allMatch(s ->
                             g.paths().stream()
@@ -160,7 +166,13 @@ final class PlanStandingGrants {
                                         : p.equals(s.path()))))
             .toList();
     if (matches.size() != 1) throw new DelegationProblem(Code.PROFILE_DENIED);
-    return prepare(owner, resolved, profile, matches.getFirst(), false);
+    return prepare(
+        owner,
+        resolved,
+        profile,
+        matches.getFirst(),
+        false,
+        parent ? "parent-run" : PlanDisclosure.PRINCIPAL);
   }
 
   void withFence(Authority grant, Runnable action) {

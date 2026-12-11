@@ -25,6 +25,8 @@ public interface FixedPlanShell {
       List<String> sources,
       String expectedResult);
 
+  Object disclosure(ReadingRun owner, String attempt, String sourceId);
+
   Object status(java.util.Map<String, Object> profile);
 
   Object route(ReadingRun owner, String action, String profile);

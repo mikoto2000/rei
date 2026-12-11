@@ -321,6 +321,13 @@ public final class DelegationAdministration {
       DelegationDefinitions.Policy policy,
       String agent) {}
 
+  public boolean ownsPlanDefault(String id) {
+    var snapshot = config.snapshot();
+    var agent = snapshot.agents().get(id);
+    return agent != null
+        && "plan-http".equals(snapshot.profiles().get(agent.defaultProfile()).type());
+  }
+
   public External external(String id, String requestedProfile) {
     var snapshot = config.snapshot();
     var agent = requireAgent(snapshot, id);
@@ -375,8 +382,13 @@ public final class DelegationAdministration {
   }
 
   public AgentBackend.Run startExternal(
-      External fixed, String task, ReadingRun owner, AgentBackend.BackendConfig binding) {
-    SubAgentRunner.requireShellDelegationOwner(owner);
+      External fixed,
+      String task,
+      ReadingRun owner,
+      AgentBackend.BackendConfig binding,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation parentBudget) {
+    if (parentBudget == null) SubAgentRunner.requireShellDelegationOwner(owner);
+    else SubAgentRunner.requireStandingParent(owner);
     requireExternal(fixed);
     var plan =
         executor.plan(
@@ -387,7 +399,13 @@ public final class DelegationAdministration {
             null,
             (profile, model) -> binding);
     return executor
-        .start(plan, owner, null, null, () -> requireExternal(fixed), ignored -> {})
+        .start(
+            plan,
+            parentBudget == null ? owner : null,
+            parentBudget == null ? null : owner,
+            parentBudget,
+            () -> requireExternal(fixed),
+            ignored -> {})
         .toCompletableFuture()
         .join();
   }
