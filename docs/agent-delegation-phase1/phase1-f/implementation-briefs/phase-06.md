@@ -15,6 +15,12 @@
 | 切り戻し | 新 App routing を閉じ、既知 ID を既存 owner で収束 |
 | 残留依存とリスク | protocol version と catalog は利用権の代用にできない |
 
+## 実装結果と運用条件
+
+Windows 0.162.1 の実プロセスでメタデータと隔離を確認し、固定 Snapshot の手動実行を専用 Backend に接続した。限定 Tool は設定検証と実行時の双方で拒否する。ephemeral thread の所有権を再起動後に再確認できないため、照合はホスト台帳の記録を使う。承認、共有予算、claim と採否は Plan HTTP と同じ実装を使う。旧経路からの移行は R33、複数 Grant は R34 の計画を維持する。
+
+[設定・実行・停止](../../implementation-progress/phase-06.md) · [R35 と後続への引き継ぎ](../../implementation-progress/phase-06-backend-sharing.md) · [品質基準](../../implementation-progress/phase-06-quality-baseline.md) · [検証結果](../../implementation-progress/phase-06-verification.md)
+
 ## 実装を始める前に
 
 [Phase 1 の確定方針](../../confirmed-decisions.md)、[レビュー反映](../../phase1-e/review-r10-r15.md)、[Phase 1-F 計画](../README.md) を確認してください。当該 Phase の主要参照は [component-and-backend-migration.md](../component-and-backend-migration.md) · [backend-contract-tests.md](../backend-contract-tests.md) です。fetch 後に最新 origin/main と前 Phase の成果 SHA を比較し、差分が触れる機能・設定 schema・DB・権限を確認してください。前提が変わっていた場合は影響を示して実装計画を更新し、契約の変更が必要な場合はレビューに戻してください。
