@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.contextbudget.ContextAssembler;
 import dev.mikoto2000.rei.core.contextbudget.ContextCompressionProperties;
@@ -55,7 +56,7 @@ class ExhaustedResumeRecoveryTest {
     c.setRunContext(
         new AgentRunContext("draft", "conversation", root, "project")
             .asReadOnly()
-            .withToolScope(AgentRunContext.ToolScope.DRAFT_CONTEXT_ONLY));
+            .withToolScope(ToolScope.DRAFT_CONTEXT_ONLY));
     var options =
         ToolCallingChatOptions.builder()
             .toolCallbacks(

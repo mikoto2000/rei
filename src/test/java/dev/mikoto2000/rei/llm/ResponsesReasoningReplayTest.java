@@ -57,8 +57,8 @@ class ResponsesReasoningReplayTest {
     output.start();
     logger.addAppender(output);
     try {
-      assertThatThrownBy(
-              () -> ResponsesReasoningReplay.validateComplete(response, new Prompt("fixture"), endpoint))
+      assertThatThrownBy(() ->
+              ResponsesReasoningReplay.validateComplete(response, new Prompt("fixture"), endpoint))
           .isInstanceOf(ResponsesTransportException.class)
           .hasMessageContaining("INVALID_RESPONSE")
           .hasNoCause();

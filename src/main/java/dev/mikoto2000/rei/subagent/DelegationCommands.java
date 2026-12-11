@@ -297,6 +297,14 @@ public final class DelegationCommands {
     @Override
     public Integer call() {
       return group.root.delegationOutput(() -> {
+        if ("codex-app-server".equals(type) && "profile".equals(kind) && connection == null)
+          return group
+              .root
+              .administration()
+              .planProfileTemplate(id, account)
+              .replace(
+                  "type: plan-http",
+                  "type: codex-app-server\n    settings: {environment-ref: replace-environment}");
         if ("plan-http".equals(type) && "profile".equals(kind) && connection == null)
           return group.root.administration().planProfileTemplate(id, account);
         if (account != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
@@ -391,6 +399,9 @@ public final class DelegationCommands {
     @Option(names = "--account")
     String account;
 
+    @Option(names = "--environment")
+    String environment;
+
     @Option(names = "--refresh")
     boolean refresh;
 
@@ -399,8 +410,17 @@ public final class DelegationCommands {
 
     @Override
     public Integer call() {
-      return group.root.delegationOutput(() ->
-          group.root.administration().models(profile, type, connection, account, refresh, offline));
+      return group.root.delegationOutput(() -> {
+        if ("codex-app-server".equals(type) || environment != null) {
+          if (!"codex-app-server".equals(type) || profile != null || connection != null)
+            throw new DelegationProblem(Code.MODEL_TARGET_CONFLICT);
+          return group.root.fixedPlans().appModels(environment, account, refresh, offline);
+        }
+        return group
+            .root
+            .administration()
+            .models(profile, type, connection, account, refresh, offline);
+      });
     }
   }
 

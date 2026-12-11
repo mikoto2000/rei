@@ -262,12 +262,15 @@ class PersistentCheckpointServiceTest {
             "A", task, state().revision());
     assertTrue(transferred.stream().allMatch(pointer -> checkpointOwner.equals(pointer.owner())));
     for (var pointer : transferred) {
-      assertNotNull(payloads.load(exchange.scope(), pointer.reference(), pointer.kind(), pointer.owner()));
+      assertNotNull(
+          payloads.load(exchange.scope(), pointer.reference(), pointer.kind(), pointer.owner()));
     }
 
     var events = new AgentEventFactory(Clock.systemUTC());
     bus.publishBoundary(
-        events.toolStarted("saved-write", "writeFile", "completed work").withOwnership(resumedOwner));
+        events
+            .toolStarted("saved-write", "writeFile", "completed work")
+            .withOwnership(resumedOwner));
     bus.publishBoundary(
         events.toolCompleted("saved-write", "writeFile", 1, "saved").withOwnership(resumedOwner));
     service.finish(resumedOwner, "FAILED");
@@ -277,13 +280,16 @@ class PersistentCheckpointServiceTest {
     assertNotEquals(previous.runId(), rebuilt.runId());
     assertEquals(previous.sessionId(), rebuilt.sessionId());
     assertEquals(previous.operations(), state().operations());
-    assertEquals(PersistentCheckpoint.OperationStatus.SUCCEEDED, state().operations().getLast().status());
+    assertEquals(
+        PersistentCheckpoint.OperationStatus.SUCCEEDED, state().operations().getLast().status());
     assertEquals(currentConnection(), state().progress().connection());
     assertNull(state().protocolHistory());
     assertTrue(state().progress().rebuildInput());
     assertNotNull(
         payloads.load(
-            exchange.scope(), transferred.getFirst().reference(), transferred.getFirst().kind(),
+            exchange.scope(),
+            transferred.getFirst().reference(),
+            transferred.getFirst().kind(),
             transferred.getFirst().owner()));
   }
 
@@ -381,8 +387,15 @@ class PersistentCheckpointServiceTest {
             null,
             Duration.ofSeconds(30));
     return new RunLlmConnection(
-        "current", false, LlmProvider.OPENAI_COMPATIBLE, LlmAuthentication.NONE,
-        null, null, endpoint, Map.of(), Map.of());
+        "current",
+        false,
+        LlmProvider.OPENAI_COMPATIBLE,
+        LlmAuthentication.NONE,
+        null,
+        null,
+        endpoint,
+        Map.of(),
+        Map.of());
   }
 
   /** 作業の中断と再開で、条件が変わっても、引き継ぐべき情報や状態を保持することを確認する。 */
@@ -999,7 +1012,8 @@ class PersistentCheckpointServiceTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings = {"shell", "client-http", "client-current"})
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"shell", "client-http", "client-current"})
   void explicitResumeRenewsLocalRetryWindowsAndPreservesSharedCounters(String entry)
       throws Exception {
     var saved = exhaustedProgress();

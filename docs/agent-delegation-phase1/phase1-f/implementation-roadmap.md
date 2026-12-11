@@ -56,3 +56,7 @@ Local 経路の拒否、停止、異常結果は既存保証を保持する。�
 | P5〜7 | ledger と backend contract を優先。CLI は provider ごとのコミットとレビューで分割する。 |
 | P8〜9 | 上位呼出し、業務 Workflow、cutover、U4 の四つを別の変更単位にする。所有権変更と破棄は別ゲート。 |
 | P10〜11 | 実験と本番 capability を段階化し、必須リリースゲートと optional 機能を個別判定。 |
+
+## ホスト Tool のレビュー順序
+
+Phase 7 と 10-A〜C は Tool-free で着手できる。共通契約は Phase 8 までにレビューし、先行する 10-D ではホスト Tool 有効化前に成立させる。 [判断と検証条件](../implementation-progress/review-r37-r40.md#r37)。

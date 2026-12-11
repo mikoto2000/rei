@@ -1428,7 +1428,14 @@ class ResponsesReplayContractTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"compatible", "temperature", "instructions", "tools", "context-data", "unfinished"})
+      strings = {
+        "compatible",
+        "temperature",
+        "instructions",
+        "tools",
+        "context-data",
+        "unfinished"
+      })
   void checkpointConsumerKeepsTheOriginalSystemPrefixAndRejectsExecutionChanges(String change)
       throws Exception {
     contentType = "text/event-stream";

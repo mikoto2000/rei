@@ -3,6 +3,7 @@ package dev.mikoto2000.rei.llm;
 import dev.mikoto2000.rei.context.RunCancellationStatus;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventPublisher;
+import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
 import io.micrometer.observation.ObservationRegistry;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;

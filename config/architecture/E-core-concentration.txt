@@ -244,7 +244,6 @@ business: dev.mikoto2000.rei.dot.DotResumeService -> dev.mikoto2000.rei.core.dep
 business: dev.mikoto2000.rei.dot.DotResumeService -> dev.mikoto2000.rei.core.dependency.PersistentDependencyRepository$Entry
 business: dev.mikoto2000.rei.dot.DotResumeService -> dev.mikoto2000.rei.core.policy.ToolPermissionProperties
 business: dev.mikoto2000.rei.dot.DotResumeService -> dev.mikoto2000.rei.core.project.ProjectContext
-business: dev.mikoto2000.rei.dot.DotTools -> dev.mikoto2000.rei.core.stagnation.RunExecutionContext
 business: dev.mikoto2000.rei.episode.EpisodeSearchService -> dev.mikoto2000.rei.core.chat.AgentRunContext
 business: dev.mikoto2000.rei.episode.EpisodeSearchService -> dev.mikoto2000.rei.core.chat.AgentRunScope
 business: dev.mikoto2000.rei.episode.EpisodeSearchService -> dev.mikoto2000.rei.core.chat.RunCancellation

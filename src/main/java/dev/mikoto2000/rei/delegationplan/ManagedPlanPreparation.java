@@ -102,14 +102,14 @@ final class ManagedPlanPreparation {
     return new Review(attempt.id(), attempt.digest(), receipt);
   }
 
-  PlanHttpDelegationBackend.Operation prepareOperation(
+  FixedSnapshotBackend.Operation prepareOperation(
       ReadingRun owner,
       GoalRepository.Claim goal,
       Review review,
       PlanDisclosure.Profile current,
       String worker,
       Runnable recheck,
-      PlanHttpOperation.Outcomes outcomes,
+      FixedSnapshotOperation.Outcomes outcomes,
       Duration timeout,
       int receiveLimit) {
     var scope = PlanDisclosure.scope(owner);
@@ -161,7 +161,7 @@ final class ManagedPlanPreparation {
     var lease =
         ledger.acquire(scope, attempt.id(), worker, clock.instant(), Duration.ofSeconds(30));
     var tracked =
-        new PlanHttpOperation.Outcomes() {
+        new FixedSnapshotOperation.Outcomes() {
           @Override
           public String preserve(dev.mikoto2000.rei.chatgpt.PlanSseAssembler.Result result) {
             String stored = outcomes.preserve(result);
@@ -172,7 +172,7 @@ final class ManagedPlanPreparation {
           }
 
           @Override
-          public PlanHttpOperation.Validation validate(
+          public FixedSnapshotOperation.Validation validate(
               dev.mikoto2000.rei.chatgpt.PlanSseAssembler.Result result) {
             return outcomes.validate(result);
           }
@@ -188,7 +188,7 @@ final class ManagedPlanPreparation {
             timeout,
             receiveLimit,
             start -> approvals.withPreparedFence(owner, approvalBinding, review.approval(), start));
-    return new PlanHttpDelegationBackend.Operation() {
+    return new FixedSnapshotBackend.Operation() {
       @Override
       public dev.mikoto2000.rei.subagent.SubAgentResult execute(Runnable requestCheck) {
         return operation.execute(() -> {

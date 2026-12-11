@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.core.stagnation;
 
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.llm.OutputLimitDetector;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -604,10 +605,11 @@ public final class StagnationChatModel implements ChatModel {
 
   /** Keep recovery on ledger work rather than profile switches, report rewrites or final prose. */
   private Prompt reviewRecoveryPrompt(Prompt prompt, RunExecutionContext context) {
-    if (assemblePrompt == null
-        || !(prompt.getOptions() instanceof ToolCallingChatOptions options)) return prompt;
+    if (assemblePrompt == null || !(prompt.getOptions() instanceof ToolCallingChatOptions options))
+      return prompt;
     var toolContext = options.getToolContext();
-    if (toolContext == null || !Boolean.TRUE.equals(toolContext.get(REVIEW_RECOVERY))) return prompt;
+    if (toolContext == null || !Boolean.TRUE.equals(toolContext.get(REVIEW_RECOVERY)))
+      return prompt;
     var required = reviewRecoveryTools.apply(context.runContext());
     var availableCallbacks = options.getToolCallbacks();
     if (required == null || required.isEmpty() || availableCallbacks == null) return prompt;
@@ -744,9 +746,7 @@ public final class StagnationChatModel implements ChatModel {
     List<ToolCallback> callbacks = new ArrayList<>();
     var configuredCallbacks = options.getToolCallbacks();
     var owner = context.runContext();
-    boolean limitedTools =
-        owner != null
-            && owner.toolScope() != dev.mikoto2000.rei.core.chat.AgentRunContext.ToolScope.STANDARD;
+    boolean limitedTools = owner != null && owner.toolScope() != ToolScope.STANDARD;
     if (configuredCallbacks != null)
       for (ToolCallback callback : configuredCallbacks)
         if (!limitedTools || owner.toolScope().permits(callback.getToolDefinition().name()))

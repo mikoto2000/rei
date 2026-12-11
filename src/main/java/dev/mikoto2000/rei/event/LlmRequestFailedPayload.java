@@ -10,7 +10,8 @@ import dev.mikoto2000.rei.modeloptions.LlmModelName;
  * @param error エラー
  * @param model 部分応答で報告されたモデル名。取得できない場合は UNKNOWN
  */
-public record LlmRequestFailedPayload(String requestId, long durationMs, ErrorInformation error, String model)
+public record LlmRequestFailedPayload(
+    String requestId, long durationMs, ErrorInformation error, String model)
     implements AgentEventPayload {
   public LlmRequestFailedPayload {
     model = LlmModelName.normalize(model);

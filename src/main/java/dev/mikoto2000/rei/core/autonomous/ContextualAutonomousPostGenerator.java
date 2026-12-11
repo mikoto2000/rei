@@ -2,6 +2,7 @@ package dev.mikoto2000.rei.core.autonomous;
 
 import dev.mikoto2000.rei.autonomous.AutonomousPostGenerator;
 import dev.mikoto2000.rei.autonomous.AutonomousPublicSources;
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.ChatExecutionResult;
 import dev.mikoto2000.rei.llm.ConversationIds;
@@ -17,14 +18,6 @@ import java.util.function.Supplier;
     name = {"enabled", "bluesky.enabled"},
     havingValue = "true")
 public final class ContextualAutonomousPostGenerator implements AutonomousPostGenerator {
-  private static final String DRAFT_REQUEST = "今回は Bluesky の投稿案を考え、ドラフトとして返してください。公開しないでください。";
-
-  public static boolean isLegacyDraftRequest(String request) {
-    return request != null
-        && request.contains(
-            DRAFT_REQUEST + "\n通常の Rei として、直近の会話・活動の文脈と、必要なら検索・記事取得ツールを使って考えてください。");
-  }
-
   @FunctionalInterface
   interface Execution {
     ChatExecutionResult call(
@@ -194,10 +187,7 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
         selection
             .get()
             .asReadOnly()
-            .withToolScope(
-                webSearch
-                    ? AgentRunContext.ToolScope.STANDARD
-                    : AgentRunContext.ToolScope.DRAFT_CONTEXT_ONLY);
+            .withToolScope(webSearch ? ToolScope.STANDARD : ToolScope.DRAFT_CONTEXT_ONLY);
     String research =
         webSearch
             ? """
@@ -205,14 +195,14 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
             投稿方針に検索する話題の指定があれば、実際に検索し記事を読んでから判断してください。
             """
             : """
-            直近の会話や活動から、共有する価値のある具体的な話題を探してください。
-          Web 検索や URL の取得は行わないでください。
-            投稿方針は話題選びの指針として扱い、会話や活動に話題がなければ SKIP を返してください。
+              直近の会話や活動から、共有する価値のある具体的な話題を探してください。
+            Web 検索や URL の取得は行わないでください。
+              投稿方針は話題選びの指針として扱い、会話や活動に話題がなければ SKIP を返してください。
             """;
     var prompt =
         persona.get()
             + "\n"
-            + DRAFT_REQUEST
+            + dev.mikoto2000.rei.autonomous.DraftRequest.INSTRUCTION
             + "\n"
             + research
             + """

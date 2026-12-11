@@ -60,6 +60,8 @@ class PlanAppServerRpcTest {
     /** 検証に使う終了済み。 */
     boolean closed;
 
+    java.util.function.Consumer<Duration> onPoll = ignored -> {};
+
     /** 検証条件に必要な値を受け取り、Fakeを用意する。 */
     Fake(String... tail) {
       incoming.addAll(List.of(INIT, PROFILE, THREAD, TURN));
@@ -77,6 +79,7 @@ class PlanAppServerRpcTest {
 
     /** {@code poll} の条件を再現するための補助情報を返す。 */
     public String poll(Duration timeout) {
+      onPoll.accept(timeout);
       return incoming.poll();
     }
 
@@ -84,6 +87,74 @@ class PlanAppServerRpcTest {
     public void close() {
       closed = true;
     }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {0, 1, 4})
+  void handshakeRpcAndTurnShareTheRemainingBudget(int replies) {
+    var time = new java.util.concurrent.atomic.AtomicLong();
+    var session = new Fake();
+    var frames = new ArrayList<>(session.incoming);
+    session.incoming.clear();
+    session.incoming.addAll(frames.subList(0, replies));
+    session.incoming.add("");
+    var budget = Duration.ofSeconds(45);
+    session.onPoll =
+        wait -> {
+          if ("".equals(session.incoming.peek())) time.set(budget.toNanos());
+        };
+    var rpc = new PlanAppServerRpc("0.154.0", "linux", null, time::get);
+    java.util.function.Supplier<PlanAppServerRpc.Outcome> execute =
+        () ->
+            rpc.execute(
+                session,
+                "/isolated/workspace",
+                "model",
+                "instructions",
+                List.of(),
+                budget,
+                4096,
+                () -> false,
+                () -> {},
+                path -> fail("unexpected tool"));
+    if (replies < 4) {
+      assertEquals(
+          ChatGptException.Code.TIMEOUT, assertThrows(ChatGptException.class, execute::get).code());
+      assertFalse(
+          session.sent.stream()
+              .anyMatch(frame -> "turn/start".equals(frame.path("method").asText())));
+    } else {
+      var outcome = execute.get();
+      assertEquals(PlanSseAssembler.State.OUTCOME_UNKNOWN, outcome.result().state());
+      assertEquals(ChatGptException.Code.TIMEOUT, outcome.result().error());
+      assertTrue(outcome.trace().interruptRequested());
+    }
+    assertTrue(session.closed);
+  }
+
+  @Test
+  void terminalAndUsageArrivingBeforeTurnReplyAreCorrelatedAfterAcceptance() {
+    var session = new Fake();
+    session.incoming.remove(TURN);
+    session.incoming.addAll(List.of(USAGE, USAGE, done("completed"), TURN));
+    var result = run(session, () -> false, path -> fail("unexpected tool")).result();
+    assertEquals(PlanSseAssembler.State.COMPLETED, result.state());
+    assertEquals(17, result.totalTokens());
+    assertEquals(
+        1,
+        session.sent.stream().filter(n -> "turn/start".equals(n.path("method").asText())).count());
+  }
+
+  @Test
+  void terminalWithoutThreadOwnerCannotProveCompletion() {
+    var result =
+        run(
+                new Fake(done("completed").replace("\"threadId\":\"thread-1\",", "")),
+                () -> false,
+                path -> "")
+            .result();
+    assertEquals(PlanSseAssembler.State.OUTCOME_UNKNOWN, result.state());
+    assertTrue(result.text().isEmpty());
   }
 
   /** 同一終端を利用することを確認する。 */

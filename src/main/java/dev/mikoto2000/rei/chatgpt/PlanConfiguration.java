@@ -17,11 +17,19 @@ import org.springframework.context.annotation.Configuration;
 })
 @ConditionalOnProperty(name = "rei.chatgpt-plan.enabled", havingValue = "true")
 public class PlanConfiguration {
+  @Bean
+  @ConditionalOnProperty(name = "rei.chatgpt-plan.app-server.enabled", havingValue = "true")
+  PlanAppServerClient.Launcher appServerLauncher(PlanAppServerProperties settings) {
+    return settings.executionMode().equals("windows")
+        ? new WindowsPlanAppServerLauncher(settings)
+        : new WslPlanAppServerLauncher(settings);
+  }
+
   /** ChatGPTとの連携で用いるCodexアプリケーションサーバーバックエンドを返す。 */
   @Bean
   @ConditionalOnProperty(name = "rei.chatgpt-plan.app-server.enabled", havingValue = "true")
   dev.mikoto2000.rei.subagent.CodexAppServerSubAgentBackend codexAppServerBackend(
-      PlanAppServerProperties settings,
+      PlanAppServerClient.Launcher launcher,
       PlanClient client,
       PlanProperties plan,
       PlanDelegationProperties automatic,
@@ -32,10 +40,6 @@ public class PlanConfiguration {
       dev.mikoto2000.rei.event.AgentEventPublisher publisher,
       Clock clock,
       dev.mikoto2000.rei.application.run.RunRegistry runs) {
-    PlanAppServerClient.Launcher launcher =
-        settings.executionMode().equals("windows")
-            ? new WindowsPlanAppServerLauncher(settings)
-            : new WslPlanAppServerLauncher(settings);
     var adapter = new PlanAppServerClient(client, launcher, permissions);
     var backend =
         new dev.mikoto2000.rei.subagent.ChatGptSubAgentBackend(

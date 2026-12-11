@@ -27,6 +27,8 @@ public interface FixedPlanShell {
 
   Object disclosure(ReadingRun owner, String attempt, String sourceId);
 
+  Object appModels(String environment, String account, boolean refresh, boolean offline);
+
   Object status(java.util.Map<String, Object> profile);
 
   Object route(ReadingRun owner, String action, String profile);

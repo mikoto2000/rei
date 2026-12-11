@@ -21,9 +21,20 @@ public interface DelegationAttemptControl {
       String state,
       List<Operation> operations,
       String remoteStop,
-      String remoteLookup) {
+      String remoteLookup,
+      java.util.Map<String, String> runtime) {
+    public Report(
+        String attempt,
+        String state,
+        List<Operation> operations,
+        String remoteStop,
+        String remoteLookup) {
+      this(attempt, state, operations, remoteStop, remoteLookup, java.util.Map.of());
+    }
+
     public Report {
       operations = List.copyOf(operations);
+      runtime = java.util.Map.copyOf(runtime);
     }
   }
 

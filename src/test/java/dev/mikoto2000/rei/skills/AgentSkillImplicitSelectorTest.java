@@ -26,7 +26,7 @@ class AgentSkillImplicitSelectorTest {
                     "fixture-binding"))
             .build();
     when(provider.inheritedChatRequest("agent-skills", null))
-        .thenReturn(new dev.mikoto2000.rei.llm.AuxiliaryChatRequest(model, options));
+        .thenReturn(new dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest(model, options));
     when(model.stream(Mockito.any(org.springframework.ai.chat.prompt.Prompt.class)))
         .thenAnswer(invocation -> {
           var prompt = (org.springframework.ai.chat.prompt.Prompt) invocation.getArgument(0);

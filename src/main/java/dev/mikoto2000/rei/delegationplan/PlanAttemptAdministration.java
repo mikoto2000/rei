@@ -49,6 +49,24 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
       case SHOW -> {}
     }
     var result = ledger.inspect(scope, attempt).orElseThrow();
+    var runtime = new java.util.LinkedHashMap<String, String>();
+    ledger
+        .appSession(scope, attempt)
+        .ifPresent(session -> {
+          runtime.put("instance", session.instance());
+          if (session.observedTokens() != null)
+            runtime.put("observedTokens", session.observedTokens().toString());
+          if (session.terminalStatus() != null)
+            runtime.put("terminalStatus", session.terminalStatus());
+          if (session.finalItem() != null) runtime.put("finalItem", session.finalItem());
+          runtime.put("operation", session.operation());
+          runtime.put("stage", session.stage());
+          if (session.hostDeadline() != null)
+            runtime.put("hostDeadline", session.hostDeadline().toString());
+          if (session.thread() != null) runtime.put("thread", session.thread());
+          if (session.turn() != null) runtime.put("turn", session.turn());
+          runtime.put("interruptRequested", Boolean.toString(session.interruptRequested()));
+        });
     return new Report(
         result.id(),
         result.state().name(),
@@ -63,7 +81,8 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
                         ? summary(scope, op.validatedRef())
                         : null))
             .toList(),
+        runtime.isEmpty() ? "UNSUPPORTED" : "LIVE_INTERRUPT_BEST_EFFORT",
         "UNSUPPORTED",
-        "UNSUPPORTED");
+        runtime);
   }
 }

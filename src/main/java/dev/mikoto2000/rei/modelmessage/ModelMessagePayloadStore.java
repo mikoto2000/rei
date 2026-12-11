@@ -213,8 +213,8 @@ public final class ModelMessagePayloadStore {
       identifier(run);
       java.util.Objects.requireNonNull(origin);
       entries = java.util.List.copyOf(entries);
-      if (schemaVersion != 1
-          || input != null && input.traceSize() > entries.size()) throw rejected();
+      if (schemaVersion != 1 || input != null && input.traceSize() > entries.size())
+        throw rejected();
     }
 
     /** The latest actual input followed by responses accepted after that request was sent. */
@@ -241,15 +241,19 @@ public final class ModelMessagePayloadStore {
 
     /** Drop an incomplete replay batch while preserving the input's position in the trace. */
     public History withoutReferences(java.util.Set<Ref> omitted) {
-      var retained = entries.stream().filter(entry -> !omitted.contains(entry.reference())).toList();
+      var retained =
+          entries.stream().filter(entry -> !omitted.contains(entry.reference())).toList();
       var retainedInput =
           input == null
               ? null
               : new Input(
                   input.entries().stream()
-                      .filter(entry -> !omitted.contains(entry.reference())).toList(),
-                  (int) entries.subList(0, input.traceSize()).stream()
-                      .filter(entry -> !omitted.contains(entry.reference())).count(),
+                      .filter(entry -> !omitted.contains(entry.reference()))
+                      .toList(),
+                  (int)
+                      entries.subList(0, input.traceSize()).stream()
+                          .filter(entry -> !omitted.contains(entry.reference()))
+                          .count(),
                   input.preparationFingerprint());
       return new History(schemaVersion, run, origin, retained, retainedInput);
     }

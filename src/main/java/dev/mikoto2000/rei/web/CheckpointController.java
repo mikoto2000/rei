@@ -20,7 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 @ConditionalOnProperty(name = "rei.web.enabled", havingValue = "true")
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @RequestMapping("/api/v1/projects/{projectId}/checkpoints")
-public class CheckpointController {
+public final class CheckpointController {
   /** サービス。 */
   private final java.util.function.Function<String, java.util.List<PersistentCheckpoint>>
       listCheckpoints;

@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 import dev.mikoto2000.rei.application.run.RunRegistry;
 import dev.mikoto2000.rei.application.run.RunService;
 import dev.mikoto2000.rei.application.run.RunStatus;
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.ChatExecutionResult;
 import dev.mikoto2000.rei.core.chat.ChatExecutionService;
@@ -66,7 +67,7 @@ class AutonomousDraftRunLifecycleTest {
     var owner =
         new AgentRunContext("waiting-draft", "session", java.nio.file.Path.of("."), "project")
             .asReadOnly()
-            .withToolScope(AgentRunContext.ToolScope.DRAFT_CONTEXT_ONLY);
+            .withToolScope(ToolScope.DRAFT_CONTEXT_ONLY);
     doAnswer(
             call -> {
               detached.countDown();

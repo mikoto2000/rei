@@ -8,6 +8,7 @@ import dev.mikoto2000.rei.checkpoint.PersistentCheckpoint.Operation;
 import dev.mikoto2000.rei.checkpoint.PersistentCheckpoint.OperationStatus;
 import dev.mikoto2000.rei.checkpoint.PersistentCheckpoint.ProcessRef;
 import dev.mikoto2000.rei.context.TaskStateSnapshot;
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.core.actionplan.ActionPlan;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.AgentRunScope;
@@ -55,10 +56,12 @@ import org.springframework.stereotype.Service;
 @Service
 public class PersistentCheckpointService implements AutoCloseable {
   private dev.mikoto2000.rei.llm.discovery.ToolDiscovery toolDiscovery;
-  private ObjectProvider<dev.mikoto2000.rei.llm.ChatConnectionService> chatConnections;
+  private ObjectProvider<? extends dev.mikoto2000.rei.modeloptions.CurrentChatSelection>
+      chatConnections;
 
   @org.springframework.beans.factory.annotation.Autowired
-  void setChatConnections(ObjectProvider<dev.mikoto2000.rei.llm.ChatConnectionService> value) {
+  void setChatConnections(
+      ObjectProvider<? extends dev.mikoto2000.rei.modeloptions.CurrentChatSelection> value) {
     chatConnections = value;
   }
 
@@ -768,9 +771,9 @@ public class PersistentCheckpointService implements AutoCloseable {
               .withToolScope(
                   next.toolScope() == null
                           && next.mode() == AgentRunContext.Mode.READ_ONLY
-                          && dev.mikoto2000.rei.core.autonomous.ContextualAutonomousPostGenerator
-                              .isLegacyDraftRequest(next.request())
-                      ? AgentRunContext.ToolScope.DRAFT_CONTEXT_ONLY
+                          && dev.mikoto2000.rei.autonomous.DraftRequest.isLegacyDraftRequest(
+                              next.request())
+                      ? ToolScope.DRAFT_CONTEXT_ONLY
                       : next.toolScope());
       var registry = runs.getIfAvailable();
       var runner = lifecycle.getIfAvailable();

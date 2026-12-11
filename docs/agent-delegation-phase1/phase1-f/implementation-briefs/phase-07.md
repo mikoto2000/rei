@@ -33,3 +33,15 @@
 Live や実データの処分を行う場合は、対象フェーズの gate と別途の実行承認が必要です。対象入口の所有者と既存 ID の継続を保ち、権限／課金／受付の unknown を成功扱いしないでください。
 
 自己レビューの結果と、保留項目・後続への影響も報告してください。この Phase を提出したら作業を止め、利用者から次 Phase の指示を待ってください。
+
+## CLI の Tool 制御境界
+
+Codex CLI と Claude Code について、直接アクセス、固有 Tool、ホスト Tool、Rei 内検証を個別に確認する。固定 Snapshot の Tool-free 経路を先行できる。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r37)。
+
+## 次の Backend での共通化
+
+CLI の終了、停止確認、部分出力、使用量を既存の SSE・RPC の意味に照合する。Phase 7 が先なら共通化レビューを担当する。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r38)。
+
+## CLI の配布物
+
+Codex CLI と Claude Code ごとに、管理された実行体・依存物と実際のインストール領域を特定する。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r40)。

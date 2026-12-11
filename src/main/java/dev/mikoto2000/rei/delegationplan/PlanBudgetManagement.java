@@ -51,13 +51,14 @@ final class PlanBudgetManagement {
         ledger
             .inspect(scope, request.attempt())
             .orElseThrow(() -> new DelegationProblem(Code.EXECUTION_OWNER_DENIED));
+    boolean nativeTurn = ledger.protectedPlan(scope, target.id()).planRef().startsWith("app-v1:");
     String action = request.action();
     if (Set.of("usage", "holds", "exposure").contains(action)) {
       if (request.reason() != null
           || request.until() != null
           || request.unit() != null
           || request.limit() != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
-      return status(target);
+      return status(scope, target, nativeTurn);
     }
     if (request.reason() == null
         || request.reason().isBlank()
@@ -80,8 +81,9 @@ final class PlanBudgetManagement {
         if (request.limit() != 1 || request.unit() != null)
           throw new DelegationProblem(Code.INVALID_ARGUMENTS);
       } else if (!action.equals("add-budget")
-          || !"llm-calls".equals(request.unit())
-          || request.limit() > 16) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+          || !(nativeTurn ? "attempts" : "llm-calls").equals(request.unit())
+          || request.limit() > (nativeTurn ? 1 : 16))
+        throw new DelegationProblem(Code.INVALID_ARGUMENTS);
     }
     if (target.state() != SqliteDelegationLedger.State.UNKNOWN)
       throw new DelegationProblem(Code.CONFLICT);
@@ -185,7 +187,10 @@ final class PlanBudgetManagement {
     return Map.of("state", "APPLIED", "decision", decision.id());
   }
 
-  private Object status(SqliteDelegationLedger.Attempt attempt) {
+  private Object status(
+      SqliteDelegationLedger.Scope scope,
+      SqliteDelegationLedger.Attempt attempt,
+      boolean nativeTurn) {
     var operations = attempt.operations();
     var actions =
         db.read(c -> {
@@ -222,7 +227,7 @@ final class PlanBudgetManagement {
         Map.of(
             "attempt",
             attempt.id(),
-            "strictCallsIssued",
+            nativeTurn ? "runtimeOperationsClaimed" : "strictCallsIssued",
             operations.size(),
             "observedTokenSubtotal",
             operations.stream()
@@ -238,6 +243,15 @@ final class PlanBudgetManagement {
             actions.stream().anyMatch(a -> "release-hold".equals(a.get("kind"))),
             "decisions",
             actions));
+    if (nativeTurn) {
+      report.put("internalModelCalls", "UNKNOWN");
+      ledger
+          .appSession(scope, attempt.id())
+          .ifPresent(session -> {
+            if (session.observedTokens() != null)
+              report.put("observedTokenSubtotal", session.observedTokens());
+          });
+    }
     return report;
   }
 

@@ -122,7 +122,17 @@ final class DelegationConfigLoader {
             || !profiles.keySet().containsAll(value.allowedProfiles()))
           throw invalid("REFERENCE_UNKNOWN", "agents." + value.id());
         for (var profileId : value.allowedProfiles()) {
-          if ("plan-http".equals(profiles.get(profileId).type()) != !policy.sourcePaths().isEmpty())
+          var candidate = profiles.get(profileId);
+          if ("codex-app-server".equals(candidate.type())
+              && !role.definition().requestedTools().isEmpty())
+            throw invalid("APP_SERVER_TOOLS_UNSUPPORTED", "agents." + value.id());
+          if ("codex-app-server".equals(candidate.type())
+              && (policy.strictCalls()
+                  || policy.strictConcurrency()
+                  || !policy.grants().isEmpty()
+                  || value.autoSelect()))
+            throw invalid("POLICY_UNSUPPORTED", "agents." + value.id());
+          if (candidate.fixedExternal() != !policy.sourcePaths().isEmpty())
             throw invalid("POLICY_BACKEND_MISMATCH", "agents." + value.id());
         }
         if (value.enabled() && (!role.enabled() || !policy.enabled() || !profile.enabled()))
@@ -303,6 +313,7 @@ final class DelegationConfigLoader {
     var id = id(p.required("id"), "profile.id");
     String type = p.required("type");
     String connection = null;
+    String environment = null;
     String account = null;
     String route = null;
     switch (type) {
@@ -314,8 +325,14 @@ final class DelegationConfigLoader {
             || !knownConnection.test(connection))
           throw invalid("CONNECTION_UNKNOWN", "settings.connection-ref");
       }
-      case "plan-http" -> {
-        if (!p.mapping("settings").values().isEmpty()) throw invalid("INVALID_FIELDS", "settings");
+      case "plan-http", "codex-app-server" -> {
+        if ("codex-app-server".equals(type)) {
+          environment =
+              id(
+                  p.mapping("settings", "environment-ref").required("environment-ref"),
+                  "settings.environment-ref");
+        } else if (!p.mapping("settings").values().isEmpty())
+          throw invalid("INVALID_FIELDS", "settings");
         var auth = p.mapping("auth", "method", "ref");
         if (!auth.required("method").equals("plan-registration"))
           throw invalid("INVALID_AUTH_METHOD", "auth.method");
@@ -330,14 +347,22 @@ final class DelegationConfigLoader {
     if (!(mode.equals("explicit") && chosen != null
         || mode.equals("backend-default") && chosen == null))
       throw invalid("INVALID_MODEL_MODE", "model.mode");
-    if ("plan-http".equals(type)
+    if (!"rei".equals(type)
         && (!"explicit".equals(mode) || !chosen.matches("[A-Za-z0-9_.-]{1,128}")))
       throw invalid("INVALID_MODEL_MODE", "model.mode");
     Set<String> allowed = model.strings("allowed-ids", 32);
     if (chosen != null && !allowed.isEmpty() && !allowed.contains(chosen))
       throw invalid("MODEL_DENIED", "model.id");
     return new DelegationDefinitions.Profile(
-        id, type, connection, chosen, allowed, p.flag("enabled", true), account, route);
+        id,
+        type,
+        connection,
+        chosen,
+        allowed,
+        p.flag("enabled", true),
+        account,
+        route,
+        environment);
   }
 
   private static DelegationDefinitions.Policy policy(Object input) {
@@ -436,7 +461,8 @@ final class DelegationConfigLoader {
         Math.min(snapshotBytes, 262144),
         grants,
         calls,
-        units.values().containsKey("external-concurrency"));
+        units.values().containsKey("external-concurrency"),
+        units.values().containsKey("llm-calls"));
   }
 
   private static DelegationDefinitions.Grant readGrant(Object input, Set<String> policyPaths) {

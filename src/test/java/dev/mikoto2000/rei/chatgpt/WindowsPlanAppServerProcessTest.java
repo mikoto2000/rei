@@ -100,6 +100,15 @@ class WindowsPlanAppServerProcessTest {
       assertTrue(init.path("userAgent").asText().startsWith("rei/0.162.1 "));
       assertEquals("windows", init.path("platformOs").asText());
       session.send("{\"method\":\"initialized\",\"params\":{}}");
+      session.send("{\"id\":6,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}");
+      var account = response(session, 6, json);
+      assertFalse(account.path("requiresOpenaiAuth").asBoolean(true));
+      assertFalse(account.hasNonNull("workspaceRouting"));
+      assertFalse(account.hasNonNull("account"), account.path("account").path("type").asText());
+      session.send("{\"id\":10,\"method\":\"model/list\",\"params\":{\"limit\":100}}");
+      var models = response(session, 10, json);
+      assertTrue(models.path("data").isArray());
+
       session.send(
           json.writeValueAsString(
               Map.of(

@@ -63,11 +63,31 @@ public final class DelegationProblem extends IllegalArgumentException {
     }
   }
 
+  /** Safe local observations that can accompany an unresolved operation. */
+  public enum Reason {
+    RUNTIME_UNAVAILABLE,
+    RUNTIME_VERSION_MISMATCH,
+    HANDSHAKE_FAILED,
+    AUTHENTICATION_UNVERIFIED,
+    CAPABILITY_UNVERIFIED,
+    MODEL_UNAVAILABLE
+  }
+
   private final Code code;
+  private final Reason reason;
 
   public DelegationProblem(Code code) {
+    this(code, null);
+  }
+
+  public DelegationProblem(Code code, Reason reason) {
     super(code.name());
     this.code = code;
+    this.reason = reason;
+  }
+
+  public Reason reason() {
+    return reason;
   }
 
   public Code code() {

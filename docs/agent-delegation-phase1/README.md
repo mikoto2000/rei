@@ -62,3 +62,7 @@ Phase 1-D は実装着手前の詳細レビュー案。基盤コードに変更�
 | [自己レビュー・テスト・Phase 1-F](phase1-e/review-tests-and-handoff.md) | 初期範囲と後続機能、検証、保全 |
 
 追加の利用者判断事項はない。実装と実アカウントの検証は今回の対象外。
+
+## Phase 6 独立レビュー
+
+R37〜R40 の判断、期限、後続フェーズの有効化条件を参照する。 [判断と検証条件](implementation-progress/review-r37-r40.md#r37)。

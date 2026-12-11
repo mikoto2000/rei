@@ -25,7 +25,7 @@ import java.util.function.Consumer;
 /**
  * Executes an approved ordered set of frozen groups. Only a known invalid reply can enter repair.
  */
-final class PlanReviewWorkflow implements PlanHttpDelegationBackend.Operation {
+final class PlanReviewWorkflow implements FixedSnapshotBackend.Operation {
   record Rules(
       List<PlanDisclosure.Document> groups,
       List<String> slots,
@@ -176,7 +176,7 @@ final class PlanReviewWorkflow implements PlanHttpDelegationBackend.Operation {
               clock.instant())) throw new IllegalStateException("Review fenced at receipt");
           if (result.state() != PlanSseAssembler.State.COMPLETED)
             throw new IllegalStateException("Provider confirmed unsuccessful review");
-          PlanHttpOperation.Validation checked;
+          FixedSnapshotOperation.Validation checked;
           try {
             checked = outcomes.validate(result);
           } catch (SubAgentValidationException invalid) {

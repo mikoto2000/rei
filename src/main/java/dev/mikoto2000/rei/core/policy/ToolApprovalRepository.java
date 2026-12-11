@@ -427,30 +427,37 @@ public class ToolApprovalRepository
             digest,
             clock.millis())
         .update();
-    var prepared =
-        db.sql(
-                """
-                SELECT * FROM tool_approvals WHERE id=? AND project=? AND session=? AND run=?
-                AND tool=? AND digest=? AND status='DELEGATION_PREPARED' AND expires>?
-                """)
-            .params(
-                id,
-                owner.projectId(),
-                owner.conversationId(),
-                owner.runId(),
-                DELEGATION_TOOL,
-                digest,
-                clock.millis())
-            .query(ROW)
-            .optional()
-            .orElseThrow(
-                () -> new IllegalStateException("No live human approval for the fixed delegation"));
-    return new PreparedDelegationReceipt(
-        prepared.id(),
-        LOCAL_OPERATOR,
-        binding.attemptId(),
-        binding.planDigest(),
-        prepared.expiresAt());
+    return preparedReceipt(id, owner, binding, digest);
+  }
+
+  private DelegationReceipt preparedReceipt(
+      String id,
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
+      DelegationBinding binding,
+      String digest) {
+    return db.sql(
+            """
+            SELECT id,expires FROM tool_approvals WHERE id=? AND project=? AND session=? AND run=?
+            AND tool=? AND digest=? AND status='DELEGATION_PREPARED' AND expires>?
+            """)
+        .params(
+            id,
+            owner.projectId(),
+            owner.conversationId(),
+            owner.runId(),
+            DELEGATION_TOOL,
+            digest,
+            clock.millis())
+        .query((rs, index) ->
+            new PreparedDelegationReceipt(
+                rs.getString("id"),
+                LOCAL_OPERATOR,
+                binding.attemptId(),
+                binding.planDigest(),
+                Instant.ofEpochMilli(rs.getLong("expires"))))
+        .optional()
+        .orElseThrow(
+            () -> new IllegalStateException("No live human approval for the fixed delegation"));
   }
 
   @Override
@@ -477,6 +484,16 @@ public class ToolApprovalRepository
             new DelegationBinding(binding.attempt(), binding.digest(), binding.deadline()));
     return new dev.mikoto2000.rei.toolcontract.DelegationApprovalPort.Receipt(
         prepared.approvalId(), prepared.approver(), prepared.expiresAt());
+  }
+
+  @Override
+  public void requirePrepared(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
+      dev.mikoto2000.rei.toolcontract.DelegationApprovalPort.Binding binding,
+      String approvalId) {
+    validate(owner);
+    var approved = new DelegationBinding(binding.attempt(), binding.digest(), binding.deadline());
+    preparedReceipt(approvalId, owner, approved, actionDigest(delegationInput(approved), owner));
   }
 
   @Override

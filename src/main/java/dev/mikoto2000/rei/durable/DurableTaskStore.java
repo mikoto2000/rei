@@ -171,7 +171,9 @@ public final class DurableTaskStore {
     return read(db -> status(db, scope, id));
   }
 
-  /** Read-only lookup for optional references. Missing and out-of-scope tasks are indistinguishable. */
+  /**
+   * Read-only lookup for optional references. Missing and out-of-scope tasks are indistinguishable.
+   */
   public java.util.Optional<Task> findStatus(Scope scope, String id) {
     return read(db -> java.util.Optional.ofNullable(findStatus(db, scope, id)));
   }

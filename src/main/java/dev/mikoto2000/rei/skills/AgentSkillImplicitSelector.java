@@ -36,7 +36,7 @@ public class AgentSkillImplicitSelector implements AgentSkillImplicitSelection {
 
   private final java.time.Duration selectorTimeout;
 
-  private final java.util.function.Supplier<dev.mikoto2000.rei.llm.AuxiliaryChatRequest>
+  private final java.util.function.Supplier<dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest>
       inheritedRequest;
 
   /** スキルの利用を利用するため、指定を補って共通の初期化へ引き渡す。 */
