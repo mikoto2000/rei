@@ -24,6 +24,7 @@ public final class CopilotRuntimePeer {
     if (product && !"offline-fixture-token".equals(System.getenv("COPILOT_SDK_AUTH_TOKEN")))
       throw new IllegalStateException("credential");
     var in = new BufferedInputStream(System.in);
+    com.fasterxml.jackson.databind.JsonNode delayed = null;
     while (true) {
       var header = new StringBuilder();
       while (header.indexOf("\r\n\r\n") < 0) {
@@ -73,7 +74,18 @@ public final class CopilotRuntimePeer {
           };
       if ("session.send".equals(req.path("method").asText()) && mode.endsWith("disconnect")) return;
       write(Map.of("jsonrpc", "2.0", "id", req.get("id"), "result", result));
-      if ("session.send".equals(req.path("method").asText())) {
+      if ("session.send".equals(req.path("method").asText())
+          && (mode.endsWith("stop") || mode.endsWith("revoked"))) {
+        delayed = params;
+        continue;
+      }
+      boolean late = delayed != null && "session.abort".equals(req.path("method").asText());
+      if ("session.send".equals(req.path("method").asText()) || late) {
+        if (late) {
+          params = delayed;
+          delayed = null;
+          session = params.path("sessionId").asText();
+        }
         String answer = "fixture answer";
         if (product) {
           var source = JSON.readTree(params.path("prompt").asText()).path("sources").get(0);
@@ -114,7 +126,6 @@ public final class CopilotRuntimePeer {
                               "sha256",
                               source.path("sha256").asText()))));
         }
-        if (mode.endsWith("stop") || mode.endsWith("revoked")) continue;
         if (mode.endsWith("permission")) {
           write(
               Map.of(
@@ -143,7 +154,7 @@ public final class CopilotRuntimePeer {
                 "messageId",
                 "msg-fixture",
                 "turnId",
-                turn,
+                mode.endsWith("foreign-user-turn") ? "different-turn" : turn,
                 "content",
                 params.path("prompt").asText()));
         event(
@@ -165,15 +176,18 @@ public final class CopilotRuntimePeer {
                 "content",
                 answer));
         var usage =
-            Map.of(
-                "model",
-                "fixture-model",
-                "apiCallId",
-                "api-fixture",
-                "inputTokens",
-                10,
-                "outputTokens",
-                4);
+            new java.util.HashMap<String, Object>(
+                Map.of(
+                    "model",
+                    "fixture-model",
+                    "apiCallId",
+                    "api-fixture",
+                    "inputTokens",
+                    10,
+                    "outputTokens",
+                    4));
+        if (mode.endsWith("fallback")) usage.put("responseModel", "alternate-model");
+        if (mode.endsWith("tool-usage")) usage.put("numToolCalls", 1);
         if (!mode.endsWith("no-usage")) event(session, "assistant.usage", usage);
         if (mode.endsWith("duplicate")) event(session, "assistant.usage", usage);
         event(session, "assistant.turn_end", Map.of("turnId", turn));

@@ -55,15 +55,7 @@ public final class PlanShellExecution
     this.runtime = runtime;
   }
 
-  private CopilotDelegation copilot;
-
-  @org.springframework.beans.factory.annotation.Autowired
-  public void configureCopilot(CopilotDelegation provider) {
-    copilot = provider;
-    if (!settings.enabled() && provider.settings().enabled())
-      independentWitness =
-          database.usePlanCredentialDirectory(provider.settings().witnessDirectory());
-  }
+  private final CopilotDelegation copilot;
 
   private CopilotDelegation.Binding copilotBinding(DelegationDefinitions.Profile profile) {
     if (copilot == null) throw new DelegationProblem(Code.DISABLED);
@@ -101,7 +93,7 @@ public final class PlanShellExecution
   private final ProtectedDelegationSnapshots snapshots;
   private final PlanDisclosure disclosure;
   private final PlanShellActivations activations;
-  private boolean independentWitness;
+  private final boolean independentWitness;
   private final dev.mikoto2000.rei.storage.PlanSafetyControls safety;
   private final DelegationApprovalPort approvals;
   private final FixedPlanPermissions permissions;
@@ -118,6 +110,7 @@ public final class PlanShellExecution
   public PlanShellExecution(
       DelegationAdministration administration,
       @org.jspecify.annotations.Nullable PlanClient client,
+      java.util.Optional<CopilotDelegation> copilot,
       SqliteDelegationLedger ledger,
       StorageObjectRegistry storage,
       DelegationApprovalPort approvals,
@@ -136,12 +129,19 @@ public final class PlanShellExecution
     this.tokenCeiling = budgets::getStandaloneMaxTotalTokens;
     this.administration = administration;
     this.client = client;
+    this.copilot = copilot.orElse(null);
     this.ledger = ledger;
     this.database = new StorageDatabase(storage.root());
     this.snapshots = new ProtectedDelegationSnapshots(database);
     this.disclosure = new PlanDisclosure(snapshots);
     this.independentWitness =
-        settings.enabled() && database.usePlanCredentialDirectory(settings.credentialDirectory());
+        settings.enabled()
+            ? database.usePlanCredentialDirectory(settings.credentialDirectory())
+            : copilot
+                .filter(service -> service.settings().enabled())
+                .map(service ->
+                    database.usePlanCredentialDirectory(service.settings().witnessDirectory()))
+                .orElse(false);
     this.activations = new PlanShellActivations(database);
     this.safety = new dev.mikoto2000.rei.storage.PlanSafetyControls(database);
     this.approvals = approvals;
@@ -297,7 +297,9 @@ public final class PlanShellExecution
     var result = new java.util.LinkedHashMap<>(profile);
     if ("copilot".equals(profile.get("backend"))) {
       result.put("sdkVersion", dev.mikoto2000.rei.copilot.CopilotInstallation.SDK_VERSION);
-      result.put("runtimeVersion", dev.mikoto2000.rei.copilot.CopilotInstallation.RUNTIME_VERSION);
+      result.put(
+          "expectedRuntimeVersion", dev.mikoto2000.rei.copilot.CopilotInstallation.RUNTIME_VERSION);
+      result.put("handshake", "CHECKED_ON_LAUNCH");
       result.put("remoteStop", "BEST_EFFORT");
       result.put("lookup", "UNSUPPORTED");
       result.put("tools", "DENIED");

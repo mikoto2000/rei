@@ -206,6 +206,11 @@ class PlanShellExecutionTest {
         "product-no-usage",
         "product-duplicate",
         "product-foreign",
+        "product-foreign-user-turn",
+        "product-fallback",
+        "product-tool-usage",
+        "product-denied-model",
+        "product-unbound-route",
         "product-permission",
         "product-stop",
         "product-revoked"
@@ -214,6 +219,9 @@ class PlanShellExecutionTest {
     scenario(
         mode.endsWith("disconnect")
             || mode.endsWith("foreign")
+            || mode.endsWith("foreign-user-turn")
+            || mode.endsWith("fallback")
+            || mode.endsWith("tool-usage")
             || mode.endsWith("permission")
             || mode.endsWith("stop")
             || mode.endsWith("revoked"),
@@ -368,10 +376,15 @@ class PlanShellExecutionTest {
         command.configureExecution(null, projects);
         command.configureDelegation(administration);
         command.configureAttempts(new PlanAttemptAdministration(ledger, clock));
+        var copilotBackend =
+            copilotMode
+                ? dev.mikoto2000.rei.copilot.CopilotFixture.provider(root, clock, appMode)
+                : null;
         var fixedPlans =
             new PlanShellExecution(
                 administration,
                 copilotMode ? null : client,
+                java.util.Optional.ofNullable(copilotBackend),
                 ledger,
                 new StorageObjectRegistry(root.resolve("data")),
                 approvals,
@@ -402,9 +415,7 @@ class PlanShellExecutionTest {
                 new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
                     true, Set.of("default"), Set.of("allowed")));
         if (copilotMode) {
-          var backend = dev.mikoto2000.rei.copilot.CopilotFixture.provider(root, clock, appMode);
-          fixedPlans.configureCopilot(backend);
-          administration.configureCopilotCatalog(backend);
+          administration.configureCopilotCatalog(copilotBackend);
         } else if (appMode != null) {
           var launcher =
               dev.mikoto2000.rei.chatgpt.AppServerTurnFixture.launcher(
@@ -512,6 +523,21 @@ class PlanShellExecutionTest {
                       "json"))
               .isZero();
           assertThat(output.toString()).contains("PLAN_PROVIDER_", "allowed");
+        }
+        if ("product-denied-model".equals(appMode) || "product-unbound-route".equals(appMode)) {
+          var file = configDir.resolve("plan.yaml");
+          String yaml = Files.readString(file);
+          Files.writeString(
+              file,
+              appMode.endsWith("model")
+                  ? yaml.replace("id: fixture-model", "id: missing-model")
+                  : yaml.replace("billing-route: fixture-plan", "billing-route: different-payer"));
+          assertThat(shell.execute("config", "reload")).isZero();
+          assertThat(shell.execute("backend", "route", "activate", "personal")).isNotZero();
+          assertThat(shell.execute("plan", "inspect", "--task", "review", "--source", "docs/a.md"))
+              .isNotZero();
+          assertThat(wire).isEmpty();
+          return;
         }
         String[] plan = {
           "plan",
@@ -702,6 +728,16 @@ class PlanShellExecutionTest {
                 .containsEntry("abort_requested", "0");
             if (!appMode.endsWith("no-usage")) assertThat(journal).containsKey("usage_samples");
           }
+          var reopened = new SqliteDelegationLedger(new StorageDatabase(root.resolve("data")));
+          command.configureAttempts(new PlanAttemptAdministration(reopened, clock));
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute("attempt", "show", id, "--format", "json")).isZero();
+          assertThat(output.toString())
+              .contains(journal.get("operation"), journal.get("session"), attempt.state().name());
+          assertThat(shell.execute("attempt", "reconcile", id)).isZero();
+          for (String view : List.of("usage", "exposure", "holds"))
+            assertThat(shell.execute("budget", view, id)).isZero();
+          assertThat(shell.execute("backend", "route", "suspend", "personal")).isZero();
           assertThat(shell.execute(run)).isNotZero();
           assertThat(wire).isEmpty();
           return;

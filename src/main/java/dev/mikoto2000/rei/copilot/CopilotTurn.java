@@ -227,7 +227,7 @@ public final class CopilotTurn {
     private final Map<String, Usage> requests = new java.util.LinkedHashMap<>();
     private final String prompt;
     private final CompletableFuture<Result> done = new CompletableFuture<>();
-    private String message, turn, finalMessage, text;
+    private String message, userTurn, interaction, turn, finalMessage, text;
     private Long tokens;
     private boolean incompleteUsage;
     private boolean ended;
@@ -265,6 +265,11 @@ public final class CopilotTurn {
             if (message != null
                 || !clientTurn.equals(d.clientTurnId())
                 || !id(d.messageId())
+                || d.turnId() != null && !id(d.turnId())
+                || d.interactionId() != null && !id(d.interactionId())
+                || Boolean.TRUE.equals(d.agentAuthored())
+                || Boolean.TRUE.equals(d.isAutopilotContinuation())
+                || d.parentAgentTaskId() != null
                 || !prompt.equals(d.content())
                 || d.transformedContent() != null && !prompt.equals(d.transformedContent())
                 || d.attachments() != null && !d.attachments().isEmpty()
@@ -272,12 +277,22 @@ public final class CopilotTurn {
                 || d.hostInstructionsAfter() != null && !d.hostInstructionsAfter().isEmpty())
               throw CopilotRuntime.unavailable();
             message = d.messageId();
+            userTurn = d.turnId();
+            interaction = d.interactionId();
           }
           case AssistantTurnStartEvent item -> {
             var d = item.getData();
-            if (message == null || turn != null || !id(d.turnId()) || !model.equals(d.model()))
-              throw CopilotRuntime.unavailable();
+            if (message == null
+                || turn != null
+                || !id(d.turnId())
+                || !model.equals(d.model())
+                || userTurn != null && !userTurn.equals(d.turnId())
+                || d.parentToolCallId() != null
+                || interaction != null
+                    && d.interactionId() != null
+                    && !interaction.equals(d.interactionId())) throw CopilotRuntime.unavailable();
             turn = d.turnId();
+            if (d.interactionId() != null) interaction = d.interactionId();
             journal.observe(turn, null, null);
           }
           case AssistantMessageEvent item -> {
@@ -285,6 +300,9 @@ public final class CopilotTurn {
             if (ended
                 || turn == null
                 || !turn.equals(d.turnId())
+                || interaction != null
+                    && d.interactionId() != null
+                    && !interaction.equals(d.interactionId())
                 || finalMessage != null
                 || !id(d.messageId())
                 || d.content() == null
@@ -337,13 +355,20 @@ public final class CopilotTurn {
                 journal.observe(turn, finalMessage, tokens);
               }
             }
-            if (requests.size() > 1
+            if (d.responseModel() != null && !model.equals(d.responseModel())
+                || d.numToolCalls() != null && d.numToolCalls() != 0
+                || d.availableToolCount() != null && d.availableToolCount() != 0
+                || requests.size() > 1
                 || d.attemptIndex() != null && d.attemptIndex() != 0
                 || d.retryIndex() != null && d.retryIndex() != 0
                 || Boolean.TRUE.equals(d.afterResume())) throw CopilotRuntime.unavailable();
           }
           case AssistantTurnEndEvent item -> {
-            if (ended || turn == null || !turn.equals(item.getData().turnId()))
+            if (ended
+                || turn == null
+                || !turn.equals(item.getData().turnId())
+                || item.getData().parentToolCallId() != null
+                || item.getData().model() != null && !model.equals(item.getData().model()))
               throw CopilotRuntime.unavailable();
             ended = true;
           }
