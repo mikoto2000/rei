@@ -21,6 +21,15 @@ import org.springframework.ai.openai.responses.OpenAiResponsesChatOptions;
 /** SDK serialization fixtures only: no account, DNS, public HTTP or real inference. */
 class PlanResponsesRequestTest {
   @Test
+  void auxiliaryInferenceRequiresAnAcceptedConnectionEvenWhenBothContextsAreAbsent() {
+    var missing = org.springframework.ai.openai.OpenAiChatOptions.builder().build();
+    var request = new AuxiliaryChatRequest(org.mockito.Mockito.mock(org.springframework.ai.chat.model.ChatModel.class), missing);
+    assertThatThrownBy(() -> request.singleRequest(missing, Map.of()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("connection");
+  }
+
+  @Test
   void summaryUsesSelectedPlanTransportWithoutParentReplayOrUnsupportedOutputLimit() {
     try (var fixture = new Fixture()) {
       var base = RunNativeOptions.options(fixture.pin);
