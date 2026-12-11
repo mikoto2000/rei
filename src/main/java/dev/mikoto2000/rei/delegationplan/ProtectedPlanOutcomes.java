@@ -16,7 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Raw terminal evidence and a host-validated result are independent protected records. */
-final class ProtectedPlanOutcomes implements PlanHttpOperation.Outcomes {
+final class ProtectedPlanOutcomes implements FixedSnapshotOperation.Outcomes {
   private final ProtectedDelegationSnapshots storage;
   private final SqliteDelegationLedger.Scope owner;
   private final String attempt;
@@ -47,7 +47,7 @@ final class ProtectedPlanOutcomes implements PlanHttpOperation.Outcomes {
   }
 
   @Override
-  public PlanHttpOperation.Validation validate(PlanSseAssembler.Result result) {
+  public FixedSnapshotOperation.Validation validate(PlanSseAssembler.Result result) {
     if (result.text() == null
         || ExternalDelegationContentGuard.hasUnmaskedCredentials(result.text()))
       throw new IllegalArgumentException("Restricted review result");
@@ -72,7 +72,7 @@ final class ProtectedPlanOutcomes implements PlanHttpOperation.Outcomes {
             clock.instant(),
             parsed,
             List.of());
-    return new PlanHttpOperation.Validation(save(parsed.summary()), accepted);
+    return new FixedSnapshotOperation.Validation(save(parsed.summary()), accepted);
   }
 
   private String save(Object value) {
