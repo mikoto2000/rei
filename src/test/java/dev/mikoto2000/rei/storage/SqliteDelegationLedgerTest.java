@@ -86,6 +86,32 @@ class SqliteDelegationLedgerTest {
   }
 
   @Test
+  void hostActivationReservesActualParentRunExactlyOnceAndKeepsAnUncertainDebit() throws Exception {
+    var db=new StorageDatabase(root);
+    var activationStore=new PlanShellActivations(db);
+    var snapshot=new ProtectedDelegationSnapshots(db).save(OWNER,new byte[]{42});
+    var saved=ledger.prepareProtected(OWNER,new SqliteDelegationLedger.Plan("parent-admission",snapshot.id(),
+        snapshot.sha256(),snapshot.id(),"profile","account","billing-registration","model",NOW.plusSeconds(90),java.util.List.of(PAYLOAD)));
+    var activation=new PlanShellActivations.Activation(saved.id(),"parent","review","profile","approval");
+    activationStore.record(activation,null);
+    var parent=new dev.mikoto2000.rei.core.stagnation.RunExecutionContext("parent",
+        new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0,2),
+        new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(root),
+        new dev.mikoto2000.rei.event.AgentEventFactory(java.time.Clock.systemUTC()), event->{});
+    var budget=parent.sharedLlmReservation();
+    assertThat(budget.tryReserve()).isTrue();
+    var start=new CountDownLatch(1);
+    try(var workers=Executors.newFixedThreadPool(2)) {
+      Callable<String> reserve=()->{start.await();return activationStore.reserve(activation,1,budget);};
+      var a=workers.submit(reserve);var b=workers.submit(reserve);start.countDown();
+      assertThat(a.get()).isEqualTo("parent");assertThat(b.get()).isEqualTo("parent");
+    }
+    assertThat(budget.remaining()).isZero();
+    assertThatThrownBy(()->new PlanShellActivations(db).reserve(activation,1,budget)).isInstanceOf(IllegalArgumentException.class);
+    assertThat(reopen().inspect(OWNER,saved.id()).orElseThrow().operations()).isEmpty();
+  }
+
+  @Test
   void repeatsOnlyIdenticalAdmissionsAndKeepsOwnerScopedReads() {
     var first = ledger.prepare(OWNER, plan("click", "profile-1"));
     assertThat(ledger.prepare(OWNER, plan("click", "profile-1"))).isEqualTo(first);

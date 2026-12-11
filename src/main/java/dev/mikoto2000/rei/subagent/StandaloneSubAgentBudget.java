@@ -11,7 +11,13 @@ import dev.mikoto2000.rei.llm.OutputLimitRunBudget;
  *
  * <p>One explicit ownerless invocation or batch, including repair and semantic judgement.
  */
-final class StandaloneSubAgentBudget implements OutputLimitRunBudget.LlmCallReservation {
+public final class StandaloneSubAgentBudget implements OutputLimitRunBudget.LlmCallReservation {
+  /** The approved activation remains bounded when no global standalone ceiling is configured. */
+  public static dev.mikoto2000.rei.modeloptions.ModelCallReservation forFixedPlan(int plannedCalls,SubAgentProperties properties) {
+    var limits=Limits.from(properties);
+    return new StandaloneSubAgentBudget(new Limits(limits.calls()>0 ? Math.min(limits.calls(),plannedCalls) : plannedCalls,limits.tokens()));
+  }
+
   record Limits(int calls, long tokens) {
     static Limits from(SubAgentProperties properties) {
       return new Limits(

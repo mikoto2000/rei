@@ -46,7 +46,7 @@ class SqlitePlanDispatchOwnershipTest {
   }
 
   @Test
-  void restoringBothDatabasesCannotTurnAnIssuedManagedAccountIntoANewOrLegacyAccount() throws Exception {
+  void restoringStorageCannotTurnAnIssuedManagedAccountIntoANewOrLegacyAccount() throws Exception {
     try(var migration=new StorageMigrationCoordinator(root)){migration.prepare();}
     var original=root.resolve("storage.db");
     var before=root.resolve("before.db");

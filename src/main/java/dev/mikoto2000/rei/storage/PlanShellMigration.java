@@ -13,13 +13,13 @@ final class PlanShellMigration {
       sql.execute("""
           CREATE TABLE delegation_verified_plan_routes(
             scope TEXT PRIMARY KEY REFERENCES delegation_dispatch_routes(scope),
-            registration TEXT NOT NULL, billing_route TEXT NOT NULL, boot TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+            registration TEXT NOT NULL, billing_route TEXT NOT NULL, installation TEXT NOT NULL, boot TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
           ) STRICT
           """);
       sql.execute("""
           CREATE TABLE delegation_grant_requests(
             lineage TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, principal TEXT NOT NULL,
-            name TEXT NOT NULL, revision TEXT NOT NULL, digest TEXT NOT NULL, run TEXT NOT NULL,
+            name TEXT NOT NULL, revision TEXT NOT NULL, digest TEXT NOT NULL, run TEXT NOT NULL, boot TEXT NOT NULL,
             deadline INTEGER NOT NULL, UNIQUE(project,session,principal,name)
           ) STRICT
           """);
@@ -37,6 +37,15 @@ final class PlanShellMigration {
             digest TEXT NOT NULL, source TEXT NOT NULL REFERENCES delegation_snapshots(id),
             rejected INTEGER NOT NULL DEFAULT 0 CHECK(rejected IN (0,1)),
             PRIMARY KEY(attempt,ordinal)
+          ) STRICT
+          """);
+      sql.execute("""
+          CREATE TABLE delegation_budget_actions(
+            id TEXT PRIMARY KEY,attempt TEXT NOT NULL REFERENCES delegation_attempts(id),
+            operation TEXT NOT NULL REFERENCES delegation_operations(id),kind TEXT NOT NULL CHECK(kind IN ('release-hold','add-budget','add-parallel')),
+            digest TEXT NOT NULL,run TEXT NOT NULL,deadline INTEGER NOT NULL,amount INTEGER NOT NULL,until_ms INTEGER NOT NULL,
+            applied INTEGER NOT NULL DEFAULT 0 CHECK(applied IN (0,1)),approval TEXT UNIQUE,child TEXT REFERENCES delegation_attempts(id),
+            UNIQUE(attempt,operation,kind)
           ) STRICT
           """);
       sql.execute("""
@@ -61,7 +70,8 @@ final class PlanShellMigration {
             attempt TEXT PRIMARY KEY REFERENCES delegation_protected_attempts(attempt_id),
             boot TEXT NOT NULL, run TEXT NOT NULL UNIQUE, agent TEXT NOT NULL, profile TEXT NOT NULL,
             approval TEXT NOT NULL UNIQUE, predecessor TEXT UNIQUE REFERENCES delegation_attempts(id),
-            reserved INTEGER NOT NULL DEFAULT 0 CHECK(reserved IN (0,1))
+            call_slots INTEGER NOT NULL DEFAULT 0 CHECK(call_slots>=0),
+            reserved INTEGER NOT NULL DEFAULT 0 CHECK(reserved IN (0,1,2))
           ) STRICT
           """);
     }

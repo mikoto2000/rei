@@ -25,17 +25,22 @@ public final class PlanShellActivations {
           INSERT INTO delegation_dispatch_routes(scope,lane) VALUES(?,'MANAGED')
           ON CONFLICT(scope) DO NOTHING
           """)) { claim.setString(1,scope);claim.executeUpdate(); }
+      String installation=boot;
+      boolean existing=false;
+      try(var query=connection.prepareStatement("SELECT installation FROM delegation_verified_plan_routes WHERE scope=?")){
+        query.setString(1,scope);
+        try(var row=query.executeQuery()) { if(row.next()) {existing=true;installation=row.getString(1);} }
+      }
       try(var permit=connection.prepareStatement("""
-          INSERT INTO delegation_verified_plan_routes(scope,registration,billing_route,boot,enabled)
-          SELECT ?,?,?,?,1 FROM delegation_dispatch_routes d WHERE d.scope=? AND d.lane='MANAGED'
-          AND NOT EXISTS(SELECT 1 FROM delegation_attempts a WHERE a.exposure_scope=? AND
-            (a.state IN ('ACTIVE','UNKNOWN') OR EXISTS(SELECT 1 FROM delegation_operations o WHERE o.attempt_id=a.id AND o.state='POSSIBLE')))
+          INSERT INTO delegation_verified_plan_routes(scope,registration,billing_route,boot,enabled,installation)
+          SELECT ?,?,?,?,1,? FROM delegation_dispatch_routes d WHERE d.scope=? AND d.lane='MANAGED'
           ON CONFLICT(scope) DO UPDATE SET boot=excluded.boot,enabled=1
-          WHERE registration=excluded.registration AND billing_route=excluded.billing_route AND boot=excluded.boot
+          WHERE registration=excluded.registration AND billing_route=excluded.billing_route AND installation=excluded.installation
           """)) {
         permit.setString(1,scope);permit.setString(2,registration);permit.setString(3,route);permit.setString(4,boot);
-        permit.setString(5,scope);permit.setString(6,scope);
+        permit.setString(5,installation);permit.setString(6,scope);
         if(permit.executeUpdate()!=1) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+        new PlanRouteWitness(db.root(),scope).activate(connection,scope,installation,existing);
       }
       return null;
     });
@@ -58,6 +63,7 @@ public final class PlanShellActivations {
           """)) {
         sql.setString(1,scope);sql.setString(2,scope);sql.setString(3,boot);sql.setString(4,scope);
         if(sql.executeUpdate()!=1) throw new DelegationProblem(Code.CONFLICT);
+        new PlanRouteWitness(db.root(),scope).retire(connection,scope);
       }
       return null;
     });
@@ -143,22 +149,38 @@ public final class PlanShellActivations {
     });
   }
 
-  /** Reserve the one call granted to this host activation only after its human approval. */
-  public String reserve(Activation activation) {
-    db.transaction(connection -> {
-      try (var update = connection.prepareStatement("""
-          UPDATE delegation_shell_activations SET reserved=1 WHERE attempt=? AND run=? AND boot=? AND approval=?
-          AND EXISTS(SELECT 1 FROM delegation_attempts WHERE id=? AND state IN ('PREPARED','READY'))
-          """)) {
-        update.setString(1, activation.attempt());
-        update.setString(2, activation.run());
-        update.setString(3, boot);
-        update.setString(4, activation.approval());
-        update.setString(5, activation.attempt());
-        if (update.executeUpdate() != 1) throw new DelegationProblem(Code.CONFLICT);
+  /** Mark the admission before touching a caller-owned counter that cannot be retried after a crash. */
+  public String reserve(Activation activation,int calls,dev.mikoto2000.rei.modeloptions.ModelCallReservation parent) {
+    if(calls<1 || parent==null || parent.tokenLimitEnabled()) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    return db.withWriterLock(()->{
+      int held=db.transaction(connection->{
+        try(var query=connection.prepareStatement("""
+            SELECT reserved,call_slots FROM delegation_shell_activations s JOIN delegation_attempts a ON a.id=s.attempt
+            WHERE s.attempt=? AND s.run=? AND s.boot=? AND s.approval=? AND a.state IN ('PREPARED','READY')
+            """)){
+          query.setString(1,activation.attempt());query.setString(2,activation.run());query.setString(3,boot);query.setString(4,activation.approval());
+          try(var row=query.executeQuery()){
+            if(!row.next() || row.getInt(1)==2 || (row.getInt(1)==1 && row.getInt(2)!=calls)) throw new DelegationProblem(Code.CONFLICT);
+            if(row.getInt(1)==1) return calls;
+          }
+        }
+        try(var begin=connection.prepareStatement("UPDATE delegation_shell_activations SET reserved=2,call_slots=? WHERE attempt=? AND reserved=0")){
+          begin.setInt(1,calls);begin.setString(2,activation.attempt());
+          if(begin.executeUpdate()!=1) throw new DelegationProblem(Code.CONFLICT);
+        }
+        return 0;
+      });
+      if (held==0) {
+        if(parent.remaining()<calls) throw new DelegationProblem(Code.PROFILE_DENIED);
+        for(int i=0;i<calls;i++) if(!parent.tryReserve()) throw new DelegationProblem(Code.PROFILE_DENIED);
+        db.transaction(connection->{
+          try(var commit=connection.prepareStatement("UPDATE delegation_shell_activations SET reserved=1 WHERE attempt=? AND reserved=2")){
+            commit.setString(1,activation.attempt());if(commit.executeUpdate()!=1) throw new DelegationProblem(Code.CONFLICT);
+          }
+          return null;
+        });
       }
-      return null;
+      return activation.run();
     });
-    return activation.run();
   }
 }

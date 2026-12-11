@@ -405,17 +405,19 @@ public final class SqliteDelegationLedger
 
   public record GrantRequest(String lineage,String name,String revision,String digest,String run,Instant deadline) {}
 
-  public GrantRequest grantRequest(Scope scope, GrantRequest proposed) {
+  public GrantRequest grantRequest(Scope scope, GrantRequest proposed,String boot,boolean humanRenewal) {
     return database.transaction(db -> {
       update(db,"""
-          INSERT INTO delegation_grant_requests(lineage,project,session,principal,name,revision,digest,run,deadline)
-          VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+          INSERT INTO delegation_grant_requests(lineage,project,session,principal,name,revision,digest,run,deadline,boot)
+          VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(lineage) DO UPDATE SET run=excluded.run,boot=excluded.boot,
+            revision=excluded.revision,digest=excluded.digest,deadline=excluded.deadline
+          WHERE ?=1 AND (boot<>excluded.boot OR digest<>excluded.digest)
           """,proposed.lineage(),scope.project(),scope.session(),scope.principal(),proposed.name(),
-          proposed.revision(),proposed.digest(),proposed.run(),proposed.deadline().toEpochMilli());
+          proposed.revision(),proposed.digest(),proposed.run(),proposed.deadline().toEpochMilli(),boot,humanRenewal?1:0);
       try (var sql=statement(db,"""
           SELECT lineage,name,revision,digest,run,deadline FROM delegation_grant_requests
-          WHERE project=? AND session=? AND principal=? AND name=?
-          """,scope.project(),scope.session(),scope.principal(),proposed.name());var row=sql.executeQuery()) {
+          WHERE project=? AND session=? AND principal=? AND name=? AND boot=?
+          """,scope.project(),scope.session(),scope.principal(),proposed.name(),boot);var row=sql.executeQuery()) {
         if (!row.next() || !row.getString(4).equals(proposed.digest())) throw refused("Grant revision differs");
         return new GrantRequest(row.getString(1),row.getString(2),row.getString(3),row.getString(4),
             row.getString(5),Instant.ofEpochMilli(row.getLong(6)));
@@ -425,6 +427,29 @@ public final class SqliteDelegationLedger
 
   public boolean grantActive(String lineage,String digest,Instant now) {
     return database.read(db -> grant(db,lineage,now).filter(g -> g.bindingDigest().equals(digest)).isPresent());
+  }
+
+  public boolean grantApproved(String lineage,String digest,String decision,Instant now) {
+    return database.read(db ->grant(db,lineage,now).filter(g->g.bindingDigest().equals(digest) && g.decision().equals(decision)).isPresent());
+  }
+
+  /** Renew the human decision for this boot without resetting historical consumption or a revocation. */
+  public void confirmGrant(StandingGrant value,java.util.function.Consumer<Runnable> fence) {
+    database.withWriterLock(()->fence.accept(()->{
+      var prior=database.read(db->grant(db,value.lineage(),null));
+      if(prior.isEmpty() || prior.get().equals(value)) {
+        registerGrant(value);
+        return;
+      }
+      database.transaction(db->{
+        recordDecision(db,value.decision(),value.lineage(),"GRANT");
+        requireChanged(update(db,"""
+            UPDATE delegation_grants SET decision=?,binding_digest=?,per_activation=?,lifetime=?,expires=?
+            WHERE lineage=? AND revoked=0
+            """,value.decision(),value.bindingDigest(),value.perActivation(),value.lifetime(),value.expires().toEpochMilli(),value.lineage()));
+        return null;
+      });
+    }));
   }
 
   /** Replace a per-run decision only with an active, separately human-approved host scope. */
@@ -560,7 +585,15 @@ public final class SqliteDelegationLedger
         requireAllowed(db, row.exposureScope());
         requireStillGranted(db, row, now);
         requireManagedReceipts(db, row, now);
-        if (!current(row, lease, now)) throw refused("Lease expired at transport handoff");
+        try(var sql=statement(db,"""
+            SELECT installation FROM delegation_verified_plan_routes v
+            JOIN delegation_shell_activations s ON s.attempt=? AND s.boot=v.boot
+            WHERE v.scope=? AND v.enabled=1
+            """,row.id(),row.exposureScope());var route=sql.executeQuery()){
+          if(route.next()) new PlanRouteWitness(database.root(),row.exposureScope()).issue(route.getString(1),operation.id());
+          else if (existsShellActivation(db,row.id())) throw refused("The activation belongs to a different installation or boot");
+        }
+        if (!current(row, lease, clock.instant())) throw refused("Lease expired at transport handoff");
         return null;
       });
       return new Dispatch<>(operation, startTransport.get());
@@ -712,6 +745,19 @@ public final class SqliteDelegationLedger
           var result = sql.executeQuery()) {
         if (!result.next() || result.getInt(1) >= cap) throw refused("External exposure exhausted");
       }
+      try(var actions=statement(db,"""
+          SELECT d.id,d.kind,d.amount,d.until_ms,d.child FROM delegation_shell_activations s
+          JOIN delegation_budget_actions d ON d.attempt=s.predecessor
+          WHERE s.attempt=? AND d.kind IN ('add-budget','add-parallel') AND d.applied=1
+          """,row.id());var extras=actions.executeQuery()){
+        while(extras.next()) {
+          if(extras.getLong(4)<=now.toEpochMilli() || extras.getString(5)!=null && !row.id().equals(extras.getString(5))
+              || "add-budget".equals(extras.getString(2)) && ordinal>extras.getInt(3))
+            throw refused("Independent allowance expired or exhausted");
+          if(extras.getString(5)==null) requireChanged(update(db,
+            "UPDATE delegation_budget_actions SET child=? WHERE id=? AND child IS NULL",row.id(),extras.getString(1)));
+        }
+      }
       if (row.grant() != null) {
         var grant =
             grant(db, row.grant(), now).orElseThrow(() -> refused("Standing grant unavailable"));
@@ -798,6 +844,17 @@ public final class SqliteDelegationLedger
         return false;
       }
       return true;
+    });
+  }
+
+  public void requireLiveLease(Lease lease,Instant now) {
+    database.read(db->{
+      var row=owned(db,lease.scope(),lease.attempt());
+      if(!current(row,lease,now)) throw refused("Lease expired before transport or adoption");
+      requireAllowed(db,row.exposureScope());
+      requireStillGranted(db,row,now);
+      requireManagedReceipts(db,row,now);
+      return null;
     });
   }
 
@@ -896,6 +953,12 @@ public final class SqliteDelegationLedger
       requireChanged(update(db, "UPDATE delegation_exposure SET denied=1 WHERE scope=?", scope));
       return null;
     });
+  }
+
+  private static boolean existsShellActivation(Connection db,String id) throws SQLException {
+    try(var sql=statement(db,"SELECT 1 FROM delegation_shell_activations WHERE attempt=?",id);var rows=sql.executeQuery()) {
+      return rows.next();
+    }
   }
 
   private static boolean current(Row row, Lease lease, Instant now) {
