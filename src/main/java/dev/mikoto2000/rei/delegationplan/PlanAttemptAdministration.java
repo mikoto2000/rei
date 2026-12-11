@@ -49,6 +49,17 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
       case SHOW -> {}
     }
     var result = ledger.inspect(scope, attempt).orElseThrow();
+    var runtime = new java.util.LinkedHashMap<String, String>();
+    ledger
+        .appSession(scope, attempt)
+        .ifPresent(session -> {
+          runtime.put("instance", session.instance());
+          runtime.put("operation", session.operation());
+          runtime.put("stage", session.stage());
+          if (session.thread() != null) runtime.put("thread", session.thread());
+          if (session.turn() != null) runtime.put("turn", session.turn());
+          runtime.put("interruptRequested", Boolean.toString(session.interruptRequested()));
+        });
     return new Report(
         result.id(),
         result.state().name(),
@@ -63,7 +74,8 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
                         ? summary(scope, op.validatedRef())
                         : null))
             .toList(),
+        runtime.isEmpty() ? "UNSUPPORTED" : "LIVE_INTERRUPT_BEST_EFFORT",
         "UNSUPPORTED",
-        "UNSUPPORTED");
+        runtime);
   }
 }

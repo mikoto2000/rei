@@ -819,6 +819,121 @@ public final class SqliteDelegationLedger
     });
   }
 
+  public record AppSession(
+      String operation,
+      String instance,
+      String stage,
+      String thread,
+      String turn,
+      boolean interruptRequested) {}
+
+  public java.util.Optional<AppSession> appSession(Scope scope, String attempt) {
+    return database.read(db -> {
+      var row = owned(db, scope, attempt);
+      try (var query =
+              statement(
+                  db,
+                  """
+                  SELECT s.operation,s.instance,s.stage,s.thread,s.turn,s.interrupt_requested
+                  FROM delegation_app_sessions s JOIN delegation_operations o ON o.id=s.operation
+                  WHERE o.attempt_id=?
+                  """,
+                  row.id());
+          var result = query.executeQuery()) {
+        if (!result.next()) return java.util.Optional.empty();
+        return java.util.Optional.of(
+            new AppSession(
+                result.getString(1),
+                result.getString(2),
+                result.getString(3),
+                result.getString(4),
+                result.getString(5),
+                result.getBoolean(6)));
+      }
+    });
+  }
+
+  /**
+   * Commit the intent before sending each state-changing RPC. The approval lock covers the send
+   * only.
+   */
+  public void appHandoff(
+      Lease lease,
+      String instance,
+      String method,
+      java.time.Clock clock,
+      java.util.function.Consumer<Runnable> approvalFence,
+      Runnable submit) {
+    database.withWriterLock(() -> {
+      approvalFence.accept(() -> {
+        requireLiveLease(lease, clock.instant());
+        database.transaction(db -> {
+          var row = owned(db, lease.scope(), lease.attempt());
+          if (!current(row, lease, clock.instant()))
+            throw refused("App Server has no current lease");
+          var ops = operations(db, row.id());
+          if (ops.size() != 1 || ops.getFirst().terminal())
+            throw refused("Missing active operation");
+          var op = ops.getFirst().id();
+          switch (method) {
+            case "launch" ->
+                requireChanged(
+                    update(
+                        db,
+                        "INSERT INTO delegation_app_sessions(operation,instance,stage) SELECT ?,?,'LAUNCH' FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:%'",
+                        op,
+                        instance,
+                        row.id()));
+            case "thread/start", "turn/start" -> {
+              boolean thread = "thread/start".equals(method);
+              requireChanged(
+                  update(
+                      db,
+                      "UPDATE delegation_app_sessions SET stage=? WHERE operation=? AND instance=? AND stage=?",
+                      thread ? "THREAD_INTENT" : "TURN_INTENT",
+                      op,
+                      instance,
+                      thread ? "LAUNCH" : "THREAD"));
+            }
+            default -> throw refused("Unsupported App Server handoff");
+          }
+          return null;
+        });
+        requireLiveLease(lease, clock.instant());
+        submit.run();
+      });
+      return null;
+    });
+  }
+
+  /** Observations may arrive after a stop. They cannot change an attempt's lease or adoption. */
+  public void appReceipt(Lease lease, String instance, String method, String id) {
+    if (id == null || !id.matches("[A-Za-z0-9_-]{1,128}")) throw refused("Invalid runtime ID");
+    database.transaction(db -> {
+      owned(db, lease.scope(), lease.attempt());
+      String sql =
+          switch (method) {
+            case "thread/start" ->
+                "UPDATE delegation_app_sessions SET stage='THREAD',thread=? WHERE stage='THREAD_INTENT'";
+            case "turn/start" ->
+                "UPDATE delegation_app_sessions SET stage='TURN',turn=? WHERE stage='TURN_INTENT'";
+            case "turn/interrupt" ->
+                "UPDATE delegation_app_sessions SET interrupt_requested=1 WHERE stage='TURN' AND interrupt_requested=0 AND turn=?";
+            default -> throw refused("Unsupported receipt");
+          };
+      requireChanged(
+          update(
+              db,
+              sql
+                  + " AND instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)",
+              id,
+              instance,
+              lease.attempt(),
+              lease.epoch()));
+      return null;
+    });
+  }
+
   /** Applies the single-operation adapter's pinned registration and model before handoff. */
   public <T> Dispatch<T> handoffFixedInference(
       Lease lease,
