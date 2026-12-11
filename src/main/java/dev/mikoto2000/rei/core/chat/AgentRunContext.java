@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.core.chat;
 
+import dev.mikoto2000.rei.context.ToolScope;
+
 import java.nio.file.Path;
 import java.util.Objects;
 
@@ -31,7 +33,12 @@ public record AgentRunContext(
     implements dev.mikoto2000.rei.tooldelivery.ReadingRun {
   /** An operation invoked by the running agent lacks the authority of a human Shell action. */
   public static boolean inExecutionScope() {
-    return AgentRunScope.current() != null;
+    return current() != null;
+  }
+
+  /** Complete identity of the run bound to this thread, or null for standalone work. */
+  public static AgentRunContext current() {
+    return AgentRunScope.current();
   }
 
   @Override
@@ -140,19 +147,6 @@ public record AgentRunContext(
         voiceInput,
         responseStyle,
         scope);
-  }
-
-  public enum ToolScope {
-    STANDARD,
-    DRAFT_CONTEXT_ONLY;
-
-    public boolean permits(String tool) {
-      return this == STANDARD
-          || switch (tool) {
-            case "activitySummary", "activityWorkInferences", "today", "now" -> true;
-            default -> false;
-          };
-    }
   }
 
   /** 会話の実行における依頼を受け付けた入力元の選択肢。 */

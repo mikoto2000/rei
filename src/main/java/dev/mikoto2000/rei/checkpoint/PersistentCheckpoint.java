@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.checkpoint;
 
+import dev.mikoto2000.rei.context.ToolScope;
+
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -73,7 +75,7 @@ public record PersistentCheckpoint(
     boolean voiceInput,
     dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState progress,
     dev.mikoto2000.rei.context.TaskStateSnapshot taskState,
-    dev.mikoto2000.rei.core.chat.AgentRunContext.ToolScope toolScope) {
+    ToolScope toolScope) {
   /** Compatibility constructor for checkpoints without structured task progress. */
   public PersistentCheckpoint(
       int schemaVersion,

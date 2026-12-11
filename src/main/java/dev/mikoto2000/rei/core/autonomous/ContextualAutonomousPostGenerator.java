@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.core.autonomous;
 
+import dev.mikoto2000.rei.context.ToolScope;
+
 import dev.mikoto2000.rei.autonomous.AutonomousPostGenerator;
 import dev.mikoto2000.rei.autonomous.AutonomousPublicSources;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
@@ -17,14 +19,6 @@ import java.util.function.Supplier;
     name = {"enabled", "bluesky.enabled"},
     havingValue = "true")
 public final class ContextualAutonomousPostGenerator implements AutonomousPostGenerator {
-  private static final String DRAFT_REQUEST = "今回は Bluesky の投稿案を考え、ドラフトとして返してください。公開しないでください。";
-
-  public static boolean isLegacyDraftRequest(String request) {
-    return request != null
-        && request.contains(
-            DRAFT_REQUEST + "\n通常の Rei として、直近の会話・活動の文脈と、必要なら検索・記事取得ツールを使って考えてください。");
-  }
-
   @FunctionalInterface
   interface Execution {
     ChatExecutionResult call(
@@ -196,8 +190,8 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
             .asReadOnly()
             .withToolScope(
                 webSearch
-                    ? AgentRunContext.ToolScope.STANDARD
-                    : AgentRunContext.ToolScope.DRAFT_CONTEXT_ONLY);
+                    ? ToolScope.STANDARD
+                    : ToolScope.DRAFT_CONTEXT_ONLY);
     String research =
         webSearch
             ? """
@@ -212,7 +206,7 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
     var prompt =
         persona.get()
             + "\n"
-            + DRAFT_REQUEST
+            + dev.mikoto2000.rei.autonomous.DraftRequest.INSTRUCTION
             + "\n"
             + research
             + """

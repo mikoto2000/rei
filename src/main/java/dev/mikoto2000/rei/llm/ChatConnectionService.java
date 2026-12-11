@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.llm;
 
+import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
+
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.service.ModelHolderService;
 import dev.mikoto2000.rei.modeloptions.ChatModelSelection.Selection;
@@ -17,6 +19,7 @@ import org.springframework.beans.factory.ObjectProvider;
 @org.springframework.stereotype.Component
 public final class ChatConnectionService
     implements AutoCloseable,
+        dev.mikoto2000.rei.modeloptions.CurrentChatSelection,
         dev.mikoto2000.rei.modeloptions.LocalDelegationModels,
         dev.mikoto2000.rei.modeloptions.ChatModelSelection,
         dev.mikoto2000.rei.modeloptions.ChatEndpointSelection<ChatConnectionService.Endpoint> {
@@ -513,7 +516,7 @@ public final class ChatConnectionService
                         dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY)
                     instanceof RunLlmConnection captured
             ? captured
-            : connections.find(dev.mikoto2000.rei.core.chat.AgentRunScope.current());
+            : connections.find(AgentRunContext.current());
     if (connection == null) connection = connections.snapshot();
     factory.verifyBinding(connection);
     return new AuxiliaryChatRequest(routed, RunNativeOptions.options(connection));

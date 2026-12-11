@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.llm;
 
+import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
+
 import dev.mikoto2000.rei.context.RunCancellationStatus;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventPublisher;

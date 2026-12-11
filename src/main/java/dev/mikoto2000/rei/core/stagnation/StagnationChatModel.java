@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.core.stagnation;
 
+import dev.mikoto2000.rei.context.ToolScope;
+
 import dev.mikoto2000.rei.llm.OutputLimitDetector;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -746,7 +748,7 @@ public final class StagnationChatModel implements ChatModel {
     var owner = context.runContext();
     boolean limitedTools =
         owner != null
-            && owner.toolScope() != dev.mikoto2000.rei.core.chat.AgentRunContext.ToolScope.STANDARD;
+            && owner.toolScope() != ToolScope.STANDARD;
     if (configuredCallbacks != null)
       for (ToolCallback callback : configuredCallbacks)
         if (!limitedTools || owner.toolScope().permits(callback.getToolDefinition().name()))

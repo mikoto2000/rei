@@ -1,6 +1,5 @@
-package dev.mikoto2000.rei.llm;
+package dev.mikoto2000.rei.modeloptions;
 
-import dev.mikoto2000.rei.modeloptions.ModelOptions;
 import java.util.Map;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;

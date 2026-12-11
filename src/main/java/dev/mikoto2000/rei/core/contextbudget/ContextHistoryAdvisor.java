@@ -416,8 +416,8 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
         context == null ? null : context.get(ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY);
     boolean rebuildInput =
         context != null
-            && context.get(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY)
-                instanceof dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution
+            && context.get(dev.mikoto2000.rei.context.ModelInputRecovery.EXECUTION_CONTEXT_KEY)
+                instanceof dev.mikoto2000.rei.context.ModelInputRecovery execution
             && execution.rebuildsModelInput();
     var byRun = new java.util.HashMap<String, ConversationTurnStore.Turn>();
     for (var turn : turns) {

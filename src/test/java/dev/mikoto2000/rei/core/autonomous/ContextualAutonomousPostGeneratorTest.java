@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.core.autonomous;
 
+import dev.mikoto2000.rei.context.ToolScope;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -107,7 +109,7 @@ class ContextualAutonomousPostGeneratorTest {
               assertThat(prompt).contains("sourceIds", "[]");
               assertThat(prompt).contains("会話や活動に話題がなければ SKIP");
               assertThat(context.toolScope())
-                  .isEqualTo(AgentRunContext.ToolScope.DRAFT_CONTEXT_ONLY);
+                  .isEqualTo(ToolScope.DRAFT_CONTEXT_ONLY);
               assertThat(context.toolScope().permits("activitySummary")).isTrue();
               assertThat(context.toolScope().permits("webSearchAndRead")).isFalse();
               return ChatExecutionResult.success(ANSWER, false);

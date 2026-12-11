@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.llm;
 
+import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 

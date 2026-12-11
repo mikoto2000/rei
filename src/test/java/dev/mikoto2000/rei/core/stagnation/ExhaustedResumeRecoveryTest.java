@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.core.stagnation;
 
+import dev.mikoto2000.rei.context.ToolScope;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -55,7 +57,7 @@ class ExhaustedResumeRecoveryTest {
     c.setRunContext(
         new AgentRunContext("draft", "conversation", root, "project")
             .asReadOnly()
-            .withToolScope(AgentRunContext.ToolScope.DRAFT_CONTEXT_ONLY));
+            .withToolScope(ToolScope.DRAFT_CONTEXT_ONLY));
     var options =
         ToolCallingChatOptions.builder()
             .toolCallbacks(

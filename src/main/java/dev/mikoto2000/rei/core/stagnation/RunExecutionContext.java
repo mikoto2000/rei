@@ -32,7 +32,7 @@ import java.util.UUID;
  *
  * <p>One user run, explicitly passed in ToolContext across reactive scheduler boundaries.
  */
-public class RunExecutionContext {
+public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInputRecovery {
   private volatile org.springframework.ai.model.tool.ToolCallingChatOptions modelOptions;
   private volatile dev.mikoto2000.rei.llm.RunLlmConnection acceptedConnection;
   private volatile List<dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ReplayReference>
@@ -617,7 +617,9 @@ public class RunExecutionContext {
     }
 
     /** Preserve task progress while starting a new model conversation input. */
-    public ProgressState withNewModelInput(dev.mikoto2000.rei.llm.RunLlmConnection current) {
+    public ProgressState withNewModelInput(dev.mikoto2000.rei.modeloptions.AcceptedRunOptions selection) {
+      if (!(selection instanceof dev.mikoto2000.rei.llm.RunLlmConnection current))
+        throw new IllegalArgumentException("A captured Run connection is required");
       return new ProgressState(
           information,
           budget,
@@ -626,7 +628,7 @@ public class RunExecutionContext {
           unknownReplanNotices,
           continuity,
           null,
-          java.util.Objects.requireNonNull(current),
+          current,
           true);
     }
 
@@ -1598,7 +1600,7 @@ public class RunExecutionContext {
   }
 
   /** 照合キー。 */
-  public static final String KEY = RunExecutionContext.class.getName();
+  public static final String KEY = dev.mikoto2000.rei.context.ModelInputRecovery.EXECUTION_CONTEXT_KEY;
 
   /** 権限一覧。 */
   private ToolPermissions toolPermissions;
