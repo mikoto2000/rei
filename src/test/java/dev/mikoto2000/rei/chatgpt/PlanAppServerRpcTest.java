@@ -60,6 +60,8 @@ class PlanAppServerRpcTest {
     /** 検証に使う終了済み。 */
     boolean closed;
 
+    java.util.function.Consumer<Duration> onPoll = ignored -> {};
+
     /** 検証条件に必要な値を受け取り、Fakeを用意する。 */
     Fake(String... tail) {
       incoming.addAll(List.of(INIT, PROFILE, THREAD, TURN));
@@ -77,6 +79,7 @@ class PlanAppServerRpcTest {
 
     /** {@code poll} の条件を再現するための補助情報を返す。 */
     public String poll(Duration timeout) {
+      onPoll.accept(timeout);
       return incoming.poll();
     }
 
@@ -84,6 +87,49 @@ class PlanAppServerRpcTest {
     public void close() {
       closed = true;
     }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {0, 1, 4})
+  void handshakeRpcAndTurnShareTheRemainingBudget(int replies) {
+    var time = new java.util.concurrent.atomic.AtomicLong();
+    var session = new Fake();
+    var frames = new ArrayList<>(session.incoming);
+    session.incoming.clear();
+    session.incoming.addAll(frames.subList(0, replies));
+    session.incoming.add("");
+    var budget = Duration.ofSeconds(45);
+    session.onPoll =
+        wait -> {
+          if ("".equals(session.incoming.peek())) time.set(budget.toNanos());
+        };
+    var rpc = new PlanAppServerRpc("0.154.0", "linux", null, time::get);
+    java.util.function.Supplier<PlanAppServerRpc.Outcome> execute =
+        () ->
+            rpc.execute(
+                session,
+                "/isolated/workspace",
+                "model",
+                "instructions",
+                List.of(),
+                budget,
+                4096,
+                () -> false,
+                () -> {},
+                path -> fail("unexpected tool"));
+    if (replies < 4) {
+      assertEquals(
+          ChatGptException.Code.TIMEOUT, assertThrows(ChatGptException.class, execute::get).code());
+      assertFalse(
+          session.sent.stream()
+              .anyMatch(frame -> "turn/start".equals(frame.path("method").asText())));
+    } else {
+      var outcome = execute.get();
+      assertEquals(PlanSseAssembler.State.OUTCOME_UNKNOWN, outcome.result().state());
+      assertEquals(ChatGptException.Code.TIMEOUT, outcome.result().error());
+      assertTrue(outcome.trace().interruptRequested());
+    }
+    assertTrue(session.closed);
   }
 
   @Test

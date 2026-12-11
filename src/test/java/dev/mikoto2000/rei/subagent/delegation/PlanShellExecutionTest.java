@@ -26,13 +26,15 @@ import dev.mikoto2000.rei.storage.StorageMigrationCoordinator;
 import dev.mikoto2000.rei.storage.StorageObjectRegistry;
 import dev.mikoto2000.rei.subagent.SubAgentCommand;
 import dev.mikoto2000.rei.subagent.SubAgentToolPolicy;
+import dev.mikoto2000.rei.testsupport.AdjustableClock;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -108,6 +110,8 @@ class PlanShellExecutionTest {
       strings = {
         "complete",
         "disconnect",
+        "denied",
+        "host-timeout",
         "stop",
         "tool",
         "lost-turn-receipt",
@@ -124,7 +128,83 @@ class PlanShellExecutionTest {
     scenario(!Set.of("complete", "stop").contains(mode), false, mode.equals("stop"), mode);
   }
 
+  /** Hold a correlated reply until the Shell returns from its independent host wait. */
+  private static final class BlockedTurn {
+    private final java.util.concurrent.CountDownLatch received =
+        new java.util.concurrent.CountDownLatch(1);
+    private final java.util.concurrent.CountDownLatch release =
+        new java.util.concurrent.CountDownLatch(1);
+    private java.util.concurrent.CompletableFuture<?> worker;
+
+    DelegationAdministration delayHost(DelegationAdministration real, AdjustableClock clock) {
+      var proxy = org.mockito.Mockito.spy(real);
+      org.mockito.Mockito.doAnswer(
+              call -> {
+                var run = (AgentBackend.Run) call.callRealMethod();
+                worker = run.result().toCompletableFuture();
+                await(received);
+                clock.advance(Duration.ofMinutes(2));
+                return run;
+              })
+          .when(proxy)
+          .startExternal(
+              org.mockito.ArgumentMatchers.any(),
+              org.mockito.ArgumentMatchers.anyString(),
+              org.mockito.ArgumentMatchers.any(),
+              org.mockito.ArgumentMatchers.any(),
+              org.mockito.ArgumentMatchers.isNull());
+      return proxy;
+    }
+
+    void holdResponse() {
+      received.countDown();
+      await(release);
+    }
+
+    void releaseResponse() throws Exception {
+      release.countDown();
+      if (worker != null)
+        worker.handle((value, failure) -> null).get(10, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private static void await(java.util.concurrent.CountDownLatch latch) {
+      try {
+        assertThat(latch.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      } catch (InterruptedException failure) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError(failure);
+      }
+    }
+  }
+
+  private record Window(int admin, int role, int policy, int planAge, int elapsed, int effective) {}
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "0,0,0,0,75,120,true",
+    "60,90,80,0,60,60,false",
+    "100,55,90,0,55,55,false",
+    "100,90,45,0,45,45,false",
+    "600,600,600,260,40,40,false"
+  })
+  void anApprovedTurnUsesTheShortestRemainingDeadline(
+      int admin, int role, int policy, int planAge, int elapsed, int effective, boolean completes)
+      throws Exception {
+    scenario(
+        !completes,
+        false,
+        false,
+        "elapsed",
+        new Window(admin, role, policy, planAge, elapsed, effective));
+  }
+
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
+      throws Exception {
+    scenario(disconnect, grouped, stopped, appMode, null);
+  }
+
+  private void scenario(
+      boolean disconnect, boolean grouped, boolean stopped, String appMode, Window window)
       throws Exception {
     var onReceipt = new java.util.concurrent.atomic.AtomicReference<Runnable>(() -> {});
     var wire = new CopyOnWriteArrayList<String>();
@@ -169,7 +249,7 @@ class PlanShellExecutionTest {
       gate.prepare();
       var db = new StorageDatabase(root.resolve("data"));
       var ledger = new SqliteDelegationLedger(db);
-      var clock = Clock.systemUTC();
+      var clock = new AdjustableClock(Instant.ofEpochMilli(System.currentTimeMillis()));
       var ownership = new SqlitePlanDispatchOwnership(db);
       var client =
           ManagedPlanClientFixture.loopback(
@@ -187,6 +267,20 @@ class PlanShellExecutionTest {
                   : YAML.replace(
                       "type: plan-http",
                       "type: codex-app-server\n    settings: {environment-ref: fixture}"));
+      if (window != null && window.role() > 0) {
+        var yaml = configDir.resolve("plan.yaml");
+        Files.writeString(
+            yaml,
+            Files.readString(yaml)
+                .replace(
+                    "system-prompt: Review sources",
+                    "system-prompt: Review sources, limits: {timeout: " + window.role() + "s}")
+                .replace(
+                    "approval: {external: per-run}",
+                    "limits: {timeout: "
+                        + window.policy()
+                        + "s}\n    approval: {external: per-run}"));
+      }
       var policy = new SubAgentToolPolicy(Set.of("readMultiFile"));
       var config =
           new DelegationConfiguration(
@@ -213,6 +307,8 @@ class PlanShellExecutionTest {
               },
               clock,
               client);
+      var waitRace = "host-timeout".equals(appMode) ? new BlockedTurn() : null;
+      if (waitRace != null) administration = waitRace.delayHost(administration, clock);
       var approvals =
           new ToolApprovalRepository(
               new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db")), clock);
@@ -258,7 +354,16 @@ class PlanShellExecutionTest {
                             "fixture-plan",
                             "a".repeat(64)))),
                 new dev.mikoto2000.rei.chatgpt.PlanExecutionProperties(
-                    true, 4, 1, 1, null, null, null, true),
+                    true,
+                    4,
+                    1,
+                    1,
+                    null,
+                    null,
+                    window == null || window.admin() == 0
+                        ? null
+                        : Duration.ofSeconds(window.admin()),
+                    true),
                 new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
                     true, Set.of("default"), Set.of("allowed")));
         if (appMode != null) {
@@ -405,6 +510,36 @@ class PlanShellExecutionTest {
         var stoppingOwner =
             dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
                 "stop", "test-shell", project, projects.currentContext().id());
+        if (window != null) {
+          clock.advance(Duration.ofSeconds(window.planAge()));
+          if (window.planAge() > 0)
+            assertThat(
+                    shell.execute("backend", "models", "personal", "--refresh", "--format", "json"))
+                .isZero();
+          onReceipt.set(() -> {
+            var activeReport =
+                new PlanAttemptAdministration(ledger, clock)
+                    .apply(
+                        stoppingOwner,
+                        id,
+                        dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.SHOW);
+            assertThat(Instant.parse(activeReport.runtime().get("hostDeadline")))
+                .isEqualTo(clock.instant().plusSeconds(window.effective()));
+            clock.advance(Duration.ofSeconds(window.elapsed()));
+          });
+        }
+        if ("denied".equals(appMode)) {
+          var authoritative =
+              new org.springframework.jdbc.core.JdbcTemplate(
+                  new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db")));
+          onReceipt.set(() ->
+              assertThat(
+                      authoritative.update(
+                          "UPDATE tool_approvals SET status='DENIED' WHERE id=? AND status='DELEGATION_PREPARED'",
+                          data.path("approval").asString()))
+                  .isOne());
+        }
+        if (waitRace != null) onReceipt.set(waitRace::holdResponse);
         var concurrent = new java.util.concurrent.atomic.AtomicReference<Throwable>();
         if (stopped) {
           var second =
@@ -457,9 +592,13 @@ class PlanShellExecutionTest {
         }
         Files.writeString(source, "replacement");
         output.getBuffer().setLength(0);
-        assertThat(shell.execute(run))
-            .as(output.toString())
-            .isEqualTo(disconnect || stopped ? 6 : 0);
+        int exit;
+        try {
+          exit = shell.execute(run);
+        } finally {
+          if (waitRace != null) waitRace.releaseResponse();
+        }
+        assertThat(exit).as(output.toString()).isEqualTo(disconnect || stopped ? 6 : 0);
         if (stopped)
           assertThat(
                   dev.mikoto2000.rei.toolcontract.DelegationProblem.find(concurrent.get()).code())
@@ -525,7 +664,11 @@ class PlanShellExecutionTest {
           }
           if ("disconnect".equals(appMode))
             assertThat(observed.path("observedTokens").asString()).isEqualTo("17");
-          if ("stop".equals(appMode))
+          if ("denied".equals(appMode) || waitRace != null || (window != null && disconnect)) {
+            assertThat(observed.path("interruptRequested").asBoolean()).isTrue();
+            assertThat(observed.path("observedTokens").asString()).isEqualTo("34");
+          }
+          if ("stop".equals(appMode) || "denied".equals(appMode) || (window != null && disconnect))
             assertThat(observed.path("terminalStatus").asString()).isEqualTo("completed");
 
           assertThat(report.path("runtime").path("thread").asString()).isEqualTo("thread-1");

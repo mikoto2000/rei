@@ -109,7 +109,7 @@ Role が Tool を要求する構成は、CLI の `config validate` で `APP_SERV
 
 | 予算・曝露 | 管理コマンドの解釈 |
 | --- | --- |
-| 発行前に強制する上限 | 承認ごとに Attempt 1、Runtime 1、新規 thread 1・turn 1、Tool 0。ホストは Role、Policy、管理設定のうち最短の期限を適用し、この経路では最大 25 秒で打ち切る。 |
+| 発行前に強制する上限 | 承認ごとに Attempt 1、Runtime 1、新規 thread 1・turn 1、Tool 0。管理者・Role・Policy・準備済み承認・計画残時間の最短で打ち切る。実行中の `attempt show` で `runtime.hostDeadline` を確認できる。[期限の設定例と停止時の扱い](review-r37-r40.md#r39)。 |
 | 報告できる値 | `runtimeOperationsClaimed` は claim 済み操作数。`observedTokenSubtotal` は同じ turn 内の累積通知の最大値を示す。終端前の小計も確認できる。`unknownUsage` と `unconfirmedExternal` は別々に残る。 |
 | 強制できない上限 | 内部の推論回数、提供元での実行時間・同時数・料金。厳密な呼び出し数・トークン数を設定した Standalone 枠では、有効な上限を尊重してこの Backend の実行を拒否する。 |
 | 復旧 | `budget holds <plan>` で拘束を確認する。既存 U3 の追加枠と採否手順は [Phase 5 の利用例](phase-05-product.md#利用例) に従い、App の回数指定は `--unit attempts --limit 1` を使う。 |

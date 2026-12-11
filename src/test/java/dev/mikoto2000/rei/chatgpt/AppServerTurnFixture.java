@@ -50,6 +50,12 @@ public final class AppServerTurnFixture {
                     var answer = review.apply(frame);
                     if ("lost-turn-receipt".equals(mode)) return;
                     replies.add(TURN);
+                    if ("denied".equals(mode)) {
+                      replies.add(
+                          done("completed").replace("\"answer\"", JSON.writeValueAsString(answer)));
+                      replies.add(USAGE.replace("17", "34"));
+                      return;
+                    }
                     if ("disconnect".equals(mode)) replies.add(USAGE);
                     if ("tool".equals(mode)) {
                       replies.add(
@@ -73,6 +79,7 @@ public final class AppServerTurnFixture {
               if (turnAccepted) {
                 turnAccepted = false;
                 onReceipt.run();
+                if ("elapsed".equals(mode)) return "";
               }
               String reply = replies.poll();
               if (TURN.equals(reply)) turnAccepted = true;

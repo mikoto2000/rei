@@ -29,6 +29,21 @@ Phase 7 は CLI ごとに Tool 制御境界を確認し、10-A〜C は Tool-free
 
 比較には観測された使用量の単位（累積／差分、呼び出し／turn）、不明分、課金確定の情報源を含める。HTTP の詳細と各 Backend 固有の粒度を保存し、同じ意味と利用箇所が実証できた契約だけを共通化する。Provider 固有の SDK 型を共通 SPI に露出しない。新しいクラス名や継承構造はこの段階で決めない。既存 HTTP と App Server の試験を同じ変更で走らせる。
 
+## R39
+
+旧上限は Phase 5 の `f103b246d` が `PlanShellExecution.execute` に置いた固定計画シェル共通の 25 秒。Phase 6 はこの入口を再利用していた。Windows Codex 0.162.1／WSL 0.154.0 の stdio JSON-RPC は別々に初期化、要求の応答、turn の終端通知を返す。25 秒という protocol 定数、テスト用設定、親 Run の期限、SQLite の lease 上限に由来する値ではない。既存 HTTP シェルの 25 秒、独立した HTTP の受付経路、Local は従来の契約を使う。
+
+| 層 | 既定値・上限と実効期限 |
+| --- | --- |
+| 管理者 | 既存の Spring Boot `rei.chatgpt-plan.execution.timeout`。既定 10 分、正の Duration で最大 30 分。単位付きの `90s`、`2m` や ISO-8601 の `PT90S` を指定できる。0、負値、上限超過は設定エラー。 |
+| Role・Policy | 各 `limits.timeout` の既定は 2 分。単位は `s`・`m`・`h`、先頭 0 のない正整数 1〜5 桁、最大 24 時間。Profile に独立した timeout はない。 |
+| 承認済み計画・lease | 計画は作成から 5 分で失効する。実行時の上限は管理者・Role・Policy・計画残時間・準備済み承認残時間・lease 上限（5 分）の最短。承認待ち時間は計画残時間から差し引く。lease の owner／epoch は一回の取得で全期間を覆い、更新は不要。失効・停止後の再取得や更新は行わない。v1 App Server は手動・per-run のみ。親 Run と Standing Grant は適用外で、既存の拒否を維持する。 |
+| 起動・RPC・turn | 起動を含む同一の残時間を引き継ぐ。版 probe は最大 10 秒かつ残時間以内。初期化 handshake、個々の RPC 応答、turn 通知は残りの単調時計予算を共有し、RPC ごとにリセットしない。短い polling で現行権限、承認、登録、lease を再確認する。 |
+| ホスト待機・外部実行 | Backend の完了待ちも有限。壁時計の承認期限と取得時からの単調経過の早い方で待機を切る。送信前の writer fence と採用時の検証を維持する。ホストの期限で provider の停止や課金終了は証明できない。 |
+| 停止後 | 相関済み turn には best-effort interrupt、セッション close、所有プロセスの後始末を行う。Windows の watchdog と WSL の片付け猶予は追加推論の許可を与えない。発行済みは UNKNOWN、曝露・不明使用量を保持して自動再送を禁止する。有限の後着観測窓で同じ thread/turn の終端と累積使用量を保存できる。未達の証拠は不明のままとし、遅延結果を採用しない。 |
+
+例えば管理設定を `rei.chatgpt-plan.execution.timeout=90s`、Role を `limits: {timeout: 2m}`、Policy を `limits: {timeout: 75s}` にする。この計画を作って 250 秒後に実行すると残りは最大 50 秒。承認一覧のプレビューに設定上限と計画の失効日時、実行中の `/subagent attempt show <id> --format json` の `data.runtime.hostDeadline` に実際のホスト期限（UTC）を表示する。モデルカタログが古ければ実行前に `/subagent backend models <profile> --refresh` で登録に対応する一覧を再確認する。経過時間の延長で送信回数、予算・曝露の上限、既存の sandbox は増えない。
+
 ## R40
 
 | 対象 | 現行の確認 | 実環境の有効化前に立証すること |
