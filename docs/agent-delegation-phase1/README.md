@@ -66,3 +66,7 @@ Phase 1-D は実装着手前の詳細レビュー案。基盤コードに変更�
 ## Phase 6 独立レビュー
 
 R37〜R40 の判断、期限、後続フェーズの有効化条件を参照する。 [判断と検証条件](implementation-progress/review-r37-r40.md#r37)。
+
+## Phase 10-A〜C の実装
+
+[SDK と配備](implementation-progress/phase-10-a-sdk-and-runtime.md) · [登録・モデル・v1 YAML](implementation-progress/phase-10-b-administration.md) · [固定資料の実行と切り戻し](implementation-progress/phase-10-c-fixed-snapshot.md) · [3 Backend の比較](implementation-progress/phase-10-backend-sharing.md) · [検証と判定](implementation-progress/phase-10-a-c-verification.md)

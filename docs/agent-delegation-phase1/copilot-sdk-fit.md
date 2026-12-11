@@ -15,3 +15,7 @@
 | 結果検証 | 応答・ツール結果・イベントを未信頼の Result と Evidence 候補に写像できる。Role schema、引用、差分、独立評価をホストで実施する。[SDK Java ソース](https://github.com/microsoft/copilot-sdk/tree/fb287b4e21c276b3f44d5d6901538d323cd8a4cc/java) |
 
 **評価。** 外部 Runtime アダプターの候補になる。最初の適用場面は、実効公開範囲とイベント相関を確認できる制限付き委譲が妥当。既定の in-process 起動を OS 隔離として採用せず、必要なら子プロセスと OS 側の制約を別に検証する。厳密な停止・完全な使用量・副作用なしの再送を理由とする採用判断は保留。SDK の型を共通モデルに導入する必要はない。[Phase 1-D への引き継ぎ](next-phase-requirements.md)
+
+## 採用版の実装確認
+
+Phase 10-A〜C は 2026-12-12 に公式 Java SDK 2.0.12 の API と配布物で再確認した。旧調査の API・版・配布条件を実運用に使用する際は、採用版の実装記録を参照する。 [配布と起動](implementation-progress/phase-10-a-sdk-and-runtime.md) · [管理と証拠](implementation-progress/phase-10-b-administration.md) · [限定実行](implementation-progress/phase-10-c-fixed-snapshot.md)
