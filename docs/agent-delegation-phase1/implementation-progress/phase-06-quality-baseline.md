@@ -16,6 +16,8 @@
 | SpotBugs 4 件 | `AuxiliaryChatRequest` の nullable な Tool context 参照 3 箇所を修正。受付時の接続が欠けるか異なる場合は拒否し、一回用 options の空 context にも元の接続を復元する。`CheckpointController` の構築失敗時の継承に関する指摘は、継承不要なコントローラーを final にした。 | `PlanResponsesRequestTest` と Checkpoint/Web 回帰、全体 SpotBugs の警告 0、解析エラー 0。 |
 | Spotless 22 ファイル | Phase 5 から残っていた対象と Q の変更対象を合わせ、整形前の検査が 34 ファイルを検出した。最後の Q コミットは全 34 ファイルの整形だけを扱う。 | 無指定の Spotless が Java 3,493 ファイルすべてで成功。Checkstyle 違反 0。 |
 
+開始時の main を独立に展開して静的解析も再実行した。無指定の Spotless は 3,489 ファイル中 22 ファイルの違反、SpotBugs は `NP_NULL_ON_SOME_PATH_FROM_RETURN_VALUE` 3 件と `CT_CONSTRUCTOR_THROW` 1 件、解析エラー 0 で、いずれも終了コード 1。証跡は `target/phase6-start-spotless.log` と `target/phase6-start-spotbugs.log`。
+
 起点で失敗した 3 クラスを再実行した結果は 27 件、失敗 11、エラー・Skip 0。修正後の関連機能テストは 43/43 成功し、独立した Q の全体回帰でも失敗した 3 クラスを含めて成功した。Q の JAR を生成して verify まで完了した。
 
 ## 再現
