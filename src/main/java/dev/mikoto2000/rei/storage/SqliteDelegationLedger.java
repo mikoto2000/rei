@@ -557,10 +557,18 @@ public final class SqliteDelegationLedger
               statement(
                   db,
                   """
-                  SELECT count(*) FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
+                  SELECT count(*) - CASE WHEN EXISTS (
+                    SELECT 1 FROM delegation_shell_activations s
+                    JOIN delegation_attempts old ON old.id=s.predecessor
+                    JOIN delegation_operations p ON p.attempt_id=old.id
+                    WHERE s.attempt=? AND s.reserved=1 AND old.project=? AND old.session=?
+                    AND old.principal=? AND old.exposure_scope=? AND old.state='UNKNOWN' AND p.state='POSSIBLE'
+                  ) THEN 1 ELSE 0 END
+                  FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
                   WHERE a.exposure_scope=? AND o.state='POSSIBLE'
                   """,
-                  row.exposureScope());
+                  row.id(), lease.scope().project(), lease.scope().session(), lease.scope().principal(),
+                  row.exposureScope(), row.exposureScope());
           var result = sql.executeQuery()) {
         if (!result.next() || result.getInt(1) >= cap) throw refused("External exposure exhausted");
       }
