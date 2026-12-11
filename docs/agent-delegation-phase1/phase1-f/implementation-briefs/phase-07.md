@@ -41,3 +41,7 @@ Codex CLI と Claude Code について、直接アクセス、固有 Tool、ホ�
 ## 次の Backend での共通化
 
 CLI の終了、停止確認、部分出力、使用量を既存の SSE・RPC の意味に照合する。Phase 7 が先なら共通化レビューを担当する。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r38)。
+
+## CLI の配布物
+
+Codex CLI と Claude Code ごとに、管理された実行体・依存物と実際のインストール領域を特定する。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r40)。

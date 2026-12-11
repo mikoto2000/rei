@@ -41,3 +41,7 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 ## 次の Backend での共通化
 
 10-C が先なら SDK 通知、外部参照、終了と採否を既存 SSE・RPC と比較し、具体的な利用箇所に基づく共通化レビューを担当する。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r38)。
+
+## SDK と外部プロセスの対応
+
+10-A で SDK と Runtime の配布・更新単位、10-B で登録との対応、10-C で承認した計画と実際の起動を検証する。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r40)。

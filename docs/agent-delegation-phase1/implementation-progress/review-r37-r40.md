@@ -28,3 +28,18 @@ Phase 7 は CLI ごとに Tool 制御境界を確認し、10-A〜C は Tool-free
 | `ProtectedPlanOutcomes`、`PlanAttemptAdministration`、`PlanDelegationNotices` | 証拠・成果の保存、ホストの検証、採否、所有者への照会、監査・通知の意味を比較する。終端証拠だけを受け取ったケースや停止後の到着を採用に変換しない。 |
 
 比較には観測された使用量の単位（累積／差分、呼び出し／turn）、不明分、課金確定の情報源を含める。HTTP の詳細と各 Backend 固有の粒度を保存し、同じ意味と利用箇所が実証できた契約だけを共通化する。Provider 固有の SDK 型を共通 SPI に露出しない。新しいクラス名や継承構造はこの段階で決めない。既存 HTTP と App Server の試験を同じ変更で走らせる。
+
+## R40
+
+| 対象 | 現行の確認 | 実環境の有効化前に立証すること |
+| --- | --- | --- |
+| Windows の executable | 有効時はドライブ付き絶対 .exe パスを正規化し通常ファイルか確認。Windows launcher は同じパスで `--version` と stdio プロセスを別々に起動する。0.162.1 の版表示と RPC の OS・版を検査する。 | 試験で特定した x64 配布物の hash と、実際に起動するファイル・親ディレクトリ・依存 DLL・sandbox ヘルパーの対応。通常ファイルの確認はリンク先や二度の起動間の同一性を証明しない。 |
+| WSL の executable | 明示 distribution と Linux 絶対パス、System32 の `wsl.exe`、`--exec`、固定のシェルと timeout を使用する。0.154.0 の版と RPC を検査。隔離 home、PID と CODEX_HOME を用いて停止対象を絞る。 | 対象 distribution の実配布物、Linux パス解決、symlink・mount、ローダーと共有ライブラリ、シェル・watchdog を含む環境を照合する。WSL のプロトコル fixture は実配布物の検証を代行できない。 |
+| launcher と隔離 | `authority()` は Windows ではモード・executable・設定内容、WSL では distribution・executable・設定内容の SHA-256。隔離 cwd/home、制限環境、permission profile、thread 応答の sandbox・model/provider を照合する。 | 使用した Rei／launcher のビルドと依存物、sandbox／permission profile の実効性、実行時に選ばれたプロセスの実体を証拠に結ぶ。設定指紋自体には launcher の実装バイトや Runtime の binary hash は入らない。 |
+| installation と登録 | `VerifiedAppServerEnvironments.require` が一意な environment、形式を検査した installation-ref、launcher 指紋・版・platform、認証名・登録世代・provider scope・請求経路・モデル、証跡の 64 桁 digest を検査する。環境は固定送信 digest にも入る。 | 承認済み installation-ref と実インストール、検証証跡の内容・出所、provider principal と請求先を突合する。evidence-sha256 は証跡を指す値で、毎起動時のバイナリ hash・配布元署名の検証ではない。 |
+
+運用者は OS と脅威モデルに応じ、配布元と真正性（署名または信頼できる manifest）、検証した配布物 ID・hash、実行プロセス、実効権限の対応を示す。管理者管理の install 領域、書込権限、symlink／junction と親パス、PATH 解決と launcher が選び直す executable、依存物の解決を確認する。事前 hash 計算から起動までの差し替え（TOCTOU）と実行中の更新を評価し、例えば検証済み版の読み取り専用配置と更新手順の分離によって対応する。
+
+自動更新・差し替え、launcher・依存物・配布物・permission profile の変更、登録世代・principal・請求経路の変更時には既存の検証状態の継承を止める。対応する実行経路を無効にし、変更の影響を再検証して新しい証跡で再有効化する。Phase 6 は既定無効のまま。ライブ推論・請求は別途の明示承認を要する。
+
+Phase 7 は Codex CLI／Claude Code の実行体・インストール環境、10-A は Java SDK と同梱／別配布 Runtime・依存物・更新経路、10-B は当該 Runtime と認証登録、10-C は検証済み Runtime・認可済み計画・実起動を対応づける。Maven artifact の固定で外部プロセスの版や配布物までは保証できない。
