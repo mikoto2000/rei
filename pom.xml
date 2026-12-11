@@ -40,6 +40,11 @@
 		<checkstyle.version>14.4.0</checkstyle.version>
 	</properties>
 	<dependencies>
+		<dependency>
+			<groupId>com.microsoft</groupId>
+			<artifactId>copilot-sdk</artifactId>
+			<version>2.0.12</version>
+		</dependency>
 		<dependency><groupId>org.commonmark</groupId><artifactId>commonmark</artifactId><version>0.33.0</version></dependency>
 		<!-- Compile-time, narrowly justified false-positive annotations; no runtime dependency. -->
 		<dependency>
