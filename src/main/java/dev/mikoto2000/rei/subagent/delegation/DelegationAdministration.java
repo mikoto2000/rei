@@ -398,16 +398,28 @@ public final class DelegationAdministration {
             fixed.profile().id(),
             null,
             (profile, model) -> binding);
-    return executor
-        .start(
-            plan,
-            parentBudget == null ? owner : null,
-            parentBudget == null ? null : owner,
-            parentBudget,
-            () -> requireExternal(fixed),
-            ignored -> {})
-        .toCompletableFuture()
-        .join();
+    String policy = fixed.policy().id();
+    if (!runningPolicies.add(policy)) throw new DelegationProblem(Code.POLICY_BUSY);
+    try {
+      var run =
+          executor
+              .start(
+                  plan,
+                  parentBudget == null ? owner : null,
+                  parentBudget == null ? null : owner,
+                  parentBudget,
+                  () -> requireExternal(fixed),
+                  ignored -> {})
+              .toCompletableFuture()
+              .join();
+      return new AgentBackend.Run(
+          run.result().whenComplete((result, failure) -> runningPolicies.remove(policy)),
+          run.cancel(),
+          run.observedModel());
+    } catch (RuntimeException | Error failure) {
+      runningPolicies.remove(policy);
+      throw failure;
+    }
   }
 
   public DelegationService.Summary plan(String id, String task, String profile, String model) {
@@ -491,14 +503,15 @@ public final class DelegationAdministration {
     return """
     api-version: rei.delegation/v1
     profiles:
-      - id: %s
+      - id: PROFILE_ID
         enabled: false
         type: plan-http
-        auth: {method: plan-registration, ref: '%s'}
+        auth: {method: plan-registration, ref: 'ACCOUNT_REF'}
         billing-route: replace-route
         model: {mode: explicit, id: replace-model}
     """
-        .formatted(id, ref);
+        .replace("PROFILE_ID", id)
+        .replace("ACCOUNT_REF", ref);
   }
 
   public String template(String kind, String id, String connection) {

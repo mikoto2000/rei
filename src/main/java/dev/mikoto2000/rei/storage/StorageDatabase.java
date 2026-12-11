@@ -99,7 +99,8 @@ public final class StorageDatabase {
   Path planWitnessDirectory() {
     return state.planWitnessDirectory != null
         ? state.planWitnessDirectory
-        : file.getParent().resolve(".storage/plan-route-witnesses");
+        : java.util.Objects.requireNonNull(file.getParent())
+            .resolve(".storage/plan-route-witnesses");
   }
 
   /** 同じ保存先への書き込みと関連する処理を一続きに実行する。 */

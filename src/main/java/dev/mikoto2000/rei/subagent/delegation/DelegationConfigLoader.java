@@ -315,7 +315,7 @@ final class DelegationConfigLoader {
           throw invalid("CONNECTION_UNKNOWN", "settings.connection-ref");
       }
       case "plan-http" -> {
-        p.mapping("settings");
+        if (!p.mapping("settings").values().isEmpty()) throw invalid("INVALID_FIELDS", "settings");
         var auth = p.mapping("auth", "method", "ref");
         if (!auth.required("method").equals("plan-registration"))
           throw invalid("INVALID_AUTH_METHOD", "auth.method");

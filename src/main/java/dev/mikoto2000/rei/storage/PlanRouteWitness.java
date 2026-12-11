@@ -82,7 +82,8 @@ final class PlanRouteWitness {
                 """)) {
       for (var entry : entries) {
         sql.setString(1, scope);
-        sql.setString(2, entry.getFileName().toString().substring(3));
+        sql.setString(
+            2, java.util.Objects.requireNonNull(entry.getFileName()).toString().substring(3));
         try (var row = sql.executeQuery()) {
           if (!row.next()) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
         }

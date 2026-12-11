@@ -10,7 +10,10 @@ final class PlanShellMigration {
     try (var sql = db.createStatement()) {
       sql.execute(
           "CREATE TABLE delegation_rollout_origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1), pristine INTEGER NOT NULL CHECK(pristine IN (0,1))) STRICT");
-      sql.execute("INSERT INTO delegation_rollout_origin VALUES(1," + (pristine ? 1 : 0) + ")");
+      try (var origin = db.prepareStatement("INSERT INTO delegation_rollout_origin VALUES(1,?)")) {
+        origin.setInt(1, pristine ? 1 : 0);
+        origin.executeUpdate();
+      }
       sql.execute(
           """
           CREATE TABLE delegation_verified_plan_routes(
@@ -96,16 +99,14 @@ final class PlanShellMigration {
 
   static void verify(Connection db) throws SQLException {
     try (var sql = db.createStatement()) {
-      for (var projection :
-          java.util.List.of(
-              "pristine FROM delegation_rollout_origin",
-              "boot,installation FROM delegation_verified_plan_routes",
-              "operation,activation,tokens FROM delegation_parent_usage",
-              "operation,approval,applied,child FROM delegation_budget_actions",
-              "run,revision,boot FROM delegation_grant_requests",
-              "snapshot,boot FROM delegation_snapshot_writers",
-              "call_slots,predecessor FROM delegation_shell_activations"))
-        sql.executeQuery("SELECT " + projection + " LIMIT 0").close();
+      sql.executeQuery(
+              """
+              SELECT x.pristine, v.boot,v.installation, u.operation,u.activation,u.tokens,
+                d.operation,d.approval,d.applied,d.child, g.run,g.revision,g.boot,w.snapshot,w.boot,s.call_slots,s.predecessor
+              FROM delegation_rollout_origin x,delegation_verified_plan_routes v,delegation_parent_usage u,
+                delegation_budget_actions d,delegation_grant_requests g,delegation_snapshot_writers w,delegation_shell_activations s LIMIT 0
+              """)
+          .close();
       sql.executeQuery(
               "SELECT attempt,ordinal,cohort,kind,digest,source,rejected FROM delegation_review_steps LIMIT 0")
           .close();

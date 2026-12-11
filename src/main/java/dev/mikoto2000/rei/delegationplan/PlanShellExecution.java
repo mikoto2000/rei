@@ -44,7 +44,8 @@ public final class PlanShellExecution
   private final dev.mikoto2000.rei.chatgpt.PlanDelegationProperties automatic;
   private final java.util.List<VerifiedPlanRoutes.Route> verifiedRoutes;
   private final Clock clock;
-  private final dev.mikoto2000.rei.subagent.SubAgentProperties budgets;
+  private final java.util.function.IntSupplier callCeiling;
+  private final java.util.function.LongSupplier tokenCeiling;
 
   public PlanShellExecution(
       DelegationAdministration administration,
@@ -63,7 +64,8 @@ public final class PlanShellExecution
     this.execution = execution;
     this.settings = settings;
     this.verifiedRoutes = verifiedRoutes.routes();
-    this.budgets = budgets;
+    this.callCeiling = budgets::getStandaloneMaxLlmCalls;
+    this.tokenCeiling = budgets::getStandaloneMaxTotalTokens;
     this.administration = administration;
     this.client = client;
     this.ledger = ledger;
@@ -407,16 +409,14 @@ public final class PlanShellExecution
 
   private PlanReviewWorkflow.Rules rules(
       DelegationAdministration.External resolved, PlanDisclosure.Document doc) {
-    if (budgets.getStandaloneMaxTotalTokens() > 0)
-      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    if (tokenCeiling.getAsLong() > 0) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     var role = resolved.role().definition();
     if (doc.sources().stream().mapToLong(s -> s.rawBytes()).sum()
         > resolved.policy().maxSnapshotBytes()) throw new DelegationProblem(Code.PROFILE_DENIED);
     int cap =
         Math.min(
             resolved.policy().callLimit(), Math.min(role.maxSteps(), resolved.policy().maxSteps()));
-    if (budgets.getStandaloneMaxLlmCalls() > 0)
-      cap = Math.min(cap, budgets.getStandaloneMaxLlmCalls());
+    if (callCeiling.getAsInt() > 0) cap = Math.min(cap, callCeiling.getAsInt());
     int iterations = execution.enabled() ? execution.maxIterations() : 1;
     int repairs = execution.enabled() ? Math.min(role.maxRepairs(), execution.maxRepairs()) : 0;
     if (execution.enabled() && execution.refinementRounds() > 0)
@@ -519,9 +519,8 @@ public final class PlanShellExecution
         () -> {
           active.run();
           administration.requireExternal(resolved);
-          if (budgets.getStandaloneMaxTotalTokens() > 0
-              || (budgets.getStandaloneMaxLlmCalls() > 0
-                  && budgets.getStandaloneMaxLlmCalls() < expectedSlots.size()))
+          if (tokenCeiling.getAsLong() > 0
+              || (callCeiling.getAsInt() > 0 && callCeiling.getAsInt() < expectedSlots.size()))
             throw new DelegationProblem(Code.PROFILE_DENIED);
           if (!frozen.profile().equals(binding(resolved)))
             throw new DelegationProblem(Code.PROFILE_REVOKED);
@@ -543,7 +542,7 @@ public final class PlanShellExecution
         parentBudget != null
             ? parentBudget
             : dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(
-                expectedSlots.size(), budgets);
+                expectedSlots.size(), callCeiling.getAsInt(), tokenCeiling.getAsLong());
     if (standing == null) {
       DelegationApprovalPort.Receipt receipt;
       try {
@@ -630,7 +629,13 @@ public final class PlanShellExecution
             scope.project(),
             scope.session(),
             operation);
-    var running = administration.startExternal(resolved, frozen.task(), owner, bound, parentBudget);
+    dev.mikoto2000.rei.subagent.delegation.AgentBackend.Run running;
+    try {
+      running = administration.startExternal(resolved, frozen.task(), owner, bound, parentBudget);
+    } catch (RuntimeException | Error refused) {
+      operation.stop();
+      throw refused;
+    }
     try {
       var result = running.result().toCompletableFuture().get();
       return Map.of("attempt", id, "state", result.status().name(), "summary", result.output());

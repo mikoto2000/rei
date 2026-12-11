@@ -4,12 +4,26 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.sun.net.httpserver.HttpServer;
 import dev.mikoto2000.rei.chatgpt.ManagedPlanClientFixture;
-import dev.mikoto2000.rei.core.policy.*;
+import dev.mikoto2000.rei.core.policy.ActionCapability;
+import dev.mikoto2000.rei.core.policy.ApprovalCommand;
+import dev.mikoto2000.rei.core.policy.ToolApprovalRepository;
+import dev.mikoto2000.rei.core.policy.ToolPermissionGuard;
+import dev.mikoto2000.rei.core.policy.ToolPermissionPolicy;
+import dev.mikoto2000.rei.core.policy.ToolPermissionProperties;
 import dev.mikoto2000.rei.core.project.ProjectRegistry;
 import dev.mikoto2000.rei.core.project.ProjectService;
-import dev.mikoto2000.rei.delegationplan.*;
+import dev.mikoto2000.rei.delegationplan.PlanAttemptAdministration;
+import dev.mikoto2000.rei.delegationplan.PlanDelegationNotices;
+import dev.mikoto2000.rei.delegationplan.PlanHttpDelegationBackend;
+import dev.mikoto2000.rei.delegationplan.PlanShellExecution;
+import dev.mikoto2000.rei.delegationplan.VerifiedPlanRoutes;
 import dev.mikoto2000.rei.event.AgentEventFactory;
-import dev.mikoto2000.rei.storage.*;
+import dev.mikoto2000.rei.storage.PlanShellActivations;
+import dev.mikoto2000.rei.storage.SqliteDelegationLedger;
+import dev.mikoto2000.rei.storage.SqlitePlanDispatchOwnership;
+import dev.mikoto2000.rei.storage.StorageDatabase;
+import dev.mikoto2000.rei.storage.StorageMigrationCoordinator;
+import dev.mikoto2000.rei.storage.StorageObjectRegistry;
 import dev.mikoto2000.rei.subagent.SubAgentCommand;
 import dev.mikoto2000.rei.subagent.SubAgentToolPolicy;
 import java.io.PrintWriter;
@@ -291,17 +305,31 @@ class PlanShellExecutionTest {
         var stoppingOwner =
             dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
                 "stop", "test-shell", project, projects.currentContext().id());
-        if (stopped)
-          onReceipt.set(() ->
-              new PlanAttemptAdministration(ledger, clock)
-                  .apply(
-                      stoppingOwner,
-                      id,
-                      dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.STOP));
+        var concurrent = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        if (stopped) {
+          var second =
+              fixedPlans.prepare(
+                  stoppingOwner, "inspect", "review", null, List.of("docs/a.md"), null);
+          assertThat(new CommandLine(approval).execute("approve", second.approval())).isZero();
+          onReceipt.set(() -> {
+            concurrent.set(
+                org.assertj.core.api.Assertions.catchThrowable(
+                    () -> fixedPlans.execute(stoppingOwner, second.plan())));
+            new PlanAttemptAdministration(ledger, clock)
+                .apply(
+                    stoppingOwner,
+                    id,
+                    dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.STOP);
+          });
+        }
         Files.writeString(source, "replacement");
         assertThat(shell.execute(run))
             .as(output.toString())
             .isEqualTo(disconnect || stopped ? 6 : 0);
+        if (stopped)
+          assertThat(
+                  dev.mikoto2000.rei.toolcontract.DelegationProblem.find(concurrent.get()).code())
+              .isEqualTo(dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.POLICY_BUSY);
         int sent = grouped ? (disconnect ? 2 : 3) : 1;
         assertThat(wire)
             .hasSize(sent)
@@ -333,7 +361,7 @@ class PlanShellExecutionTest {
         var recovered = new PlanDelegationNotices(storage, event -> notices.add(event.id()), clock);
         recovered.deliver();
         recovered.deliver();
-        assertThat(notices).hasSize(2);
+        assertThat(notices).hasSize(stopped ? 3 : 2);
         assertThat(notices.get(1)).isEqualTo(notices.get(0));
         if (!grouped && !disconnect && !stopped) {
           plan =

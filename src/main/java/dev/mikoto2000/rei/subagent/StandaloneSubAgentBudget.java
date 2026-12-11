@@ -14,12 +14,9 @@ import dev.mikoto2000.rei.llm.OutputLimitRunBudget;
 public final class StandaloneSubAgentBudget implements OutputLimitRunBudget.LlmCallReservation {
   /** The approved activation remains bounded when no global standalone ceiling is configured. */
   public static dev.mikoto2000.rei.modeloptions.ModelCallReservation forFixedPlan(
-      int plannedCalls, SubAgentProperties properties) {
-    var limits = Limits.from(properties);
+      int plannedCalls, int callLimit, long tokenLimit) {
     return new StandaloneSubAgentBudget(
-        new Limits(
-            limits.calls() > 0 ? Math.min(limits.calls(), plannedCalls) : plannedCalls,
-            limits.tokens()));
+        new Limits(callLimit > 0 ? Math.min(callLimit, plannedCalls) : plannedCalls, tokenLimit));
   }
 
   record Limits(int calls, long tokens) {
