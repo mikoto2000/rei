@@ -89,12 +89,12 @@ class PlanHttpOperationTest {
             lease,
             new PlanHttpOperation.Outcomes() {
               @Override
-              public String preserve(PlanSseAssembler.Result response) {
+              public String preserve(SnapshotObservation response) {
                 return "evidence";
               }
 
               @Override
-              public PlanHttpOperation.Validation validate(PlanSseAssembler.Result response) {
+              public PlanHttpOperation.Validation validate(SnapshotObservation response) {
                 var snapshot = ledger.inspect(scope, prepared.id()).orElseThrow();
                 assertThat(snapshot.state()).isEqualTo(SqliteDelegationLedger.State.ACTIVE);
                 assertThat(snapshot.operations().getFirst().resultRef()).isEqualTo("evidence");

@@ -1,6 +1,5 @@
 package dev.mikoto2000.rei.delegationplan;
 
-import dev.mikoto2000.rei.chatgpt.PlanSseAssembler;
 import dev.mikoto2000.rei.storage.SqliteDelegationLedger;
 import dev.mikoto2000.rei.subagent.SubAgentResult;
 import java.time.Clock;
@@ -10,14 +9,14 @@ import java.util.concurrent.atomic.AtomicReference;
 /** The claim, terminal evidence and host adoption are independent of the external transport. */
 class FixedSnapshotOperation implements FixedSnapshotBackend.Operation {
   interface Transport {
-    PlanSseAssembler.Result execute(
+    SnapshotObservation execute(
         java.util.function.BooleanSupplier stopped, java.util.function.Consumer<Runnable> handoff);
   }
 
   interface Outcomes {
-    String preserve(PlanSseAssembler.Result result);
+    String preserve(SnapshotObservation result);
 
-    Validation validate(PlanSseAssembler.Result result);
+    Validation validate(SnapshotObservation result);
   }
 
   record Validation(String reference, SubAgentResult result) {}
@@ -84,10 +83,10 @@ class FixedSnapshotOperation implements FixedSnapshotBackend.Operation {
       if (operation == null || !result.confirmsTermination())
         throw new IllegalStateException("External response is not a confirmed terminal result");
       String evidence = outcomes.preserve(result);
-      var tokens = result.totalTokens() == null ? null : result.totalTokens().longValue();
+      var tokens = result.totalTokens();
       if (!ledger.observeTerminal(lease, operation.id(), evidence, tokens, clock.instant()))
         throw new IllegalStateException("Plan result was fenced");
-      if (result.state() != PlanSseAssembler.State.COMPLETED)
+      if (!result.successful())
         throw new IllegalStateException("Provider confirmed unsuccessful review");
       var validated = outcomes.validate(result);
       if (validated.result().status() != SubAgentResult.Status.COMPLETED)
