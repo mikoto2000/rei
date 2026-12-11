@@ -53,7 +53,7 @@ policies:
 
 Policy 内上限と grant の範囲の積集合を計画に固定し、登録世代・課金を実行時照合。既定の自動委譲は、agent の `auto-select` が true で入口と親が許可され、さらに外部経路では有効な恒常許可が必要。人間の明示派遣とは独立。夜間 Scheduler／Dot に人間の決定を代行させない。監査には主体、grant ID と版、scope、計画 digest、発行 operation と決定理由を保存する。取り消しは明示操作で即時適用し、期限到来と同様に後続の外部送信を止める。
 
-恒常許可の activation と累積台帳の正規契約は [R11](review-r10-r15.md#r11-恒常許可の累積枠) を適用する。
+恒常許可の activation と累積台帳の正規契約は [R11](review-r10-r15.md#r11-恒常許可の累積枠) を適用する。Phase 5 の Plan HTTP は確認済み口座につき一系統に制限する。Phase 8 は同一口座の複数用途について、口座・管理者上限と既存曝露、個別 Grant、Activation、親 Run／Goal の枠、現在の実効権限を発行時に同時に強制できるかレビューする。[R34 の認可・予算条件](../implementation-progress/review-r33-r36.md#r34-同一口座の恒常許可)
 
 ## 予算の合成と運用
 

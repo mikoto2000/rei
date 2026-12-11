@@ -23,3 +23,23 @@
 **照合できない場合。** 提供元が過去の状態を返さなければ、旧操作を不明のまま保全する。管理者は対象・曝露・根拠・再開条件を記録して対象単位で保留できる。Strict の上限、発行所有者、独立証跡を証明できない対象は fail-closed とし、理由を利用者に返す。他の対象は条件を個別に判定する。Observed で追加の曝露を引き受ける場合は、管理者が上限と対象を定め、追加運用枠を明示承認する。利用者判断 U3 の独立した新規委譲には、先に旧操作を照合し、現在の権限・新たな人間承認と予算を要する。どちらの判断でも旧操作・保留副作用・課金曝露は残り、Strict の不足分を補えない。
 
 **保全対象。** 通常チャットの履歴と Checkpoint、Local SubAgent の Checkpoint、Project／Session／Run の所有権、認証登録、共有予算、承認と監査、未知の外部操作・使用量・曝露、独立した発行証跡と発行禁止状態、Git ref・Worktree・未マージ成果物を保持する。移行のための領域再作成や旧利用口座の一律除外は、Phase 9 の完了条件を満たさない。[Phase 9 の完了条件](../phase1-f/implementation-briefs/phase-09.md#r33-の移行完了条件) · [切替と復旧](../phase1-f/workflow-and-rollout.md) · [テスト戦略](../phase1-f/test-strategy.md)
+
+## R34 同一口座の恒常許可
+
+**Phase 5 の暫定制限。** `PlanStandingGrants` は確認済み provider subject の `billingScope` から `"plan-authority-" + hash(List.of(profile.billingScope()))` を生成する。口座ごとに一つの lineage を使い、台帳が最初の Project・Session・principal に結び付ける。改名、新しい表示 ID、YAML の再適用・reload、再承認、取消後の再有効化、再起動で既存の消費は消えない。別 Session に同じ口座の独立枠は作れない。[Grant の照合](../../../src/main/java/dev/mikoto2000/rei/delegationplan/PlanStandingGrants.java) · [Grant の所有者と消費台帳](../../../src/main/java/dev/mikoto2000/rei/storage/SqliteDelegationLedger.java) · [製品経路](../../../src/main/java/dev/mikoto2000/rei/delegationplan/PlanShellExecution.java) · [発行前の安全制御](../../../src/main/java/dev/mikoto2000/rei/storage/PlanSafetyControls.java)
+
+**Phase 8 の設計レビュー。** 同じ口座で Project A の技術調査、B のコードレビュー、C の文書レビューを行う場合、それぞれの所有者が承認した目的・公開範囲・累積枠を独立に扱い、全用途で口座共通の制約を守れるか検討する。
+
+| 判定する単位 | 責務と照合内容 |
+| --- | --- |
+| Provider account／billing scope | 確認済み口座に共有予算、既消費、使用量不明、停止未確認の外部曝露、管理者上限を集約する。Grant を追加しても口座の原資は増えない。 |
+| Grant と lineage | 個別 Grant は人間が承認した権限と累積利用枠を持つ。lineage は消費と失効の継続性を識別する。表示用 ID・設定版・承認した版を区別し、個別の `lifetime-attempts` と重なる許可を照合する。 |
+| Activation と実行範囲 | ホストが検証した発火・受付の receipt を Project／Session／principal、Role／SubAgent／Profile、目的、公開範囲・操作に結び付ける。Goal／Scheduler／Dot／DAG／親 LLM の Tool 要求でも同じ境界を適用し、`per-activation-attempts` を照合する。 |
+
+各発行時に、口座全体の枠・外部曝露・管理者上限、個別 Grant の累積枠、Activation 枠、親 Run／Goal の共有予算、固定計画と現在の実効権限のすべてを満たすこと。各新規 Grant は正規の人間承認を要する。権限縮小・失効・期限を発行前に反映し、他 Project／Session の承認を流用せず、親 LLM や外部 Backend による権限拡張を拒否する。重なる Grant の上限や権限を足し合わせない。どの Grant を適用したか一意に証明できない場合は発行を拒否する。一つの操作を一つの claim・receipt へ相関し、各予算・Grant 台帳には該当する消費を一回だけ記録する。
+
+[R11](../phase1-e/review-r10-r15.md#r11-恒常許可の累積枠) の累積は、改名・再適用・版更新・再承認・取消後の再有効化・再起動をまたぐ。Activation、Goal、Scheduler、Dot、DAG の再作成で枠を迂回させない。Strict が強制できない単位は発行を拒否し、Observed は明示許可された範囲に限る。使用量不明をゼロとせず、旧曝露を新 Grant の承認で解放しない。
+
+**既存 Grant の移行。** 現行の一系統から移す場合、累積消費、元の承認・失効記録、使用量不明・外部曝露、所有者、元の公開範囲、監査記録を相関して残す。削除・再作成によるリセットや残枠の複製を許さない。帰属を証明できない消費・曝露は口座共通の拘束として残し、旧承認から別用途の権限を生成しない。
+
+[Phase 8 のレビューゲート](../phase1-f/implementation-briefs/phase-08.md#r34-の設計レビューゲート) で選択肢、既存記録の移行、[競合・予算試験](../phase1-f/test-strategy.md#r34-複数-grant-の設計検証) を評価する。永続化構造、認可方式、実装規模と採否は Phase 8 着手時に決め、必要なら独立したサブフェーズに分ける。未対応構成は一系統の制限を維持し、どの条件で追加 Grant を使えないか診断可能にする。

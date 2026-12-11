@@ -7,7 +7,7 @@
 | 規模 | L |
 | 着手前提 | P5、使用する P6/P7 経路、現行各 workflow parity |
 | 目的・利用者に届く成果 | Goal/DAG/Scheduler から予算付き委譲、レビューと隔離実装を状態で操作できる |
-| 対象 | activation key、親枠、Job、レビュー全導線、隔離 Worktree/検証/独立評価/採否/Git |
+| 対象 | activation key、親枠、Job、R34 同一口座に対する恒常許可の設計レビュー、レビュー全導線、隔離 Worktree/検証/独立評価/採否/Git |
 | 対象外 | 旧 CLI 廃止、古いデータの処分、親 Tool に human 操作移譲 |
 | 既存再利用・変更対象 | GoalRepository、RunRegistry、SubAgentDagService、ImplementationRequestRepository、ExternalReviewRepository |
 | 新規実装と変更手順 | callers の owner pin、並列と失敗集約、承認 digest、Git CAS/reconcile。上位と業務を別レビュー |
@@ -33,3 +33,17 @@
 Live や実データの処分を行う場合は、対象フェーズの gate と別途の実行承認が必要です。対象入口の所有者と既存 ID の継続を保ち、権限／課金／受付の unknown を成功扱いしないでください。
 
 自己レビューの結果と、保留項目・後続への影響も報告してください。この Phase を提出したら作業を止め、利用者から次 Phase の指示を待ってください。
+
+## R34 の設計レビューゲート
+
+着手時に [R34 の口座・Grant・Activation の契約](../../implementation-progress/review-r33-r36.md#r34-同一口座の恒常許可) に照らし、以下の七点の判断と根拠を Phase 8 の完了報告に残す。
+
+1. 同一口座で Project・Session・Role・目的・公開範囲が異なる利用例を整理し、どの許可を独立して管理する必要があるか示す。
+2. 口座共通の予算・曝露・管理者上限と、個別 Grant の認可・累積枠を分ける設計を比較する。両方の上限を同時に強制できるか示す。
+3. R11 の lineage、`per-activation-attempts`、`lifetime-attempts` が改名・版更新・再承認・再起動・再配送をまたぐ根拠を示す。
+4. 既存一系統の所有者・公開範囲・累積消費・承認・失効・使用量不明・曝露・監査の移行方法と、不明分の保留方法を示す。
+5. Goal／Scheduler／Dot／DAG／親 LLM の各経路で、ホストが Activation を確認し、親枠と現在の権限を強制する対応表を示す。
+6. 複数 Grant を有効化する場合の競合・重複認可・共有予算・障害再開の[試験と期待値](../test-strategy.md#r34-複数-grant-の設計検証)を定める。
+7. 複数 Grant を扱えない構成では、一系統の安全制限と拒否理由を利用者が確認できることを示す。
+
+設計レビューで認可・永続化・移行と試験の成立性を判定し、対応範囲と実装規模を決める。実装を採用する場合は Phase 8 内で独立してレビューできる単位に分割してよい。
