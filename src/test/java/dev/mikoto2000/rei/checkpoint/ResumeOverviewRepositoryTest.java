@@ -49,17 +49,21 @@ class ResumeOverviewRepositoryTest {
             List.of("repair examples")));
     repo.save(repo.fields(fields), saved.revision(), "structured-task-state");
     save("legacy", "INTERRUPTED", 0);
+    var draft = save("draft", "INTERRUPTED", 0);
+    var scoped = repo.fields(draft);
+    scoped.put("toolScope", "DRAFT_CONTEXT_ONLY");
+    repo.save(repo.fields(scoped), draft.revision(), "draft-scope");
     try (var c =
             java.sql.DriverManager.getConnection(
                 "jdbc:sqlite:" + directory.resolve("overview.db"));
         var s = c.createStatement()) {
       s.executeUpdate(
-          "UPDATE checkpoint_revisions SET snapshot=json_remove(snapshot,'$.taskState') WHERE task='legacy'");
+          "UPDATE checkpoint_revisions SET snapshot=json_remove(snapshot,'$.taskState','$.toolScope') WHERE task='legacy'");
     }
     var projected = org.mockito.Mockito.spy(repo);
     var candidates = projected.overviewCandidates("A", Instant.EPOCH);
     assertEquals(
-        Set.of("structured", "legacy"),
+        Set.of("structured", "legacy", "draft"),
         candidates.stream()
             .map(ResumeOverview.Candidate::taskId)
             .collect(java.util.stream.Collectors.toSet()));
@@ -363,6 +367,8 @@ class ResumeOverviewRepositoryTest {
   void unsupportedSchemaAndNullCollectionFallBackToTheExistingDecoder() throws Exception {
     save("schema", "WAITING_APPROVAL", 0);
     save("schema", "COMPLETED", 1);
+    save("scope", "INTERRUPTED", 0);
+    save("scope", "COMPLETED", 1);
     save("null", "INTERRUPTED", 0);
     save("null", "COMPLETED", 1);
     try (var c =
@@ -372,10 +378,12 @@ class ResumeOverviewRepositoryTest {
       s.executeUpdate(
           "UPDATE checkpoint_revisions SET snapshot=json_set(snapshot,'$.schemaVersion',2) WHERE task='schema' AND revision=2");
       s.executeUpdate(
+          "UPDATE checkpoint_revisions SET snapshot=json_set(snapshot,'$.toolScope','FUTURE_SCOPE') WHERE task='scope' AND revision=2");
+      s.executeUpdate(
           "UPDATE checkpoint_revisions SET snapshot=json_set(snapshot,'$.operations',null) WHERE task='null' AND revision=2");
     }
     var rows = repo.overviewCandidates("A", Instant.EPOCH);
-    assertEquals(2, rows.size());
+    assertEquals(Set.of("schema", "null", "scope"), rows.stream().map(ResumeOverview.Candidate::taskId).collect(java.util.stream.Collectors.toSet()));
     assertTrue(rows.stream().allMatch(c -> c.fallback() && c.revision() == 1));
   }
 }
