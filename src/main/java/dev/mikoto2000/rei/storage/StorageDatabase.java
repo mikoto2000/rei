@@ -78,6 +78,10 @@ public final class StorageDatabase {
     read(connection -> null);
   }
 
+  Path root() {
+    return file.getParent();
+  }
+
   /** 同じ保存先への書き込みと関連する処理を一続きに実行する。 */
   public <T> T withWriterLock(Supplier<T> action) {
     synchronized (state) {

@@ -40,6 +40,10 @@ public final class SqlitePlanDispatchOwnership implements PlanDispatchOwnership 
   private void bind(String scope, String lane) {
     validate(scope);
     database.transaction(connection -> {
+      if ("LEGACY".equals(lane)) {
+        if (matches(connection,scope,"MANAGED")) throw new IllegalStateException("Managed delegation owns this provider account");
+        new PlanRouteWitness(database.root(),scope).permitLegacy(matches(connection,scope,"LEGACY"));
+      }
       try (var sql =
           connection.prepareStatement(
               """

@@ -45,6 +45,32 @@ class SqlitePlanDispatchOwnershipTest {
     }
   }
 
+  @Test
+  void restoringBothDatabasesCannotTurnAnIssuedManagedAccountIntoANewOrLegacyAccount() throws Exception {
+    try(var migration=new StorageMigrationCoordinator(root)){migration.prepare();}
+    var original=root.resolve("storage.db");
+    var before=root.resolve("before.db");
+    java.nio.file.Files.copy(original,before);
+    var db=new StorageDatabase(root);
+    var first=new PlanShellActivations(db);
+    first.activate(SCOPE,"registration","route");
+    var after=root.resolve("active.db");
+    java.nio.file.Files.copy(original,after);
+    new PlanShellActivations(db).activate(SCOPE,"registration","route");
+    var witness=new PlanRouteWitness(root,SCOPE);
+    String installation=db.read(c->{try(var q=c.createStatement();var row=q.executeQuery(
+      "SELECT installation FROM delegation_verified_plan_routes")){row.next();return row.getString(1);}});
+    witness.issue(installation,java.util.UUID.randomUUID().toString());
+    for(var backup:java.util.List.of(after,before)) {
+      java.nio.file.Files.copy(backup,original,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      var restored=new StorageDatabase(root);
+      assertThatThrownBy(()->new PlanShellActivations(restored).activate(SCOPE,"registration","route"))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+      assertThatThrownBy(()->new SqlitePlanDispatchOwnership(restored).requireLegacy(SCOPE))
+        .isInstanceOfAny(IllegalStateException.class,dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    }
+  }
+
   private static Callable<Boolean> assign(CountDownLatch start, Runnable operation) {
     return () -> {
       start.await();
