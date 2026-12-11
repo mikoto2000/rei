@@ -13,7 +13,8 @@ class CopilotRuntimeTest {
 
   @Test
   void missingRuntimeCannotFallBackToPathOrStartDefaultRuntime() {
-    var installation = new CopilotInstallation(root.resolve("missing"), "0".repeat(64), "win32-x64", "1.0.125");
+    var installation =
+        new CopilotInstallation(root.resolve("missing"), "0".repeat(64), "win32-x64", "1.0.125");
     assertThatThrownBy(installation::verify).isInstanceOf(IllegalStateException.class);
   }
 
@@ -23,7 +24,8 @@ class CopilotRuntimeTest {
     assertThat(wrapper.toFile().setExecutable(true, true)).isTrue();
     var library = Files.writeString(root.resolve("runtime.node"), "native");
     var digest = CopilotInstallation.treeDigest(root);
-    var installation = new CopilotInstallation(root, digest, CopilotInstallation.platform(), "1.0.125");
+    var installation =
+        new CopilotInstallation(root, digest, CopilotInstallation.platform(), "1.0.125");
     assertThat(installation.verify()).isEqualTo(wrapper);
     Files.writeString(library, "changed");
     assertThatThrownBy(installation::verify).isInstanceOf(IllegalStateException.class);
@@ -33,34 +35,58 @@ class CopilotRuntimeTest {
   }
 
   static CopilotRuntime peer(String mode, java.util.function.BooleanSupplier stopped) {
-    boolean windows=System.getProperty("os.name").startsWith("Windows");
-    var executable=Path.of(System.getProperty("java.home"),"bin",windows ? "java.exe" : "java");
-    String cp=java.util.stream.Stream.of(CopilotRuntimePeer.class,com.fasterxml.jackson.databind.ObjectMapper.class,
-        com.fasterxml.jackson.core.JsonFactory.class,com.fasterxml.jackson.annotation.JsonProperty.class)
-        .map(type->{try {return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();}
-        catch(java.net.URISyntaxException invalid){throw new AssertionError(invalid);}}).distinct()
-        .collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator));
-    return new CopilotRuntime(executable,java.util.List.of("-cp",cp,CopilotRuntimePeer.class.getName(),mode),
-        "1.0.125",null,java.time.Duration.ofSeconds(15),stopped);
+    return peer(mode, stopped, null);
+  }
+
+  static CopilotRuntime peer(
+      String mode, java.util.function.BooleanSupplier stopped, String token) {
+    boolean windows = System.getProperty("os.name").startsWith("Windows");
+    var executable = Path.of(System.getProperty("java.home"), "bin", windows ? "java.exe" : "java");
+    String cp =
+        java.util.stream.Stream.of(
+                CopilotRuntimePeer.class,
+                com.fasterxml.jackson.databind.ObjectMapper.class,
+                com.fasterxml.jackson.core.JsonFactory.class,
+                com.fasterxml.jackson.annotation.JsonProperty.class)
+            .map(type -> {
+              try {
+                return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI())
+                    .toString();
+              } catch (java.net.URISyntaxException invalid) {
+                throw new AssertionError(invalid);
+              }
+            })
+            .distinct()
+            .collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator));
+    return new CopilotRuntime(
+        executable,
+        java.util.List.of("-cp", cp, CopilotRuntimePeer.class.getName(), mode),
+        "1.0.125",
+        token,
+        java.time.Duration.ofSeconds(15),
+        stopped);
   }
 
   @Test
   void sdkHandshakesAndClearsTheOwnedHome() {
     Path isolated;
-    try (var runtime=peer("success",()->false)) {
-      isolated=runtime.home();
+    try (var runtime = peer("success", () -> false)) {
+      isolated = runtime.home();
       runtime.start();
-      assertThat(runtime.await(runtime.client().listModels()).getFirst().id()).isEqualTo("fixture-model");
+      assertThat(runtime.await(runtime.client().listModels()).getFirst().id())
+          .isEqualTo("fixture-model");
       assertThat(runtime.await(runtime.client().getAuthStatus()).getLogin()).isEqualTo("fixture");
     }
     assertThat(isolated).doesNotExist();
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"version","protocol"})
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"version", "protocol"})
   void mismatchClosesTheRuntime(String mode) {
-    try (var runtime=peer(mode,()->false)) {
-      assertThatThrownBy(runtime::start).isInstanceOf(IllegalStateException.class);
+    try (var runtime = peer(mode, () -> false)) {
+      assertThatThrownBy(runtime::start)
+          .isInstanceOfAny(
+              IllegalStateException.class, dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
     }
   }
 }

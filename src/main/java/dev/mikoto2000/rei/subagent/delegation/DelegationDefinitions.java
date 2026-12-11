@@ -53,7 +53,11 @@ public record DelegationDefinitions(
     }
 
     public boolean fixedExternal() {
-      return "plan-http".equals(type) || "codex-app-server".equals(type);
+      return "plan-http".equals(type) || spawned();
+    }
+
+    public boolean spawned() {
+      return "copilot".equals(type) || "codex-app-server".equals(type);
     }
 
     public Profile(
