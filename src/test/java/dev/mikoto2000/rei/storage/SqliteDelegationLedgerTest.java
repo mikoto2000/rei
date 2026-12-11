@@ -238,6 +238,18 @@ class SqliteDelegationLedgerTest {
   }
 
   @Test
+  void anExpiredOrStoppedLeaseCannotBeRenewedByItsOriginalWorker() {
+    var attempt = approve("first");
+    var duration = Duration.ofSeconds(15);
+    var lease = ledger.acquire(OWNER, attempt.id(), "worker", NOW, duration);
+    assertThatThrownBy(() -> reopen().renew(lease, NOW.plus(duration), duration))
+        .isInstanceOf(IllegalStateException.class);
+    reopen().stop(OWNER, attempt.id());
+    assertThatThrownBy(() -> ledger.renew(lease, NOW.plusSeconds(1), duration))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
   void fixedPayloadAndDurableClaimPrecedeTransportAndAdoptionIsSeparate() {
     var attempt = approve("first");
     var clock = java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC);
