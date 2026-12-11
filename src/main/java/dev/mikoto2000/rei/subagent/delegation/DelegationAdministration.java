@@ -50,6 +50,7 @@ public final class DelegationAdministration {
   private final BackendRegistry backends;
   private final BiFunction<String, String, LocalDelegationModels.Bound> connections;
   private final Clock clock;
+  private final dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog planCatalog;
   private final Map<String, Cached> catalogs = new ConcurrentHashMap<>();
   private final java.util.Set<String> runningPolicies = ConcurrentHashMap.newKeySet();
 
@@ -59,6 +60,13 @@ public final class DelegationAdministration {
       BackendRegistry backends,
       BiFunction<String, String, LocalDelegationModels.Bound> connections,
       Clock clock) {
+    this(config, executor, backends, connections, clock, null);
+  }
+
+  DelegationAdministration(DelegationConfiguration config, DelegationService executor,
+      BackendRegistry backends, BiFunction<String, String, LocalDelegationModels.Bound> connections,
+      Clock clock, dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog planCatalog) {
+    this.planCatalog = planCatalog;
     this.config = config;
     this.executor = executor;
     this.backends = backends;
@@ -135,6 +143,13 @@ public final class DelegationAdministration {
 
   public Map<String, Object> status(String id) {
     var profile = require(config.snapshot().profiles(), id, Code.PROFILE_UNKNOWN);
+    if ("plan-http".equals(profile.type())) {
+      return Map.of("profile", id, "backend", profile.type(), "account", profile.account(),
+          "model", profile.model(), "enabled", profile.enabled(), "authentication",
+          planCatalog != null && planCatalog.registration(profile.account()) != null ? "REGISTERED" : "UNAVAILABLE",
+          "billingRoute", profile.billingRoute(), "billingVerification", "UNVERIFIED",
+          "dispatch", "DISABLED", "remoteStop", "UNSUPPORTED");
+    }
     if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
     config.requireProfileAllowed(id);
     var pin = connections.apply(profile.connection(), profile.model());
@@ -157,7 +172,18 @@ public final class DelegationAdministration {
 
   public Catalog models(
       String profileId, String type, String connectionId, boolean refresh, boolean offline) {
+    return models(profileId, type, connectionId, null, refresh, offline);
+  }
+
+  public Catalog models(String profileId, String type, String connectionId, String account,
+      boolean refresh, boolean offline) {
     if (refresh && offline) throw new DelegationProblem(Code.MODEL_FLAGS_CONFLICT);
+    if (account != null && (profileId != null || connectionId != null || !"plan-http".equals(type)))
+      throw new DelegationProblem(Code.MODEL_TARGET_CONFLICT);
+    if ("plan-http".equals(type) && profileId == null) {
+      if (connectionId != null || account == null) throw new DelegationProblem(Code.MODEL_TARGET_REQUIRED);
+      return planModels(account, refresh, offline);
+    }
     if (profileId != null && (type != null || connectionId != null))
       throw new DelegationProblem(Code.MODEL_TARGET_CONFLICT);
     String connection;
@@ -172,6 +198,7 @@ public final class DelegationAdministration {
       var profile = require(config.snapshot().profiles(), profileId, Code.PROFILE_UNKNOWN);
       if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
       config.requireProfileAllowed(profileId);
+      if ("plan-http".equals(profile.type())) return planModels(profile.account(), refresh, offline);
       connection = profile.connection();
       model = profile.model();
     }
@@ -210,6 +237,17 @@ public final class DelegationAdministration {
           prior == null ? null : prior.fetchedAt(),
           prior != null,
           prior == null ? List.of() : prior.models());
+    }
+  }
+
+  private Catalog planModels(String account, boolean refresh, boolean offline) {
+    if (!account.matches("[a-z][a-z0-9-]{0,62}")) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+    if (planCatalog == null) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    try {
+      var view = planCatalog.discover(account, refresh, offline);
+      return new Catalog(view.state(), view.source(), account, view.fetchedAt(), view.stale(), view.models());
+    } catch (RuntimeException unavailable) {
+      throw new DelegationProblem(Code.UNAVAILABLE);
     }
   }
 
@@ -306,6 +344,21 @@ public final class DelegationAdministration {
       throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
           dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.MIGRATED_AGENT_UNAVAILABLE);
     return require(snapshot.agents(), id, Code.AGENT_UNKNOWN);
+  }
+
+  public String planProfileTemplate(String id, String account) {
+    DelegationConfigLoader.id(id, "id");
+    String ref = account == null ? "replace-account" : DelegationConfigLoader.id(account, "account");
+    return """
+        api-version: rei.delegation/v1
+        profiles:
+          - id: %s
+            enabled: false
+            type: plan-http
+            auth: {method: plan-registration, ref: %s}
+            billing-route: replace-route
+            model: {mode: explicit, id: replace-model}
+        """.formatted(id, ref);
   }
 
   public String template(String kind, String id, String connection) {

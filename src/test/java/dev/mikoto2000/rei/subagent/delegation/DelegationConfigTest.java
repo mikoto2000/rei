@@ -252,6 +252,35 @@ class DelegationConfigTest {
     assertThatThrownBy(restarted::migratedIds).hasMessage("OWNERSHIP_UNAVAILABLE");
   }
 
+  @Test
+  void validatesPlanRegistrationWithoutResolvingALocalConnection() throws Exception {
+    String yaml = """
+        api-version: rei.delegation/v1
+        profiles:
+          - id: reviewer-plan
+            type: plan-http
+            auth: {method: plan-registration, ref: personal}
+            billing-route: personal-plan
+            model: {mode: explicit, id: example}
+        """;
+    var file = root.resolve("plan.yaml");
+    Files.writeString(file, yaml);
+    var config = new DelegationConfiguration(new DelegationConfigLoader(
+        root, new SubAgentToolPolicy(Set.of()), ignored -> { throw new AssertionError(); }));
+    assertThat(config.reload().valid()).isTrue();
+    var profile = config.snapshot().profiles().get("reviewer-plan");
+    assertThat(profile.type()).isEqualTo("plan-http");
+    assertThat(profile.connection()).isNull();
+    for (String invalid : List.of(
+        yaml.replace("plan-registration", "api-key"),
+        yaml.replace("explicit, id: example", "backend-default"),
+        yaml.replace("personal-plan", "../route"),
+        yaml.replace("auth:", "settings: {connection-ref: loopback}\n    auth:"))) {
+      Files.writeString(file, invalid);
+      assertThat(config.validate().valid()).isFalse();
+    }
+  }
+
   private DelegationConfiguration config() {
     return new DelegationConfiguration(
         new DelegationConfigLoader(

@@ -31,9 +31,10 @@ class DelegationExecutionConfiguration {
       DelegationService executor,
       BackendRegistry backends,
       LocalAgentBackend backend,
-      Clock clock) {
+      Clock clock,
+      java.util.Optional<dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog> planCatalog) {
     return new DelegationAdministration(
-        configuration, executor, backends, backend::connection, clock);
+        configuration, executor, backends, backend::connection, clock, planCatalog.orElse(null));
   }
 
   @Bean

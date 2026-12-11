@@ -245,6 +245,25 @@ class PlanClientTest {
 
   /** ChatGPTとの連携で、実施してはいけない操作や影響が、指定された条件で発生しないことを確認する。 */
   @Test
+  void delegationDiscoveryUsesOnlyTheCurrentRegistrationCacheOffline() {
+    var calls = new AtomicInteger();
+    PlanTransport transport = (uri, method, headers, body, timeout, cancelled) -> {
+      assertEquals("GET", method);
+      calls.incrementAndGet();
+      return PlanOAuthTest.reply(200, MODELS);
+    };
+    var client = new PlanClient(oauth(transport), transport, Clock.systemUTC());
+    assertEquals("UNVERIFIED", client.discover("default", false, true).state());
+    assertEquals(0, calls.get());
+    assertEquals(List.of("allowed"), client.discover("default", false, false).models());
+    assertEquals("CACHE", client.discover("default", false, true).source());
+    assertEquals("CACHE", client.discover("default", false, false).source());
+    assertEquals(1, calls.get());
+    assertEquals("RUNTIME_METADATA", client.discover("default", true, false).source());
+    assertEquals(2, calls.get());
+  }
+
+  @Test
   void unknownModelNeverSendsInference() {
     AtomicInteger calls = new AtomicInteger();
     PlanTransport transport =

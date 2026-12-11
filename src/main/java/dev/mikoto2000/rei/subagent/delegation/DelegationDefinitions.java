@@ -36,7 +36,14 @@ public record DelegationDefinitions(
       String connection,
       String model,
       Set<String> allowedModels,
-      boolean enabled) {
+      boolean enabled,
+      String account,
+      String billingRoute) {
+    public Profile(String id, String type, String connection, String model,
+        Set<String> allowedModels, boolean enabled) {
+      this(id, type, connection, model, allowedModels, enabled, null, null);
+    }
+
     public Profile {
       allowedModels = Set.copyOf(allowedModels);
     }

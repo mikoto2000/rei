@@ -33,7 +33,8 @@ import java.util.function.BooleanSupplier;
  * <p>Dedicated OAuth inference adapter: explicit request whitelist, no Tools, repair or retries.
  */
 public final class PlanClient
-    implements PlanInference, dev.mikoto2000.rei.modeloptions.ChatPlanAccounts {
+    implements PlanInference, dev.mikoto2000.rei.modeloptions.ChatPlanAccounts,
+        dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog {
   /** モデル利用可能な項目上限バイト数。 */
   static final int MODEL_CATALOG_LIMIT_BYTES = 2 * 1024 * 1024;
 
@@ -287,7 +288,11 @@ public final class PlanClient
 
   /** ChatGPTとの連携で用いるモデル一覧を返す。 */
   public List<Model> models(String account, boolean refresh) {
-    var tokens = oauth.access(account);
+    return models(account, refresh, null);
+  }
+
+  private List<Model> models(String account, boolean refresh, String registration) {
+    var tokens = registration == null ? oauth.access(account) : oauth.access(account, registration);
     var saved = catalog.get(account);
     if (!refresh
         && saved != null
@@ -355,6 +360,30 @@ public final class PlanClient
     } catch (RuntimeException e) {
       throw ChatGptException.of(PROTOCOL);
     }
+  }
+
+  @Override
+  public dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog.View discover(
+      String account, boolean refresh, boolean offline) {
+    if (refresh && offline) throw new IllegalArgumentException("Conflicting discovery flags");
+    String registration = registration(account);
+    if (registration == null) throw ChatGptException.of(AUTH_REQUIRED);
+    var saved = catalog.get(account);
+    if (saved != null && !registration.equals(saved.registrationId())) saved = null;
+    boolean fresh = saved != null && clock.instant().isBefore(saved.expires());
+    boolean fetch = !offline && (refresh || !fresh);
+    if (fetch) {
+      models(account, true, registration);
+      saved = catalog.get(account);
+    }
+    if (!registration.equals(registration(account))) throw ChatGptException.of(AUTH_REQUIRED);
+    if (saved == null || !registration.equals(saved.registrationId()))
+      return new dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog.View(
+          "UNVERIFIED", "NONE", null, false, List.of());
+    return new dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog.View(
+        saved.models().isEmpty() ? "EMPTY" : "AVAILABLE", fetch ? "RUNTIME_METADATA" : "CACHE",
+        saved.expires().minusSeconds(60), !clock.instant().isBefore(saved.expires()),
+        saved.models().stream().map(Model::id).toList());
   }
 
   /** ChatGPTとの連携に関するキャッシュの無効化を処理する。 */

@@ -285,24 +285,43 @@ final class DelegationConfigLoader {
   }
 
   private DelegationDefinitions.Profile profile(Object input) {
-    var p = Fields.of(input, "profile", "id", "type", "settings", "model", "enabled");
+    var p = Fields.of(input, "profile", "id", "type", "settings", "model", "enabled", "auth", "billing-route");
     var id = id(p.required("id"), "profile.id");
-    if (!p.required("type").equals("rei")) throw invalid("BACKEND_UNSUPPORTED", "profile.type");
-    var settings = p.mapping("settings", "connection-ref");
-    var connection = settings.required("connection-ref");
-    if (!connection.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}") || !knownConnection.test(connection))
-      throw invalid("CONNECTION_UNKNOWN", "settings.connection-ref");
+    String type = p.required("type");
+    String connection = null;
+    String account = null;
+    String route = null;
+    switch (type) {
+      case "rei" -> {
+        if (p.values().containsKey("auth") || p.values().containsKey("billing-route"))
+          throw invalid("INVALID_FIELDS", "profile");
+        connection = p.mapping("settings", "connection-ref").required("connection-ref");
+        if (!connection.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}") || !knownConnection.test(connection))
+          throw invalid("CONNECTION_UNKNOWN", "settings.connection-ref");
+      }
+      case "plan-http" -> {
+        p.mapping("settings");
+        var auth = p.mapping("auth", "method", "ref");
+        if (!auth.required("method").equals("plan-registration"))
+          throw invalid("INVALID_AUTH_METHOD", "auth.method");
+        account = id(auth.required("ref"), "auth.ref");
+        route = id(p.required("billing-route"), "billing-route");
+      }
+      default -> throw invalid("BACKEND_UNSUPPORTED", "profile.type");
+    }
     var model = p.mapping("model", "mode", "id", "allowed-ids");
     var mode = model.required("mode");
     var chosen = model.text("id", null);
     if (!(mode.equals("explicit") && chosen != null
         || mode.equals("backend-default") && chosen == null))
       throw invalid("INVALID_MODEL_MODE", "model.mode");
+    if ("plan-http".equals(type) && (!"explicit".equals(mode) || !chosen.matches("[A-Za-z0-9_.-]{1,128}")))
+      throw invalid("INVALID_MODEL_MODE", "model.mode");
     Set<String> allowed = model.strings("allowed-ids", 32);
     if (chosen != null && !allowed.isEmpty() && !allowed.contains(chosen))
       throw invalid("MODEL_DENIED", "model.id");
     return new DelegationDefinitions.Profile(
-        id, "rei", connection, chosen, allowed, p.flag("enabled", true));
+        id, type, connection, chosen, allowed, p.flag("enabled", true), account, route);
   }
 
   private static DelegationDefinitions.Policy policy(Object input) {
