@@ -61,6 +61,8 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
           if (session.finalItem() != null) runtime.put("finalItem", session.finalItem());
           runtime.put("operation", session.operation());
           runtime.put("stage", session.stage());
+          if (session.hostDeadline() != null)
+            runtime.put("hostDeadline", session.hostDeadline().toString());
           if (session.thread() != null) runtime.put("thread", session.thread());
           if (session.turn() != null) runtime.put("turn", session.turn());
           runtime.put("interruptRequested", Boolean.toString(session.interruptRequested()));

@@ -54,6 +54,14 @@ public final class PlanAppServerRpc {
   }
 
   public PlanAppServerRpc(String version, String platform, Journal journal) {
+    this(version, platform, journal, System::nanoTime);
+  }
+
+  private final java.util.function.LongSupplier nanoTime;
+
+  PlanAppServerRpc(
+      String version, String platform, Journal journal, java.util.function.LongSupplier nanoTime) {
+    this.nanoTime = nanoTime;
     this.journal = journal;
     if (!(version.equals("0.154.0") && platform.equals("linux"))
         && !(version.equals("0.162.1") && platform.equals("windows")))
@@ -181,7 +189,7 @@ public final class PlanAppServerRpc {
     session = channel;
     stop = cancelled;
     limit = receiveLimit;
-    deadline = System.nanoTime() + timeout.toNanos();
+    deadline = nanoTime.getAsLong() + timeout.toNanos();
     try {
       check();
       var initialized =
@@ -278,7 +286,10 @@ public final class PlanAppServerRpc {
         throw ChatGptException.of(PROTOCOL);
       if (journal != null) journal.accepted("turn/start", turn);
       for (; ; ) {
-        JsonNode frame = pendingTurnFrames.isEmpty() ? next() : pendingTurnFrames.removeFirst();
+        if (pendingTurnFrames.isEmpty()) pendingTurnFrames.addLast(next());
+        // Revocation can race with poll. Retain its frame for evidence-only draining.
+        if (journal != null) check();
+        JsonNode frame = pendingTurnFrames.removeFirst();
         var method = frame.path("method").asText();
         var p = frame.path("params");
         if (!frame.path("method").isTextual() || !p.isObject()) throw ChatGptException.of(PROTOCOL);
@@ -362,16 +373,7 @@ public final class PlanAppServerRpc {
             throw ChatGptException.of(PERMISSION_DENIED);
           }
         } else if (method.equals("thread/tokenUsage/updated")) {
-          if (!thread.equals(p.path("threadId").asText())
-              || !turn.equals(p.path("turnId").asText())) throw ChatGptException.of(PROTOCOL);
-          var n = p.path("tokenUsage").path("total").path("totalTokens");
-          if (!n.isIntegralNumber() || !n.canConvertToInt() || n.intValue() < 0)
-            throw ChatGptException.of(PROTOCOL);
-          if (usage == null || n.intValue() > usage) {
-            usage = n.intValue();
-            if (journal != null) journal.observe(usage, null, null);
-            onUsage.accept(usage);
-          }
+          observeUsage(p, onUsage);
         } else if (method.equals("turn/completed")) {
           var terminal = p.path("turn");
           if (!thread.equals(p.path("threadId").asText())
@@ -431,19 +433,40 @@ public final class PlanAppServerRpc {
         long until = System.nanoTime() + 500_000_000L;
         while (System.nanoTime() < until)
           try {
-            String line = session.poll(Duration.ofMillis(50));
-            if (line == null) break;
-            if (line.isEmpty()) continue;
-            if (line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 65536) break;
-            var n = json.readTree(line);
+            JsonNode n;
+            if (!pendingTurnFrames.isEmpty()) {
+              n = pendingTurnFrames.removeFirst();
+            } else {
+              String line = session.poll(Duration.ofMillis(50));
+              if (line == null) break;
+              if (line.isEmpty()) continue;
+              if (line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 65536) break;
+              n = json.readTree(line);
+            }
+            if (n.has("id")) continue;
             var p = n.path("params");
+            if (journal != null
+                && n.path("method").asText().equals("thread/tokenUsage/updated")
+                && thread.equals(p.path("threadId").asText())
+                && turn.equals(p.path("turnId").asText())) {
+              observeUsage(p, onUsage);
+              continue;
+            }
             if (thread.equals(p.path("threadId").asText())
                 && turn.equals(p.path("turn").path("id").asText())
                 && n.path("method").asText().equals("turn/completed")
                 && Set.of("interrupted", "completed", "failed")
                     .contains(p.path("turn").path("status").asText())) {
               String seen = p.path("turn").path("status").asText();
-              if (journal != null) journal.observe(null, seen, null);
+              if (journal != null) {
+                journal.observe(null, seen, null);
+                // Usage may follow the terminal. A journaled stop never adopts this result.
+                if ("interrupted".equals(seen) && pendingRefusal != null) {
+                  send(pendingRefusal);
+                  pendingRefusal = null;
+                }
+                continue;
+              }
               if (!"interrupted".equals(seen)) break;
               if (pendingRefusal != null) send(pendingRefusal);
               return outcome(PlanSseAssembler.State.FAILED, "", e.code());
@@ -528,16 +551,27 @@ public final class PlanAppServerRpc {
     throw ChatGptException.of(PROTOCOL);
   }
 
+  private void observeUsage(JsonNode p, java.util.function.IntConsumer onUsage) {
+    if (!thread.equals(p.path("threadId").asText()) || !turn.equals(p.path("turnId").asText()))
+      throw ChatGptException.of(PROTOCOL);
+    var n = p.path("tokenUsage").path("total").path("totalTokens");
+    if (!n.isIntegralNumber() || !n.canConvertToInt() || n.intValue() < 0)
+      throw ChatGptException.of(PROTOCOL);
+    if (usage == null || n.intValue() > usage) {
+      usage = n.intValue();
+      if (journal != null) journal.observe(usage, null, null);
+      onUsage.accept(usage);
+    }
+  }
+
   /** ChatGPTとの連携で用いる次を返す。 */
   private JsonNode next() {
-    check();
-    String line =
-        session.poll(
-            Duration.ofNanos(Math.min(100_000_000L, Math.max(1, deadline - System.nanoTime()))));
-    while ("".equals(line)) {
+    String line;
+    do {
       check();
-      line = session.poll(Duration.ofMillis(50));
-    }
+      long remaining = deadline - nanoTime.getAsLong();
+      line = session.poll(Duration.ofNanos(Math.max(1, Math.min(50_000_000L, remaining))));
+    } while ("".equals(line));
     if (line == null) throw ChatGptException.of(TRANSPORT);
     bytes = Math.addExact(bytes, line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
     if (bytes > limit || ++events > 4096) throw ChatGptException.of(RECEIVE_LIMIT);
@@ -563,7 +597,7 @@ public final class PlanAppServerRpc {
   private void check() {
     if (stop.getAsBoolean() || Thread.currentThread().isInterrupted())
       throw ChatGptException.of(CANCELLED);
-    if (System.nanoTime() >= deadline) throw ChatGptException.of(TIMEOUT);
+    if (deadline - nanoTime.getAsLong() <= 0) throw ChatGptException.of(TIMEOUT);
   }
 
   /** ChatGPTとの連携で用いる識別子を返す。 */

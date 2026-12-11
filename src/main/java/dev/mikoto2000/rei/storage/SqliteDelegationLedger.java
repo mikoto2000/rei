@@ -828,7 +828,8 @@ public final class SqliteDelegationLedger
       boolean interruptRequested,
       Integer observedTokens,
       String terminalStatus,
-      String finalItem) {}
+      String finalItem,
+      Instant hostDeadline) {}
 
   public java.util.Optional<AppSession> appSession(Scope scope, String attempt) {
     return database.read(db -> {
@@ -854,7 +855,8 @@ public final class SqliteDelegationLedger
                 result.getBoolean(6),
                 result.getObject(7) == null ? null : result.getInt(7),
                 result.getString(8),
-                result.getString(9)));
+                result.getString(9),
+                row.state() == State.ACTIVE ? Instant.ofEpochMilli(row.leaseUntil()) : null));
       }
     });
   }

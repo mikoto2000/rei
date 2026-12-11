@@ -16,9 +16,12 @@ import dev.mikoto2000.rei.toolcontract.FixedPlanShell;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
@@ -486,6 +489,9 @@ public final class PlanShellExecution
             profile.model(),
             payload,
             sources.toString());
+    if (nativeTurn)
+      summary +=
+          " | Host limit " + configuredTimeout(resolved) + "; plan expires " + plan.deadline();
     if (predecessor != null)
       summary +=
           " | INDEPENDENT NEW EXECUTION: previous attempt "
@@ -697,6 +703,7 @@ public final class PlanShellExecution
             ? parentBudget
             : dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(
                 expectedSlots.size(), callCeiling.getAsInt(), tokenCeiling.getAsLong());
+    Instant authorizedUntil = plan.deadline();
     if (standing == null) {
       DelegationApprovalPort.Receipt receipt;
       try {
@@ -706,6 +713,7 @@ public final class PlanShellExecution
       }
       if (!PlanDisclosure.PRINCIPAL.equals(receipt.approver()))
         throw new DelegationProblem(Code.APPROVAL_REQUIRED);
+      if (receipt.deadline().isBefore(authorizedUntil)) authorizedUntil = receipt.deadline();
       String reservation = activations.reserve(activation, expectedSlots.size(), counters);
       ledger.approveProtected(
           scope,
@@ -728,13 +736,24 @@ public final class PlanShellExecution
           reservation,
           clock.instant());
     }
-    var timeout =
-        resolved.policy().timeout().compareTo(resolved.role().definition().timeout()) <= 0
-            ? resolved.policy().timeout()
-            : resolved.role().definition().timeout();
-    if (timeout.compareTo(execution.timeout()) > 0) timeout = execution.timeout();
-    if (timeout.compareTo(Duration.ofSeconds(25)) > 0) timeout = Duration.ofSeconds(25);
-    var lease = ledger.acquire(scope, id, UUID.randomUUID().toString(), clock.instant(), timeout);
+    var now = clock.instant();
+    var timeout = configuredTimeout(resolved);
+    if (nativeTurn) {
+      var remaining = Duration.between(now, authorizedUntil);
+      if (remaining.isNegative() || remaining.isZero()) throw new DelegationProblem(Code.TIMEOUT);
+      timeout = java.util.Collections.min(List.of(timeout, remaining, Duration.ofMinutes(5)));
+    } else if (timeout.compareTo(Duration.ofSeconds(25)) > 0) {
+      timeout = Duration.ofSeconds(25);
+    }
+    var deadline = now.plus(timeout);
+    long monotonicDeadline = System.nanoTime() + timeout.toNanos();
+    java.util.function.Supplier<Duration> remaining =
+        () -> {
+          Duration wall = Duration.between(clock.instant(), deadline);
+          Duration monotonic = Duration.ofNanos(monotonicDeadline - System.nanoTime());
+          return wall.compareTo(monotonic) < 0 ? wall : monotonic;
+        };
+    var lease = ledger.acquire(scope, id, UUID.randomUUID().toString(), now, timeout);
     java.util.function.Consumer<Runnable> fence =
         start ->
             administration.withExternalFence(
@@ -764,11 +783,14 @@ public final class PlanShellExecution
                 expectedSlots.getFirst(),
                 outcomes,
                 clock,
-                timeout,
+                remaining,
                 Math.min(
                     execution.maxOutputBytes(), ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
                 fence,
-                recheck)
+                () -> {
+                  recheck.run();
+                  approvals.requirePrepared(owner, decision, activation.approval());
+                })
             : workflow
                 ? new PlanReviewWorkflow(
                     client,
@@ -809,8 +831,33 @@ public final class PlanShellExecution
       throw refused;
     }
     try {
-      var result = running.result().toCompletableFuture().get();
+      var pending = running.result().toCompletableFuture();
+      var result =
+          nativeTurn
+              ? pending.get(Math.max(0, remaining.get().toNanos()), TimeUnit.NANOSECONDS)
+              : pending.get();
       return Map.of("attempt", id, "state", result.status().name(), "summary", result.output());
+    } catch (TimeoutException elapsed) {
+      running.cancel().run();
+      var state = ledger.inspect(scope, id).orElseThrow().state();
+      if (state == SqliteDelegationLedger.State.COMPLETE) {
+        // Adoption committed just before timeout, but the future has not yet been delivered.
+        var report =
+            new PlanAttemptAdministration(ledger, clock)
+                .apply(
+                    selected,
+                    id,
+                    dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.SHOW);
+        return Map.of(
+            "attempt",
+            id,
+            "state",
+            "COMPLETED",
+            "summary",
+            report.operations().getFirst().summary());
+      }
+      throw new DelegationProblem(
+          state == SqliteDelegationLedger.State.UNKNOWN ? Code.OUTCOME_UNKNOWN : Code.TIMEOUT);
     } catch (InterruptedException stopped) {
       running.cancel().run();
       Thread.currentThread().interrupt();
@@ -828,6 +875,14 @@ public final class PlanShellExecution
         activations.reportParentUsage(
             activation, ledger.inspect(scope, id).orElseThrow(), parentBudget);
     }
+  }
+
+  private Duration configuredTimeout(DelegationAdministration.External resolved) {
+    return java.util.Collections.min(
+        List.of(
+            execution.timeout(),
+            resolved.role().definition().timeout(),
+            resolved.policy().timeout()));
   }
 
   private static DelegationApprovalPort.Binding approval(

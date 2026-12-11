@@ -13,6 +13,9 @@ public interface DelegationApprovalPort {
 
   Receipt prepareFixed(ReadingRun owner, Binding binding, String approvalId);
 
+  /** Reads the authoritative receipt while a managed turn is waiting. */
+  void requirePrepared(ReadingRun owner, Binding binding, String approvalId);
+
   /** Orders the asynchronous start against revocation on the authoritative approval row. */
   void withPreparedFence(ReadingRun owner, Binding binding, String approvalId, Runnable start);
 }

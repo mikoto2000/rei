@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** Native disclosure fingerprint and per-process correlation. No provider SDK enters the SPI. */
 final class AppServerSnapshot {
@@ -52,7 +53,7 @@ final class AppServerSnapshot {
       String digest,
       FixedSnapshotOperation.Outcomes outcomes,
       Clock clock,
-      Duration timeout,
+      Supplier<Duration> remaining,
       int receiveLimit,
       Consumer<Runnable> fence,
       Runnable currentPolicy) {
@@ -97,7 +98,7 @@ final class AppServerSnapshot {
                 profile.model(),
                 doc.instructions(),
                 PlanDisclosure.input(doc),
-                timeout,
+                remaining.get(),
                 receiveLimit,
                 () -> {
                   if (stopped.getAsBoolean()) return true;
