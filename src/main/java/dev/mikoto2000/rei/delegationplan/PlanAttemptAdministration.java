@@ -54,6 +54,11 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
         .appSession(scope, attempt)
         .ifPresent(session -> {
           runtime.put("instance", session.instance());
+          if (session.observedTokens() != null)
+            runtime.put("observedTokens", session.observedTokens().toString());
+          if (session.terminalStatus() != null)
+            runtime.put("terminalStatus", session.terminalStatus());
+          if (session.finalItem() != null) runtime.put("finalItem", session.finalItem());
           runtime.put("operation", session.operation());
           runtime.put("stage", session.stage());
           if (session.thread() != null) runtime.put("thread", session.thread());

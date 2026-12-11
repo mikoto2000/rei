@@ -54,7 +54,8 @@ final class AppServerSnapshot {
       Clock clock,
       Duration timeout,
       int receiveLimit,
-      Consumer<Runnable> fence) {
+      Consumer<Runnable> fence,
+      Runnable currentPolicy) {
     String instance = UUID.randomUUID().toString();
     var journal =
         new PlanAppServerRpc.Journal() {
@@ -71,6 +72,10 @@ final class AppServerSnapshot {
 
           public void accepted(String method, String id) {
             ledger.appReceipt(lease, instance, method, id);
+          }
+
+          public void observe(Integer tokens, String terminal, String item) {
+            ledger.appObservation(lease, instance, tokens, terminal, item);
           }
 
           public void interrupt(String turn) {
@@ -97,6 +102,7 @@ final class AppServerSnapshot {
                 () -> {
                   if (stopped.getAsBoolean()) return true;
                   try {
+                    currentPolicy.run();
                     ledger.requireLiveLease(lease, clock.instant());
                     return false;
                   } catch (RuntimeException fenced) {

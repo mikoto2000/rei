@@ -825,7 +825,10 @@ public final class SqliteDelegationLedger
       String stage,
       String thread,
       String turn,
-      boolean interruptRequested) {}
+      boolean interruptRequested,
+      Integer observedTokens,
+      String terminalStatus,
+      String finalItem) {}
 
   public java.util.Optional<AppSession> appSession(Scope scope, String attempt) {
     return database.read(db -> {
@@ -834,7 +837,7 @@ public final class SqliteDelegationLedger
               statement(
                   db,
                   """
-                  SELECT s.operation,s.instance,s.stage,s.thread,s.turn,s.interrupt_requested
+                  SELECT s.operation,s.instance,s.stage,s.thread,s.turn,s.interrupt_requested,s.observed_tokens,s.terminal_status,s.final_item
                   FROM delegation_app_sessions s JOIN delegation_operations o ON o.id=s.operation
                   WHERE o.attempt_id=?
                   """,
@@ -848,7 +851,10 @@ public final class SqliteDelegationLedger
                 result.getString(3),
                 result.getString(4),
                 result.getString(5),
-                result.getBoolean(6)));
+                result.getBoolean(6),
+                result.getObject(7) == null ? null : result.getInt(7),
+                result.getString(8),
+                result.getString(9)));
       }
     });
   }
@@ -911,23 +917,74 @@ public final class SqliteDelegationLedger
     if (id == null || !id.matches("[A-Za-z0-9_-]{1,128}")) throw refused("Invalid runtime ID");
     database.transaction(db -> {
       owned(db, lease.scope(), lease.attempt());
-      String sql =
+      final String owner =
+          " AND instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)";
+      int changed =
           switch (method) {
             case "thread/start" ->
-                "UPDATE delegation_app_sessions SET stage='THREAD',thread=? WHERE stage='THREAD_INTENT'";
+                update(
+                    db,
+                    "UPDATE delegation_app_sessions SET stage='THREAD',thread=? WHERE stage='THREAD_INTENT'"
+                        + owner,
+                    id,
+                    instance,
+                    lease.attempt(),
+                    lease.epoch());
             case "turn/start" ->
-                "UPDATE delegation_app_sessions SET stage='TURN',turn=? WHERE stage='TURN_INTENT'";
+                update(
+                    db,
+                    "UPDATE delegation_app_sessions SET stage='TURN',turn=? WHERE stage='TURN_INTENT'"
+                        + owner,
+                    id,
+                    instance,
+                    lease.attempt(),
+                    lease.epoch());
             case "turn/interrupt" ->
-                "UPDATE delegation_app_sessions SET interrupt_requested=1 WHERE stage='TURN' AND interrupt_requested=0 AND turn=?";
+                update(
+                    db,
+                    "UPDATE delegation_app_sessions SET interrupt_requested=1 WHERE stage='TURN' AND interrupt_requested=0 AND turn=?"
+                        + owner,
+                    id,
+                    instance,
+                    lease.attempt(),
+                    lease.epoch());
             default -> throw refused("Unsupported receipt");
           };
+      requireChanged(changed);
+      return null;
+    });
+  }
+
+  /** Partial usage and runtime status are observations, independent of liability and adoption. */
+  public void appObservation(
+      Lease lease, String instance, Integer tokens, String terminal, String item) {
+    if (tokens != null && tokens < 0
+        || terminal != null
+            && !java.util.Set.of("completed", "interrupted", "failed").contains(terminal)
+        || item != null && !item.matches("[A-Za-z0-9_-]{1,128}"))
+      throw refused("Invalid runtime observation");
+    database.transaction(db -> {
+      owned(db, lease.scope(), lease.attempt());
       requireChanged(
           update(
               db,
-              sql
-                  + " AND instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)",
-              id,
+              """
+              UPDATE delegation_app_sessions SET
+                observed_tokens=CASE WHEN ? IS NULL THEN observed_tokens ELSE MAX(COALESCE(observed_tokens,0),?) END,
+                terminal_status=COALESCE(terminal_status,?), final_item=COALESCE(final_item,?)
+              WHERE instance=? AND stage='TURN' AND (terminal_status IS NULL OR ? IS NULL OR terminal_status=?)
+                AND (final_item IS NULL OR ? IS NULL OR final_item=?)
+                AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)
+              """,
+              tokens,
+              tokens,
+              terminal,
+              item,
               instance,
+              terminal,
+              terminal,
+              item,
+              item,
               lease.attempt(),
               lease.epoch()));
       return null;

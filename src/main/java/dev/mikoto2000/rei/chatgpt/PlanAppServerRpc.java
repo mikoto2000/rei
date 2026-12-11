@@ -34,6 +34,8 @@ public final class PlanAppServerRpc {
     void accepted(String method, String id);
 
     void interrupt(String turn);
+
+    void observe(Integer tokens, String terminal, String item);
   }
 
   private final Journal journal;
@@ -201,6 +203,7 @@ public final class PlanAppServerRpc {
         if (p.path("id").asText().equals("rei-read") && p.path("allowed").asBoolean())
           profile = true;
       if (!profile) throw ChatGptException.of(PERMISSION_DENIED);
+      if (journal != null) verifyManagedCatalog(model);
       var started =
           call(
               3,
@@ -364,23 +367,33 @@ public final class PlanAppServerRpc {
           var n = p.path("tokenUsage").path("total").path("totalTokens");
           if (!n.isIntegralNumber() || !n.canConvertToInt() || n.intValue() < 0)
             throw ChatGptException.of(PROTOCOL);
-          if (usage != null && n.intValue() < usage) throw ChatGptException.of(PROTOCOL);
-          usage = n.intValue();
-          onUsage.accept(usage);
+          if (usage == null || n.intValue() > usage) {
+            usage = n.intValue();
+            if (journal != null) journal.observe(usage, null, null);
+            onUsage.accept(usage);
+          }
         } else if (method.equals("turn/completed")) {
           var terminal = p.path("turn");
           if (!thread.equals(p.path("threadId").asText())
               || !turn.equals(terminal.path("id").asText())) throw ChatGptException.of(PROTOCOL);
           String status = terminal.path("status").asText();
+          if (journal != null && Set.of("completed", "interrupted", "failed").contains(status))
+            journal.observe(null, status, null);
           if (status.equals("completed") && denied == 0) {
             String answer = null;
-            for (var item : terminal.path("items"))
+            for (var item : terminal.path("items")) {
+              if (journal != null
+                  && !Set.of("agentMessage", "reasoning", "userMessage")
+                      .contains(item.path("type").asText()))
+                throw ChatGptException.of(PERMISSION_DENIED);
               if (item.path("type").asText().equals("agentMessage")
                   && item.path("phase").asText().equals("final_answer")) {
                 if (answer != null || !item.path("text").isTextual())
                   throw ChatGptException.of(PROTOCOL);
+                if (journal != null) journal.observe(null, null, id(item.path("id")));
                 answer = item.path("text").asText();
               }
+            }
             if (answer == null) throw ChatGptException.of(PROTOCOL);
             return outcome(PlanSseAssembler.State.COMPLETED, answer, null);
           }
@@ -427,7 +440,11 @@ public final class PlanAppServerRpc {
             if (thread.equals(p.path("threadId").asText())
                 && turn.equals(p.path("turn").path("id").asText())
                 && n.path("method").asText().equals("turn/completed")
-                && p.path("turn").path("status").asText().equals("interrupted")) {
+                && Set.of("interrupted", "completed", "failed")
+                    .contains(p.path("turn").path("status").asText())) {
+              String seen = p.path("turn").path("status").asText();
+              if (journal != null) journal.observe(null, seen, null);
+              if (!"interrupted".equals(seen)) break;
               if (pendingRefusal != null) send(pendingRefusal);
               return outcome(PlanSseAssembler.State.FAILED, "", e.code());
             }
@@ -460,6 +477,34 @@ public final class PlanAppServerRpc {
   }
 
   /** ChatGPTとの連携の要求を実行し、呼び出し元へ結果を返す。 */
+  private void verifyManagedCatalog(String model) {
+    // The isolated provider uses only the injected registration. A second signed-in account
+    // or an account-routing override is ambiguous, even when the model is visible.
+    var account = call(6, "account/read", Map.of("refreshToken", false));
+    if (!account.path("requiresOpenaiAuth").isBoolean()
+        || account.path("requiresOpenaiAuth").asBoolean()
+        || account.hasNonNull("account")
+        || account.hasNonNull("workspaceRouting")) throw ChatGptException.of(PERMISSION_DENIED);
+    String cursor = null;
+    var seen = new java.util.HashSet<String>();
+    for (int page = 0; page < 8; page++) {
+      var params = new java.util.HashMap<String, Object>();
+      params.put("limit", 100);
+      if (cursor != null) params.put("cursor", cursor);
+      var catalog = call(10 + page, "model/list", params);
+      if (!catalog.path("data").isArray()) throw ChatGptException.of(PROTOCOL);
+      for (var entry : catalog.path("data"))
+        if (entry.path("model").asText().equals(model)
+            && entry.path("hidden").isBoolean()
+            && !entry.path("hidden").asBoolean()) return;
+      if (!catalog.hasNonNull("nextCursor")) break;
+      cursor = catalog.path("nextCursor").textValue();
+      if (cursor == null || cursor.isBlank() || cursor.length() > 512 || !seen.add(cursor))
+        throw ChatGptException.of(PROTOCOL);
+    }
+    throw ChatGptException.of(ChatGptException.Code.MODEL_UNAVAILABLE);
+  }
+
   private JsonNode call(int id, String method, Object params) {
     Runnable submit = () -> send(Map.of("id", id, "method", method, "params", params));
     if (journal != null && ("thread/start".equals(method) || "turn/start".equals(method)))

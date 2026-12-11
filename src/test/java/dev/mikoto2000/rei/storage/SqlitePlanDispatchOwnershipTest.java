@@ -83,6 +83,32 @@ class SqlitePlanDispatchOwnershipTest {
   }
 
   @Test
+  void version31UpgradeAddsAnEmptyJournalAndKeepsExistingOwnership() throws Exception {
+    try (var migrations = new StorageMigrationCoordinator(root)) {
+      migrations.prepare();
+    }
+    reopen().requireLegacy(SCOPE);
+    try (var db =
+            java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+        var sql = db.createStatement()) {
+      sql.execute("DROP TABLE delegation_app_sessions");
+      sql.execute("DELETE FROM storage_migrations WHERE version>31");
+      sql.execute("PRAGMA user_version=31");
+    }
+    try (var migrations = new StorageMigrationCoordinator(root)) {
+      assertThat(migrations.prepare().backup()).isNotNull();
+    }
+    reopen().requireLegacy(SCOPE);
+    try (var db =
+            java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+        var sql = db.createStatement();
+        var rows = sql.executeQuery("SELECT count(*) FROM delegation_app_sessions")) {
+      assertThat(rows.next()).isTrue();
+      assertThat(rows.getInt(1)).isZero();
+    }
+  }
+
+  @Test
   void upgradingRetainedPlanTablesPreservesLegacyOwnershipAndClosesFreshRollout() throws Exception {
     try (var migrations = new StorageMigrationCoordinator(root)) {
       migrations.prepare();
@@ -91,7 +117,7 @@ class SqlitePlanDispatchOwnershipTest {
     try (var db =
             java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
         var sql = db.createStatement()) {
-      sql.execute("DELETE FROM storage_migrations WHERE version=31");
+      sql.execute("DELETE FROM storage_migrations WHERE version>=31");
       sql.execute("PRAGMA user_version=30");
     }
     try (var migrations = new StorageMigrationCoordinator(root)) {

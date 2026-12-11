@@ -31,16 +31,6 @@ public final class ManagedAppServerTurn {
       BooleanSupplier stopped =
           () -> invalidated.isDone() || cancelled.getAsBoolean() || !lease.valid().getAsBoolean();
       var runtime = new AtomicReference<PlanAppServerClient.Started>();
-      claim.accept(() ->
-          journal.submit(
-              "launch",
-              () -> {
-                if (stopped.getAsBoolean())
-                  throw ChatGptException.of(ChatGptException.Code.CANCELLED);
-                runtime.set(launcher.start(lease.tokens(), remaining(deadline), stopped));
-              }));
-      var started = runtime.get();
-      if (started == null) throw ChatGptException.of(ChatGptException.Code.PERMISSION_DENIED);
       var secureJournal =
           new PlanAppServerRpc.Journal() {
             public void submit(String method, Runnable send) {
@@ -54,55 +44,59 @@ public final class ManagedAppServerTurn {
             }
 
             public void accepted(String method, String id) {
-              if (id.contains(lease.tokens().accessToken())
-                  || !dev.mikoto2000.rei.event.CredentialRedactor.redact(id).equals(id))
-                throw ChatGptException.of(ChatGptException.Code.PROTOCOL);
+              PlanAppServerClient.requireSafeId(id, lease.tokens());
               journal.accepted(method, id);
+            }
+
+            public void observe(Integer tokens, String terminal, String item) {
+              if (item != null) PlanAppServerClient.requireSafeId(item, lease.tokens());
+              journal.observe(tokens, terminal, item);
             }
 
             public void interrupt(String turn) {
               journal.interrupt(turn);
             }
           };
-      Duration left;
-      try {
-        left = remaining(deadline);
-      } catch (RuntimeException expired) {
-        started.session().close();
-        throw expired;
-      }
       var rpc = new PlanAppServerRpc(launcher.version(), launcher.platform(), secureJournal);
-      var result =
-          rpc.execute(
-                  started.session(),
-                  started.cwd(),
-                  model,
-                  instructions,
-                  input,
-                  left,
-                  receiveLimit,
-                  stopped,
-                  () -> {},
-                  path -> {
-                    throw ChatGptException.of(ChatGptException.Code.PERMISSION_DENIED);
-                  },
-                  0,
-                  tokens -> {})
-              .result();
-      // An interrupt acknowledgement and process exit do not prove provider billing stopped.
-      if (result.state() != PlanSseAssembler.State.COMPLETED)
-        return new PlanSseAssembler.Result(
-            PlanSseAssembler.State.OUTCOME_UNKNOWN, "", null, null, result.error());
-      if (result.text().contains(lease.tokens().accessToken())
-          || dev.mikoto2000.rei.subagent.ExternalDelegationContentGuard.hasUnmaskedCredentials(
-              result.text()))
-        return new PlanSseAssembler.Result(
-            PlanSseAssembler.State.FAILED,
-            "",
-            result.totalTokens(),
-            result.responseId(),
-            ChatGptException.Code.PERMISSION_DENIED);
-      return result;
+      boolean rpcOwnsSession = false;
+      try {
+        claim.accept(() ->
+            journal.submit(
+                "launch",
+                () -> {
+                  if (stopped.getAsBoolean())
+                    throw ChatGptException.of(ChatGptException.Code.CANCELLED);
+                  runtime.set(launcher.start(lease.tokens(), remaining(deadline), stopped));
+                }));
+        var started = runtime.get();
+        if (started == null) throw ChatGptException.of(ChatGptException.Code.PERMISSION_DENIED);
+        var left = remaining(deadline);
+        rpcOwnsSession = true;
+        var result =
+            rpc.execute(
+                    started.session(),
+                    started.cwd(),
+                    model,
+                    instructions,
+                    input,
+                    left,
+                    receiveLimit,
+                    stopped,
+                    () -> {},
+                    path -> {
+                      throw ChatGptException.of(ChatGptException.Code.PERMISSION_DENIED);
+                    },
+                    0,
+                    tokens -> {})
+                .result();
+        // An interrupt acknowledgement and process exit do not prove provider billing stopped.
+        if (result.state() != PlanSseAssembler.State.COMPLETED)
+          return new PlanSseAssembler.Result(
+              PlanSseAssembler.State.OUTCOME_UNKNOWN, "", null, null, result.error());
+        return PlanAppServerClient.safeResult(result, lease.tokens());
+      } finally {
+        if (!rpcOwnsSession && runtime.get() != null) runtime.get().session().close();
+      }
     }
   }
 
