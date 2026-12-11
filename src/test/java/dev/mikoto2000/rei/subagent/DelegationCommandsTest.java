@@ -20,7 +20,7 @@ class DelegationCommandsTest {
 
   @Test
   void backendModelsAndJsonUseTheLocalShellAdapter() {
-    when(administration.models(null, "rei", "local", false, true))
+    when(administration.models(null, "rei", "local", null, false, true))
         .thenReturn(
             new DelegationAdministration.Catalog(
                 "AVAILABLE", "CACHE", "local", Instant.EPOCH, false, List.of("pinned-model")));
@@ -40,7 +40,7 @@ class DelegationCommandsTest {
     var json = tools.jackson.databind.json.JsonMapper.builder().build().readTree(output.toString());
     assertThat(json.path("data").path("models").get(0).asString()).isEqualTo("pinned-model");
     assertThat(json.path("data").path("source").asString()).isEqualTo("CACHE");
-    verify(administration).models(null, "rei", "local", false, true);
+    verify(administration).models(null, "rei", "local", null, false, true);
   }
 
   @Test
