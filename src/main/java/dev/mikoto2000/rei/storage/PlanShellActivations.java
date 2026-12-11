@@ -17,12 +17,22 @@ public final class PlanShellActivations {
   }
 
   public void activate(String scope, String registration, String route) {
+    activate(scope, registration, route, false);
+  }
+
+  public void activateCopilot(String scope, String registration, String route) {
+    if (!scope.matches("copilot-[a-f0-9]{64}"))
+      throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    activate(scope, registration, route, true);
+  }
+
+  private void activate(String scope, String registration, String route, boolean copilot) {
     db.transaction(connection -> {
       try (var origin =
               connection.prepareStatement(
                   "SELECT pristine FROM delegation_rollout_origin WHERE singleton=1");
           var row = origin.executeQuery()) {
-        if (!row.next() || row.getInt(1) != 1)
+        if (!row.next() || !copilot && row.getInt(1) != 1)
           throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
       }
       try (var claim =
@@ -45,6 +55,24 @@ public final class PlanShellActivations {
             existing = true;
             installation = row.getString(1);
           }
+        }
+      }
+      // Rotation retires the old authorization while preserving the same payer and durable
+      // exposure.
+      if (copilot && existing) {
+        try (var rotate =
+            connection.prepareStatement(
+                """
+                UPDATE delegation_verified_plan_routes SET registration=?,billing_route=?
+                WHERE scope=? AND enabled=0 AND installation=?
+                AND NOT EXISTS(SELECT 1 FROM delegation_attempts WHERE exposure_scope=? AND state='ACTIVE')
+                """)) {
+          rotate.setString(1, registration);
+          rotate.setString(2, route);
+          rotate.setString(3, scope);
+          rotate.setString(4, installation);
+          rotate.setString(5, scope);
+          rotate.executeUpdate();
         }
       }
       try (var permit =

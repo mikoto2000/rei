@@ -1916,6 +1916,54 @@
     ]
   },
   {
+    "name" : "dev.mikoto2000.rei.copilot.CopilotDelegation$Binding",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.copilot.CopilotInstallation",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.copilot.CopilotSettings",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.copilot.CopilotSettings$Install",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.copilot.CopilotSettings$Account",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.copilot.CopilotSettings$Environment",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.copilot.CopilotTurn$Result",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.copilot.CopilotTurn$Usage",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
     "name" : "dev.mikoto2000.rei.delegationplan.VerifiedAppServerEnvironments$Environment",
     "allDeclaredConstructors" : true,
     "allDeclaredMethods" : true

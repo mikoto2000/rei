@@ -819,6 +819,44 @@ public final class SqliteDelegationLedger
     });
   }
 
+  public java.util.Map<String, String> copilotSession(Scope scope, String attempt) {
+    return database.read(db -> {
+      var row = owned(db, scope, attempt);
+      try (var q =
+          db.prepareStatement(
+              """
+              SELECT s.* FROM delegation_copilot_sessions s JOIN delegation_operations o ON s.operation=o.id
+              WHERE o.attempt_id=?
+              """)) {
+        q.setString(1, row.id());
+        try (var r = q.executeQuery()) {
+          if (!r.next()) return java.util.Map.of();
+          var fields = new java.util.LinkedHashMap<String, String>();
+          if (row.state() == State.ACTIVE)
+            fields.put("hostDeadline", Instant.ofEpochMilli(row.leaseUntil()).toString());
+          fields.put("backend", "copilot");
+          for (var field :
+              java.util.List.of(
+                  "operation",
+                  "instance",
+                  "session",
+                  "client_turn",
+                  "stage",
+                  "message",
+                  "turn",
+                  "final_message",
+                  "usage_samples",
+                  "observed_tokens",
+                  "abort_requested")) {
+            var value = r.getString(field);
+            if (value != null) fields.put(field, value);
+          }
+          return java.util.Map.copyOf(fields);
+        }
+      }
+    });
+  }
+
   public record AppSession(
       String operation,
       String instance,

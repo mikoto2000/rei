@@ -51,7 +51,8 @@ final class PlanBudgetManagement {
         ledger
             .inspect(scope, request.attempt())
             .orElseThrow(() -> new DelegationProblem(Code.EXECUTION_OWNER_DENIED));
-    boolean nativeTurn = ledger.protectedPlan(scope, target.id()).planRef().startsWith("app-v1:");
+    String planRef = ledger.protectedPlan(scope, target.id()).planRef();
+    boolean nativeTurn = planRef.startsWith("app-v1:") || planRef.startsWith("copilot-v1:");
     String action = request.action();
     if (Set.of("usage", "holds", "exposure").contains(action)) {
       if (request.reason() != null
@@ -245,6 +246,8 @@ final class PlanBudgetManagement {
             actions));
     if (nativeTurn) {
       report.put("internalModelCalls", "UNKNOWN");
+      String partial = ledger.copilotSession(scope, attempt.id()).get("observed_tokens");
+      if (partial != null) report.put("observedTokenSubtotal", Long.parseLong(partial));
       ledger
           .appSession(scope, attempt.id())
           .ifPresent(session -> {
