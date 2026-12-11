@@ -13,7 +13,9 @@ public record AuxiliaryChatRequest(ChatModel model, ToolCallingChatOptions optio
       ToolCallingChatOptions requested, Map<String, Object> callerContext) {
     var accepted = options.getToolContext();
     var supplied = requested.getToolContext();
-    if (accepted == null || supplied == null || accepted.get(ModelOptions.RUN_CONNECTION_CONTEXT_KEY) == null)
+    if (accepted == null
+        || supplied == null
+        || accepted.get(ModelOptions.RUN_CONNECTION_CONTEXT_KEY) == null)
       throw new IllegalArgumentException("Auxiliary request connection missing");
     var connection = accepted.get(ModelOptions.RUN_CONNECTION_CONTEXT_KEY);
     var context = new java.util.HashMap<>(supplied);

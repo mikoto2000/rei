@@ -1,11 +1,10 @@
 package dev.mikoto2000.rei.core.autonomous;
 
-import dev.mikoto2000.rei.context.ToolScope;
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.mikoto2000.rei.autonomous.AutonomousPublicSources;
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.ChatExecutionResult;
 import java.nio.file.Path;
@@ -108,8 +107,7 @@ class ContextualAutonomousPostGeneratorTest {
               calls.incrementAndGet();
               assertThat(prompt).contains("sourceIds", "[]");
               assertThat(prompt).contains("会話や活動に話題がなければ SKIP");
-              assertThat(context.toolScope())
-                  .isEqualTo(ToolScope.DRAFT_CONTEXT_ONLY);
+              assertThat(context.toolScope()).isEqualTo(ToolScope.DRAFT_CONTEXT_ONLY);
               assertThat(context.toolScope().permits("activitySummary")).isTrue();
               assertThat(context.toolScope().permits("webSearchAndRead")).isFalse();
               return ChatExecutionResult.success(ANSWER, false);

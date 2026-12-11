@@ -27,7 +27,10 @@ class ModelMessagePayloadStoreTest {
       String key = "message-" + index;
       var ref =
           store.saveForContinuation(
-              owner, exchange.run(), key, new org.springframework.ai.chat.messages.UserMessage(key));
+              owner,
+              exchange.run(),
+              key,
+              new org.springframework.ai.chat.messages.UserMessage(key));
       store.publish(owner, ref, ModelMessagePayloadStore.ReferenceKind.RUN, exchange.run());
       entries.add(new ModelMessagePayloadStore.History.Entry(key, ref));
     }

@@ -16,7 +16,8 @@ public final class ModelMessageTransactions {
    * reconciliation.
    */
   public static boolean completeProtocol(List<Message> messages) {
-    var dialogue = messages.stream().filter(message -> !(message instanceof SystemMessage)).toList();
+    var dialogue =
+        messages.stream().filter(message -> !(message instanceof SystemMessage)).toList();
     if (dialogue.isEmpty() || !(dialogue.getFirst() instanceof UserMessage)) return false;
     var boundaries = completePrefixes(dialogue);
     if (!boundaries.isEmpty() && boundaries.getLast() == dialogue.size()) return true;

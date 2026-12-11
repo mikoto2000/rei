@@ -1,12 +1,11 @@
 package dev.mikoto2000.rei.llm;
 
-import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +24,9 @@ class PlanResponsesRequestTest {
   @Test
   void auxiliaryInferenceRequiresAnAcceptedConnectionEvenWhenBothContextsAreAbsent() {
     var missing = org.springframework.ai.openai.OpenAiChatOptions.builder().build();
-    var request = new AuxiliaryChatRequest(org.mockito.Mockito.mock(org.springframework.ai.chat.model.ChatModel.class), missing);
+    var request =
+        new AuxiliaryChatRequest(
+            org.mockito.Mockito.mock(org.springframework.ai.chat.model.ChatModel.class), missing);
     assertThatThrownBy(() -> request.singleRequest(missing, Map.of()))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("connection");
@@ -54,9 +55,11 @@ class PlanResponsesRequestTest {
       var parentContext = new java.util.HashMap<>(base.getToolContext());
       parentContext.put("rei.llm.replay-owner", "parent-owner");
       parentContext.put(
-          dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY, "parent-origin");
+          dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY,
+          "parent-origin");
       parentContext.put(
-          dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY, "parent-exchange");
+          dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY,
+          "parent-exchange");
       var parent = base.mutate().toolContext(null).toolContext(parentContext).build();
       assertThat(
               compressor.summarize(
@@ -67,9 +70,10 @@ class PlanResponsesRequestTest {
       assertThat(fixture.requests.getFirst().has("max_output_tokens")).isFalse();
       var first = request.singleRequest(base, parentContext);
       var second = request.singleRequest(base, parentContext);
-      assertThat(first.getToolContext()).doesNotContainKeys(
-          dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY,
-          dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY);
+      assertThat(first.getToolContext())
+          .doesNotContainKeys(
+              dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY,
+              dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY);
       assertThat(first.getToolContext().get("rei.llm.replay-owner"))
           .asString()
           .startsWith("feature:")

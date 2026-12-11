@@ -1,7 +1,6 @@
 package dev.mikoto2000.rei.event;
 
 import dev.mikoto2000.rei.modeloptions.LlmModelName;
-
 import dev.mikoto2000.rei.topic.IdleTriggerRejectReason;
 import dev.mikoto2000.rei.topic.TopicGenerationStage;
 import dev.mikoto2000.rei.topic.TopicRejectionReason;
@@ -309,7 +308,8 @@ public class AgentEventFactory {
         new LlmRequestFailedPayload(
             requestId,
             durationMs,
-            dev.mikoto2000.rei.core.diagnostic.FailureDiagnostics.safeError(error), model));
+            dev.mikoto2000.rei.core.diagnostic.FailureDiagnostics.safeError(error),
+            model));
   }
 
   /** 実行状況の通知で用いる言語モデル応答最初トークンを返す。 */
@@ -333,13 +333,24 @@ public class AgentEventFactory {
       Long firstResponseMillis,
       Integer promptTokens,
       Integer completionTokens) {
-    return llmResponseCompleted(runId, requestId, durationMs, firstResponseMillis,
-        promptTokens, completionTokens, LlmModelName.UNKNOWN);
+    return llmResponseCompleted(
+        runId,
+        requestId,
+        durationMs,
+        firstResponseMillis,
+        promptTokens,
+        completionTokens,
+        LlmModelName.UNKNOWN);
   }
 
   public AgentEvent llmResponseCompleted(
-      String runId, String requestId, long durationMs, Long firstResponseMillis,
-      Integer promptTokens, Integer completionTokens, String model) {
+      String runId,
+      String requestId,
+      long durationMs,
+      Long firstResponseMillis,
+      Integer promptTokens,
+      Integer completionTokens,
+      String model) {
     return newEvent(
         AgentEventType.LLM_RESPONSE_COMPLETED,
         runId,

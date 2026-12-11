@@ -204,7 +204,8 @@ public class ToolDiscoveryStore {
           if (ledger != null) store = ledger.durableTasks();
         }
         yield store == null
-            || store.findStatus(new DurableTaskStore.Scope(p, s, r), id)
+            || store
+                .findStatus(new DurableTaskStore.Scope(p, s, r), id)
                 .filter(task -> !"DONE".equals(task.state()))
                 .isPresent();
       }

@@ -1,7 +1,6 @@
 package dev.mikoto2000.rei.checkpoint;
 
 import dev.mikoto2000.rei.context.ToolScope;
-
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;

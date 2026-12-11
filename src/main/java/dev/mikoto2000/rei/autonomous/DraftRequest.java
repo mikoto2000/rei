@@ -8,7 +8,6 @@ public final class DraftRequest {
 
   public static boolean isLegacyDraftRequest(String request) {
     return request != null
-        && request.contains(
-            INSTRUCTION + "\n通常の Rei として、直近の会話・活動の文脈と、必要なら検索・記事取得ツールを使って考えてください。");
+        && request.contains(INSTRUCTION + "\n通常の Rei として、直近の会話・活動の文脈と、必要なら検索・記事取得ツールを使って考えてください。");
   }
 }

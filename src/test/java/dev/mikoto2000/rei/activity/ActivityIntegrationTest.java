@@ -94,8 +94,10 @@ class ActivityIntegrationTest {
     new ApplicationContextRunner()
         .withUserConfiguration(ActivityConfiguration.class)
         .withBean(javax.sql.DataSource.class, () -> ds)
-        // The provider is an external dependency of Activity; Spring wires its own setters separately.
-        .withInitializer(context -> context.getBeanFactory().registerSingleton("llmModelProvider", provider))
+        // The provider is an external dependency of Activity; Spring wires its own setters
+        // separately.
+        .withInitializer(
+            context -> context.getBeanFactory().registerSingleton("llmModelProvider", provider))
         .withBean(
             dev.mikoto2000.rei.core.service.ModelHolderService.class,
             () -> mock(dev.mikoto2000.rei.core.service.ModelHolderService.class))

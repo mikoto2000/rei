@@ -617,7 +617,8 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
     }
 
     /** Preserve task progress while starting a new model conversation input. */
-    public ProgressState withNewModelInput(dev.mikoto2000.rei.modeloptions.AcceptedRunOptions selection) {
+    public ProgressState withNewModelInput(
+        dev.mikoto2000.rei.modeloptions.AcceptedRunOptions selection) {
       if (!(selection instanceof dev.mikoto2000.rei.llm.RunLlmConnection current))
         throw new IllegalArgumentException("A captured Run connection is required");
       return new ProgressState(
@@ -1011,12 +1012,14 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
                   checkpoint));
     int omittedCalls = 0;
     if (!dev.mikoto2000.rei.modelmessage.ModelMessageTransactions.completeProtocol(messages)) {
-      int tail = dev.mikoto2000.rei.modelmessage.ModelMessageTransactions.incompleteToolTail(messages);
+      int tail =
+          dev.mikoto2000.rei.modelmessage.ModelMessageTransactions.incompleteToolTail(messages);
       if (tail < 0 || pendingApprovalTools != null || pendingInferenceInput)
         throw new IllegalStateException("Protocol checkpoint requires tool outcome reconciliation");
       omittedCalls =
           ((org.springframework.ai.chat.messages.AssistantMessage) messages.get(tail))
-              .getToolCalls().size();
+              .getToolCalls()
+              .size();
       var omitted =
           replayEntries.subList(tail, replayEntries.size()).stream()
               .map(entry -> entry.reference())
@@ -1600,7 +1603,8 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
   }
 
   /** 照合キー。 */
-  public static final String KEY = dev.mikoto2000.rei.context.ModelInputRecovery.EXECUTION_CONTEXT_KEY;
+  public static final String KEY =
+      dev.mikoto2000.rei.context.ModelInputRecovery.EXECUTION_CONTEXT_KEY;
 
   /** 権限一覧。 */
   private ToolPermissions toolPermissions;

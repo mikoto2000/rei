@@ -1,9 +1,8 @@
 package dev.mikoto2000.rei.llm;
 
-import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
-
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.service.ModelHolderService;
+import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
 import dev.mikoto2000.rei.modeloptions.ChatModelSelection.Selection;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;

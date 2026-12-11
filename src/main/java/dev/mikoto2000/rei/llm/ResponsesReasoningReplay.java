@@ -84,8 +84,8 @@ final class ResponsesReasoningReplay {
       }
       for (var part : assistant.getParts()) {
         if (!(part instanceof org.springframework.ai.chat.messages.part.TextPart
-                || part instanceof ReasoningPart
-                || part instanceof org.springframework.ai.chat.messages.part.ToolCallPart))
+            || part instanceof ReasoningPart
+            || part instanceof org.springframework.ai.chat.messages.part.ToolCallPart))
           throw new ValidationFailure("Unsupported response part type");
         if (org.springframework.ai.chat.messages.part.StreamingParts.isPartial(part))
           throw new ValidationFailure("Response contains a partial part at completion");
@@ -179,8 +179,7 @@ final class ResponsesReasoningReplay {
                                   null,
                                   java.util.Map.of());
                         } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
-                          throw new ValidationFailure(
-                              "Responses plaintext send view is invalid");
+                          throw new ValidationFailure("Responses plaintext send view is invalid");
                         }
                       })
                       .toList();

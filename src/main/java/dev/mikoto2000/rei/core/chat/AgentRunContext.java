@@ -1,7 +1,6 @@
 package dev.mikoto2000.rei.core.chat;
 
 import dev.mikoto2000.rei.context.ToolScope;
-
 import java.nio.file.Path;
 import java.util.Objects;
 

@@ -383,7 +383,11 @@ class ResumeOverviewRepositoryTest {
           "UPDATE checkpoint_revisions SET snapshot=json_set(snapshot,'$.operations',null) WHERE task='null' AND revision=2");
     }
     var rows = repo.overviewCandidates("A", Instant.EPOCH);
-    assertEquals(Set.of("schema", "null", "scope"), rows.stream().map(ResumeOverview.Candidate::taskId).collect(java.util.stream.Collectors.toSet()));
+    assertEquals(
+        Set.of("schema", "null", "scope"),
+        rows.stream()
+            .map(ResumeOverview.Candidate::taskId)
+            .collect(java.util.stream.Collectors.toSet()));
     assertTrue(rows.stream().allMatch(c -> c.fallback() && c.revision() == 1));
   }
 }
