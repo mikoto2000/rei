@@ -274,12 +274,13 @@ public final class PlanShellExecution
                   "grant",
                   name,
                   "record",
-                  ledger.grantStatus(PlanStandingGrants.lineage(owner, name), clock.instant())))
+                  ledger
+                      .reviewedGrant(PlanDisclosure.scope(owner), name, null)
+                      .map(lineage -> ledger.grantStatus(lineage, clock.instant()))
+                      .orElseGet(() -> Map.of("state", "APPROVAL_REQUIRED"))))
           .toList();
     if ("revoke".equals(action)) {
-      if (expect != null && !administration.grantTarget(id).snapshot().revision().equals(expect))
-        throw new DelegationProblem(Code.CONFLICT);
-      ledger.revokeGrant(PlanStandingGrants.lineage(owner, id));
+      ledger.revokeReviewedGrant(PlanDisclosure.scope(owner), id, expect);
       return Map.of("grant", id, "state", "REVOKED");
     }
     var target = administration.grantTarget(id);

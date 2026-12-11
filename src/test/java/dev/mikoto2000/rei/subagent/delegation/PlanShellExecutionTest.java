@@ -470,8 +470,58 @@ class PlanShellExecutionTest {
               JSON.readTree(output.toString()).path("data").path("plan").asString();
           assertThat(shell.execute("run", "--plan", exhaustedId)).isNotZero();
           assertThat(wire).hasSize(3);
-          assertThat(shell.execute("grant", "revoke", "docs-review")).isZero();
+          Files.writeString(
+              configDir.resolve("plan.yaml"), standing.replace("docs-review", "renamed"));
+          assertThat(shell.execute("config", "reload")).isZero();
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute("grant", "apply", "renamed", "--format", "json")).isZero();
+          String renewal =
+              JSON.readTree(output.toString()).path("data").path("approval").asString();
+          assertThat(new CommandLine(approval).execute("approve", renewal)).isZero();
+          assertThat(shell.execute("grant", "apply", "renamed")).isZero();
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute("grant", "list", "--format", "json")).isZero();
+          assertThat(
+                  JSON.readTree(output.toString())
+                      .path("data")
+                      .get(0)
+                      .path("record")
+                      .path("consumed")
+                      .asInt())
+              .isEqualTo(2);
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute(plan)).isZero();
+          String renamedId = JSON.readTree(output.toString()).path("data").path("plan").asString();
+          assertThat(shell.execute("run", "--plan", renamedId)).isNotZero();
+          assertThat(wire).hasSize(3);
+          var otherOwner =
+              dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
+                  "new-run", "other-session", project, projectId);
+          org.assertj.core.api.Assertions.assertThatThrownBy(
+                  () -> fixedPlans.grants(otherOwner, "apply", "renamed", null))
+              .hasStackTraceContaining("Grant revision differs");
+          assertThat(shell.execute("grant", "revoke", "renamed")).isZero();
           assertThat(shell.execute(plan)).isEqualTo(3);
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute("grant", "apply", "renamed", "--format", "json")).isZero();
+          var reopened = JSON.readTree(output.toString()).path("data");
+          assertThat(reopened.path("state").asString()).isEqualTo("APPROVAL_REQUIRED");
+          assertThat(reopened.path("approval").asString()).isNotEqualTo(renewal);
+          assertThat(
+                  new CommandLine(approval)
+                      .execute("approve", reopened.path("approval").asString()))
+              .isZero();
+          assertThat(shell.execute("grant", "apply", "renamed")).isZero();
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute("grant", "list", "--format", "json")).isZero();
+          assertThat(
+                  JSON.readTree(output.toString())
+                      .path("data")
+                      .get(0)
+                      .path("record")
+                      .path("consumed")
+                      .asInt())
+              .isEqualTo(2);
         }
         if (disconnect) {
           if (!grouped) {

@@ -439,13 +439,21 @@ public final class SqliteDelegationLedger
   public GrantRequest grantRequest(
       Scope scope, GrantRequest proposed, String boot, boolean humanRenewal) {
     return database.transaction(db -> {
+      try (var legacy =
+              db.prepareStatement(
+                  "SELECT 1 FROM delegation_grant_requests WHERE lineage LIKE 'grant-%' LIMIT 1");
+          var former = legacy.executeQuery()) {
+        if (former.next())
+          throw refused("Prior standing authority requires offline reconciliation");
+      }
       update(
           db,
           """
           INSERT INTO delegation_grant_requests(lineage,project,session,principal,name,revision,digest,run,deadline,boot)
           VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(lineage) DO UPDATE SET run=excluded.run,boot=excluded.boot,
-            revision=excluded.revision,digest=excluded.digest,deadline=excluded.deadline
-          WHERE ?=1 AND (boot<>excluded.boot OR digest<>excluded.digest)
+            name=excluded.name,revision=excluded.revision,digest=excluded.digest,deadline=excluded.deadline
+          WHERE ?=1 AND project=excluded.project AND session=excluded.session AND principal=excluded.principal
+            AND (boot<>excluded.boot OR digest<>excluded.digest)
           """,
           proposed.lineage(),
           scope.project(),
@@ -463,8 +471,9 @@ public final class SqliteDelegationLedger
                   db,
                   """
                   SELECT lineage,name,revision,digest,run,deadline FROM delegation_grant_requests
-                  WHERE project=? AND session=? AND principal=? AND name=? AND boot=?
+                  WHERE lineage=? AND project=? AND session=? AND principal=? AND name=? AND boot=?
                   """,
+                  proposed.lineage(),
                   scope.project(),
                   scope.session(),
                   scope.principal(),
@@ -500,10 +509,24 @@ public final class SqliteDelegationLedger
    * Renew the human decision for this boot without resetting historical consumption or a
    * revocation.
    */
-  public void confirmGrant(StandingGrant value, java.util.function.Consumer<Runnable> fence) {
+  public void confirmGrant(
+      StandingGrant value, String reviewedRun, java.util.function.Consumer<Runnable> fence) {
     database.withWriterLock(() ->
         fence.accept(() -> {
-          var prior = database.read(db -> grant(db, value.lineage(), null));
+          var prior =
+              database.read(db -> {
+                try (var check =
+                        statement(
+                            db,
+                            "SELECT 1 FROM delegation_grant_requests WHERE lineage=? AND digest=? AND run=?",
+                            value.lineage(),
+                            value.bindingDigest(),
+                            reviewedRun);
+                    var request = check.executeQuery()) {
+                  if (!request.next()) throw refused("Standing review was replaced or revoked");
+                }
+                return grant(db, value.lineage(), null);
+              });
           if (prior.isEmpty() || prior.get().equals(value)) {
             registerGrant(value);
             return;
@@ -514,18 +537,52 @@ public final class SqliteDelegationLedger
                 update(
                     db,
                     """
-                    UPDATE delegation_grants SET decision=?,binding_digest=?,per_activation=?,lifetime=?,expires=?
-                    WHERE lineage=? AND revoked=0
+                    UPDATE delegation_grants SET decision=?,binding_digest=?,per_activation=?,lifetime=?,expires=?,revoked=0
+                    WHERE lineage=? AND decision<>?
                     """,
                     value.decision(),
                     value.bindingDigest(),
                     value.perActivation(),
                     value.lifetime(),
                     value.expires().toEpochMilli(),
-                    value.lineage()));
+                    value.lineage(),
+                    value.decision()));
             return null;
           });
         }));
+  }
+
+  /**
+   * Resolve a reviewed display name from its original Shell independently of YAML or OAuth
+   * availability.
+   */
+  public Optional<String> reviewedGrant(Scope owner, String name, String revision) {
+    return database.read(db -> {
+      try (var sql =
+              statement(
+                  db,
+                  "SELECT lineage,revision FROM delegation_grant_requests WHERE project=? AND session=? AND principal=? AND name=?",
+                  owner.project(),
+                  owner.session(),
+                  owner.principal(),
+                  name);
+          var row = sql.executeQuery()) {
+        if (!row.next()) return Optional.empty();
+        if (revision != null && !revision.equals(row.getString(2)))
+          throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+              dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.CONFLICT);
+        return Optional.of(row.getString(1));
+      }
+    });
+  }
+
+  public void revokeReviewedGrant(Scope owner, String name, String revision) {
+    database.withWriterLock(() -> {
+      revokeGrant(
+          reviewedGrant(owner, name, revision)
+              .orElseThrow(() -> refused("No reviewed grant for this owner")));
+      return null;
+    });
   }
 
   public java.util.Map<String, Object> grantStatus(String lineage, Instant now) {
@@ -534,7 +591,8 @@ public final class SqliteDelegationLedger
               statement(
                   db,
                   """
-                  SELECT g.revoked,g.expires,g.per_activation,g.lifetime,(SELECT COUNT(*) FROM delegation_grant_debits d WHERE d.lineage=g.lineage)
+                  SELECT g.revoked,g.expires,g.per_activation,g.lifetime,(SELECT COUNT(*) FROM delegation_grant_debits d WHERE d.lineage=g.lineage),
+                    (SELECT COUNT(*) FROM delegation_grant_debits d JOIN delegation_operations o ON o.attempt_id=d.attempt_id WHERE d.lineage=g.lineage AND o.state='POSSIBLE')
                   FROM delegation_grants g WHERE g.lineage=?
                   """,
                   lineage);
@@ -552,7 +610,9 @@ public final class SqliteDelegationLedger
             "lifetime",
             row.getInt(4),
             "consumed",
-            row.getInt(5));
+            row.getInt(5),
+            "exposed",
+            row.getInt(6));
       }
     });
   }
@@ -640,7 +700,13 @@ public final class SqliteDelegationLedger
 
   public void revokeGrant(String lineage) {
     database.transaction(db -> {
-      requireChanged(update(db, "UPDATE delegation_grants SET revoked=1 WHERE lineage=?", lineage));
+      int granted = update(db, "UPDATE delegation_grants SET revoked=1 WHERE lineage=?", lineage);
+      int pending =
+          update(
+              db,
+              "UPDATE delegation_grant_requests SET boot='revoked',run='revoked' WHERE lineage=?",
+              lineage);
+      if (granted == 0 && pending == 0) throw refused("No such grant");
       return null;
     });
   }

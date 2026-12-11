@@ -33,11 +33,6 @@ final class PlanStandingGrants {
     this.clock = clock;
   }
 
-  static String lineage(ReadingRun owner, String name) {
-    return "grant-"
-        + hash(List.of(PlanDisclosure.PRINCIPAL, owner.projectId(), owner.conversationId(), name));
-  }
-
   private static String hash(List<String> fields) {
     try {
       return java.util.HexFormat.of()
@@ -65,11 +60,16 @@ final class PlanStandingGrants {
         || !grant.accounts().contains(profile.account())
         || !grant.routes().contains(resolved.profile().billingRoute()))
       throw new DelegationProblem(Code.PROFILE_DENIED);
-    String lineage = lineage(owner, grant.id());
+    // One standing authority per verified provider subject. Renames and new sessions cannot mint
+    // capacity.
+    String lineage = "plan-authority-" + hash(List.of(profile.billingScope()));
     String digest =
         hash(
             List.of(
                 lineage,
+                owner.projectId(),
+                owner.conversationId(),
+                grant.id(),
                 profile.revision(),
                 profile.registration(),
                 profile.billingScope(),
@@ -89,6 +89,7 @@ final class PlanStandingGrants {
         SubAgentRunner.shellDelegationOwner(
             record.run(), owner.conversationId(), owner.projectRoot(), owner.projectId());
     var binding = new DelegationApprovalPort.Binding(lineage, digest, record.deadline());
+    var usage = ledger.grantStatus(lineage, clock.instant());
     String summary =
         String.join(
             " | ",
@@ -104,6 +105,8 @@ final class PlanStandingGrants {
             "exact task purposes " + grant.purposes(),
             "strict attempts per activation " + grant.perActivation(),
             "lifetime attempts " + grant.lifetime(),
+            "already consumed " + usage.getOrDefault("consumed", 0),
+            "still exposed " + usage.getOrDefault("exposed", 0),
             "until " + grant.expires(),
             "fixed snapshot reviews and bounded repairs; observed tokens and costs");
     String approval = approvals.requestFixed(approver, binding, summary);
@@ -129,6 +132,7 @@ final class PlanStandingGrants {
               g.perActivation(),
               g.lifetime(),
               g.expires()),
+          authority.approver().runId(),
           action ->
               approvals.withPreparedFence(
                   authority.approver(), authority.binding(), authority.decision(), action));
