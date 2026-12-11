@@ -1823,12 +1823,367 @@
     ]
   },
   {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCliResult$Envelope",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Backend",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Backends",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Config",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$ConfigAction",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true,
+    "fields" : [
+      { "name" : "group" }
+    ]
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Definitions",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true,
+    "fields" : [
+      { "name" : "id" }
+    ]
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$DisableProfile",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$EnableProfile",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Init",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true,
+    "fields" : [
+      { "name" : "account" },
+      { "name" : "connection" },
+      { "name" : "id" },
+      { "name" : "kind" },
+      { "name" : "type" }
+    ]
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Models",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true,
+    "fields" : [
+      { "name" : "account" },
+      { "name" : "connection" },
+      { "name" : "group" },
+      { "name" : "offline" },
+      { "name" : "profile" },
+      { "name" : "refresh" },
+      { "name" : "type" }
+    ]
+  },
+  {
+    "name" : "dev.mikoto2000.rei.delegationplan.PlanDisclosure$Document",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.delegationplan.PlanDisclosure$Profile",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.ChatGptSubAgentBackend$Source",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.chatgpt.PlanSseAssembler$Result",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.toolcontract.FixedPlanShell$Review",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.toolcontract.DelegationAttemptControl$Report",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.toolcontract.DelegationAttemptControl$Operation",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.delegation.DelegationDefinitions$Grant",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.delegationplan.VerifiedPlanRoutes$Route",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Disclosure",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Safety",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Budget",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Grants",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Attempt",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$AttemptAction",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$ShowAttempt",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$StopAttempt",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$RunAgain",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$ReconcileAttempt",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Plan",
+    "allDeclaredFields" : true,
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true,
+    "fields" : [
+      { "name" : "id" },
+      { "name" : "model" },
+      { "name" : "profile" },
+      { "name" : "sources" },
+      { "name" : "task" }
+    ]
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$PruneSnapshots",
+    "allDeclaredConstructors" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Policies",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$ProfileControl",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true,
+    "fields" : [
+      { "name" : "id" }
+    ]
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Profiles",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Reload",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Roles",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$RootAction",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true,
+    "fields" : [
+      { "name" : "root" }
+    ]
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Route",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Status",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true,
+    "fields" : [
+      { "name" : "group" },
+      { "name" : "profile" }
+    ]
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Validate",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.delegation.DelegationAdministration$Catalog",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.delegation.DelegationAdministration$Result",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.delegation.DelegationConfiguration$Problem",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.delegation.DelegationConfiguration$Report",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.delegation.DelegationDefinitions$Agent",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.delegation.DelegationDefinitions$Policy",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.delegation.DelegationDefinitions$Profile",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.delegation.DelegationService$Summary",
+    "allDeclaredConstructors" : true,
+    "allPublicConstructors" : true,
+    "allDeclaredMethods" : true,
+    "allPublicMethods" : true
+  },
+  {
     "name" : "dev.mikoto2000.rei.subagent.SubAgentCommand",
     "allDeclaredConstructors" : true,
     "allPublicConstructors" : true,
     "allDeclaredMethods" : true,
     "allPublicMethods" : true,
     "fields" : [
+      { "name" : "format" },
       { "name" : "spec" }
     ]
   },
@@ -1871,11 +2226,13 @@
     "allPublicMethods" : true,
     "fields" : [
       { "name" : "account" },
+      { "name" : "approvedPlan" },
       { "name" : "backend" },
       { "name" : "context" },
       { "name" : "expected" },
       { "name" : "model" },
       { "name" : "parent" },
+      { "name" : "profile" },
       { "name" : "role" },
       { "name" : "sources" },
       { "name" : "task" }

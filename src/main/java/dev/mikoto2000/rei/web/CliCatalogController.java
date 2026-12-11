@@ -46,6 +46,11 @@ public final class CliCatalogController {
 
   /** Web APIによる操作で用いる説明を返す。 */
   private static CliCatalog.Command describe(Class<?> type) {
+    return describe(type, List.of());
+  }
+
+  private static CliCatalog.Command describe(
+      Class<?> type, List<CliCatalog.Option> inheritedOptions) {
     Command command = type.getAnnotation(Command.class);
     var options = new ArrayList<CliCatalog.Option>();
     var parameters = new ArrayList<CliCatalog.Parameter>();
@@ -72,7 +77,11 @@ public final class CliCatalogController {
     if (command.name().equals("doctor"))
       for (var nested : dev.mikoto2000.rei.doctor.DoctorRequest.class.getDeclaredClasses())
         if (nested.getSimpleName().equals("Options")) fields(nested, options, parameters, groups);
-    for (var nested : command.subcommands()) children.add(describe(nested));
+    var inherited = withoutOverrides(inheritedOptions, options);
+    options.addAll(inherited);
+    var childOptions = new ArrayList<>(inherited);
+    childOptions.addAll(inheritableOptions(type));
+    for (var nested : command.subcommands()) children.add(describe(nested, childOptions));
     for (var method :
         Arrays.stream(type.getDeclaredMethods())
             .sorted(Comparator.comparing(Method::getName))
@@ -88,6 +97,7 @@ public final class CliCatalogController {
             parameter.getParameterizedType(),
             methodOptions,
             methodParameters);
+      methodOptions.addAll(withoutOverrides(childOptions, methodOptions));
       help(annotation, methodOptions);
       children.add(
           new CliCatalog.Command(
@@ -109,6 +119,32 @@ public final class CliCatalogController {
         Runnable.class.isAssignableFrom(type)
             || java.util.concurrent.Callable.class.isAssignableFrom(type),
         groups);
+  }
+
+  private static List<CliCatalog.Option> inheritableOptions(Class<?> type) {
+    var inherited = new ArrayList<CliCatalog.Option>();
+    var unusedPositionals = new ArrayList<CliCatalog.Parameter>();
+    for (Class<?> current = type;
+        current != null && current != Object.class;
+        current = current.getSuperclass()) {
+      for (var field : current.getDeclaredFields()) {
+        var option = field.getAnnotation(Option.class);
+        if (option != null && option.scope() == picocli.CommandLine.ScopeType.INHERIT)
+          member(field, field.getType(), field.getGenericType(), inherited, unusedPositionals);
+      }
+    }
+    return inherited;
+  }
+
+  private static List<CliCatalog.Option> withoutOverrides(
+      List<CliCatalog.Option> inherited, List<CliCatalog.Option> declared) {
+    var names =
+        declared.stream()
+            .flatMap(option -> option.names().stream())
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    return inherited.stream()
+        .filter(option -> option.names().stream().noneMatch(names::contains))
+        .toList();
   }
 
   /** Web APIによる操作に関する項目一覧を処理する。 */

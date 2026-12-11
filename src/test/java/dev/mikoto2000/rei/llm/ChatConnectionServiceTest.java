@@ -84,6 +84,31 @@ class ChatConnectionServiceTest {
     }
   }
 
+  @Test
+  void localDelegationUsesOnlyTheExplicitLoopbackConnection() throws Exception {
+    try (var fixture = new PinnedChatModelsTest.Fixture()) {
+      var loopback =
+          fixture.pin("fixture", "fixture-model", LlmAuthentication.NONE).endpoint().baseUrl();
+      var properties = named(loopback, "http://remote.invalid/v1");
+      try (var service =
+          service(properties, new ModelHolderService("holder"), new ArrayList<>(), true)) {
+        service.select("second");
+        assertThatThrownBy(() -> service.captureLocalDelegation("second", null))
+            .hasMessageContaining("LOCAL_ENDPOINT_DENIED");
+        var pinned = service.captureLocalDelegation("first", null);
+        assertThat(pinned.endpoint().model()).isEqualTo("first-model");
+        var owner = owner("local-delegation", AgentRunContext.Mode.READ_ONLY);
+        var output =
+            service
+                .localDelegationModel(pinned)
+                .call(new Prompt("fixture", service.localDelegationOptions(pinned, owner)));
+        assertThat(output.getResult().getOutput().getText()).isEqualTo("fixture-answer");
+        assertThat(fixture.headers).containsExactly("<none>");
+        assertThat(service.selection().endpoint()).isEqualTo("second");
+      }
+    }
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings = {"agent-skills", "context-summary"})
   void explicitAuxiliaryConnectionOrModelKeepsItsFeaturePath(String feature) {

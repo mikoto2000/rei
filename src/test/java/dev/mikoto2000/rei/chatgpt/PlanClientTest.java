@@ -79,6 +79,125 @@ class PlanClientTest {
         () -> new PlanClient.Input("system", "injected instructions"));
   }
 
+  @Test
+  void fixedInferenceUsesPinnedRegistrationAndStartsOnlyInsideTheGuard() {
+    var posts = new AtomicInteger();
+    var encoded = new java.util.concurrent.atomic.AtomicReference<byte[]>();
+    PlanTransport.Guarded transport =
+        new PlanTransport.Guarded() {
+          @Override
+          public PlanTransport.Response send(
+              java.net.URI uri,
+              String method,
+              java.util.Map<String, String> headers,
+              byte[] body,
+              Duration timeout,
+              java.util.function.BooleanSupplier cancelled) {
+            assertEquals("GET", method);
+            return PlanOAuthTest.reply(200, MODELS);
+          }
+
+          @Override
+          public PlanTransport.Response sendGuarded(
+              java.net.URI uri,
+              String method,
+              java.util.Map<String, String> headers,
+              byte[] body,
+              Duration timeout,
+              java.util.function.BooleanSupplier cancelled,
+              java.util.function.Consumer<Runnable> guard) {
+            assertEquals("POST", method);
+            guard.accept(() -> {
+              encoded.set(body.clone());
+              posts.incrementAndGet();
+            });
+            return new PlanTransport.Response(
+                200,
+                PlanSseAssemblerTest.stream(
+                    PlanSseAssemblerTest.event(
+                        "response.completed", PlanSseAssemblerTest.COMPLETED)),
+                "request",
+                "text/event-stream");
+          }
+        };
+    var client = new PlanClient(oauth(transport), transport, Clock.systemUTC());
+    var registration = client.registration("default");
+    client.models("default", registration);
+    var fixed =
+        PlanClient.fixRequest(
+            "default",
+            registration,
+            "allowed",
+            "instructions",
+            List.of(new PlanClient.Input("user", "fixed material")),
+            4096);
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            client.inferFixed(
+                fixed,
+                Duration.ofSeconds(5),
+                65536,
+                () -> false,
+                start -> {
+                  throw new IllegalStateException("claim denied");
+                }));
+    assertEquals(0, posts.get());
+    assertEquals(
+        "hello",
+        client.inferFixed(fixed, Duration.ofSeconds(5), 65536, () -> false, Runnable::run).text());
+    assertEquals(1, posts.get());
+    assertEquals("fixed material", parse(encoded.get()).at("/input/0/content").asText());
+    var wrong =
+        PlanClient.fixRequest(
+            "default",
+            "old-registration",
+            "allowed",
+            "instructions",
+            List.of(new PlanClient.Input("user", "fixed material")),
+            4096);
+    assertEquals(
+        ChatGptException.Code.AUTH_REQUIRED,
+        assertThrows(
+                ChatGptException.class,
+                () ->
+                    client.inferFixed(
+                        wrong, Duration.ofSeconds(5), 65536, () -> false, Runnable::run))
+            .code());
+    assertEquals(1, posts.get());
+  }
+
+  @Test
+  void failedDispatchGuardPreventsTheInferencePost() {
+    var posts = new AtomicInteger();
+    PlanTransport transport =
+        (uri, method, headers, body, timeout, stopped) -> {
+          if (method.equals("GET")) return PlanOAuthTest.reply(200, MODELS);
+          posts.incrementAndGet();
+          throw new AssertionError("A rejected operation reached the transport");
+        };
+    var client = new PlanClient(oauth(transport), transport, Clock.systemUTC());
+    var denied = new IllegalStateException("fixture dispatch declined");
+    assertEquals(
+        denied,
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                client.infer(
+                    "default",
+                    "allowed",
+                    "approved instructions",
+                    "approved snapshot",
+                    Duration.ofSeconds(5),
+                    262144,
+                    1048576,
+                    () -> false,
+                    () -> {
+                      throw denied;
+                    })));
+    assertEquals(0, posts.get());
+  }
+
   /** 保存や復元を既存データから独立して検証するための一時ディレクトリ。 */
   @TempDir Path root;
 
@@ -125,6 +244,26 @@ class PlanClientTest {
   }
 
   /** ChatGPTとの連携で、実施してはいけない操作や影響が、指定された条件で発生しないことを確認する。 */
+  @Test
+  void delegationDiscoveryUsesOnlyTheCurrentRegistrationCacheOffline() {
+    var calls = new AtomicInteger();
+    PlanTransport transport =
+        (uri, method, headers, body, timeout, cancelled) -> {
+          assertEquals("GET", method);
+          calls.incrementAndGet();
+          return PlanOAuthTest.reply(200, MODELS);
+        };
+    var client = new PlanClient(oauth(transport), transport, Clock.systemUTC());
+    assertEquals("UNVERIFIED", client.discover("default", false, true).state());
+    assertEquals(0, calls.get());
+    assertEquals(List.of("allowed"), client.discover("default", false, false).models());
+    assertEquals("CACHE", client.discover("default", false, true).source());
+    assertEquals("CACHE", client.discover("default", false, false).source());
+    assertEquals(1, calls.get());
+    assertEquals("RUNTIME_METADATA", client.discover("default", true, false).source());
+    assertEquals(2, calls.get());
+  }
+
   @Test
   void unknownModelNeverSendsInference() {
     AtomicInteger calls = new AtomicInteger();

@@ -1,0 +1,20 @@
+# Phase 2〜4 実装記録
+
+| 工程 | 記録 |
+| --- | --- |
+| 設計準備 | [PR #686 と resume](resume-delta.md) · [R16〜R18](review-r16-r18.md) |
+| Phase 2 | [現行契約と保存境界](phase-02.md) |
+| Phase 3 | [Local の縦方向実装](phase-03.md) |
+| Phase 4 | [v1 設定・管理・CLI と検証](phase-04.md) |
+| 全体 | [統合検証と品質](verification.md) |
+| 利用者向け | [Local SubAgent の操作](../../local-delegation.md) · [同梱 Role の設定例](../../../config/delegation/local-review.yaml) |
+
+[レビュー R19〜R24](review-r19-r24.md)
+
+## Phase 5 の現行差分
+
+[Phase 5 の main 統合記録](phase-05-delta.md) と [外部実行の実装記録](phase-05.md) を参照。
+
+[Phase 5 の継続実装、再検証、製品有効化に残る条件](phase-05-continuation.md)。
+
+[Phase 5 の製品接続・検証結果](phase-05-product.md) · [独立レビュー R33〜R36](review-r33-r36.md)。R33 は Phase 9 の既存環境移行、R34 は Phase 8 の恒常許可設計レビューで扱う。R35・R36 は後続への引き継ぎ。

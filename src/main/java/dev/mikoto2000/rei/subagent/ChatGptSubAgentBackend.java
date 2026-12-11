@@ -46,7 +46,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -315,13 +314,18 @@ public final class ChatGptSubAgentBackend {
    * @param redacted 秘密情報を除いた内容
    * @param rawBytes 元のバイト数
    */
-  private record Source(
+  public record Source(
       String referenceId,
       String path,
       String sha256,
       String content,
       boolean redacted,
-      @com.fasterxml.jackson.annotation.JsonIgnore int rawBytes) {}
+      @com.fasterxml.jackson.annotation.JsonIgnore int rawBytes) {
+    @Override
+    public String toString() {
+      return "Source[protected]";
+    }
+  }
 
   /**
    * 補助エージェントへの委譲で受け渡す準備済みグループを表す。
@@ -830,34 +834,48 @@ public final class ChatGptSubAgentBackend {
                   nativeReservation,
                   snapshotReads ? Math.max(1, role.maxSteps() - roleCalls.get() + 1) : 1);
             phase = "MODEL_REQUEST";
+            Runnable onDispatch =
+                () -> {
+                  submitted.set(true);
+                  dispatchedCount.incrementAndGet();
+                };
             var response =
-                execution.enabled()
-                    ? client.inferHistory(
+                "chatgpt-plan".equals(backendId)
+                        && client instanceof PlanClient planClient
+                        && planClient.enforcesDelegationOwnership()
+                    ? planClient.inferLegacyDelegation(
                         request.account(),
                         request.modelId(),
                         instructions,
-                        List.copyOf(history),
+                        execution.enabled()
+                            ? List.copyOf(history)
+                            : List.of(new PlanClient.Input("user", task)),
                         remaining,
-                        execution.maxInputBytes(),
-                        execution.maxOutputBytes(),
+                        execution.enabled() ? execution.maxInputBytes() : 262144,
+                        execution.enabled() ? execution.maxOutputBytes() : 1048576,
                         stop,
-                        () -> {
-                          submitted.set(true);
-                          dispatchedCount.incrementAndGet();
-                        })
-                    : client.infer(
-                        request.account(),
-                        request.modelId(),
-                        instructions,
-                        task,
-                        remaining,
-                        262144,
-                        1048576,
-                        stop,
-                        () -> {
-                          submitted.set(true);
-                          dispatchedCount.incrementAndGet();
-                        });
+                        onDispatch)
+                    : execution.enabled()
+                        ? client.inferHistory(
+                            request.account(),
+                            request.modelId(),
+                            instructions,
+                            List.copyOf(history),
+                            remaining,
+                            execution.maxInputBytes(),
+                            execution.maxOutputBytes(),
+                            stop,
+                            onDispatch)
+                        : client.infer(
+                            request.account(),
+                            request.modelId(),
+                            instructions,
+                            task,
+                            remaining,
+                            262144,
+                            1048576,
+                            stop,
+                            onDispatch);
             callUsage = response.totalTokens();
             if (backendId.equals("codex-app-server")) externalTrace = client.takeTrace();
             knownTerminal = response.state() != PlanSseAssembler.State.OUTCOME_UNKNOWN;
@@ -902,7 +920,14 @@ public final class ChatGptSubAgentBackend {
             output = response.text();
             errors.clear();
             try {
-              validated = verify(output, role, expected, sources, errors);
+              validated =
+                  PlanReviewResultContract.verify(
+                      output,
+                      role,
+                      expected,
+                      sources,
+                      errors,
+                      execution.enabled() && execution.semanticValidation());
             } catch (SubAgentValidationException invalid) {
               errors.addAll(invalid.errors());
             } catch (ChatGptException invalid) {
@@ -1244,69 +1269,21 @@ public final class ChatGptSubAgentBackend {
   }
 
   /** 要求された条件を満たすことを確認する。 */
-  private SubAgentOutput verify(
-      String output,
-      SubAgentDefinition role,
-      tools.jackson.databind.JsonNode expected,
-      List<Source> sources,
-      List<ValidationError> errors) {
-    var wrapper = new SubAgentResultParser().parse(output);
-    var wrapperFields = new HashSet<String>();
-    wrapper.propertyNames().forEach(wrapperFields::add);
-    if (!wrapperFields.equals(
-        Set.of(
-            "subagent",
-            "conclusion",
-            "findings",
-            "proposals",
-            "references",
-            "unverified",
-            "scope")))
-      throw new SubAgentValidationException(
-          List.of(new ValidationError("/", "Invalid review wrapper")));
-    var node = wrapper.get("subagent");
-    if (node == null)
-      throw new SubAgentValidationException(
-          List.of(new ValidationError("/", "Invalid review wrapper")));
-    var schema = new SubAgentResultValidator().validate(role, node);
-    errors.addAll(schema.errors());
-    if (errors.isEmpty()) {
-      var result = node.get("result");
-      if (!wrapper.path("conclusion").isString()
-          || !wrapper.path("conclusion").equals(node.get("summary"))
-          || !wrapper.path("findings").isArray()
-          || !wrapper.path("proposals").isArray()
-          || !wrapper.path("unverified").isArray())
-        errors.add(new ValidationError("/", "Review field types or conclusion mismatch"));
-      for (String field : List.of("findings", "unverified"))
-        if (result.has(field) && !result.get(field).equals(wrapper.get(field)))
-          errors.add(new ValidationError("/" + field, "Role result differs from wrapper"));
-      var expectedScope =
-          tools.jackson.databind.json.JsonMapper.builder()
-              .build()
-              .valueToTree(sources.stream().map(Source::path).toList());
-      if (!expectedScope.equals(wrapper.get("scope")))
-        errors.add(new ValidationError("/scope", "Scope does not match supplied materials"));
-      expected
-          .properties()
-          .forEach(entry -> {
-            if (!Objects.equals(result.get(entry.getKey()), entry.getValue()))
-              errors.add(
-                  new ValidationError("/subagent/result", "Expected result condition unmet"));
-          });
-      validateReferences(wrapper.get("references"), sources, errors);
-      if (execution.enabled() && execution.semanticValidation()) {
-        errors.addAll(new PlanReviewSemanticValidator().validate(wrapper).issues());
-      }
-    }
-    return errors.isEmpty() ? SubAgentOutput.fromValidated(node) : null;
-  }
 
   /** 必要な内容を参照できるよう、取得元一覧を読み取る。 */
   private List<Source> readSources(AgentRunContext owner, List<String> paths) {
+    return captureSources(
+        owner.projectRoot(), paths, (tool, input) -> authorize.apply(owner).accept(tool, input));
+  }
+
+  /** The existing Plan disclosure boundary, without credentials or network access. */
+  public static List<Source> captureSources(
+      Path projectRoot,
+      List<String> paths,
+      java.util.function.BiConsumer<String, String> authorizeRead) {
     Path root;
     try {
-      root = owner.projectRoot().toRealPath();
+      root = projectRoot.toRealPath();
     } catch (java.io.IOException | SecurityException failure) {
       throw ChatGptException.delegation(ChatGptException.DelegationFailure.SOURCE_ROOT_UNAVAILABLE);
     }
@@ -1331,7 +1308,7 @@ public final class ChatGptSubAgentBackend {
           throw ChatGptException.source(ChatGptException.SourceFailure.PATH_NOT_ALLOWED, index);
         if (Files.size(file) > 262144)
           throw ChatGptException.source(ChatGptException.SourceFailure.TOO_LARGE, index);
-        authorize.apply(owner).accept("readFile", file.toString());
+        authorizeRead.accept("readFile", file.toString());
         byte[] bytes;
         try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
           bytes = input.readNBytes(262145);
@@ -1372,33 +1349,6 @@ public final class ChatGptSubAgentBackend {
   }
 
   /** 利用条件に合わない指定を受け付けないよう、参照先一覧を検証する。 */
-  private void validateReferences(
-      tools.jackson.databind.JsonNode references,
-      List<Source> sources,
-      List<ValidationError> errors) {
-    if (references == null || !references.isArray()) {
-      errors.add(new ValidationError("/result/references", "Reference array required"));
-      return;
-    }
-    var cited = new HashSet<String>();
-    for (var reference : references) {
-      String id = reference.path("referenceId").asString();
-      var source = sources.stream().filter(s -> s.referenceId().equals(id)).findFirst();
-      String quote = reference.path("quote").asString();
-      if (source.isEmpty()
-          || !cited.add(id)
-          || quote.isBlank()
-          || quote.length() > 2048
-          || !source.get().path().equals(reference.path("path").asString())
-          || !source.get().sha256().equals(reference.path("sha256").asString())
-          || !source.get().content().contains(quote))
-        errors.add(
-            new ValidationError(
-                "/result/references", "Unknown, duplicate or unsupported source reference"));
-    }
-    if (cited.size() != sources.size())
-      errors.add(new ValidationError("/result/references", "Required source not cited"));
-  }
 
   /** 状態や結果を購読先へ通知する。 */
   private void publish(String parent, String id, String role, State state, boolean terminal) {

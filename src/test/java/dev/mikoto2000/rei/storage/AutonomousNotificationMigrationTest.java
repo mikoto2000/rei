@@ -98,12 +98,35 @@ class AutonomousNotificationMigrationTest {
     var topic = sources.register("公開利用を許可した話題", true, "fixture");
     try (var db = connection();
         var sql = db.createStatement()) {
+      // Reconstruct version 26 before dropping the tables used by its later extensions.
+      sql.execute("DROP TRIGGER delegation_notice_after_fence");
+      for (var table :
+          List.of(
+              "delegation_shell_activations",
+              "delegation_notices",
+              "delegation_budget_actions",
+              "delegation_parent_usage",
+              "delegation_review_steps",
+              "delegation_snapshot_writers",
+              "delegation_grant_requests",
+              "delegation_verified_plan_routes",
+              "delegation_rollout_origin")) sql.execute("DROP TABLE " + table);
+      sql.execute("DROP TABLE delegation_dispatch_routes");
+      sql.execute("DROP TABLE delegation_preparations");
+      sql.execute("DROP TABLE delegation_protected_attempts");
+      sql.execute("DROP TABLE delegation_snapshots");
+      sql.execute("DROP TABLE delegation_operations");
+      sql.execute("DROP TABLE delegation_grant_debits");
+      sql.execute("DROP TABLE delegation_attempts");
+      sql.execute("DROP TABLE delegation_grants");
+      sql.execute("DROP TABLE delegation_decisions");
+      sql.execute("DROP TABLE delegation_exposure");
       sql.execute("DROP TABLE IF EXISTS autonomous_notification_outbox");
       sql.execute("DELETE FROM storage_migrations WHERE version>=27");
       sql.execute("PRAGMA user_version=26");
     }
     var result = prepare();
-    assertThat(result.schemaVersion()).isEqualTo(27);
+    assertThat(result.schemaVersion()).isEqualTo(StorageMigrationCoordinator.SCHEMA_VERSION);
     assertThat(result.backup()).isNotNull();
     assertThat(store.get(pending.id())).isEqualTo(pending);
     assertThat(store.get(rejected.id())).isEqualTo(rejected);
@@ -171,6 +194,16 @@ class AutonomousNotificationMigrationTest {
     prepare();
     try (var db = connection();
         var sql = db.createStatement()) {
+      sql.execute("DROP TABLE delegation_dispatch_routes");
+      sql.execute("DROP TABLE delegation_preparations");
+      sql.execute("DROP TABLE delegation_protected_attempts");
+      sql.execute("DROP TABLE delegation_snapshots");
+      sql.execute("DROP TABLE delegation_operations");
+      sql.execute("DROP TABLE delegation_grant_debits");
+      sql.execute("DROP TABLE delegation_attempts");
+      sql.execute("DROP TABLE delegation_grants");
+      sql.execute("DROP TABLE delegation_decisions");
+      sql.execute("DROP TABLE delegation_exposure");
       sql.execute("DROP TABLE IF EXISTS autonomous_notification_outbox");
     }
     assertThatThrownBy(this::prepare).isInstanceOf(java.io.IOException.class);

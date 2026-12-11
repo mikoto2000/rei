@@ -1,0 +1,575 @@
+package dev.mikoto2000.rei.subagent.delegation;
+
+import dev.mikoto2000.rei.modeloptions.LocalDelegationModels;
+import dev.mikoto2000.rei.subagent.SubAgentRunner;
+import dev.mikoto2000.rei.toolcontract.CredentialMask;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
+import dev.mikoto2000.rei.tooldelivery.ReadingRun;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.function.BiFunction;
+
+/** Management and explicit human-shell admission; no parent-tool or remote web execution entry. */
+public final class DelegationAdministration {
+  private static final Duration CACHE_TTL = Duration.ofMinutes(5);
+
+  public record Catalog(
+      String state,
+      String source,
+      String connection,
+      Instant fetchedAt,
+      boolean stale,
+      List<String> models) {
+    public Catalog {
+      models = List.copyOf(models);
+    }
+  }
+
+  public record Result(
+      DelegationService.Summary plan,
+      String runId,
+      String state,
+      String observedModel,
+      String resultStatus,
+      String output) {}
+
+  private record Cached(Instant fetchedAt, List<String> models) {
+    Cached {
+      models = List.copyOf(models);
+    }
+  }
+
+  private final DelegationConfiguration config;
+  private final DelegationService executor;
+  private final BackendRegistry backends;
+  private final BiFunction<String, String, LocalDelegationModels.Bound> connections;
+  private final Clock clock;
+  private dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog planCatalog;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void configurePlanCatalog(dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog catalog) {
+    this.planCatalog = catalog;
+  }
+
+  private final Map<String, Cached> catalogs = new ConcurrentHashMap<>();
+  private final java.util.Set<String> runningPolicies = ConcurrentHashMap.newKeySet();
+
+  DelegationAdministration(
+      DelegationConfiguration config,
+      DelegationService executor,
+      BackendRegistry backends,
+      BiFunction<String, String, LocalDelegationModels.Bound> connections,
+      Clock clock) {
+    this(config, executor, backends, connections, clock, null);
+  }
+
+  DelegationAdministration(
+      DelegationConfiguration config,
+      DelegationService executor,
+      BackendRegistry backends,
+      BiFunction<String, String, LocalDelegationModels.Bound> connections,
+      Clock clock,
+      dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog planCatalog) {
+    this.planCatalog = planCatalog;
+    this.config = config;
+    this.executor = executor;
+    this.backends = backends;
+    this.connections = connections;
+    this.clock = clock;
+  }
+
+  public DelegationConfiguration.Report validate() {
+    return config.validate();
+  }
+
+  public String safetyRevision(boolean enabling) {
+    synchronized (config) {
+      String revision = config.snapshot().revision();
+      if (enabling) {
+        var checked = config.validate();
+        if (!checked.valid() || !revision.equals(checked.candidateRevision()))
+          throw new DelegationProblem(Code.CONFLICT);
+      }
+      return revision;
+    }
+  }
+
+  public DelegationConfiguration.Report reload() {
+    return config.reload();
+  }
+
+  public boolean owns(String id) {
+    try {
+      return config.migratedIds().contains(id);
+    } catch (dev.mikoto2000.rei.toolcontract.DelegationProblem unavailable) {
+      return true;
+    }
+  }
+
+  public List<String> agents() {
+    return config.migratedIds().stream().sorted().toList();
+  }
+
+  public Map<String, String> agentRoutes() {
+    var snapshot = config.snapshot();
+    var result = new java.util.TreeMap<String, String>();
+    for (String id : config.migratedIds()) {
+      var agent = snapshot.agents().get(id);
+      result.put(
+          id, agent == null ? "unavailable" : agent.enabled() ? "delegation-v1" : "disabled");
+    }
+    return java.util.Collections.unmodifiableMap(result);
+  }
+
+  public List<String> types() {
+    return backends.types();
+  }
+
+  public Object definitions(String kind, String id) {
+    var snapshot = config.snapshot();
+    if (id == null) {
+      return switch (kind) {
+        case "roles" -> keys(snapshot.roles());
+        case "profiles" -> keys(snapshot.profiles());
+        case "policies" -> keys(snapshot.policies());
+        default -> throw new DelegationProblem(Code.DEFINITION_KIND_UNKNOWN);
+      };
+    }
+    return switch (kind) {
+      case "roles" -> {
+        var role = require(snapshot.roles(), id, Code.ROLE_UNKNOWN);
+        yield Map.of(
+            "id",
+            id,
+            "name",
+            role.definition().name(),
+            "tools",
+            role.definition().requestedTools(),
+            "resultFormat",
+            role.textResult() ? "text" : "envelope-json",
+            "enabled",
+            role.enabled());
+      }
+      case "profiles" -> require(snapshot.profiles(), id, Code.PROFILE_UNKNOWN);
+      case "policies" -> require(snapshot.policies(), id, Code.POLICY_UNKNOWN);
+      case "agents" -> requireAgent(snapshot, id);
+      default -> throw new DelegationProblem(Code.DEFINITION_KIND_UNKNOWN);
+    };
+  }
+
+  public DelegationDefinitions.Profile planProfile(String id) {
+    var profile = require(config.snapshot().profiles(), id, Code.PROFILE_UNKNOWN);
+    if (!"plan-http".equals(profile.type())) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
+    return profile;
+  }
+
+  public Map<String, Object> status(String id) {
+    var profile = require(config.snapshot().profiles(), id, Code.PROFILE_UNKNOWN);
+    if ("plan-http".equals(profile.type())) {
+      return Map.of(
+          "profile",
+          id,
+          "backend",
+          profile.type(),
+          "account",
+          profile.account(),
+          "model",
+          profile.model(),
+          "enabled",
+          profile.enabled(),
+          "authentication",
+          planCatalog != null && planCatalog.registration(profile.account()) != null
+              ? "REGISTERED"
+              : "UNAVAILABLE",
+          "billingRoute",
+          profile.billingRoute(),
+          "billingVerification",
+          "UNVERIFIED",
+          "dispatch",
+          "DISABLED",
+          "remoteStop",
+          "UNSUPPORTED");
+    }
+    if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
+    config.requireProfileAllowed(id);
+    var pin = connections.apply(profile.connection(), profile.model());
+    return Map.of(
+        "profile",
+        id,
+        "connection",
+        pin.connection(),
+        "state",
+        "LOCAL_BINDING_VERIFIED",
+        "authentication",
+        "none",
+        "model",
+        pin.selectedModel(),
+        "capabilities",
+        pin.capabilities(),
+        "runtimeFilesystem",
+        "none");
+  }
+
+  public Catalog models(
+      String profileId, String type, String connectionId, boolean refresh, boolean offline) {
+    return models(profileId, type, connectionId, null, refresh, offline);
+  }
+
+  public Catalog models(
+      String profileId,
+      String type,
+      String connectionId,
+      String account,
+      boolean refresh,
+      boolean offline) {
+    if (refresh && offline) throw new DelegationProblem(Code.MODEL_FLAGS_CONFLICT);
+    if (account != null && (profileId != null || connectionId != null || !"plan-http".equals(type)))
+      throw new DelegationProblem(Code.MODEL_TARGET_CONFLICT);
+    if ("plan-http".equals(type) && profileId == null) {
+      if (connectionId != null || account == null)
+        throw new DelegationProblem(Code.MODEL_TARGET_REQUIRED);
+      return planModels(account, refresh, offline);
+    }
+    if (profileId != null && (type != null || connectionId != null))
+      throw new DelegationProblem(Code.MODEL_TARGET_CONFLICT);
+    String connection;
+    String model;
+    if (profileId == null) {
+      if (type == null || connectionId == null)
+        throw new DelegationProblem(Code.MODEL_TARGET_REQUIRED);
+      if (!"rei".equals(type)) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
+      connection = connectionId;
+      model = null;
+    } else {
+      var profile = require(config.snapshot().profiles(), profileId, Code.PROFILE_UNKNOWN);
+      if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
+      config.requireProfileAllowed(profileId);
+      if ("plan-http".equals(profile.type()))
+        return planModels(profile.account(), refresh, offline);
+      connection = profile.connection();
+      model = profile.model();
+    }
+    var pinned = connections.apply(connection, model);
+    String key = pinned.fingerprint();
+    if (!offline && catalogs.size() >= 256) {
+      catalogs.entrySet().removeIf(entry -> !fresh(entry.getValue()));
+      if (catalogs.size() >= 256 && !catalogs.containsKey(key))
+        catalogs.keySet().stream().findFirst().ifPresent(catalogs::remove);
+    }
+    var prior = catalogs.get(key);
+    if (offline || !refresh && fresh(prior)) return cacheView(connection, prior);
+    try {
+      var latest =
+          catalogs.compute(
+              key,
+              (ignored, cached) -> {
+                if (!refresh && fresh(cached)) return cached;
+                if (profileId != null) config.requireProfileAllowed(profileId);
+                return new Cached(clock.instant(), pinned.metadata().get());
+              });
+      return new Catalog(
+          latest.models().isEmpty() ? "EMPTY" : "AVAILABLE",
+          latest == prior ? "CACHE" : "RUNTIME_METADATA",
+          connection,
+          latest.fetchedAt(),
+          false,
+          latest.models());
+    } catch (RuntimeException error) {
+      var problem = DelegationProblem.find(error);
+      if (problem != null) throw new DelegationProblem(problem.code());
+      return new Catalog(
+          "UNAVAILABLE",
+          prior == null ? "NONE" : "CACHE",
+          connection,
+          prior == null ? null : prior.fetchedAt(),
+          prior != null,
+          prior == null ? List.of() : prior.models());
+    }
+  }
+
+  private Catalog planModels(String account, boolean refresh, boolean offline) {
+    if (!account.matches("[A-Za-z0-9_-]{1,64}"))
+      throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+    if (planCatalog == null) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    try {
+      var view = planCatalog.discover(account, refresh, offline);
+      return new Catalog(
+          view.state(), view.source(), account, view.fetchedAt(), view.stale(), view.models());
+    } catch (RuntimeException unavailable) {
+      throw new DelegationProblem(Code.UNAVAILABLE);
+    }
+  }
+
+  private boolean fresh(Cached cached) {
+    return cached != null && cached.fetchedAt().plus(CACHE_TTL).isAfter(clock.instant());
+  }
+
+  private Catalog cacheView(String connection, Cached prior) {
+    if (prior == null) return new Catalog("UNVERIFIED", "NONE", connection, null, false, List.of());
+    return new Catalog(
+        prior.models().isEmpty() ? "EMPTY" : "AVAILABLE",
+        "CACHE",
+        connection,
+        prior.fetchedAt(),
+        !fresh(prior),
+        prior.models());
+  }
+
+  public void denyProfile(String profileId, boolean deny) {
+    config.setDenied(profileId, deny);
+    catalogs.clear();
+  }
+
+  public record External(
+      DelegationDefinitions snapshot,
+      DelegationDefinitions.Profile profile,
+      DelegationDefinitions.Role role,
+      DelegationDefinitions.Policy policy,
+      String agent) {}
+
+  public boolean ownsPlanDefault(String id) {
+    var snapshot = config.snapshot();
+    var agent = snapshot.agents().get(id);
+    return agent != null
+        && "plan-http".equals(snapshot.profiles().get(agent.defaultProfile()).type());
+  }
+
+  public External external(String id, String requestedProfile) {
+    var snapshot = config.snapshot();
+    var agent = requireAgent(snapshot, id);
+    String profileId = requestedProfile == null ? agent.defaultProfile() : requestedProfile;
+    config.requireAllowed(id, profileId);
+    var profile = snapshot.profiles().get(profileId);
+    var role = snapshot.roles().get(agent.role());
+    var policy = snapshot.policies().get(agent.policy());
+    if (!"plan-http".equals(profile.type())
+        || policy.sourcePaths().isEmpty()
+        || role.textResult()
+        || !role.definition().requestedTools().isEmpty()
+        || !role.definition().requiredToolCalls().isEmpty()
+        || !role.definition().evidenceTools().isEmpty())
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    return new External(snapshot, profile, role, policy, id);
+  }
+
+  public java.util.List<String> configuredGrants() {
+    return config.snapshot().policies().values().stream()
+        .flatMap(p -> p.grants().keySet().stream())
+        .distinct()
+        .sorted()
+        .toList();
+  }
+
+  public External grantTarget(String id) {
+    var snapshot = config.snapshot();
+    var matches = new java.util.ArrayList<External>();
+    for (var agent : snapshot.agents().values()) {
+      var policy = snapshot.policies().get(agent.policy());
+      var grant = policy.grants().get(id);
+      if (grant == null || !grant.agents().contains(agent.id())) continue;
+      for (var profile : agent.allowedProfiles())
+        if (grant.profiles().contains(profile)) matches.add(external(agent.id(), profile));
+    }
+    if (matches.size() != 1) throw new DelegationProblem(Code.INVALID_CONFIGURATION);
+    return matches.getFirst();
+  }
+
+  public void requireExternal(External fixed) {
+    config.requireAllowed(fixed.agent(), fixed.profile().id());
+    if (!config.snapshot().revision().equals(fixed.snapshot().revision()))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+  }
+
+  public void withExternalFence(External fixed, Runnable action) {
+    synchronized (config) {
+      requireExternal(fixed);
+      action.run();
+    }
+  }
+
+  public AgentBackend.Run startExternal(
+      External fixed,
+      String task,
+      ReadingRun owner,
+      AgentBackend.BackendConfig binding,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation parentBudget) {
+    if (parentBudget == null) SubAgentRunner.requireShellDelegationOwner(owner);
+    else SubAgentRunner.requireStandingParent(owner);
+    requireExternal(fixed);
+    var plan =
+        executor.plan(
+            fixed.snapshot(),
+            fixed.agent(),
+            task,
+            fixed.profile().id(),
+            null,
+            (profile, model) -> binding);
+    String policy = fixed.policy().id();
+    if (!runningPolicies.add(policy)) throw new DelegationProblem(Code.POLICY_BUSY);
+    try {
+      var run =
+          executor
+              .start(
+                  plan,
+                  parentBudget == null ? owner : null,
+                  parentBudget == null ? null : owner,
+                  parentBudget,
+                  () -> requireExternal(fixed),
+                  ignored -> {})
+              .toCompletableFuture()
+              .join();
+      return new AgentBackend.Run(
+          run.result().whenComplete((result, failure) -> runningPolicies.remove(policy)),
+          run.cancel(),
+          run.observedModel());
+    } catch (RuntimeException | Error failure) {
+      runningPolicies.remove(policy);
+      throw failure;
+    }
+  }
+
+  public DelegationService.Summary plan(String id, String task, String profile, String model) {
+    return prepare(config.snapshot(), id, task, profile, model).summary();
+  }
+
+  public Result run(String id, String task, String profile, String model, ReadingRun owner) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    var snapshot = config.snapshot();
+    var plan = prepare(snapshot, id, task, profile, model);
+    String policy = snapshot.agents().get(id).policy();
+    if (!runningPolicies.add(policy)) throw new DelegationProblem(Code.POLICY_BUSY);
+    AgentBackend.Run run;
+    long started = System.nanoTime();
+    try {
+      run =
+          executor
+              .startGuarded(
+                  plan,
+                  owner,
+                  null,
+                  null,
+                  (names, call) ->
+                      config.requireOperation(
+                          snapshot,
+                          plan.summary(),
+                          names,
+                          call,
+                          Duration.ofNanos(System.nanoTime() - started)),
+                  ignored -> {})
+              .toCompletableFuture()
+              .join();
+    } catch (RuntimeException | Error error) {
+      runningPolicies.remove(policy);
+      throw error;
+    }
+    var resultStage =
+        run.result()
+            .whenComplete((ignored, error) -> {
+              runningPolicies.remove(policy);
+            });
+    try {
+      var result = resultStage.toCompletableFuture().get();
+      return new Result(
+          plan.summary(),
+          result.subAgentRunId(),
+          result.status().name(),
+          run.observedModel().get(),
+          result.structuredOutput() == null ? null : result.structuredOutput().status().name(),
+          CredentialMask.redact(result.output()));
+    } catch (InterruptedException stopped) {
+      run.cancel().run();
+      Thread.currentThread().interrupt();
+      throw new DelegationProblem(Code.CANCEL_REQUESTED);
+    } catch (ExecutionException error) {
+      var problem = DelegationProblem.find(error);
+      throw new DelegationProblem(problem == null ? Code.LOCAL_EXECUTION_FAILED : problem.code());
+    }
+  }
+
+  private DelegationService.Plan prepare(
+      DelegationDefinitions snapshot, String id, String task, String profile, String model) {
+    requireAgent(snapshot, id);
+    var plan = executor.plan(snapshot, id, task, profile, model);
+    config.requireAllowed(id, plan.summary().profile());
+    return plan;
+  }
+
+  private DelegationDefinitions.Agent requireAgent(DelegationDefinitions snapshot, String id) {
+    var owned = config.migratedIds().contains(id);
+    var agent = snapshot.agents().get(id);
+    if (agent == null && owned)
+      throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+          dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.MIGRATED_AGENT_UNAVAILABLE);
+    return require(snapshot.agents(), id, Code.AGENT_UNKNOWN);
+  }
+
+  public String planProfileTemplate(String id, String account) {
+    DelegationConfigLoader.id(id, "id");
+    String ref = account == null ? "replace-account" : DelegationConfigLoader.accountRef(account);
+    return """
+    api-version: rei.delegation/v1
+    profiles:
+      - id: PROFILE_ID
+        enabled: false
+        type: plan-http
+        auth: {method: plan-registration, ref: 'ACCOUNT_REF'}
+        billing-route: replace-route
+        model: {mode: explicit, id: replace-model}
+    """
+        .replace("PROFILE_ID", id)
+        .replace("ACCOUNT_REF", ref);
+  }
+
+  public String template(String kind, String id, String connection) {
+    DelegationConfigLoader.id(id, "id");
+    var header = "api-version: rei.delegation/v1\n";
+    return header
+        + switch (kind) {
+          case "role" ->
+              "roles:\n  - id: "
+                  + id
+                  + "\n    name: '"
+                  + id
+                  + "'\n    enabled: false"
+                  + "\n    system-prompt: 'Replace with instructions.'\n    result: {format: envelope-json}";
+          case "profile" -> {
+            if (connection != null && !connection.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"))
+              throw new DelegationProblem(Code.CONNECTION_UNKNOWN);
+            yield "profiles:\n  - id: "
+                + id
+                + "\n    enabled: false\n    type: rei"
+                + "\n    settings: {connection-ref: '"
+                + (connection == null ? "replace-connection" : connection)
+                + "'}\n    model: {mode: backend-default}";
+          }
+          case "policy" ->
+              "policies:\n  - id: "
+                  + id
+                  + "\n    enabled: false"
+                  + "\n    access: {data-mode: local-only, tool-allow: []}";
+          case "agent" ->
+              "agents:\n  - id: "
+                  + id
+                  + "\n    enabled: false"
+                  + "\n    role: replace-role\n    policy: replace-policy\n    backend: {default: replace-profile}";
+          default -> throw new DelegationProblem(Code.DEFINITION_KIND_UNKNOWN);
+        }
+        + "\n";
+  }
+
+  private static List<String> keys(Map<String, ?> map) {
+    return map.keySet().stream().sorted().toList();
+  }
+
+  private static <T> T require(Map<String, T> map, String key, Code code) {
+    T value = map.get(key);
+    if (value == null) throw new DelegationProblem(code);
+    return value;
+  }
+}

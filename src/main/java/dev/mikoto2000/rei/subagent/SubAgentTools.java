@@ -46,6 +46,18 @@ public class SubAgentTools {
   /** 並列。 */
   private ParallelSubAgentDelegator parallel;
 
+  private org.springframework.beans.factory.ObjectProvider<
+          dev.mikoto2000.rei.toolcontract.StandingPlanDispatch>
+      standingPlans;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public void standingPlanDispatch(
+      org.springframework.beans.factory.ObjectProvider<
+              dev.mikoto2000.rei.toolcontract.StandingPlanDispatch>
+          plans) {
+    this.standingPlans = plans;
+  }
+
   /** 自動。 */
   private dev.mikoto2000.rei.chatgpt.PlanDelegationProperties automatic;
 
@@ -306,6 +318,23 @@ public class SubAgentTools {
         || context != null)
       throw new IllegalArgumentException("Unsupported backend or implicit external context");
     var run = execution(toolContext);
+    var managed = standingPlans == null ? null : standingPlans.getIfAvailable();
+    if ("chatgpt-plan".equals(backendId) && managed != null && managed.owns(agent)) {
+      if (constraints != null && !constraints.isEmpty()
+          || completionCriteria != null && !completionCriteria.isEmpty())
+        throw new IllegalArgumentException("Standing disclosure requires the exact approved task");
+      return managed.dispatch(
+          run.runContext(),
+          run.sharedLlmReservation(),
+          run::checkActive,
+          new dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.Input(
+              agent,
+              task,
+              accountRef,
+              modelId,
+              sourceRefs == null ? List.of() : sourceRefs,
+              expectedOutput));
+    }
     var requirements =
         java.util.Map.of(
             "task",

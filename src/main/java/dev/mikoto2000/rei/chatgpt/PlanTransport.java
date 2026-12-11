@@ -65,7 +65,19 @@ public interface PlanTransport {
       BooleanSupplier cancelled);
 
   /** ChatGPTとの連携に必要なHTTP通信を扱う。 */
-  final class Http implements PlanTransport {
+  /** Transport that exposes only its asynchronous start to the host's dispatch fence. */
+  interface Guarded extends PlanTransport {
+    Response sendGuarded(
+        URI uri,
+        String method,
+        Map<String, String> headers,
+        byte[] body,
+        Duration timeout,
+        BooleanSupplier cancelled,
+        java.util.function.Consumer<Runnable> handoff);
+  }
+
+  final class Http implements Guarded {
     /** クライアント。 */
     private final HttpClient client =
         HttpClient.newBuilder()
@@ -81,6 +93,18 @@ public interface PlanTransport {
         byte[] body,
         Duration timeout,
         BooleanSupplier cancelled) {
+      return sendGuarded(uri, method, headers, body, timeout, cancelled, Runnable::run);
+    }
+
+    @Override
+    public Response sendGuarded(
+        URI uri,
+        String method,
+        Map<String, String> headers,
+        byte[] body,
+        Duration timeout,
+        BooleanSupplier cancelled,
+        java.util.function.Consumer<Runnable> handoff) {
       var builder = HttpRequest.newBuilder(uri).timeout(timeout);
       headers.forEach(builder::header);
       builder.method(
@@ -88,7 +112,30 @@ public interface PlanTransport {
           body == null
               ? HttpRequest.BodyPublishers.noBody()
               : HttpRequest.BodyPublishers.ofByteArray(body));
-      var future = client.sendAsync(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+      var request = builder.build();
+      var started =
+          new java.util.concurrent.atomic.AtomicReference<
+              java.util.concurrent.CompletableFuture<HttpResponse<InputStream>>>();
+      var begun = new java.util.concurrent.atomic.AtomicBoolean();
+      try {
+        handoff.accept(() -> {
+          if (!begun.compareAndSet(false, true) || cancelled.getAsBoolean())
+            throw ChatGptException.of(CANCELLED);
+          started.set(client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream()));
+        });
+      } catch (RuntimeException | Error failure) {
+        begun.set(true);
+        var pending = started.get();
+        if (pending != null) {
+          pending.cancel(true);
+          pending.thenAccept(
+              response -> new Response(response.statusCode(), response.body(), null, null).close());
+        }
+        throw failure;
+      }
+      begun.set(true);
+      var future = started.get();
+      if (future == null) throw ChatGptException.of(CANCELLED);
       long end = System.nanoTime() + timeout.toNanos();
       try {
         while (true) {

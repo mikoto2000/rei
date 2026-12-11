@@ -20,6 +20,13 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
   /** 保存と検索の窓口。 */
   private final Function<String, List<ToolApprovalRepository.Request>> listPending;
 
+  private final BiFunction<String, String, List<ToolApprovalRepository.Request>>
+      listShellDelegations;
+  private final Function<ShellSelection, Optional<ToolApprovalRepository.Request>>
+      findShellDelegation;
+  private final BiFunction<ShellSelection, Boolean, ToolApprovalRepository.Request>
+      decideShellDelegation;
+
   private final BiFunction<String, String, ToolApprovalRepository.Request> findApproval;
   private final Function<DecisionTarget, ToolApprovalRepository.Request> decideApproval;
 
@@ -110,6 +117,14 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
   /** 指定された値や利用先を使って、ApprovalCommandを初期化する。 */
   @org.springframework.beans.factory.annotation.Autowired
   public ApprovalCommand(ToolApprovalRepository repository, ProjectService projects) {
+    this.listShellDelegations = (project, session) -> repository.shellDelegations(project, session);
+    this.findShellDelegation =
+        selected ->
+            repository.findShellDelegation(selected.project(), selected.session(), selected.id());
+    this.decideShellDelegation =
+        (selected, approved) ->
+            repository.decideShellDelegation(
+                selected.project(), selected.session(), selected.id(), approved);
     this.listPending = project -> repository.list(project);
     this.findApproval = (project, id) -> repository.get(project, id);
     this.decideApproval =
@@ -132,11 +147,19 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
         throw new IllegalArgumentException("--continue is only valid with approve");
       Object result =
           switch (action) {
-            case "list" ->
-                listContinuations == null
-                    ? listPending.apply(project)
-                    : listContinuations.apply(project);
-            case "show" -> findApproval.apply(project, requiredId());
+            case "list" -> {
+              var rows =
+                  new java.util.ArrayList<>(
+                      listContinuations == null
+                          ? listPending.apply(project)
+                          : listContinuations.apply(project));
+              rows.addAll(
+                  listShellDelegations.apply(project, ProjectService.selectedShellSession()));
+              yield rows;
+            }
+            case "show" ->
+                shellDelegation(project, requiredId())
+                    .orElseGet(() -> findApproval.apply(project, requiredId()));
             case "approve" -> decide(project, true, continueRun);
             case "deny" -> decide(project, false, false);
             default ->
@@ -150,6 +173,10 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
             printRequest(writer, request, true);
       } else if (result instanceof ToolApprovalRepository.Request request) {
         printRequest(writer, request, false);
+        if (ToolApprovalRepository.DELEGATION_TOOL.equals(request.tool())) {
+          writer.println("固定計画の承認です。承認操作で外部実行は開始しません。");
+          return 0;
+        }
         if ("show".equals(action))
           inferenceView
               .apply(project, request.id())
@@ -173,11 +200,24 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
   /** ツール利用の権限制御で用いる必須継続入力一覧を返す。 */
   private ToolApprovalRepository.Request decide(
       String project, boolean approved, boolean continueRequested) {
+    String approvalId = requiredId();
+    var selected = new ShellSelection(project, ProjectService.selectedShellSession(), approvalId);
+    if (findShellDelegation.apply(selected).isPresent()) {
+      if (continueRequested)
+        throw new IllegalArgumentException("Fixed delegation cannot be continued");
+      return decideShellDelegation.apply(selected, approved);
+    }
     var operation = decideContinuation;
     if (continueRequested && operation == null)
       throw new IllegalStateException("Approval continuation unavailable");
-    var target = new DecisionTarget(project, requiredId(), approved, continueRequested);
+    var target = new DecisionTarget(project, approvalId, approved, continueRequested);
     return operation == null ? decideApproval.apply(target) : operation.apply(target);
+  }
+
+  private Optional<ToolApprovalRepository.Request> shellDelegation(
+      String project, String approvalId) {
+    return findShellDelegation.apply(
+        new ShellSelection(project, ProjectService.selectedShellSession(), approvalId));
   }
 
   /** ツール利用の権限制御で用いるクライアントキーを返す。 */
@@ -315,6 +355,8 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
   }
 
   private record CheckpointHint(String taskId, String status) {}
+
+  private record ShellSelection(String project, String session, String id) {}
 
   private record DecisionTarget(String project, String id, boolean approved, boolean continueRun) {}
 }

@@ -126,7 +126,7 @@ public final class OutputLimitRunBudget {
    *
    * <p>Optional durable parent budget. Reservations precede every model call.
    */
-  public interface LlmCallReservation {
+  public interface LlmCallReservation extends dev.mikoto2000.rei.modeloptions.ModelCallReservation {
     /** Adapt a durable owner without retaining an executor or changing the shared ceilings. */
     static LlmCallReservation of(
         java.util.function.BooleanSupplier reserve, java.util.function.IntSupplier remaining) {
@@ -180,28 +180,6 @@ public final class OutputLimitRunBudget {
     }
 
     /** 用途に応じたモデル利用で判断に用いる試行予約の条件を確認する。 */
-    boolean tryReserve();
-
-    /** 用途に応じたモデル利用で用いる残量を返す。 */
-    int remaining();
-
-    /** 使用したトークン数を実行予算へ記録する。 */
-    default void recordTotalTokens(Integer tokens) {}
-
-    /** トークン数による実行予算の制限が有効かどうかを返す。 */
-    default boolean tokenLimitEnabled() {
-      return false;
-    }
-
-    /** 用途に応じたモデル利用において、トークン残量なしに該当するか判定する。 */
-    default boolean tokenExhausted() {
-      return false;
-    }
-
-    /** 用途に応じたモデル利用において、使用状況不明に該当するか判定する。 */
-    default boolean usageUnknown() {
-      return false;
-    }
   }
 
   /** 予約。 */

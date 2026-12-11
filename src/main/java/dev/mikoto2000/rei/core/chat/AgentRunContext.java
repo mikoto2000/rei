@@ -29,6 +29,11 @@ public record AgentRunContext(
     ResponseStyle responseStyle,
     ToolScope toolScope)
     implements dev.mikoto2000.rei.tooldelivery.ReadingRun {
+  /** An operation invoked by the running agent lacks the authority of a human Shell action. */
+  public static boolean inExecutionScope() {
+    return AgentRunScope.current() != null;
+  }
+
   @Override
   public String sourceName() {
     return requestSource.name();

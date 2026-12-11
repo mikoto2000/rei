@@ -17,6 +17,10 @@ class ResponsesAcceptanceApplicationIsolationTest {
   @Test
   void actualApplicationBootsWithoutSchedulersBusinessCallbacksOrAnyModelRequest()
       throws Exception {
+    var rootLogger =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+    var priorLevel = rootLogger.getLevel();
     String previous = System.getProperty("rei.data-dir");
     String restart = System.getProperty("spring.devtools.restart.enabled");
     try {
@@ -64,6 +68,7 @@ class ResponsesAcceptanceApplicationIsolationTest {
         assertThat(runtime.budget.snapshot().calls()).isEqualTo(1);
       }
     } finally {
+      rootLogger.setLevel(priorLevel);
       if (previous == null) System.clearProperty("rei.data-dir");
       else System.setProperty("rei.data-dir", previous);
       if (restart == null) System.clearProperty("spring.devtools.restart.enabled");

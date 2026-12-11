@@ -1,0 +1,693 @@
+package dev.mikoto2000.rei.delegationplan;
+
+import dev.mikoto2000.rei.chatgpt.PlanClient;
+import dev.mikoto2000.rei.storage.PlanShellActivations;
+import dev.mikoto2000.rei.storage.ProtectedDelegationSnapshots;
+import dev.mikoto2000.rei.storage.SqliteDelegationLedger;
+import dev.mikoto2000.rei.storage.StorageDatabase;
+import dev.mikoto2000.rei.storage.StorageObjectRegistry;
+import dev.mikoto2000.rei.subagent.SubAgentRunner;
+import dev.mikoto2000.rei.subagent.delegation.DelegationAdministration;
+import dev.mikoto2000.rei.toolcontract.DelegationApprovalPort;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
+import dev.mikoto2000.rei.toolcontract.FixedPlanPermissions;
+import dev.mikoto2000.rei.toolcontract.FixedPlanShell;
+import dev.mikoto2000.rei.tooldelivery.ReadingRun;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Service;
+
+@Service
+@org.springframework.boot.context.properties.EnableConfigurationProperties(VerifiedPlanRoutes.class)
+@ConditionalOnProperty(name = "rei.chatgpt-plan.enabled", havingValue = "true")
+public final class PlanShellExecution
+    implements FixedPlanShell, dev.mikoto2000.rei.toolcontract.StandingPlanDispatch {
+  private static final String TOOL = "requestChatGptPlanSubAgent";
+  private final DelegationAdministration administration;
+  private final PlanClient client;
+  private final SqliteDelegationLedger ledger;
+  private final ProtectedDelegationSnapshots snapshots;
+  private final PlanDisclosure disclosure;
+  private final PlanShellActivations activations;
+  private final boolean independentWitness;
+  private final dev.mikoto2000.rei.storage.PlanSafetyControls safety;
+  private final DelegationApprovalPort approvals;
+  private final FixedPlanPermissions permissions;
+  private final PlanStandingGrants grants;
+  private final PlanBudgetManagement management;
+  private final dev.mikoto2000.rei.chatgpt.PlanProperties settings;
+  private final dev.mikoto2000.rei.chatgpt.PlanExecutionProperties execution;
+  private final dev.mikoto2000.rei.chatgpt.PlanDelegationProperties automatic;
+  private final java.util.List<VerifiedPlanRoutes.Route> verifiedRoutes;
+  private final Clock clock;
+  private final java.util.function.IntSupplier callCeiling;
+  private final java.util.function.LongSupplier tokenCeiling;
+
+  public PlanShellExecution(
+      DelegationAdministration administration,
+      PlanClient client,
+      SqliteDelegationLedger ledger,
+      StorageObjectRegistry storage,
+      DelegationApprovalPort approvals,
+      FixedPlanPermissions permissions,
+      Clock clock,
+      dev.mikoto2000.rei.subagent.SubAgentProperties budgets,
+      dev.mikoto2000.rei.chatgpt.PlanProperties settings,
+      VerifiedPlanRoutes verifiedRoutes,
+      dev.mikoto2000.rei.chatgpt.PlanExecutionProperties execution,
+      dev.mikoto2000.rei.chatgpt.PlanDelegationProperties automatic) {
+    this.automatic = automatic;
+    this.execution = execution;
+    this.settings = settings;
+    this.verifiedRoutes = verifiedRoutes.routes();
+    this.callCeiling = budgets::getStandaloneMaxLlmCalls;
+    this.tokenCeiling = budgets::getStandaloneMaxTotalTokens;
+    this.administration = administration;
+    this.client = client;
+    this.ledger = ledger;
+    var database = new StorageDatabase(storage.root());
+    this.snapshots = new ProtectedDelegationSnapshots(database);
+    this.disclosure = new PlanDisclosure(snapshots);
+    this.independentWitness = database.usePlanCredentialDirectory(settings.credentialDirectory());
+    this.activations = new PlanShellActivations(database);
+    this.safety = new dev.mikoto2000.rei.storage.PlanSafetyControls(database);
+    this.approvals = approvals;
+    this.management = new PlanBudgetManagement(database, ledger, approvals, clock);
+    this.grants = new PlanStandingGrants(ledger, approvals, clock);
+    this.permissions = permissions;
+    this.clock = clock;
+  }
+
+  @Override
+  public Review prepare(
+      ReadingRun selected,
+      String agent,
+      String task,
+      String profileId,
+      List<String> paths,
+      String expectedResult) {
+    SubAgentRunner.requireShellDelegationOwner(selected);
+    return prepare(selected, agent, task, profileId, paths, expectedResult, false);
+  }
+
+  private Review prepare(
+      ReadingRun owner,
+      String agent,
+      String task,
+      String profileId,
+      List<String> paths,
+      String expectedResult,
+      boolean parent) {
+    var resolved = administration.external(agent, profileId);
+    if (parent
+        && (!resolved.snapshot().agents().get(agent).autoSelect()
+            || resolved.policy().grants().isEmpty()))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var profile = binding(resolved, owner);
+    ledger.requireAdmission(PlanDisclosure.scope(owner), profile.billingScope());
+    var role = resolved.role();
+    String instructions =
+        role.definition().systemPrompt()
+            + "\n"
+            + (role.completion() == null ? "" : role.completion())
+            + "\nReturn a JSON review wrapper with subagent, conclusion, findings, proposals, "
+            + "references, unverified and scope. Cite each supplied source by referenceId, path, sha256 and literal quote.";
+    if (role.definition().resultSchema() != null)
+      instructions += "\nResult schema: " + role.definition().resultSchema().json();
+    if (expectedResult != null) {
+      if (dev.mikoto2000.rei.subagent.ExternalDelegationContentGuard.hasUnmaskedCredentials(
+          expectedResult)) throw new DelegationProblem(Code.INVALID_INPUT);
+      expectedResult =
+          dev.mikoto2000.rei.subagent.ExpectedOutputConditions.validate(
+                  expectedResult, role.definition().resultSchema())
+              .toString();
+      // A parent may assert local acceptance criteria, but cannot include them in a standing
+      // disclosure.
+      if (!parent) instructions += "\nExact expected result conditions: " + expectedResult;
+    }
+    permissions.recheckPlan(TOOL, profile.model(), owner);
+    var frozen =
+        disclosure.freeze(
+            owner,
+            parent ? "parent-run" : "manual",
+            profile,
+            agent,
+            instructions,
+            task,
+            paths,
+            (tool, input) -> {
+              String relative =
+                  owner
+                      .projectRoot()
+                      .toAbsolutePath()
+                      .normalize()
+                      .relativize(java.nio.file.Path.of(input))
+                      .toString()
+                      .replace('\\', '/');
+              if (!resolved.policy().permitsSource(relative))
+                throw new DelegationProblem(Code.PROFILE_DENIED);
+              permissions.authorizeSource(tool, input, owner);
+            },
+            expectedResult);
+    return offer(owner, resolved, profile, frozen, null);
+  }
+
+  @Override
+  public Object disclosure(ReadingRun selected, String id, String sourceId) {
+    SubAgentRunner.requireShellDelegationOwner(selected);
+    var scope = PlanDisclosure.scope(selected);
+    var old = activations.previous(scope, id);
+    var plan = ledger.protectedPlan(scope, id);
+    var snapshot =
+        disclosure.restore(
+            selected,
+            new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
+    if (sourceId != null)
+      return snapshot.sources().stream()
+          .filter(s -> s.referenceId().equals(sourceId))
+          .findFirst()
+          .orElseThrow(() -> new DelegationProblem(Code.INVALID_ARGUMENTS));
+    return Map.of(
+        "attempt",
+        id,
+        "agent",
+        old.agent(),
+        "task",
+        snapshot.task(),
+        "instructions",
+        snapshot.instructions(),
+        "model",
+        plan.model(),
+        "snapshotSha256",
+        plan.snapshotDigest(),
+        "operations",
+        plan.payloadDigests(),
+        "sources",
+        snapshot.sources().stream()
+            .map(entry ->
+                Map.of(
+                    "referenceId",
+                    entry.referenceId(),
+                    "path",
+                    entry.path(),
+                    "sha256",
+                    entry.sha256()))
+            .toList());
+  }
+
+  @Override
+  public Object status(Map<String, Object> profile) {
+    var result = new java.util.LinkedHashMap<>(profile);
+    if (!Boolean.TRUE.equals(profile.get("enabled"))
+        || !"REGISTERED".equals(profile.get("authentication"))) return result;
+    var account = client.delegationBinding((String) profile.get("account"));
+    if (verifiedRoutes.stream()
+        .noneMatch(r ->
+            r.matches(
+                (String) profile.get("account"),
+                account.registration(),
+                account.billingScope(),
+                (String) profile.get("billingRoute")))) return result;
+    result.put("billingVerification", "OPERATOR_ATTESTED");
+    try {
+      activations.requireVerified(
+          account.billingScope(), account.registration(), (String) profile.get("billingRoute"));
+      result.put("dispatch", "MANAGED");
+    } catch (DelegationProblem unavailable) {
+      if (unavailable.code() != Code.CAPABILITY_UNVERIFIED) throw unavailable;
+    }
+    return result;
+  }
+
+  @Override
+  public Object route(ReadingRun selected, String action, String id) {
+    SubAgentRunner.requireShellDelegationOwner(selected);
+    var yaml = administration.planProfile(id);
+    var account = client.delegationBinding(yaml.account());
+    if ("activate".equals(action)) {
+      if (!independentWitness) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+      if (verifiedRoutes.stream()
+          .noneMatch(r ->
+              r.matches(
+                  yaml.account(),
+                  account.registration(),
+                  account.billingScope(),
+                  yaml.billingRoute()))) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+      activations.activate(account.billingScope(), account.registration(), yaml.billingRoute());
+      ledger.registerExposureLimit(account.billingScope(), 1);
+    } else {
+      activations.suspend(account.billingScope(), "rollback".equals(action));
+    }
+    return Map.of("profile", id, "action", action);
+  }
+
+  @Override
+  public Object budget(
+      ReadingRun owner,
+      String action,
+      String id,
+      Integer limit,
+      String unit,
+      java.time.Instant until,
+      String reason) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    boolean strict = false;
+    if ("add-parallel".equals(action)) {
+      var old = activations.previous(PlanDisclosure.scope(owner), id);
+      strict = administration.external(old.agent(), old.profile()).policy().strictConcurrency();
+    }
+    return management.handle(
+        owner, new PlanBudgetManagement.Request(action, id, limit, unit, until, reason), strict);
+  }
+
+  @Override
+  public Object safety(
+      ReadingRun owner, String action, String scope, String id, String expectedRevision) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    if ("project".equals(scope) && !owner.projectId().equals(id))
+      throw new DelegationProblem(Code.EXECUTION_OWNER_DENIED);
+    return safety.manage(
+        action,
+        scope,
+        id,
+        expectedRevision,
+        () -> administration.safetyRevision("enable".equals(action)));
+  }
+
+  @Override
+  public Object grants(ReadingRun selected, String action, String id, String expect) {
+    SubAgentRunner.requireShellDelegationOwner(selected);
+    var owner = selected;
+    if ("list".equals(action))
+      return administration.configuredGrants().stream()
+          .map(name ->
+              Map.of(
+                  "grant",
+                  name,
+                  "record",
+                  ledger
+                      .reviewedGrant(PlanDisclosure.scope(owner), name, null)
+                      .map(lineage -> ledger.grantStatus(lineage, clock.instant()))
+                      .orElseGet(() -> Map.of("state", "APPROVAL_REQUIRED"))))
+          .toList();
+    if ("revoke".equals(action)) {
+      ledger.revokeReviewedGrant(PlanDisclosure.scope(owner), id, expect);
+      return Map.of("grant", id, "state", "REVOKED");
+    }
+    var target = administration.grantTarget(id);
+    if (expect != null && !expect.equals(target.snapshot().revision()))
+      throw new DelegationProblem(Code.CONFLICT);
+    var grant = target.policy().grants().get(id);
+    return grants.apply(
+        grants.prepare(
+            owner, target, binding(target, owner), grant, true, PlanDisclosure.PRINCIPAL));
+  }
+
+  @Override
+  public Review runAgain(ReadingRun selected, String prior) {
+    SubAgentRunner.requireShellDelegationOwner(selected);
+    var owner = selected;
+    var scope = PlanDisclosure.scope(owner);
+    var old = activations.previous(scope, prior);
+    ledger.recoverExpired(scope, prior, clock.instant());
+    var attempt = ledger.inspect(scope, prior).orElseThrow();
+    if (attempt.state() != SqliteDelegationLedger.State.UNKNOWN
+        || attempt.operations().stream().noneMatch(op -> !op.terminal()))
+      throw new DelegationProblem(Code.CONFLICT);
+    var plan = ledger.protectedPlan(scope, prior);
+    var document =
+        disclosure.restore(
+            owner, new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
+    var resolved = administration.external(old.agent(), old.profile());
+    if (resolved.policy().strictConcurrency())
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    var profile = binding(resolved, owner);
+    if (!profile.equals(document.profile())) throw new DelegationProblem(Code.PROFILE_REVOKED);
+    for (var source : document.sources()) {
+      if (!resolved.policy().permitsSource(source.path()))
+        throw new DelegationProblem(Code.PROFILE_DENIED);
+      permissions.authorizeSource(
+          "readFile", owner.projectRoot().resolve(source.path()).toString(), owner);
+    }
+    permissions.recheckPlan(TOOL, profile.model(), owner);
+    var oldRules = rules(resolved, document);
+    if (plan.planRef().startsWith("review-v1:") && !oldRules.slots().equals(plan.payloadDigests()))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    var completed = activations.adoptedGroups(scope, prior);
+    var remaining =
+        new java.util.ArrayList<dev.mikoto2000.rei.subagent.ChatGptSubAgentBackend.Source>();
+    for (int i = 0; i < oldRules.groups().size(); i++) {
+      if (!completed.contains(i + 1)) remaining.addAll(oldRules.groups().get(i).sources());
+    }
+    if (remaining.isEmpty()) throw new DelegationProblem(Code.CONFLICT);
+    var copy =
+        new PlanDisclosure.Document(
+            document.root(),
+            owner.runId(),
+            "manual-retry-" + prior,
+            profile,
+            document.agent(),
+            document.instructions(),
+            document.task(),
+            remaining,
+            document.expectedResult());
+    return offer(owner, resolved, profile, disclosure.save(owner, copy), prior);
+  }
+
+  private Review offer(
+      ReadingRun owner,
+      DelegationAdministration.External resolved,
+      PlanDisclosure.Profile profile,
+      PlanDisclosure.Frozen frozen,
+      String predecessor) {
+    String agent = resolved.agent();
+    var ref = frozen.reference();
+    var document = disclosure.restore(owner, ref);
+    var standing =
+        predecessor == null && !resolved.policy().grants().isEmpty()
+            ? grants.matching(owner, resolved, profile, document)
+            : null;
+    var rules = rules(resolved, document);
+    boolean workflow = rules.slots().size() > 1;
+    var plan =
+        new SqliteDelegationLedger.Plan(
+            owner.runId(),
+            workflow ? "review-v1:" + ref.id() : ref.id(),
+            ref.sha256(),
+            ref.id(),
+            profile.revision(),
+            profile.registration(),
+            profile.billingScope(),
+            profile.model(),
+            clock.instant().plusSeconds(300),
+            workflow ? rules.slots() : List.of(frozen.payloadDigest()));
+    var saved =
+        workflow
+            ? ledger.prepareReview(PlanDisclosure.scope(owner), plan)
+            : ledger.prepareProtected(PlanDisclosure.scope(owner), plan);
+    var sources =
+        frozen.manifest().stream()
+            .map(entry -> entry.path() + " [" + entry.sha256() + "]")
+            .toList();
+    var summary =
+        String.join(
+            " | ",
+            "Plan HTTP",
+            "Maximum "
+                + rules.slots().size()
+                + " strict calls; "
+                + rules.groups().size()
+                + " frozen groups; at most "
+                + rules.repairs()
+                + " schema repairs using the same group's sources and its previous response; "
+                + "token usage and cost are observed and may be unknown; no token or cost ceiling",
+            agent,
+            profile.account(),
+            resolved.profile().billingRoute(),
+            profile.model(),
+            frozen.payloadDigest(),
+            sources.toString());
+    if (predecessor != null)
+      summary +=
+          " | INDEPENDENT NEW EXECUTION: previous attempt "
+              + predecessor
+              + " may still be running or billed. Accept duplicate execution and ONE additional observed exposure; previous usage stays unknown.";
+    String approval =
+        standing == null
+            ? approvals.requestFixed(owner, approval(saved, plan), summary)
+            : "standing-" + saved.id();
+    activations.record(
+        new PlanShellActivations.Activation(
+            saved.id(), owner.runId(), agent, resolved.profile().id(), approval),
+        predecessor);
+    return new Review(
+        saved.id(),
+        standing == null ? approval : standing.decision(),
+        profile.model(),
+        resolved.profile().billingRoute(),
+        frozen.payloadDigest(),
+        sources);
+  }
+
+  private PlanReviewWorkflow.Rules rules(
+      DelegationAdministration.External resolved, PlanDisclosure.Document doc) {
+    if (tokenCeiling.getAsLong() > 0) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    var role = resolved.role().definition();
+    if (doc.sources().stream().mapToLong(s -> s.rawBytes()).sum()
+        > resolved.policy().maxSnapshotBytes()) throw new DelegationProblem(Code.PROFILE_DENIED);
+    int cap =
+        Math.min(
+            resolved.policy().callLimit(), Math.min(role.maxSteps(), resolved.policy().maxSteps()));
+    if (callCeiling.getAsInt() > 0) cap = Math.min(cap, callCeiling.getAsInt());
+    int iterations = execution.enabled() ? execution.maxIterations() : 1;
+    int repairs = execution.enabled() ? Math.min(role.maxRepairs(), execution.maxRepairs()) : 0;
+    if (execution.enabled() && execution.refinementRounds() > 0)
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    return PlanReviewWorkflow.rules(
+        doc,
+        Math.min(cap, iterations),
+        repairs,
+        execution.maxInputBytes(),
+        execution.maxOutputBytes());
+  }
+
+  private PlanDisclosure.Profile binding(
+      DelegationAdministration.External resolved, ReadingRun owner) {
+    if (!settings.enabled() || !settings.allowedRoles().contains(resolved.role().definition().id()))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var yaml = resolved.profile();
+    if (!client.enforcesDelegationOwnership())
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    var account = client.delegationBinding(yaml.account());
+    activations.requireVerified(
+        account.billingScope(), account.registration(), yaml.billingRoute());
+    return new PlanDisclosure.Profile(
+        yaml.account(),
+        account.registration(),
+        yaml.model(),
+        safety.bind(resolved.snapshot().revision(), yaml.id(), yaml.account(), owner.projectId()),
+        account.billingScope());
+  }
+
+  @Override
+  public Object execute(ReadingRun selected, String id) {
+    SubAgentRunner.requireShellDelegationOwner(selected);
+    return execute(selected, id, null, () -> {});
+  }
+
+  @Override
+  public boolean owns(String agent) {
+    return administration.ownsPlanDefault(agent);
+  }
+
+  @Override
+  public Object dispatch(
+      ReadingRun parent,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation reservation,
+      Runnable active,
+      dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.Input input) {
+    SubAgentRunner.requireStandingParent(parent);
+    automatic.check(input.account(), input.model());
+    if (reservation == null || reservation.tokenLimitEnabled() || input.expected() == null)
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    active.run();
+    var target = administration.external(input.agent(), null);
+    if (!target.profile().account().equals(input.account())
+        || !target.profile().model().equals(input.model()))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var review =
+        prepare(
+            parent,
+            input.agent(),
+            input.task(),
+            target.profile().id(),
+            input.sources(),
+            input.expected(),
+            true);
+    return execute(parent, review.plan(), reservation, active);
+  }
+
+  private Object execute(
+      ReadingRun selected,
+      String id,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation parentBudget,
+      Runnable active) {
+    var scope = PlanDisclosure.scope(selected);
+    var activation = activations.get(scope, id);
+    var owner =
+        parentBudget == null
+            ? SubAgentRunner.shellDelegationOwner(selected, activation.run())
+            : selected;
+    var plan = ledger.protectedPlan(scope, id);
+    var attempt = ledger.inspect(scope, id).orElseThrow();
+    if (attempt.state() != SqliteDelegationLedger.State.PREPARED
+        && attempt.state() != SqliteDelegationLedger.State.READY)
+      throw new DelegationProblem(Code.CONFLICT);
+    var resolved = administration.external(activation.agent(), activation.profile());
+    var frozen =
+        disclosure.restore(
+            owner, new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
+    if ((parentBudget != null) != frozen.goal().equals("parent-run")
+        || !frozen.run().equals(owner.runId())
+        || !frozen.agent().equals(activation.agent())
+        || !frozen.profile().equals(binding(resolved, owner)))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    var request = PlanDisclosure.fixed(frozen);
+    var rules = rules(resolved, frozen);
+    boolean workflow = plan.planRef().startsWith("review-v1:");
+    var expectedSlots = workflow ? rules.slots() : List.of(request.payloadDigest());
+    if (!plan.payloadDigests().equals(expectedSlots)) throw new DelegationProblem(Code.CONFLICT);
+    var decision = approval(attempt, plan);
+    Runnable recheck =
+        () -> {
+          active.run();
+          if (!frozen.goal().startsWith("manual-retry-"))
+            ledger.requireAdmission(scope, frozen.profile().billingScope());
+          administration.requireExternal(resolved);
+          if (tokenCeiling.getAsLong() > 0
+              || (callCeiling.getAsInt() > 0 && callCeiling.getAsInt() < expectedSlots.size()))
+            throw new DelegationProblem(Code.PROFILE_DENIED);
+          if (!frozen.profile().equals(binding(resolved, owner)))
+            throw new DelegationProblem(Code.PROFILE_REVOKED);
+          for (var source : frozen.sources()) {
+            if (!resolved.policy().permitsSource(source.path()))
+              throw new DelegationProblem(Code.PROFILE_DENIED);
+            permissions.recheckPlan(
+                "readFile", owner.projectRoot().resolve(source.path()).toString(), owner);
+          }
+          permissions.recheckPlan(TOOL, request.payloadDigest(), owner);
+        };
+    recheck.run();
+    var standing =
+        activation.approval().equals("standing-" + id)
+            ? grants.matching(owner, resolved, frozen.profile(), frozen)
+            : null;
+    if (parentBudget != null && standing == null) throw new DelegationProblem(Code.PROFILE_DENIED);
+    var counters =
+        parentBudget != null
+            ? parentBudget
+            : dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(
+                expectedSlots.size(), callCeiling.getAsInt(), tokenCeiling.getAsLong());
+    if (standing == null) {
+      DelegationApprovalPort.Receipt receipt;
+      try {
+        receipt = approvals.prepareFixed(owner, decision, activation.approval());
+      } catch (IllegalStateException failure) {
+        throw new DelegationProblem(Code.APPROVAL_REQUIRED);
+      }
+      if (!PlanDisclosure.PRINCIPAL.equals(receipt.approver()))
+        throw new DelegationProblem(Code.APPROVAL_REQUIRED);
+      String reservation = activations.reserve(activation, expectedSlots.size(), counters);
+      ledger.approveProtected(
+          scope,
+          id,
+          attempt.digest(),
+          receipt.id(),
+          reservation,
+          receipt.deadline(),
+          clock.instant());
+    } else {
+      approvals.prepareFixed(standing.approver(), standing.binding(), standing.decision());
+      var reservation = activations.reserve(activation, expectedSlots.size(), counters);
+      ledger.prepareGranted(
+          scope,
+          id,
+          attempt.digest(),
+          standing.lineage(),
+          standing.digest(),
+          activation.run(),
+          reservation,
+          clock.instant());
+    }
+    var timeout =
+        resolved.policy().timeout().compareTo(resolved.role().definition().timeout()) <= 0
+            ? resolved.policy().timeout()
+            : resolved.role().definition().timeout();
+    if (timeout.compareTo(execution.timeout()) > 0) timeout = execution.timeout();
+    if (timeout.compareTo(Duration.ofSeconds(25)) > 0) timeout = Duration.ofSeconds(25);
+    var lease = ledger.acquire(scope, id, UUID.randomUUID().toString(), clock.instant(), timeout);
+    java.util.function.Consumer<Runnable> fence =
+        start ->
+            administration.withExternalFence(
+                resolved,
+                () -> {
+                  recheck.run();
+                  Runnable current =
+                      () -> {
+                        ledger.requireLiveLease(lease, clock.instant());
+                        start.run();
+                      };
+                  if (standing == null)
+                    approvals.withPreparedFence(owner, decision, activation.approval(), current);
+                  else grants.withFence(standing, current);
+                });
+    PlanHttpDelegationBackend.Operation operation =
+        workflow
+            ? new PlanReviewWorkflow(
+                client,
+                ledger,
+                snapshots,
+                lease,
+                owner,
+                resolved.role().definition(),
+                rules,
+                clock,
+                timeout,
+                fence)
+            : new PlanHttpOperation(
+                client,
+                request,
+                ledger,
+                lease,
+                new ProtectedPlanOutcomes(
+                    snapshots, scope, id, frozen, resolved.role().definition(), clock),
+                clock,
+                timeout,
+                Math.min(
+                    execution.maxOutputBytes(), ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
+                fence);
+    var bound =
+        new PlanHttpDelegationBackend.Binding(
+            plan.model(),
+            activation.agent(),
+            frozen.task(),
+            scope.project(),
+            scope.session(),
+            operation);
+    dev.mikoto2000.rei.subagent.delegation.AgentBackend.Run running;
+    try {
+      running = administration.startExternal(resolved, frozen.task(), owner, bound, parentBudget);
+    } catch (RuntimeException | Error refused) {
+      operation.stop();
+      throw refused;
+    }
+    try {
+      var result = running.result().toCompletableFuture().get();
+      return Map.of("attempt", id, "state", result.status().name(), "summary", result.output());
+    } catch (InterruptedException stopped) {
+      running.cancel().run();
+      Thread.currentThread().interrupt();
+      throw new DelegationProblem(Code.CANCEL_REQUESTED);
+    } catch (java.util.concurrent.ExecutionException failed) {
+      var saved = ledger.inspect(scope, id).orElseThrow();
+      throw new DelegationProblem(
+          saved.state() == SqliteDelegationLedger.State.UNKNOWN
+              ? Code.OUTCOME_UNKNOWN
+              : Code.UNAVAILABLE);
+    } finally {
+      if (parentBudget != null)
+        activations.reportParentUsage(
+            activation, ledger.inspect(scope, id).orElseThrow(), parentBudget);
+    }
+  }
+
+  private static DelegationApprovalPort.Binding approval(
+      SqliteDelegationLedger.Attempt attempt, SqliteDelegationLedger.Plan plan) {
+    return new DelegationApprovalPort.Binding(attempt.id(), attempt.digest(), plan.deadline());
+  }
+}

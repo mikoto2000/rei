@@ -1,0 +1,221 @@
+package dev.mikoto2000.rei.subagent.delegation;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import dev.mikoto2000.rei.core.project.ProjectClient;
+import dev.mikoto2000.rei.core.project.ProjectContext;
+import dev.mikoto2000.rei.core.project.ProjectService;
+import dev.mikoto2000.rei.core.service.CommandCancellationService;
+import dev.mikoto2000.rei.event.AgentEventFactory;
+import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
+import dev.mikoto2000.rei.llm.ChatConnectionService;
+import dev.mikoto2000.rei.llm.LlmEndpointCapabilities.Capability;
+import dev.mikoto2000.rei.llm.LlmEndpointCapabilities.Support;
+import dev.mikoto2000.rei.llm.ResolvedLlmEndpoint;
+import dev.mikoto2000.rei.llm.RunLlmConnection;
+import dev.mikoto2000.rei.subagent.LocalAgentBackend;
+import dev.mikoto2000.rei.subagent.SubAgentCommand;
+import dev.mikoto2000.rei.subagent.SubAgentDefinitionLoader;
+import dev.mikoto2000.rei.subagent.SubAgentRegistry;
+import dev.mikoto2000.rei.subagent.SubAgentRunner;
+import dev.mikoto2000.rei.subagent.SubAgentToolPolicy;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import picocli.CommandLine;
+import reactor.core.publisher.Flux;
+
+@Tag("integration")
+class DelegationShellIntegrationTest {
+  @TempDir Path root;
+
+  @Test
+  void reloadPlanAndRunReachOnePinnedLocalRunnerFromTheShell() throws Exception {
+    var file = root.resolve("local.yaml");
+    var definition =
+        """
+        api-version: rei.delegation/v1
+        roles:
+          - id: role
+            name: Fixture
+            system-prompt: Inspect this fixture.
+            tools: [readMultiFile]
+        profiles:
+          - id: local
+            type: rei
+            settings: {connection-ref: loopback}
+            model: {mode: backend-default}
+        policies:
+          - id: reads
+            access: {data-mode: local-only, tool-allow: [readMultiFile]}
+        agents:
+          - id: review
+            role: role
+            policy: reads
+            backend: {default: local}
+        """;
+    Files.writeString(file, definition);
+    var toolPolicy = new SubAgentToolPolicy(Set.of("readMultiFile"));
+    var tool = mock(org.springframework.ai.tool.ToolCallback.class);
+    when(tool.getToolMetadata())
+        .thenReturn(org.springframework.ai.tool.metadata.ToolMetadata.builder().build());
+    when(tool.getToolDefinition())
+        .thenReturn(
+            org.springframework.ai.tool.definition.ToolDefinition.builder()
+                .name("readMultiFile")
+                .description("Read fixture files")
+                .inputSchema("{}")
+                .build());
+    var loader = new SubAgentDefinitionLoader(toolPolicy, ignored -> false);
+    var legacy = new SubAgentRegistry(root.resolve("legacy"), loader);
+    var clock = Clock.systemUTC();
+    var bus = new InMemoryAgentEventBus();
+    var runner =
+        new SubAgentRunner(
+            legacy,
+            toolPolicy,
+            ignored -> {
+              throw new AssertionError("Legacy model must not be reached");
+            },
+            ignored -> {
+              throw new AssertionError("Legacy options must not be reached");
+            },
+            () -> List.of(tool),
+            new CommandCancellationService(clock),
+            new AgentEventFactory(clock),
+            bus::publish,
+            clock);
+    var calls = new AtomicInteger();
+    var delayed =
+        new java.util.concurrent.atomic.AtomicReference<
+            java.util.function.Supplier<ChatResponse>>();
+    var connection = mock(RunLlmConnection.class);
+    var endpoint = mock(ResolvedLlmEndpoint.class);
+    when(connection.endpoint()).thenReturn(endpoint);
+    when(connection.capabilities())
+        .thenReturn(Map.of(Capability.FUNCTION_CALLING, Support.SUPPORTED));
+    when(endpoint.model()).thenReturn("fixture-model");
+    var connections = mock(ChatConnectionService.class);
+    when(connections.captureLocalDelegation("loopback", null)).thenReturn(connection);
+    when(connections.bindLocalModel("loopback", null)).thenCallRealMethod();
+    when(connections.localDelegationOptions(eq(connection), any()))
+        .thenReturn(ToolCallingChatOptions.builder().model("fixture-model").build());
+    when(connections.localDelegationModel(connection))
+        .thenReturn(
+            new ChatModel() {
+              @Override
+              public ChatResponse call(Prompt request) {
+                throw new AssertionError("Expected streaming");
+              }
+
+              @Override
+              public Flux<ChatResponse> stream(Prompt request) {
+                calls.incrementAndGet();
+                assertThat(request.getOptions().getModel()).isEqualTo("fixture-model");
+                var next = delayed.getAndSet(null);
+                if (next != null) return Flux.defer(() -> Flux.just(next.get()));
+                return Flux.just(
+                    new ChatResponse(
+                        List.of(
+                            new Generation(
+                                new AssistantMessage(
+                                    """
+                                    {"status":"SUCCESS","summary":"done","result":{},"warnings":[]}
+                                    """)))));
+              }
+            });
+    var backend = new LocalAgentBackend(runner, connections);
+    var backends = new BackendRegistry(List.of(backend));
+    var service = new DelegationService(backends, backend::resolve, toolPolicy);
+    var administration =
+        new DelegationAdministration(
+            new DelegationConfiguration(
+                new DelegationConfigLoader(root, toolPolicy, "loopback"::equals)),
+            service,
+            backends,
+            connections::bindLocalModel,
+            clock);
+    var projectService = mock(ProjectService.class);
+    when(projectService.currentContext())
+        .thenReturn(new ProjectContext(UUID.randomUUID().toString(), "Fixture", root));
+    when(projectService.currentClient()).thenReturn(mock(ProjectClient.class));
+    when(projectService.currentSessionId()).thenReturn("session");
+
+    var command = new SubAgentCommand(legacy, loader, toolPolicy);
+    command.configureExecution(runner, projectService);
+    command.configureDelegation(administration);
+    var output = new StringWriter();
+    var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
+
+    assertThat(shell.execute("config", "reload")).isZero();
+    assertThat(shell.execute("plan", "review", "--task", "Inspect"))
+        .withFailMessage(output.toString())
+        .isZero();
+    assertThat(calls).hasValue(0);
+    output.getBuffer().setLength(0);
+    assertThat(shell.execute("run", "review", "--task", "Inspect", "--format", "json")).isZero();
+    assertThat(calls).hasValue(1);
+    var receipt =
+        tools.jackson.databind.json.JsonMapper.builder().build().readTree(output.toString());
+    assertThat(receipt.path("data").path("state").asString()).isEqualTo("COMPLETED");
+    assertThat(receipt.path("data").path("runId").asString()).isNotBlank();
+    assertThat(receipt.path("data").path("observedModel").asString()).isEqualTo("UNKNOWN");
+    assertThat(receipt.path("data").path("resultStatus").asString()).isEqualTo("SUCCESS");
+
+    delayed.set(() -> {
+      try {
+        Files.writeString(
+            file, definition.replace("tool-allow: [readMultiFile]", "tool-allow: []"));
+      } catch (java.io.IOException error) {
+        throw new java.io.UncheckedIOException(error);
+      }
+      assertThat(administration.reload().valid()).isTrue();
+      return new ChatResponse(
+          List.of(
+              new Generation(
+                  AssistantMessage.builder()
+                      .content("")
+                      .toolCalls(
+                          List.of(
+                              new AssistantMessage.ToolCall(
+                                  "late", "function", "readMultiFile", "{}")))
+                      .build())));
+    });
+    output.getBuffer().setLength(0);
+    assertThat(shell.execute("run", "review", "--task", "Inspect", "--format", "json"))
+        .isEqualTo(3);
+    assertThat(output.toString()).contains("LOCAL_TOOL_DENIED");
+    org.mockito.Mockito.verify(tool, org.mockito.Mockito.never()).call(any(), any());
+    org.mockito.Mockito.verify(tool, org.mockito.Mockito.never()).call(any());
+
+    Files.writeString(
+        file,
+        "api-version: rei.delegation/v1\nroles: [{id: role, name: Role, system-prompt: Read}]\n");
+    assertThat(shell.execute("config", "reload")).isZero();
+    output.getBuffer().setLength(0);
+    assertThat(shell.execute("run", "review", "--task", "Inspect", "--format", "json"))
+        .isEqualTo(5);
+    assertThat(output.toString()).contains("MIGRATED_AGENT_UNAVAILABLE");
+    assertThat(calls).hasValue(2);
+  }
+}

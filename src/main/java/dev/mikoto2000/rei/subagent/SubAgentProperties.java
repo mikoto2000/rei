@@ -11,6 +11,11 @@ public class SubAgentProperties {
   /** ディレクトリ。 */
   private Path directory = ReiDataDirectory.current().resolve("config/subagents");
 
+  /** Data root for the independent delegation snapshot. */
+  public Path delegationDirectory() {
+    return ReiDataDirectory.current().resolve("config/delegation");
+  }
+
   /** モデル一覧。 */
   private Set<String> models = Set.of();
 

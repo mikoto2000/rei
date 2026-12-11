@@ -33,7 +33,9 @@ import java.util.function.BooleanSupplier;
  * <p>Dedicated OAuth inference adapter: explicit request whitelist, no Tools, repair or retries.
  */
 public final class PlanClient
-    implements PlanInference, dev.mikoto2000.rei.modeloptions.ChatPlanAccounts {
+    implements PlanInference,
+        dev.mikoto2000.rei.modeloptions.ChatPlanAccounts,
+        dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog {
   /** モデル利用可能な項目上限バイト数。 */
   static final int MODEL_CATALOG_LIMIT_BYTES = 2 * 1024 * 1024;
 
@@ -70,8 +72,15 @@ public final class PlanClient
 
   /** 受け渡し先の形式に合わせて、要求を変換する。 */
   private static byte[] encodeRequest(String model, String instructions, List<Input> input) {
+    return encodeRequest(model, instructions, input, false);
+  }
+
+  private static byte[] encodeRequest(
+      String model, String instructions, List<Input> input, boolean fixed) {
     try {
       return new ObjectMapper()
+          .configure(
+              com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, fixed)
           .writeValueAsBytes(
               Map.of(
                   "model",
@@ -122,6 +131,8 @@ public final class PlanClient
   /** 期限や記録日時の判定に使う時刻の取得元。 */
   private final Clock clock;
 
+  private final dev.mikoto2000.rei.toolcontract.PlanDispatchOwnership delegationOwnership;
+
   /** 対象ごとの世代番号。 */
   private final Map<String, java.util.concurrent.atomic.AtomicInteger> generations =
       new ConcurrentHashMap<>();
@@ -140,6 +151,26 @@ public final class PlanClient
 
   /** Creates shared request admission with the operator's per-registration capacity. */
   public PlanClient(PlanOAuth oauth, PlanTransport transport, Clock clock, int maxConcurrent) {
+    this(oauth, transport, clock, maxConcurrent, null);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  PlanClient(
+      PlanOAuth oauth,
+      PlanTransport transport,
+      Clock clock,
+      PlanProperties properties,
+      java.util.Optional<dev.mikoto2000.rei.toolcontract.PlanDispatchOwnership> ownership) {
+    this(oauth, transport, clock, properties.maxConcurrent(), ownership.orElse(null));
+  }
+
+  PlanClient(
+      PlanOAuth oauth,
+      PlanTransport transport,
+      Clock clock,
+      int maxConcurrent,
+      dev.mikoto2000.rei.toolcontract.PlanDispatchOwnership ownership) {
+    this.delegationOwnership = ownership;
     this.requestSlots = new PlanRequestSlots(maxConcurrent);
     this.oauth = oauth;
     this.transport = transport;
@@ -148,6 +179,24 @@ public final class PlanClient
       if (registration == null) stop(account, reason);
       else requestSlots.invalidate(account, registration, reason);
     });
+  }
+
+  public boolean enforcesDelegationOwnership() {
+    return delegationOwnership != null;
+  }
+
+  public record AccountBinding(String registration, String billingScope) {}
+
+  /** Reads the existing provider binding without refreshing credentials or requesting models. */
+  public AccountBinding delegationBinding(String account) {
+    return oauth.delegationBinding(account);
+  }
+
+  private enum Dispatch {
+    CHAT,
+    LEGACY,
+    FIXED,
+    MANAGED
   }
 
   /** Observes local authorization without reading tokens into the common connection layer. */
@@ -247,7 +296,11 @@ public final class PlanClient
 
   /** ChatGPTとの連携で用いるモデル一覧を返す。 */
   public List<Model> models(String account, boolean refresh) {
-    var tokens = oauth.access(account);
+    return models(account, refresh, null);
+  }
+
+  private List<Model> models(String account, boolean refresh, String registration) {
+    var tokens = registration == null ? oauth.access(account) : oauth.access(account, registration);
     var saved = catalog.get(account);
     if (!refresh
         && saved != null
@@ -315,6 +368,32 @@ public final class PlanClient
     } catch (RuntimeException e) {
       throw ChatGptException.of(PROTOCOL);
     }
+  }
+
+  @Override
+  public dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog.View discover(
+      String account, boolean refresh, boolean offline) {
+    if (refresh && offline) throw new IllegalArgumentException("Conflicting discovery flags");
+    String registration = registration(account);
+    if (registration == null) throw ChatGptException.of(AUTH_REQUIRED);
+    var saved = catalog.get(account);
+    if (saved != null && !registration.equals(saved.registrationId())) saved = null;
+    boolean fresh = saved != null && clock.instant().isBefore(saved.expires());
+    boolean fetch = !offline && (refresh || !fresh);
+    if (fetch) {
+      models(account, true, registration);
+      saved = catalog.get(account);
+    }
+    if (!registration.equals(registration(account))) throw ChatGptException.of(AUTH_REQUIRED);
+    if (saved == null || !registration.equals(saved.registrationId()))
+      return new dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog.View(
+          "UNVERIFIED", "NONE", null, false, List.of());
+    return new dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog.View(
+        saved.models().isEmpty() ? "EMPTY" : "AVAILABLE",
+        fetch ? "RUNTIME_METADATA" : "CACHE",
+        saved.expires().minusSeconds(60),
+        !clock.instant().isBefore(saved.expires()),
+        saved.models().stream().map(Model::id).toList());
   }
 
   /** ChatGPTとの連携に関するキャッシュの無効化を処理する。 */
@@ -427,6 +506,53 @@ public final class PlanClient
       int receiveLimit,
       BooleanSupplier cancelled,
       Runnable onDispatch) {
+    return inferHistory(
+        account,
+        model,
+        instructions,
+        input,
+        timeout,
+        sendLimit,
+        receiveLimit,
+        cancelled,
+        onDispatch,
+        Dispatch.CHAT);
+  }
+
+  public PlanSseAssembler.Result inferLegacyDelegation(
+      String account,
+      String model,
+      String instructions,
+      List<Input> input,
+      Duration timeout,
+      int sendLimit,
+      int receiveLimit,
+      BooleanSupplier cancelled,
+      Runnable onDispatch) {
+    return inferHistory(
+        account,
+        model,
+        instructions,
+        input,
+        timeout,
+        sendLimit,
+        receiveLimit,
+        cancelled,
+        onDispatch,
+        Dispatch.LEGACY);
+  }
+
+  private PlanSseAssembler.Result inferHistory(
+      String account,
+      String model,
+      String instructions,
+      List<Input> input,
+      Duration timeout,
+      int sendLimit,
+      int receiveLimit,
+      BooleanSupplier cancelled,
+      Runnable onDispatch,
+      Dispatch lane) {
     input = List.copyOf(input);
     // 扱える量を超える要求を検出し、上限に応じた扱いを選ぶ。
     if (input.isEmpty() || input.size() > 16) throw ChatGptException.of(SEND_LIMIT);
@@ -439,31 +565,172 @@ public final class PlanClient
     var registration = oauth.access(account).registrationId();
     if (!models(account, registration).contains(model))
       throw ChatGptException.of(MODEL_UNAVAILABLE);
-    byte[] body = encodeRequest(model, instructions, input);
+    byte[] body = encodeRequest(model, instructions, input, true);
     if (body.length > sendLimit) throw ChatGptException.of(SEND_LIMIT);
+    return inferEncoded(
+        account, registration, model, body, deadline, receiveLimit, stop, onDispatch, null, lane);
+  }
+
+  /** Immutable request bytes from the existing Plan encoder, with a fixed auth registration. */
+  public static final class FixedRequest {
+    private final String account;
+    private final String registration;
+    private final String model;
+    private final byte[] body;
+
+    private FixedRequest(String account, String registration, String model, byte[] body) {
+      this.account = account;
+      this.registration = registration;
+      this.model = model;
+      this.body = body;
+    }
+
+    public String registration() {
+      return registration;
+    }
+
+    public String selectedModel() {
+      return model;
+    }
+
+    public int sizeBytes() {
+      return body.length;
+    }
+
+    public String payloadDigest() {
+      try {
+        return java.util.HexFormat.of()
+            .formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(body));
+      } catch (java.security.NoSuchAlgorithmException error) {
+        throw new IllegalStateException("SHA-256 unavailable", error);
+      }
+    }
+  }
+
+  /**
+   * Freezes the actual bytes to be approved. This operation does not use credentials or network.
+   */
+  public static FixedRequest fixRequest(
+      String account,
+      String registration,
+      String model,
+      String instructions,
+      List<Input> input,
+      int sendLimit) {
+    requireRegistration(registration);
+    input = List.copyOf(input);
+    if (input.isEmpty() || input.size() > 16) throw ChatGptException.of(SEND_LIMIT);
+    byte[] body = encodeRequest(model, instructions, input, true);
+    if (body.length > sendLimit) throw ChatGptException.of(SEND_LIMIT);
+    return new FixedRequest(account, registration, model, body);
+  }
+
+  /**
+   * Sends a fixed request only when the existing registration and cached visible model still match.
+   * The caller provides a host-owned fence around actual asynchronous dispatch.
+   */
+  public PlanSseAssembler.Result inferFixed(
+      FixedRequest fixed,
+      Duration timeout,
+      int receiveLimit,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Runnable> handoff) {
+    return inferFixed(fixed, timeout, receiveLimit, cancelled, handoff, Dispatch.FIXED);
+  }
+
+  public PlanSseAssembler.Result inferManagedDelegation(
+      FixedRequest fixed,
+      Duration timeout,
+      int receiveLimit,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Runnable> handoff) {
+    return inferFixed(fixed, timeout, receiveLimit, cancelled, handoff, Dispatch.MANAGED);
+  }
+
+  private PlanSseAssembler.Result inferFixed(
+      FixedRequest fixed,
+      Duration timeout,
+      int receiveLimit,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Runnable> handoff,
+      Dispatch lane) {
+    if (!(transport instanceof PlanTransport.Guarded))
+      throw ChatGptException.of(ChatGptException.Code.PERMISSION_DENIED);
+    java.util.Objects.requireNonNull(handoff);
+    long deadline = System.nanoTime() + timeout.toNanos();
+    if (!fixed.registration.equals(oauth.registration(fixed.account)))
+      throw ChatGptException.of(AUTH_REQUIRED);
+    var saved = catalog.get(fixed.account);
+    if (saved == null
+        || !fixed.registration.equals(saved.registrationId())
+        || !clock.instant().isBefore(saved.expires())
+        || saved.models().stream().noneMatch(model -> model.id().equals(fixed.model)))
+      throw ChatGptException.of(MODEL_UNAVAILABLE);
+    return inferEncoded(
+        fixed.account,
+        fixed.registration,
+        fixed.model,
+        fixed.body,
+        deadline,
+        receiveLimit,
+        cancelled,
+        () -> {},
+        handoff,
+        lane);
+  }
+
+  private PlanSseAssembler.Result inferEncoded(
+      String account,
+      String registration,
+      String model,
+      byte[] body,
+      long deadline,
+      int receiveLimit,
+      BooleanSupplier stop,
+      Runnable onDispatch,
+      java.util.function.Consumer<Runnable> handoff,
+      Dispatch lane) {
     try (var request = begin(account, registration, model)) {
       var invalidated = request.invalidated().toCompletableFuture();
       BooleanSupplier requestStop = () -> stop.getAsBoolean() || invalidated.isDone();
       var token = oauth.access(account, registration);
       if (requestStop.getAsBoolean()) throw ChatGptException.of(CANCELLED);
       if (System.nanoTime() >= deadline) throw ChatGptException.of(TIMEOUT);
+      if (lane == Dispatch.LEGACY && delegationOwnership != null)
+        delegationOwnership.requireLegacy(PlanOAuth.delegationScope(token));
+      if (lane == Dispatch.MANAGED) {
+        if (delegationOwnership == null)
+          throw ChatGptException.of(ChatGptException.Code.PERMISSION_DENIED);
+        delegationOwnership.requireManaged(PlanOAuth.delegationScope(token));
+      }
       onDispatch.run();
+      var uri = URI.create(PlanOAuth.RESOURCE + "/responses");
+      var headers =
+          Map.of(
+              "Authorization", "Bearer " + token.accessToken(),
+              "Content-Type", "application/json",
+              "Accept", "text/event-stream",
+              "Accept-Encoding", "identity");
+      var sendTimeout = Duration.ofNanos(deadline - System.nanoTime());
       try (var response =
-          transport.send(
-              URI.create(PlanOAuth.RESOURCE + "/responses"),
-              "POST",
-              Map.of(
-                  "Authorization",
-                  "Bearer " + token.accessToken(),
-                  "Content-Type",
-                  "application/json",
-                  "Accept",
-                  "text/event-stream",
-                  "Accept-Encoding",
-                  "identity"),
-              body,
-              Duration.ofNanos(deadline - System.nanoTime()),
-              requestStop)) {
+          handoff == null
+              ? transport.send(uri, "POST", headers, body, sendTimeout, requestStop)
+              : ((PlanTransport.Guarded) transport)
+                  .sendGuarded(
+                      uri,
+                      "POST",
+                      headers,
+                      body.clone(),
+                      sendTimeout,
+                      requestStop,
+                      start ->
+                          handoff.accept(() -> {
+                            if (requestStop.getAsBoolean()) throw ChatGptException.of(CANCELLED);
+                            if (!registration.equals(oauth.registration(account)))
+                              throw ChatGptException.of(AUTH_REQUIRED);
+                            if (System.nanoTime() >= deadline) throw ChatGptException.of(TIMEOUT);
+                            start.run();
+                          }))) {
         var remaining = Duration.ofNanos(Math.max(1, deadline - System.nanoTime()));
         if (response.status() != 200) {
           var failure = httpError(response, "responses", remaining, requestStop);

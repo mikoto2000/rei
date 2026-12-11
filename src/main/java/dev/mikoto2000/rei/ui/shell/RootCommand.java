@@ -142,5 +142,6 @@ public class RootCommand {
       }
     });
     dev.mikoto2000.rei.application.cli.CommandHelp.install(command);
+    dev.mikoto2000.rei.subagent.SubAgentCommand.installInputDiagnostics(command);
   }
 }
