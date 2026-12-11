@@ -33,7 +33,8 @@ import java.util.function.BooleanSupplier;
  * <p>Dedicated OAuth inference adapter: explicit request whitelist, no Tools, repair or retries.
  */
 public final class PlanClient
-    implements PlanInference, dev.mikoto2000.rei.modeloptions.ChatPlanAccounts,
+    implements PlanInference,
+        dev.mikoto2000.rei.modeloptions.ChatPlanAccounts,
         dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog {
   /** モデル利用可能な項目上限バイト数。 */
   static final int MODEL_CATALOG_LIMIT_BYTES = 2 * 1024 * 1024;
@@ -74,9 +75,12 @@ public final class PlanClient
     return encodeRequest(model, instructions, input, false);
   }
 
-  private static byte[] encodeRequest(String model, String instructions, List<Input> input, boolean fixed) {
+  private static byte[] encodeRequest(
+      String model, String instructions, List<Input> input, boolean fixed) {
     try {
-      return new ObjectMapper().configure(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, fixed)
+      return new ObjectMapper()
+          .configure(
+              com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, fixed)
           .writeValueAsBytes(
               Map.of(
                   "model",
@@ -385,8 +389,10 @@ public final class PlanClient
       return new dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog.View(
           "UNVERIFIED", "NONE", null, false, List.of());
     return new dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog.View(
-        saved.models().isEmpty() ? "EMPTY" : "AVAILABLE", fetch ? "RUNTIME_METADATA" : "CACHE",
-        saved.expires().minusSeconds(60), !clock.instant().isBefore(saved.expires()),
+        saved.models().isEmpty() ? "EMPTY" : "AVAILABLE",
+        fetch ? "RUNTIME_METADATA" : "CACHE",
+        saved.expires().minusSeconds(60),
+        !clock.instant().isBefore(saved.expires()),
         saved.models().stream().map(Model::id).toList());
   }
 
@@ -587,7 +593,9 @@ public final class PlanClient
       return model;
     }
 
-    public int sizeBytes() { return body.length; }
+    public int sizeBytes() {
+      return body.length;
+    }
 
     public String payloadDigest() {
       try {

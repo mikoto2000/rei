@@ -51,28 +51,46 @@ class ProtectedDelegationSnapshotsTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
-  @Test void pruningKeepsTheCurrentBootOtherOwnersAndEveryReferencedSnapshot() throws Exception {
-    try(var migration=new StorageMigrationCoordinator(root)){migration.prepare();}
-    var db=new StorageDatabase(root);
-    var ledger=new SqliteDelegationLedger(db);
-    var store=new ProtectedDelegationSnapshots(db);
-    var scope=new SqliteDelegationLedger.Scope("project","session","local-shell");
-    var other=new SqliteDelegationLedger.Scope("project","other","local-shell");
-    var live=store.save(scope,new byte[]{1});
-    var orphan=store.save(scope,new byte[]{2});
-    var outside=store.save(other,new byte[]{3});
-    db.transaction(c->{try(var sql=c.createStatement()){sql.executeUpdate("UPDATE delegation_snapshot_writers SET boot='previous'");}return null;});
-    var recent=store.save(scope,new byte[]{4});
-    var plan=new SqliteDelegationLedger.Plan("admission",live.id(),live.sha256(),live.id(),"revision","auth","billing","model",
-        java.time.Instant.now().plusSeconds(60),java.util.List.of("a".repeat(64)));
-    var attempt=ledger.prepareProtected(scope,plan);
+  @Test
+  void pruningKeepsTheCurrentBootOtherOwnersAndEveryReferencedSnapshot() throws Exception {
+    try (var migration = new StorageMigrationCoordinator(root)) {
+      migration.prepare();
+    }
+    var db = new StorageDatabase(root);
+    var ledger = new SqliteDelegationLedger(db);
+    var store = new ProtectedDelegationSnapshots(db);
+    var scope = new SqliteDelegationLedger.Scope("project", "session", "local-shell");
+    var other = new SqliteDelegationLedger.Scope("project", "other", "local-shell");
+    var live = store.save(scope, new byte[] {1});
+    var orphan = store.save(scope, new byte[] {2});
+    var outside = store.save(other, new byte[] {3});
+    db.transaction(c -> {
+      try (var sql = c.createStatement()) {
+        sql.executeUpdate("UPDATE delegation_snapshot_writers SET boot='previous'");
+      }
+      return null;
+    });
+    var recent = store.save(scope, new byte[] {4});
+    var plan =
+        new SqliteDelegationLedger.Plan(
+            "admission",
+            live.id(),
+            live.sha256(),
+            live.id(),
+            "revision",
+            "auth",
+            "billing",
+            "model",
+            java.time.Instant.now().plusSeconds(60),
+            java.util.List.of("a".repeat(64)));
+    var attempt = ledger.prepareProtected(scope, plan);
     assertThat(store.pruneUnreferenced(scope)).isZero();
-    ledger.stop(scope,attempt.id());
+    ledger.stop(scope, attempt.id());
     assertThat(store.pruneUnreferenced(scope)).isEqualTo(1);
-    assertThatThrownBy(()->store.read(scope,orphan)).isInstanceOf(IllegalStateException.class);
-    assertThat(store.read(scope,live)).containsExactly(1);
-    assertThat(store.read(scope,recent)).containsExactly(4);
-    assertThat(store.read(other,outside)).containsExactly(3);
+    assertThatThrownBy(() -> store.read(scope, orphan)).isInstanceOf(IllegalStateException.class);
+    assertThat(store.read(scope, live)).containsExactly(1);
+    assertThat(store.read(scope, recent)).containsExactly(4);
+    assertThat(store.read(other, outside)).containsExactly(3);
   }
 
   private static int refSize() {

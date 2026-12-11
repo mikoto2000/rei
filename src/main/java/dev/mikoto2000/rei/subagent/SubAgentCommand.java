@@ -168,8 +168,7 @@ public class SubAgentCommand implements Callable<Integer> {
   }
 
   dev.mikoto2000.rei.tooldelivery.ReadingRun manualDelegationOwner() {
-    if (selectedOwner == null)
-      throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
+    if (selectedOwner == null) throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
 
     OwnerSelection selection;
     try {
@@ -192,8 +191,8 @@ public class SubAgentCommand implements Callable<Integer> {
   }
 
   Object profileStatus(String id) {
-    var status=administration().status(id);
-    if (fixedPlans==null || !"plan-http".equals(status.get("backend"))) return status;
+    var status = administration().status(id);
+    if (fixedPlans == null || !"plan-http".equals(status.get("backend"))) return status;
     return fixedPlans.status(status);
   }
 
@@ -202,7 +201,8 @@ public class SubAgentCommand implements Callable<Integer> {
     return Map.of("removed", attempts.prune(manualDelegationOwner()));
   }
 
-  Object attempt(String id, dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action) {
+  Object attempt(
+      String id, dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action) {
     if (attempts == null) throw new DelegationProblem(Code.DELEGATION_UNAVAILABLE);
     return attempts.apply(manualDelegationOwner(), id, action);
   }
@@ -369,8 +369,6 @@ public class SubAgentCommand implements Callable<Integer> {
       return runner.runManualBackend(request, owner, true, null);
     }
 
-
-
     /** 親。 */
     @ParentCommand SubAgentCommand parent;
 
@@ -416,9 +414,16 @@ public class SubAgentCommand implements Callable<Integer> {
     public Integer call() {
       if (approvedPlan != null || role == null || task == null) {
         return parent.delegationOutput(() -> {
-          if (approvedPlan == null || role != null || task != null || profile != null || model != null
-              || !"local".equals(backend) || !"default".equals(account) || !sources.isEmpty()
-              || expected != null || context != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+          if (approvedPlan == null
+              || role != null
+              || task != null
+              || profile != null
+              || model != null
+              || !"local".equals(backend)
+              || !"default".equals(account)
+              || !sources.isEmpty()
+              || expected != null
+              || context != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
           return parent.fixedPlans().execute(parent.manualDelegationOwner(), approvedPlan);
         });
       }
@@ -432,7 +437,9 @@ public class SubAgentCommand implements Callable<Integer> {
               || !sources.isEmpty()
               || expected != null
               || context != null) throw new DelegationProblem(Code.LOCAL_OPTIONS_CONFLICT);
-          return parent.administration().run(role, task, profile, model, parent.manualDelegationOwner());
+          return parent
+              .administration()
+              .run(role, task, profile, model, parent.manualDelegationOwner());
         });
       }
       return parent.execute(() -> {

@@ -6,30 +6,35 @@ import java.sql.SQLException;
 final class PlanShellMigration {
   private PlanShellMigration() {}
 
-  static void apply(Connection db,boolean pristine) throws SQLException {
+  static void apply(Connection db, boolean pristine) throws SQLException {
     try (var sql = db.createStatement()) {
-      sql.execute("CREATE TABLE delegation_rollout_origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1), pristine INTEGER NOT NULL CHECK(pristine IN (0,1))) STRICT");
+      sql.execute(
+          "CREATE TABLE delegation_rollout_origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1), pristine INTEGER NOT NULL CHECK(pristine IN (0,1))) STRICT");
       sql.execute("INSERT INTO delegation_rollout_origin VALUES(1," + (pristine ? 1 : 0) + ")");
-      sql.execute("""
+      sql.execute(
+          """
           CREATE TABLE delegation_verified_plan_routes(
             scope TEXT PRIMARY KEY REFERENCES delegation_dispatch_routes(scope),
             registration TEXT NOT NULL, billing_route TEXT NOT NULL, installation TEXT NOT NULL, boot TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
           ) STRICT
           """);
-      sql.execute("""
+      sql.execute(
+          """
           CREATE TABLE delegation_grant_requests(
             lineage TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, principal TEXT NOT NULL,
             name TEXT NOT NULL, revision TEXT NOT NULL, digest TEXT NOT NULL, run TEXT NOT NULL, boot TEXT NOT NULL,
             deadline INTEGER NOT NULL, UNIQUE(project,session,principal,name)
           ) STRICT
           """);
-      sql.execute("""
+      sql.execute(
+          """
           CREATE TABLE delegation_snapshot_writers(
             snapshot TEXT PRIMARY KEY REFERENCES delegation_snapshots(id) ON DELETE CASCADE,
             boot TEXT NOT NULL
           ) STRICT
           """);
-      sql.execute("""
+      sql.execute(
+          """
           CREATE TABLE delegation_review_steps(
             attempt TEXT NOT NULL REFERENCES delegation_protected_attempts(attempt_id),
             ordinal INTEGER NOT NULL, cohort INTEGER NOT NULL CHECK(cohort>0),
@@ -39,7 +44,8 @@ final class PlanShellMigration {
             PRIMARY KEY(attempt,ordinal)
           ) STRICT
           """);
-      sql.execute("""
+      sql.execute(
+          """
           CREATE TABLE delegation_budget_actions(
             id TEXT PRIMARY KEY,attempt TEXT NOT NULL REFERENCES delegation_attempts(id),
             operation TEXT NOT NULL REFERENCES delegation_operations(id),kind TEXT NOT NULL CHECK(kind IN ('release-hold','add-budget','add-parallel')),
@@ -48,24 +54,28 @@ final class PlanShellMigration {
             UNIQUE(attempt,operation,kind)
           ) STRICT
           """);
-      sql.execute("""
+      sql.execute(
+          """
           CREATE TABLE delegation_notices(
             attempt TEXT NOT NULL REFERENCES delegation_attempts(id), version INTEGER NOT NULL,
             state TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0 CHECK(delivered IN (0,1)),
             PRIMARY KEY(attempt,version)
           ) STRICT
           """);
-      sql.execute("""
+      sql.execute(
+          """
           CREATE TRIGGER delegation_notice_after_fence AFTER UPDATE OF state ON delegation_attempts
           WHEN NEW.state<>OLD.state AND NEW.state IN ('COMPLETE','UNKNOWN','STOPPED')
           BEGIN
             INSERT INTO delegation_notices(attempt,version,state) VALUES(NEW.id,NEW.epoch,NEW.state);
           END
           """);
-      sql.execute("""
+      sql.execute(
+          """
           CREATE INDEX pending_delegation_notices ON delegation_notices(delivered) WHERE delivered=0
           """);
-      sql.execute("""
+      sql.execute(
+          """
           CREATE TABLE delegation_shell_activations(
             attempt TEXT PRIMARY KEY REFERENCES delegation_protected_attempts(attempt_id),
             boot TEXT NOT NULL, run TEXT NOT NULL UNIQUE, agent TEXT NOT NULL, profile TEXT NOT NULL,
@@ -80,10 +90,17 @@ final class PlanShellMigration {
 
   static void verify(Connection db) throws SQLException {
     try (var sql = db.createStatement()) {
-      sql.executeQuery("SELECT attempt,ordinal,cohort,kind,digest,source,rejected FROM delegation_review_steps LIMIT 0").close();
-      sql.executeQuery("SELECT attempt,version,state,delivered FROM delegation_notices LIMIT 0").close();
-      sql.executeQuery("SELECT scope,registration,billing_route,enabled FROM delegation_verified_plan_routes LIMIT 0").close();
-      sql.executeQuery("SELECT attempt,boot,run,agent,profile,approval,reserved FROM delegation_shell_activations LIMIT 0").close();
+      sql.executeQuery(
+              "SELECT attempt,ordinal,cohort,kind,digest,source,rejected FROM delegation_review_steps LIMIT 0")
+          .close();
+      sql.executeQuery("SELECT attempt,version,state,delivered FROM delegation_notices LIMIT 0")
+          .close();
+      sql.executeQuery(
+              "SELECT scope,registration,billing_route,enabled FROM delegation_verified_plan_routes LIMIT 0")
+          .close();
+      sql.executeQuery(
+              "SELECT attempt,boot,run,agent,profile,approval,reserved FROM delegation_shell_activations LIMIT 0")
+          .close();
     }
   }
 }

@@ -555,17 +555,26 @@ public final class SubAgentRunner {
               dev.mikoto2000.rei.tooldelivery.ReadingRun, ToolCallingChatOptions>
           options) {}
 
-  public static dev.mikoto2000.rei.tooldelivery.ReadingRun shellDelegationOwner(String run, String session, java.nio.file.Path root, String project) {
-    return new AgentRunContext(run,session,root,project);
+  public static dev.mikoto2000.rei.tooldelivery.ReadingRun shellDelegationOwner(
+      String run, String session, java.nio.file.Path root, String project) {
+    return new AgentRunContext(run, session, root, project);
   }
 
   /** Rebind the saved activation without widening the currently selected Shell permissions. */
   public static dev.mikoto2000.rei.tooldelivery.ReadingRun shellDelegationOwner(
-      dev.mikoto2000.rei.tooldelivery.ReadingRun selected,String runId) {
+      dev.mikoto2000.rei.tooldelivery.ReadingRun selected, String runId) {
     requireShellDelegationOwner(selected);
-    var run=(AgentRunContext)selected;
-    return new AgentRunContext(runId,run.conversationId(),run.projectRoot(),run.projectId(),run.requestSource(),
-        run.mode(),run.voiceInput(),run.responseStyle(),run.toolScope());
+    var run = (AgentRunContext) selected;
+    return new AgentRunContext(
+        runId,
+        run.conversationId(),
+        run.projectRoot(),
+        run.projectId(),
+        run.requestSource(),
+        run.mode(),
+        run.voiceInput(),
+        run.responseStyle(),
+        run.toolScope());
   }
 
   public static void requireShellDelegationOwner(dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {

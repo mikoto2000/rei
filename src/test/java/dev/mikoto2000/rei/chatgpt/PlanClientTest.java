@@ -247,11 +247,12 @@ class PlanClientTest {
   @Test
   void delegationDiscoveryUsesOnlyTheCurrentRegistrationCacheOffline() {
     var calls = new AtomicInteger();
-    PlanTransport transport = (uri, method, headers, body, timeout, cancelled) -> {
-      assertEquals("GET", method);
-      calls.incrementAndGet();
-      return PlanOAuthTest.reply(200, MODELS);
-    };
+    PlanTransport transport =
+        (uri, method, headers, body, timeout, cancelled) -> {
+          assertEquals("GET", method);
+          calls.incrementAndGet();
+          return PlanOAuthTest.reply(200, MODELS);
+        };
     var client = new PlanClient(oauth(transport), transport, Clock.systemUTC());
     assertEquals("UNVERIFIED", client.discover("default", false, true).state());
     assertEquals(0, calls.get());

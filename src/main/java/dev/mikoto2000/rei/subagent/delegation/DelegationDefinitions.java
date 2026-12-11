@@ -39,8 +39,13 @@ public record DelegationDefinitions(
       boolean enabled,
       String account,
       String billingRoute) {
-    public Profile(String id, String type, String connection, String model,
-        Set<String> allowedModels, boolean enabled) {
+    public Profile(
+        String id,
+        String type,
+        String connection,
+        String model,
+        Set<String> allowedModels,
+        boolean enabled) {
       this(id, type, connection, model, allowedModels, enabled, null, null);
     }
 
@@ -54,13 +59,30 @@ public record DelegationDefinitions(
     READ
   }
 
-  public record Grant(String id, Set<String> subjects, Set<String> projects, Set<String> roles,
-      Set<String> agents, Set<String> profiles, Set<String> accounts, Set<String> routes, Set<String> purposes,
-      Set<String> paths, java.time.Instant expires, int perActivation, int lifetime) {
+  public record Grant(
+      String id,
+      Set<String> subjects,
+      Set<String> projects,
+      Set<String> roles,
+      Set<String> agents,
+      Set<String> profiles,
+      Set<String> accounts,
+      Set<String> routes,
+      Set<String> purposes,
+      Set<String> paths,
+      java.time.Instant expires,
+      int perActivation,
+      int lifetime) {
     public Grant {
-      subjects=Set.copyOf(subjects);projects=Set.copyOf(projects);roles=Set.copyOf(roles);
-      agents=Set.copyOf(agents);profiles=Set.copyOf(profiles);accounts=Set.copyOf(accounts);
-      routes=Set.copyOf(routes);purposes=Set.copyOf(purposes);paths=Set.copyOf(paths);
+      subjects = Set.copyOf(subjects);
+      projects = Set.copyOf(projects);
+      roles = Set.copyOf(roles);
+      agents = Set.copyOf(agents);
+      profiles = Set.copyOf(profiles);
+      accounts = Set.copyOf(accounts);
+      routes = Set.copyOf(routes);
+      purposes = Set.copyOf(purposes);
+      paths = Set.copyOf(paths);
     }
   }
 
@@ -72,17 +94,42 @@ public record DelegationDefinitions(
       boolean inheritApprovals,
       boolean enabled,
       DirectFilesystem filesystem,
-      Set<String> sourcePaths, int maxSnapshotBytes, Map<String,Grant> grants, int callLimit,boolean strictConcurrency) {
-    public Policy(String id, Set<String> tools, int maxSteps, Duration timeout,
-        boolean inheritApprovals, boolean enabled, DirectFilesystem filesystem) {
-      this(id, tools, maxSteps, timeout, inheritApprovals, enabled, filesystem, Set.of(), 262144, Map.of(), 16,false);
+      Set<String> sourcePaths,
+      int maxSnapshotBytes,
+      Map<String, Grant> grants,
+      int callLimit,
+      boolean strictConcurrency) {
+    public Policy(
+        String id,
+        Set<String> tools,
+        int maxSteps,
+        Duration timeout,
+        boolean inheritApprovals,
+        boolean enabled,
+        DirectFilesystem filesystem) {
+      this(
+          id,
+          tools,
+          maxSteps,
+          timeout,
+          inheritApprovals,
+          enabled,
+          filesystem,
+          Set.of(),
+          262144,
+          Map.of(),
+          16,
+          false);
     }
 
     public boolean permitsSource(String relative) {
-      return sourcePaths.stream().anyMatch(rule -> rule.endsWith("/**")
-          ? relative.startsWith(rule.substring(0, rule.length() - 2))
-          : relative.equals(rule));
+      return sourcePaths.stream()
+          .anyMatch(rule ->
+              rule.endsWith("/**")
+                  ? relative.startsWith(rule.substring(0, rule.length() - 2))
+                  : relative.equals(rule));
     }
+
     public Policy(
         String id,
         Set<String> tools,
@@ -95,7 +142,7 @@ public record DelegationDefinitions(
 
     public Policy {
       sourcePaths = Set.copyOf(sourcePaths);
-      grants=Map.copyOf(grants);
+      grants = Map.copyOf(grants);
       tools = Set.copyOf(tools);
     }
   }

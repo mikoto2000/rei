@@ -25,8 +25,13 @@ final class ProtectedPlanOutcomes implements PlanHttpOperation.Outcomes {
   private final Clock clock;
   private final Instant started;
 
-  ProtectedPlanOutcomes(ProtectedDelegationSnapshots storage, SqliteDelegationLedger.Scope owner,
-      String attempt, PlanDisclosure.Document document, SubAgentDefinition definition, Clock clock) {
+  ProtectedPlanOutcomes(
+      ProtectedDelegationSnapshots storage,
+      SqliteDelegationLedger.Scope owner,
+      String attempt,
+      PlanDisclosure.Document document,
+      SubAgentDefinition definition,
+      Clock clock) {
     this.storage = storage;
     this.owner = owner;
     this.attempt = attempt;
@@ -36,22 +41,37 @@ final class ProtectedPlanOutcomes implements PlanHttpOperation.Outcomes {
     this.started = clock.instant();
   }
 
-  @Override public String preserve(PlanSseAssembler.Result result) {
+  @Override
+  public String preserve(PlanSseAssembler.Result result) {
     return save(result);
   }
 
-  @Override public PlanHttpOperation.Validation validate(PlanSseAssembler.Result result) {
-    if (result.text() == null || ExternalDelegationContentGuard.hasUnmaskedCredentials(result.text()))
+  @Override
+  public PlanHttpOperation.Validation validate(PlanSseAssembler.Result result) {
+    if (result.text() == null
+        || ExternalDelegationContentGuard.hasUnmaskedCredentials(result.text()))
       throw new IllegalArgumentException("Restricted review result");
     var errors = new ArrayList<ValidationError>();
-    var expected = document.expectedResult()==null ? tools.jackson.databind.json.JsonMapper.builder().build().createObjectNode()
-        : dev.mikoto2000.rei.subagent.ExpectedOutputConditions.validate(document.expectedResult(),definition.resultSchema());
-    var parsed = PlanReviewResultContract.verify(result.text(), definition, expected,
-        document.sources(), errors, true);
+    var expected =
+        document.expectedResult() == null
+            ? tools.jackson.databind.json.JsonMapper.builder().build().createObjectNode()
+            : dev.mikoto2000.rei.subagent.ExpectedOutputConditions.validate(
+                document.expectedResult(), definition.resultSchema());
+    var parsed =
+        PlanReviewResultContract.verify(
+            result.text(), definition, expected, document.sources(), errors, true);
     if (!errors.isEmpty() || parsed == null || parsed.status() != SubAgentOutput.Status.SUCCESS)
       throw new dev.mikoto2000.rei.subagent.SubAgentValidationException(errors);
-    var accepted = new SubAgentResult(document.agent(), attempt, SubAgentResult.Status.COMPLETED,
-        parsed.summary(), started, clock.instant(), parsed, List.of());
+    var accepted =
+        new SubAgentResult(
+            document.agent(),
+            attempt,
+            SubAgentResult.Status.COMPLETED,
+            parsed.summary(),
+            started,
+            clock.instant(),
+            parsed,
+            List.of());
     return new PlanHttpOperation.Validation(save(parsed.summary()), accepted);
   }
 

@@ -61,45 +61,76 @@ public final class DelegationCommands {
     }
   }
 
-  @Command(name="budget",description="Inspect usage and exposure or propose a human-approved recovery allowance")
+  @Command(
+      name = "budget",
+      description = "Inspect usage and exposure or propose a human-approved recovery allowance")
   public static final class Budget extends RootAction {
-    @Parameters(index="0") String action;
-    @Parameters(index="1") String attempt;
-    @Option(names="--limit") Integer limit;
-    @Option(names="--unit") String unit;
-    @Option(names="--until") java.time.Instant until;
-    @Option(names="--reason") String reason;
+    @Parameters(index = "0")
+    String action;
+
+    @Parameters(index = "1")
+    String attempt;
+
+    @Option(names = "--limit")
+    Integer limit;
+
+    @Option(names = "--unit")
+    String unit;
+
+    @Option(names = "--until")
+    java.time.Instant until;
+
+    @Option(names = "--reason")
+    String reason;
+
     public Integer call() {
-      return root.delegationOutput(()->root.fixedPlans().budget(root.manualDelegationOwner(),action,attempt,limit,unit,until,reason));
+      return root.delegationOutput(() ->
+          root.fixedPlans()
+              .budget(root.manualDelegationOwner(), action, attempt, limit, unit, until, reason));
     }
   }
 
   @Command(name = "grant", description = "Manage scoped standing Plan grants")
   public static final class Grants extends RootAction {
-    @Parameters(index="0") String action;
-    @Parameters(index="1",arity="0..1") String id;
-    @Option(names="--expect") String revision;
+    @Parameters(index = "0")
+    String action;
+
+    @Parameters(index = "1", arity = "0..1")
+    String id;
+
+    @Option(names = "--expect")
+    String revision;
+
     public Integer call() {
       return root.delegationOutput(() -> {
-        if (!java.util.Set.of("list","apply","revoke").contains(action)
-            || ("list".equals(action) != (id==null))) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
-        return root.fixedPlans().grants(root.manualDelegationOwner(),action,id,revision);
+        if (!java.util.Set.of("list", "apply", "revoke").contains(action)
+            || ("list".equals(action) != (id == null)))
+          throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+        return root.fixedPlans().grants(root.manualDelegationOwner(), action, id, revision);
       });
     }
   }
 
-  @Command(name = "attempt", description = "Inspect and fence an owned Plan attempt",
+  @Command(
+      name = "attempt",
+      description = "Inspect and fence an owned Plan attempt",
       subcommands = {ShowAttempt.class, StopAttempt.class, ReconcileAttempt.class, RunAgain.class})
   public static final class Attempt extends RootAction {
     public Integer call() {
-      return root.delegationOutput(() -> { throw new DelegationProblem(Code.INVALID_ARGUMENTS); });
+      return root.delegationOutput(() -> {
+        throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+      });
     }
   }
 
   abstract static class AttemptAction implements Callable<Integer> {
     @ParentCommand Attempt group;
-    @Parameters(index = "0") String id;
+
+    @Parameters(index = "0")
+    String id;
+
     abstract dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action();
+
     public Integer call() {
       return group.root.delegationOutput(() -> group.root.attempt(id, action()));
     }
@@ -107,31 +138,40 @@ public final class DelegationCommands {
 
   @Command(name = "show", description = "Show saved operations and observed usage")
   public static final class ShowAttempt extends AttemptAction {
-    @Override dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action() {
+    @Override
+    dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action() {
       return dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.SHOW;
     }
   }
 
   @Command(name = "stop", description = "Fence dispatch and result adoption")
   public static final class StopAttempt extends AttemptAction {
-    @Override dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action() {
+    @Override
+    dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action() {
       return dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.STOP;
     }
   }
 
   @Command(name = "reconcile", description = "Reconcile the local ledger without resending")
   public static final class ReconcileAttempt extends AttemptAction {
-    @Override dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action() {
+    @Override
+    dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action() {
       return dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.RECONCILE;
     }
   }
 
-  @Command(name = "run-again", description = "Propose an independent human-approved execution after reconciliation")
+  @Command(
+      name = "run-again",
+      description = "Propose an independent human-approved execution after reconciliation")
   public static final class RunAgain implements Callable<Integer> {
     @ParentCommand Attempt group;
-    @Parameters(index = "0") String id;
+
+    @Parameters(index = "0")
+    String id;
+
     public Integer call() {
-      return group.root.delegationOutput(() -> group.root.fixedPlans().runAgain(group.root.manualDelegationOwner(), id));
+      return group.root.delegationOutput(
+          () -> group.root.fixedPlans().runAgain(group.root.manualDelegationOwner(), id));
     }
   }
 
@@ -149,7 +189,8 @@ public final class DelegationCommands {
     @Option(names = "--model")
     String model;
 
-    @Option(names="--expected-result") String expectedResult;
+    @Option(names = "--expected-result")
+    String expectedResult;
 
     @Option(names = "--source")
     java.util.List<String> sources = new java.util.ArrayList<>();
@@ -158,11 +199,12 @@ public final class DelegationCommands {
     public Integer call() {
       return root.delegationOutput(() -> {
         if (sources.isEmpty()) {
-          if(expectedResult!=null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
-          return root.administration().plan(id,task,profile,model);
+          if (expectedResult != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+          return root.administration().plan(id, task, profile, model);
         }
         if (model != null) throw new DelegationProblem(Code.MODEL_DENIED);
-        return root.fixedPlans().prepare(root.manualDelegationOwner(), id, task, profile, sources,expectedResult);
+        return root.fixedPlans()
+            .prepare(root.manualDelegationOwner(), id, task, profile, sources, expectedResult);
       });
     }
   }
@@ -219,9 +261,13 @@ public final class DelegationCommands {
     }
   }
 
-  @Command(name = "prune-snapshots", description = "Remove old unreferenced material from the selected settled session")
+  @Command(
+      name = "prune-snapshots",
+      description = "Remove old unreferenced material from the selected settled session")
   public static final class PruneSnapshots extends ConfigAction {
-    public Integer call() { return group.root.delegationOutput(group.root::pruneSnapshots); }
+    public Integer call() {
+      return group.root.delegationOutput(group.root::pruneSnapshots);
+    }
   }
 
   @Command(name = "validate", description = "Validate v1 YAML without runtime I/O")
@@ -308,20 +354,28 @@ public final class DelegationCommands {
 
     @Override
     public Integer call() {
-      return group.root.delegationOutput(
-          () -> group.root.administration().models(profile, type, connection, account, refresh, offline));
+      return group.root.delegationOutput(() ->
+          group.root.administration().models(profile, type, connection, account, refresh, offline));
     }
   }
 
-  @Command(name = "route", description = "Activate an attested new account, suspend admissions or drain to legacy")
+  @Command(
+      name = "route",
+      description = "Activate an attested new account, suspend admissions or drain to legacy")
   public static final class Route implements Callable<Integer> {
     @ParentCommand Backend group;
-    @Parameters(index="0") String action;
-    @Parameters(index="1") String profile;
+
+    @Parameters(index = "0")
+    String action;
+
+    @Parameters(index = "1")
+    String profile;
+
     public Integer call() {
       return group.root.delegationOutput(() -> {
-        if(!java.util.Set.of("activate","suspend","rollback").contains(action)) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
-        return group.root.fixedPlans().route(group.root.manualDelegationOwner(),action,profile);
+        if (!java.util.Set.of("activate", "suspend", "rollback").contains(action))
+          throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+        return group.root.fixedPlans().route(group.root.manualDelegationOwner(), action, profile);
       });
     }
   }

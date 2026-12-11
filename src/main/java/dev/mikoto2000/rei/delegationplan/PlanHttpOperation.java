@@ -100,7 +100,8 @@ final class PlanHttpOperation implements PlanHttpDelegationBackend.Operation {
       var tokens = result.totalTokens() == null ? null : result.totalTokens().longValue();
       if (!ledger.observeTerminal(lease, operation.id(), evidence, tokens, clock.instant()))
         throw new IllegalStateException("Plan result was fenced");
-      if(result.state()!=PlanSseAssembler.State.COMPLETED) throw new IllegalStateException("Provider confirmed unsuccessful review");
+      if (result.state() != PlanSseAssembler.State.COMPLETED)
+        throw new IllegalStateException("Provider confirmed unsuccessful review");
       var validated = outcomes.validate(result);
       if (validated.result().status() != SubAgentResult.Status.COMPLETED)
         throw new IllegalStateException("Plan result failed host validation");

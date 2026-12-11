@@ -97,8 +97,13 @@ public final class DelegationService {
     return plan(snapshot, agentId, task, requestedProfile, requestedModel, resolver);
   }
 
-  Plan plan(DelegationDefinitions snapshot, String agentId, String task, String requestedProfile,
-      String requestedModel, ProfileResolver pinnedResolver) {
+  Plan plan(
+      DelegationDefinitions snapshot,
+      String agentId,
+      String task,
+      String requestedProfile,
+      String requestedModel,
+      ProfileResolver pinnedResolver) {
     if (task == null || task.isBlank() || task.length() > 32_768)
       throw new DelegationProblem(Code.INVALID_TASK);
     var agent = require(snapshot.agents(), agentId, Code.AGENT_UNKNOWN);

@@ -18,7 +18,8 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
     this.clock = clock;
   }
 
-  @Override public int prune(ReadingRun owner) {
+  @Override
+  public int prune(ReadingRun owner) {
     SubAgentRunner.requireShellDelegationOwner(owner);
     return ledger.protectedContents().pruneUnreferenced(PlanDisclosure.scope(owner));
   }
@@ -27,11 +28,12 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
     if (ref == null || !ref.matches("[a-f0-9-]{36}:[a-f0-9]{64}")) return null;
     try {
       var protectedRef = dev.mikoto2000.rei.storage.ProtectedDelegationSnapshots.Ref.parse(ref);
-      String value = dev.mikoto2000.rei.storage.StorageDatabase.JSON.readValue(
-          ledger.protectedContents().read(scope,protectedRef), String.class);
+      String value =
+          dev.mikoto2000.rei.storage.StorageDatabase.JSON.readValue(
+              ledger.protectedContents().read(scope, protectedRef), String.class);
       return dev.mikoto2000.rei.toolcontract.CredentialMask.redact(value);
     } catch (java.io.IOException invalid) {
-      throw new IllegalStateException("Protected result unreadable",invalid);
+      throw new IllegalStateException("Protected result unreadable", invalid);
     }
   }
 
@@ -44,12 +46,24 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
     switch (action) {
       case STOP -> ledger.stop(scope, attempt);
       case RECONCILE -> ledger.recoverExpired(scope, attempt, clock.instant());
-      case SHOW -> { }
+      case SHOW -> {}
     }
     var result = ledger.inspect(scope, attempt).orElseThrow();
-    return new Report(result.id(), result.state().name(),
-        result.operations().stream().map(op -> new Operation(op.ordinal(), op.terminal(),
-            op.observedTokens(), op.validatedRef() != null,
-            result.state()==SqliteDelegationLedger.State.COMPLETE ? summary(scope,op.validatedRef()) : null)).toList(), "UNSUPPORTED", "UNSUPPORTED");
+    return new Report(
+        result.id(),
+        result.state().name(),
+        result.operations().stream()
+            .map(op ->
+                new Operation(
+                    op.ordinal(),
+                    op.terminal(),
+                    op.observedTokens(),
+                    op.validatedRef() != null,
+                    result.state() == SqliteDelegationLedger.State.COMPLETE
+                        ? summary(scope, op.validatedRef())
+                        : null))
+            .toList(),
+        "UNSUPPORTED",
+        "UNSUPPORTED");
   }
 }

@@ -14,60 +14,78 @@ import java.util.UUID;
 /** Append-only local witness outside both SQLite backups. A missing match closes dispatch. */
 final class PlanRouteWitness {
   private final Path directory;
-  PlanRouteWitness(Path root,String scope) throws IOException {
-    if(!scope.matches("plan-[a-f0-9]{64}")) throw new IllegalArgumentException("Invalid provider account");
-    this.directory=root.resolve(".storage/plan-route-witnesses").resolve(scope);
+
+  PlanRouteWitness(Path root, String scope) throws IOException {
+    if (!scope.matches("plan-[a-f0-9]{64}"))
+      throw new IllegalArgumentException("Invalid provider account");
+    this.directory = root.resolve(".storage/plan-route-witnesses").resolve(scope);
     StorageBackup.requireSafePath(directory);
   }
 
   private boolean recorded(String name) throws IOException {
-    var path=directory.resolve(name);
+    var path = directory.resolve(name);
     StorageBackup.requireSafePath(path);
-    if (Files.notExists(path,LinkOption.NOFOLLOW_LINKS)) return false;
-    if (!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)) throw new IOException("Unreadable route witness");
+    if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return false;
+    if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+      throw new IOException("Unreadable route witness");
     return true;
   }
 
-  private void mark(String key,String value) throws IOException {
+  private void mark(String key, String value) throws IOException {
     Files.createDirectories(directory);
-    var path=directory.resolve(key);
+    var path = directory.resolve(key);
     StorageBackup.requireSafePath(path);
-    if (!recorded(key)) Files.writeString(path,value,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,StandardOpenOption.SYNC);
-    if (!Files.readString(path).equals(value)) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    if (!recorded(key))
+      Files.writeString(
+          path,
+          value,
+          StandardOpenOption.CREATE_NEW,
+          StandardOpenOption.WRITE,
+          StandardOpenOption.SYNC);
+    if (!Files.readString(path).equals(value))
+      throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
   }
 
   void permitLegacy(boolean alreadyOwned) throws IOException {
-    if(recorded("managed") && (!alreadyOwned || !recorded("retired"))) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
-    mark("legacy","legacy");
-  }
-
-  void activate(Connection db,String scope,String installation,boolean existing) throws IOException,SQLException {
-    if (recorded("legacy") || recorded("retired") || recorded("managed")!=existing)
+    if (recorded("managed") && (!alreadyOwned || !recorded("retired")))
       throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
-    mark("managed",installation);
-    checkHistory(db,scope);
+    mark("legacy", "legacy");
   }
 
-  void issue(String installation,String operation) throws IOException {
-    if(!recorded("managed") || !Files.readString(directory.resolve("managed")).equals(installation) || recorded("retired"))
+  void activate(Connection db, String scope, String installation, boolean existing)
+      throws IOException, SQLException {
+    if (recorded("legacy") || recorded("retired") || recorded("managed") != existing)
       throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
-    mark("op-"+UUID.fromString(operation),"issued");
+    mark("managed", installation);
+    checkHistory(db, scope);
   }
 
-  void retire(Connection db,String scope) throws IOException,SQLException {
-    checkHistory(db,scope);
-    mark("retired","retired");
+  void issue(String installation, String operation) throws IOException {
+    if (!recorded("managed")
+        || !Files.readString(directory.resolve("managed")).equals(installation)
+        || recorded("retired")) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    mark("op-" + UUID.fromString(operation), "issued");
   }
 
-  private void checkHistory(Connection db,String scope) throws SQLException,IOException {
-    try(var entries=Files.newDirectoryStream(directory,"op-*");
-        var sql=db.prepareStatement("""
-            SELECT 1 FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
-            WHERE a.exposure_scope=? AND o.id=?
-            """)) {
-      for (var entry:entries) {
-        sql.setString(1,scope);sql.setString(2,entry.getFileName().toString().substring(3));
-        try(var row=sql.executeQuery()) { if(!row.next()) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE); }
+  void retire(Connection db, String scope) throws IOException, SQLException {
+    checkHistory(db, scope);
+    mark("retired", "retired");
+  }
+
+  private void checkHistory(Connection db, String scope) throws SQLException, IOException {
+    try (var entries = Files.newDirectoryStream(directory, "op-*");
+        var sql =
+            db.prepareStatement(
+                """
+                SELECT 1 FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
+                WHERE a.exposure_scope=? AND o.id=?
+                """)) {
+      for (var entry : entries) {
+        sql.setString(1, scope);
+        sql.setString(2, entry.getFileName().toString().substring(3));
+        try (var row = sql.executeQuery()) {
+          if (!row.next()) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+        }
       }
     }
   }

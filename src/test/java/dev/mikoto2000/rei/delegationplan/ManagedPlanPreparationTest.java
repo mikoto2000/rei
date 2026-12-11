@@ -176,14 +176,20 @@ class ManagedPlanPreparationTest {
         assertThat(fenced.state()).isEqualTo(SqliteDelegationLedger.State.UNKNOWN);
         assertThat(fenced.operations()).hasSize(1);
         var control = new PlanAttemptAdministration(new SqliteDelegationLedger(db), clock);
-        var report = control.apply(owner, review.attempt(),
-            dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.RECONCILE);
+        var report =
+            control.apply(
+                owner,
+                review.attempt(),
+                dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.RECONCILE);
         assertThat(report.state()).isEqualTo("UNKNOWN");
         assertThat(report.operations().getFirst().observedTokens()).isNull();
         assertThat(report.remoteStop()).isEqualTo("UNSUPPORTED");
         var other = new AgentRunContext("test", "other-session", project, projectId);
-        assertThatThrownBy(() -> control.apply(other, review.attempt(),
-            dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.STOP))
+        assertThatThrownBy(() ->
+                control.apply(
+                    other,
+                    review.attempt(),
+                    dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.STOP))
             .hasMessage("EXECUTION_OWNER_DENIED");
         assertThat(goals.get(projectId, goal.id()).llmCallsUsed()).isEqualTo(1);
         assertThatThrownBy(() -> reconnected.cancelUnissued(owner, claim, review))

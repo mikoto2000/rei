@@ -46,7 +46,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -921,8 +920,14 @@ public final class ChatGptSubAgentBackend {
             output = response.text();
             errors.clear();
             try {
-              validated = PlanReviewResultContract.verify(output, role, expected, sources, errors,
-                    execution.enabled() && execution.semanticValidation());
+              validated =
+                  PlanReviewResultContract.verify(
+                      output,
+                      role,
+                      expected,
+                      sources,
+                      errors,
+                      execution.enabled() && execution.semanticValidation());
             } catch (SubAgentValidationException invalid) {
               errors.addAll(invalid.errors());
             } catch (ChatGptException invalid) {
@@ -1265,7 +1270,6 @@ public final class ChatGptSubAgentBackend {
 
   /** 要求された条件を満たすことを確認する。 */
 
-
   /** 必要な内容を参照できるよう、取得元一覧を読み取る。 */
   private List<Source> readSources(AgentRunContext owner, List<String> paths) {
     return captureSources(
@@ -1345,7 +1349,6 @@ public final class ChatGptSubAgentBackend {
   }
 
   /** 利用条件に合わない指定を受け付けないよう、参照先一覧を検証する。 */
-
 
   /** 状態や結果を購読先へ通知する。 */
   private void publish(String parent, String id, String role, State state, boolean terminal) {

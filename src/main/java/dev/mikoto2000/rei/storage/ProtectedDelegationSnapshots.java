@@ -16,7 +16,9 @@ public final class ProtectedDelegationSnapshots {
   private static final int MAX_STORE_ROWS = 4096;
 
   public record Ref(String id, String sha256) {
-    public String encoded() { return id + ":" + sha256; }
+    public String encoded() {
+      return id + ":" + sha256;
+    }
 
     public static Ref parse(String encoded) {
       var parts = encoded.split(":", -1);
@@ -88,12 +90,14 @@ public final class ProtectedDelegationSnapshots {
             throw new IllegalStateException("Protected snapshot capacity exhausted");
           var ref = new Ref(rows.getString(1), hash);
           load(db, scope, ref);
-          try (var writer = db.prepareStatement("""
-              INSERT INTO delegation_snapshot_writers(snapshot,boot) VALUES(?,?)
-              ON CONFLICT(snapshot) DO UPDATE SET boot=excluded.boot
-              """)) {
-            writer.setString(1,ref.id());
-            writer.setString(2,BOOT);
+          try (var writer =
+              db.prepareStatement(
+                  """
+                  INSERT INTO delegation_snapshot_writers(snapshot,boot) VALUES(?,?)
+                  ON CONFLICT(snapshot) DO UPDATE SET boot=excluded.boot
+                  """)) {
+            writer.setString(1, ref.id());
+            writer.setString(2, BOOT);
             writer.executeUpdate();
           }
           return ref;
@@ -105,20 +109,25 @@ public final class ProtectedDelegationSnapshots {
   /** Reclaims only older, unreferenced content in a fully settled owner scope. */
   public int pruneUnreferenced(SqliteDelegationLedger.Scope scope) {
     return database.transaction(db -> {
-      try (var sql = db.prepareStatement("""
-          DELETE FROM delegation_snapshots WHERE id IN (
-            SELECT s.id FROM delegation_snapshots s JOIN delegation_snapshot_writers w ON w.snapshot=s.id
-            WHERE s.project=? AND s.session=? AND s.principal=? AND w.boot<>?
-            AND NOT EXISTS(SELECT 1 FROM delegation_attempts a WHERE a.project=s.project AND a.session=s.session
-                AND a.principal=s.principal AND a.state NOT IN ('STOPPED','COMPLETE'))
-            AND NOT EXISTS(SELECT 1 FROM delegation_attempts a WHERE a.snapshot_ref=s.id OR a.plan_ref=s.id)
-            AND NOT EXISTS(SELECT 1 FROM delegation_protected_attempts p WHERE p.snapshot_id=s.id)
-            AND NOT EXISTS(SELECT 1 FROM delegation_review_steps r WHERE r.source=s.id)
-            AND NOT EXISTS(SELECT 1 FROM delegation_operations o
-                WHERE o.result_ref=s.id||':'||s.digest OR o.validated_ref=s.id||':'||s.digest)
-            LIMIT 128)
-          """)) {
-        sql.setString(1,scope.project()); sql.setString(2,scope.session()); sql.setString(3,scope.principal()); sql.setString(4,BOOT);
+      try (var sql =
+          db.prepareStatement(
+              """
+              DELETE FROM delegation_snapshots WHERE id IN (
+                SELECT s.id FROM delegation_snapshots s JOIN delegation_snapshot_writers w ON w.snapshot=s.id
+                WHERE s.project=? AND s.session=? AND s.principal=? AND w.boot<>?
+                AND NOT EXISTS(SELECT 1 FROM delegation_attempts a WHERE a.project=s.project AND a.session=s.session
+                    AND a.principal=s.principal AND a.state NOT IN ('STOPPED','COMPLETE'))
+                AND NOT EXISTS(SELECT 1 FROM delegation_attempts a WHERE a.snapshot_ref=s.id OR a.plan_ref=s.id)
+                AND NOT EXISTS(SELECT 1 FROM delegation_protected_attempts p WHERE p.snapshot_id=s.id)
+                AND NOT EXISTS(SELECT 1 FROM delegation_review_steps r WHERE r.source=s.id)
+                AND NOT EXISTS(SELECT 1 FROM delegation_operations o
+                    WHERE o.result_ref=s.id||':'||s.digest OR o.validated_ref=s.id||':'||s.digest)
+                LIMIT 128)
+              """)) {
+        sql.setString(1, scope.project());
+        sql.setString(2, scope.session());
+        sql.setString(3, scope.principal());
+        sql.setString(4, BOOT);
         return sql.executeUpdate();
       }
     });

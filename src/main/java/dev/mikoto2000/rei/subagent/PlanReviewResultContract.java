@@ -15,7 +15,8 @@ public final class PlanReviewResultContract {
       SubAgentDefinition role,
       tools.jackson.databind.JsonNode expected,
       List<Source> sources,
-      List<ValidationError> errors, boolean semantic) {
+      List<ValidationError> errors,
+      boolean semantic) {
     var wrapper = new SubAgentResultParser().parse(output);
     var wrapperFields = new HashSet<String>();
     wrapper.propertyNames().forEach(wrapperFields::add);

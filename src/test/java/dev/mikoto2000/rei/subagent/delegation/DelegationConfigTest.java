@@ -254,7 +254,8 @@ class DelegationConfigTest {
 
   @Test
   void validatesPlanRegistrationWithoutResolvingALocalConnection() throws Exception {
-    String yaml = """
+    String yaml =
+        """
         api-version: rei.delegation/v1
         profiles:
           - id: reviewer-plan
@@ -265,17 +266,24 @@ class DelegationConfigTest {
         """;
     var file = root.resolve("plan.yaml");
     Files.writeString(file, yaml);
-    var config = new DelegationConfiguration(new DelegationConfigLoader(
-        root, new SubAgentToolPolicy(Set.of()), ignored -> { throw new AssertionError(); }));
+    var config =
+        new DelegationConfiguration(
+            new DelegationConfigLoader(
+                root,
+                new SubAgentToolPolicy(Set.of()),
+                ignored -> {
+                  throw new AssertionError();
+                }));
     assertThat(config.reload().valid()).isTrue();
     var profile = config.snapshot().profiles().get("reviewer-plan");
     assertThat(profile.type()).isEqualTo("plan-http");
     assertThat(profile.connection()).isNull();
-    for (String invalid : List.of(
-        yaml.replace("plan-registration", "api-key"),
-        yaml.replace("explicit, id: example", "backend-default"),
-        yaml.replace("personal-plan", "../route"),
-        yaml.replace("auth:", "settings: {connection-ref: loopback}\n    auth:"))) {
+    for (String invalid :
+        List.of(
+            yaml.replace("plan-registration", "api-key"),
+            yaml.replace("explicit, id: example", "backend-default"),
+            yaml.replace("personal-plan", "../route"),
+            yaml.replace("auth:", "settings: {connection-ref: loopback}\n    auth:"))) {
       Files.writeString(file, invalid);
       assertThat(config.validate().valid()).isFalse();
     }
