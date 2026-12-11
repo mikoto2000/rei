@@ -124,6 +124,9 @@ final class DelegationConfigLoader {
         for (var profileId : value.allowedProfiles()) {
           var candidate = profiles.get(profileId);
           if ("codex-app-server".equals(candidate.type())
+              && !role.definition().requestedTools().isEmpty())
+            throw invalid("APP_SERVER_TOOLS_UNSUPPORTED", "agents." + value.id());
+          if ("codex-app-server".equals(candidate.type())
               && (policy.strictCalls()
                   || policy.strictConcurrency()
                   || !policy.grants().isEmpty()

@@ -115,6 +115,9 @@ class PlanShellExecutionTest {
         "foreign-account",
         "hidden-model",
         "launch-failure",
+        "limited-tool",
+        "version",
+        "handshake",
         "reactivate"
       })
   void approvedAppServerTurnUsesOnlyItsOwnedChannel(String mode) throws Exception {
@@ -184,7 +187,7 @@ class PlanShellExecutionTest {
                   : YAML.replace(
                       "type: plan-http",
                       "type: codex-app-server\n    settings: {environment-ref: fixture}"));
-      var policy = new SubAgentToolPolicy(Set.of());
+      var policy = new SubAgentToolPolicy(Set.of("readMultiFile"));
       var config =
           new DelegationConfiguration(
               new DelegationConfigLoader(configDir, policy, ignored -> false));
@@ -297,6 +300,19 @@ class PlanShellExecutionTest {
         command.configureFixedPlans(fixedPlans);
         var output = new StringWriter();
         var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
+        if ("limited-tool".equals(appMode)) {
+          Path selectedFile = configDir.resolve("plan.yaml");
+          Files.writeString(
+              selectedFile,
+              Files.readString(selectedFile)
+                  .replace(
+                      "system-prompt: Review sources",
+                      "system-prompt: Review sources, tools: [readMultiFile]"));
+          assertThat(shell.execute("config", "validate", "--format", "json")).isEqualTo(2);
+          assertThat(output.toString()).contains("APP_SERVER_TOOLS_UNSUPPORTED");
+          assertThat(wire).isEmpty();
+          return;
+        }
         assertThat(shell.execute("config", "reload")).isZero();
         if (appMode == null) {
           assertThat(
@@ -440,6 +456,7 @@ class PlanShellExecutionTest {
           });
         }
         Files.writeString(source, "replacement");
+        output.getBuffer().setLength(0);
         assertThat(shell.execute(run))
             .as(output.toString())
             .isEqualTo(disconnect || stopped ? 6 : 0);
@@ -447,10 +464,29 @@ class PlanShellExecutionTest {
           assertThat(
                   dev.mikoto2000.rei.toolcontract.DelegationProblem.find(concurrent.get()).code())
               .isEqualTo(dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.POLICY_BUSY);
+        var reasons =
+            Map.of(
+                "launch-failure", "RUNTIME_UNAVAILABLE",
+                "version", "RUNTIME_VERSION_MISMATCH",
+                "handshake", "HANDSHAKE_FAILED",
+                "foreign-account", "AUTHENTICATION_UNVERIFIED",
+                "hidden-model", "MODEL_UNAVAILABLE");
+        if (appMode != null && reasons.containsKey(appMode)) {
+          var failure = JSON.readTree(output.toString());
+          assertThat(failure.path("code").asString()).isEqualTo("OUTCOME_UNKNOWN");
+          assertThat(failure.path("data").path("reason").asString())
+              .isEqualTo(reasons.get(appMode));
+        }
         int sent = grouped ? (disconnect ? 2 : 3) : 1;
         int turns =
             appMode != null
-                    && Set.of("thread-save", "foreign-account", "hidden-model", "launch-failure")
+                    && Set.of(
+                            "thread-save",
+                            "foreign-account",
+                            "hidden-model",
+                            "launch-failure",
+                            "version",
+                            "handshake")
                         .contains(appMode)
                 ? 0
                 : sent;

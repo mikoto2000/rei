@@ -20,6 +20,7 @@ public final class AppServerTurnFixture {
     return (auth, timeout, stop) -> {
       if ("launch-failure".equals(mode))
         throw ChatGptException.of(ChatGptException.Code.ROUTE_UNAVAILABLE);
+      if ("version".equals(mode)) throw ChatGptException.of(ChatGptException.Code.PROTOCOL);
       return new PlanAppServerClient.Started(
           new PlanAppServerRpc.Session() {
             final ArrayDeque<String> replies = new ArrayDeque<>();
@@ -29,7 +30,7 @@ public final class AppServerTurnFixture {
               try {
                 var rpc = JSON.readTree(frame);
                 switch (rpc.path("method").asText()) {
-                  case "initialize" -> replies.add(INIT);
+                  case "initialize" -> replies.add("handshake".equals(mode) ? "{}" : INIT);
                   case "initialized" -> {}
                   case "permissionProfile/list" -> replies.add(PROFILE);
                   case "account/read" ->

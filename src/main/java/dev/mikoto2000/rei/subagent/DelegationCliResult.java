@@ -65,7 +65,11 @@ public record DelegationCliResult(int exitCode, Envelope envelope) {
   static DelegationCliResult failed(RuntimeException error) {
     var problem = DelegationProblem.find(error);
     var code = problem == null ? Code.INTERNAL_ERROR : problem.code();
-    return make(code, code.name(), Map.of(), List.of(), null);
+    var detail =
+        problem != null && problem.reason() != null
+            ? Map.of("reason", problem.reason().name())
+            : Map.of();
+    return make(code, code.name(), detail, List.of(), null);
   }
 
   private static DelegationCliResult make(

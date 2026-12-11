@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.chatgpt;
 
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Reason;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -94,6 +96,19 @@ public final class ManagedAppServerTurn {
           return new PlanSseAssembler.Result(
               PlanSseAssembler.State.OUTCOME_UNKNOWN, "", null, null, result.error());
         return PlanAppServerClient.safeResult(result, lease.tokens());
+      } catch (ChatGptException failure) {
+        Reason reason =
+            switch (failure.code()) {
+              case ROUTE_UNAVAILABLE -> Reason.RUNTIME_UNAVAILABLE;
+              case PROTOCOL ->
+                  rpcOwnsSession ? Reason.HANDSHAKE_FAILED : Reason.RUNTIME_VERSION_MISMATCH;
+              case AUTH_REQUIRED, AUTH_INVALID -> Reason.AUTHENTICATION_UNVERIFIED;
+              case MODEL_UNAVAILABLE -> Reason.MODEL_UNAVAILABLE;
+              case PERMISSION_DENIED -> Reason.CAPABILITY_UNVERIFIED;
+              default -> null;
+            };
+        if (reason == null) throw failure;
+        throw new DelegationProblem(DelegationProblem.Code.UNAVAILABLE, reason);
       } finally {
         if (!rpcOwnsSession && runtime.get() != null) runtime.get().session().close();
       }

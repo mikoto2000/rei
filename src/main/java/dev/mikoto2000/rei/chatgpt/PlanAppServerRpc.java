@@ -484,7 +484,8 @@ public final class PlanAppServerRpc {
     if (!account.path("requiresOpenaiAuth").isBoolean()
         || account.path("requiresOpenaiAuth").asBoolean()
         || account.hasNonNull("account")
-        || account.hasNonNull("workspaceRouting")) throw ChatGptException.of(PERMISSION_DENIED);
+        || account.hasNonNull("workspaceRouting"))
+      throw ChatGptException.of(ChatGptException.Code.AUTH_INVALID);
     String cursor = null;
     var seen = new java.util.HashSet<String>();
     for (int page = 0; page < 8; page++) {

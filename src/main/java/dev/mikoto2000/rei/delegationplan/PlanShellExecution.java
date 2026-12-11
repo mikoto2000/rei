@@ -817,10 +817,12 @@ public final class PlanShellExecution
       throw new DelegationProblem(Code.CANCEL_REQUESTED);
     } catch (java.util.concurrent.ExecutionException failed) {
       var saved = ledger.inspect(scope, id).orElseThrow();
+      var cause = DelegationProblem.find(failed);
       throw new DelegationProblem(
           saved.state() == SqliteDelegationLedger.State.UNKNOWN
               ? Code.OUTCOME_UNKNOWN
-              : Code.UNAVAILABLE);
+              : Code.UNAVAILABLE,
+          cause == null ? null : cause.reason());
     } finally {
       if (parentBudget != null)
         activations.reportParentUsage(
