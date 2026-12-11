@@ -6,12 +6,21 @@ import java.sql.SQLException;
 final class PlanShellMigration {
   private PlanShellMigration() {}
 
-  static void apply(Connection db) throws SQLException {
+  static void apply(Connection db,boolean pristine) throws SQLException {
     try (var sql = db.createStatement()) {
+      sql.execute("CREATE TABLE delegation_rollout_origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1), pristine INTEGER NOT NULL CHECK(pristine IN (0,1))) STRICT");
+      sql.execute("INSERT INTO delegation_rollout_origin VALUES(1," + (pristine ? 1 : 0) + ")");
       sql.execute("""
           CREATE TABLE delegation_verified_plan_routes(
             scope TEXT PRIMARY KEY REFERENCES delegation_dispatch_routes(scope),
-            registration TEXT NOT NULL, billing_route TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+            registration TEXT NOT NULL, billing_route TEXT NOT NULL, boot TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+          ) STRICT
+          """);
+      sql.execute("""
+          CREATE TABLE delegation_grant_requests(
+            lineage TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, principal TEXT NOT NULL,
+            name TEXT NOT NULL, revision TEXT NOT NULL, digest TEXT NOT NULL, run TEXT NOT NULL,
+            deadline INTEGER NOT NULL, UNIQUE(project,session,principal,name)
           ) STRICT
           """);
       sql.execute("""

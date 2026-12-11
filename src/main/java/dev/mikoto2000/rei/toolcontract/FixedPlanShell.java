@@ -11,6 +11,8 @@ public interface FixedPlanShell {
   }
 
   Review prepare(ReadingRun owner, String agent, String task, String profile, List<String> sources);
+  Object route(ReadingRun owner,String action,String profile);
+  Object grants(ReadingRun owner, String action, String id, String expect);
   Review runAgain(ReadingRun owner, String prior);
   Object execute(ReadingRun owner, String plan);
 }

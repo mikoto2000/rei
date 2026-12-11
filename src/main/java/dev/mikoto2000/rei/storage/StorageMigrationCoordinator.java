@@ -481,7 +481,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
         if (sourceVersion < 28) DelegationExecutionMigration.apply(db);
         if (sourceVersion < 29) DelegationSnapshotMigration.apply(db);
         if (sourceVersion < 30) PlanDispatchOwnershipMigration.apply(db);
-        if (sourceVersion < 31) PlanShellMigration.apply(db);
+        if (sourceVersion < 31) PlanShellMigration.apply(db,sourceVersion==0 && backup==null);
         checkpoint.reached(Stage.ROWS_IMPORTED, backup);
         if (backup != null) {
           StorageBackup.verify(backup);

@@ -15,15 +15,64 @@ public final class PlanShellActivations {
     this.db = db;
   }
 
+  public void activate(String scope,String registration,String route) {
+    db.transaction(connection -> {
+      try(var origin=connection.prepareStatement("SELECT pristine FROM delegation_rollout_origin WHERE singleton=1");
+          var row=origin.executeQuery()) {
+        if (!row.next() || row.getInt(1)!=1) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+      }
+      try(var claim=connection.prepareStatement("""
+          INSERT INTO delegation_dispatch_routes(scope,lane) VALUES(?,'MANAGED')
+          ON CONFLICT(scope) DO NOTHING
+          """)) { claim.setString(1,scope);claim.executeUpdate(); }
+      try(var permit=connection.prepareStatement("""
+          INSERT INTO delegation_verified_plan_routes(scope,registration,billing_route,boot,enabled)
+          SELECT ?,?,?,?,1 FROM delegation_dispatch_routes d WHERE d.scope=? AND d.lane='MANAGED'
+          AND NOT EXISTS(SELECT 1 FROM delegation_attempts a WHERE a.exposure_scope=? AND
+            (a.state IN ('ACTIVE','UNKNOWN') OR EXISTS(SELECT 1 FROM delegation_operations o WHERE o.attempt_id=a.id AND o.state='POSSIBLE')))
+          ON CONFLICT(scope) DO UPDATE SET boot=excluded.boot,enabled=1
+          WHERE registration=excluded.registration AND billing_route=excluded.billing_route AND boot=excluded.boot
+          """)) {
+        permit.setString(1,scope);permit.setString(2,registration);permit.setString(3,route);permit.setString(4,boot);
+        permit.setString(5,scope);permit.setString(6,scope);
+        if(permit.executeUpdate()!=1) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+      }
+      return null;
+    });
+  }
+
+  public void suspend(String scope,boolean rollback) {
+    db.transaction(connection -> {
+      try(var sql=connection.prepareStatement("UPDATE delegation_verified_plan_routes SET enabled=0 WHERE scope=?")) {
+        sql.setString(1,scope); if(sql.executeUpdate()!=1) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+      }
+      return null;
+    });
+    if (!rollback) return;
+    db.transaction(connection -> {
+      try(var sql=connection.prepareStatement("""
+          UPDATE delegation_dispatch_routes SET lane='LEGACY' WHERE scope=? AND lane='MANAGED'
+          AND EXISTS(SELECT 1 FROM delegation_verified_plan_routes v WHERE v.scope=? AND v.boot=? AND v.enabled=0)
+          AND NOT EXISTS(SELECT 1 FROM delegation_attempts a WHERE a.exposure_scope=? AND
+            (a.state NOT IN ('STOPPED','COMPLETE') OR EXISTS(SELECT 1 FROM delegation_operations o WHERE o.attempt_id=a.id AND o.state='POSSIBLE')))
+          """)) {
+        sql.setString(1,scope);sql.setString(2,scope);sql.setString(3,boot);sql.setString(4,scope);
+        if(sql.executeUpdate()!=1) throw new DelegationProblem(Code.CONFLICT);
+      }
+      return null;
+    });
+  }
+
   public void requireVerified(String scope, String registration, String route) {
     boolean verified = db.read(connection -> {
       try (var query = connection.prepareStatement("""
           SELECT 1 FROM delegation_verified_plan_routes v JOIN delegation_dispatch_routes d USING(scope)
-          WHERE v.scope=? AND v.registration=? AND v.billing_route=? AND v.enabled=1 AND d.lane='MANAGED'
+          WHERE v.scope=? AND v.registration=? AND v.billing_route=? AND v.enabled=1 AND v.boot=? AND d.lane='MANAGED'
           """)) {
         query.setString(1, scope);
         query.setString(2, registration);
         query.setString(3, route);
+        query.setString(4,boot);
         try (var row = query.executeQuery()) { return row.next(); }
       }
     });

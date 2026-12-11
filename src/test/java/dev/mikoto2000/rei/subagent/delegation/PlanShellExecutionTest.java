@@ -89,8 +89,6 @@ class PlanShellExecutionTest {
       var ownership = new SqlitePlanDispatchOwnership(db);
       var client = ManagedPlanClientFixture.loopback(root.resolve("credentials"), clock, ownership, server.getAddress().getPort());
       var account = client.delegationBinding("default");
-      ManagedPlanOwnershipFixture.provision(ownership, account.billingScope());
-      ledger.registerExposureLimit(account.billingScope(), 1);
       var configDir = Files.createDirectory(root.resolve("config"));
       Files.writeString(configDir.resolve("plan.yaml"), grouped ? YAML.replace("system-prompt: Review sources", "system-prompt: Review sources, limits: {max-repairs: 1}") : YAML);
       var policy = new SubAgentToolPolicy(Set.of());
@@ -113,7 +111,10 @@ class PlanShellExecutionTest {
         command.configureDelegation(administration);
         command.configureAttempts(new PlanAttemptAdministration(ledger,clock));
         command.configureFixedPlans(new PlanShellExecution(administration,client,ledger,
-            new StorageObjectRegistry(root.resolve("data")),approvals,permissions,clock,new dev.mikoto2000.rei.subagent.SubAgentProperties()));
+            new StorageObjectRegistry(root.resolve("data")),approvals,permissions,clock,new dev.mikoto2000.rei.subagent.SubAgentProperties(),
+            new dev.mikoto2000.rei.chatgpt.PlanProperties(true, root.resolve("credentials"),Set.of("inspect")),
+            new VerifiedPlanRoutes(List.of(new VerifiedPlanRoutes.Route("default",account.registration(),
+                account.billingScope(),"fixture-plan","a".repeat(64))))));
         var output = new StringWriter();
         var shell = new CommandLine(command).setOut(new PrintWriter(output,true));
         assertThat(shell.execute("config","reload")).isZero();
@@ -121,13 +122,7 @@ class PlanShellExecutionTest {
         String[] plan = {"plan","inspect","--task","review","--source","docs/a.md","--format","json"};
         if (grouped) plan = new String[]{"plan","inspect","--task","review","--source","docs/a.md","--source","docs/b.md","--format","json"};
         assertThat(shell.execute(plan)).isEqualTo(4);
-        db.transaction(connection -> {
-          try (var sql = connection.prepareStatement("INSERT INTO delegation_verified_plan_routes VALUES(?,?,?,1)")) {
-            sql.setString(1,account.billingScope()); sql.setString(2,account.registration());
-            sql.setString(3,"fixture-plan"); sql.executeUpdate();
-          }
-          return null;
-        });
+        assertThat(shell.execute("backend","route","activate","personal")).as(output.toString()).isZero();
         output.getBuffer().setLength(0);
         assertThat(shell.execute(plan)).as(output.toString()).isZero();
         var data = JSON.readTree(output.toString()).path("data");
@@ -165,6 +160,49 @@ class PlanShellExecutionTest {
         recovered.deliver();
         assertThat(notices).hasSize(2);
         assertThat(notices.get(1)).isEqualTo(notices.get(0));
+        if (!grouped && !disconnect) {
+          var projectId=projects.currentContext().id();
+          String standing=YAML.replace("external: per-run", "external: standing")
+              .replace("agents: [{id: inspect", """
+                    standing-grants:
+                      - id: docs-review
+                        scope:
+                          subjects: [local-shell]
+                          projects: [%s]
+                          roles: [inspect]
+                          agents: [inspect]
+                          profiles: [personal]
+                          auth-refs: [default]
+                          model-modes: [explicit]
+                          billing-routes: [fixture-plan]
+                          purposes: [review]
+                        paths: [docs/**]
+                        operations: [dispatch, snapshot-send]
+                        expires-at: "%s"
+                        limits: {per-activation-attempts: 1, lifetime-attempts: 1}
+                agents: [{id: inspect""".formatted(projectId,clock.instant().plusSeconds(600)));
+          Files.writeString(configDir.resolve("plan.yaml"), standing);
+          assertThat(shell.execute("config","reload")).as(output.toString()).isZero();
+          assertThat(shell.execute(plan)).isEqualTo(3);
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute("grant","apply","docs-review","--format","json")).as(output.toString()).isZero();
+          String grantApproval=JSON.readTree(output.toString()).path("data").path("approval").asString();
+          assertThat(new CommandLine(approval).execute("approve",grantApproval)).isZero();
+          assertThat(shell.execute("grant","apply","docs-review")).isZero();
+          Files.writeString(source,"original");
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute(plan)).as(output.toString()).isZero();
+          String grantedId=JSON.readTree(output.toString()).path("data").path("plan").asString();
+          assertThat(shell.execute("run","--plan",grantedId)).as(output.toString()).isZero();
+          assertThat(wire).hasSize(2);
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute(plan)).isZero();
+          String exhaustedId=JSON.readTree(output.toString()).path("data").path("plan").asString();
+          assertThat(shell.execute("run","--plan",exhaustedId)).isNotZero();
+          assertThat(wire).hasSize(2);
+          assertThat(shell.execute("grant","revoke","docs-review")).isZero();
+          assertThat(shell.execute(plan)).isEqualTo(3);
+        }
         if (disconnect) {
           output.getBuffer().setLength(0);
           assertThat(shell.execute("attempt","run-again",id,"--format","json")).as(output.toString()).isZero();
@@ -181,6 +219,14 @@ class PlanShellExecutionTest {
           assertThat(shell.execute("run","--plan",id)).isEqualTo(6);
           assertThat(shell.execute("run","--plan",newId)).isEqualTo(6);
           assertThat(wire).hasSize(sent+1);
+          assertThat(shell.execute("backend","route","rollback","personal")).isEqualTo(6);
+          assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> ownership.requireLegacy(account.billingScope()))).isNotNull();
+        } else if (grouped) {
+          assertThat(shell.execute("backend","route","suspend","personal")).isZero();
+          assertThat(shell.execute(plan)).isNotZero();
+          assertThat(shell.execute("backend","route","rollback","personal")).isZero();
+          ownership.requireLegacy(account.billingScope());
+          assertThat(shell.execute("backend","route","activate","personal")).isNotZero();
         }
       }
     } finally { server.stop(0); }

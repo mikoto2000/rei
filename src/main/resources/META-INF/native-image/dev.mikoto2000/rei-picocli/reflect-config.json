@@ -1915,6 +1915,12 @@
     ]
   },
   {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Grants",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
     "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Attempt",
     "allDeclaredConstructors" : true,
     "allDeclaredFields" : true,
@@ -2016,6 +2022,12 @@
     "fields" : [
       { "name" : "root" }
     ]
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Route",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
   },
   {
     "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Status",

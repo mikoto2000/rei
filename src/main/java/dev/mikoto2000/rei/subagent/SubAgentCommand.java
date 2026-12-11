@@ -36,6 +36,7 @@ import picocli.CommandLine.Spec;
       DelegationCommands.Backends.class,
       DelegationCommands.Config.class,
       DelegationCommands.Backend.class,
+      DelegationCommands.Grants.class,
       DelegationCommands.Attempt.class,
       DelegationCommands.Plan.class
     })

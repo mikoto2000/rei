@@ -141,6 +141,12 @@ public final class DelegationAdministration {
     };
   }
 
+  public DelegationDefinitions.Profile planProfile(String id) {
+    var profile=require(config.snapshot().profiles(),id,Code.PROFILE_UNKNOWN);
+    if(!"plan-http".equals(profile.type())) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
+    return profile;
+  }
+
   public Map<String, Object> status(String id) {
     var profile = require(config.snapshot().profiles(), id, Code.PROFILE_UNKNOWN);
     if ("plan-http".equals(profile.type())) {
@@ -287,6 +293,24 @@ public final class DelegationAdministration {
         || !role.definition().evidenceTools().isEmpty())
       throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     return new External(snapshot, profile, role, policy, id);
+  }
+
+  public java.util.List<String> configuredGrants() {
+    return config.snapshot().policies().values().stream().flatMap(p->p.grants().keySet().stream()).distinct().sorted().toList();
+  }
+
+  public External grantTarget(String id) {
+    var snapshot=config.snapshot();
+    var matches=new java.util.ArrayList<External>();
+    for(var agent:snapshot.agents().values()) {
+      var policy=snapshot.policies().get(agent.policy());
+      var grant=policy.grants().get(id);
+      if(grant==null || !grant.agents().contains(agent.id())) continue;
+      for(var profile:agent.allowedProfiles()) if(grant.profiles().contains(profile))
+        matches.add(external(agent.id(),profile));
+    }
+    if(matches.size()!=1) throw new DelegationProblem(Code.INVALID_CONFIGURATION);
+    return matches.getFirst();
   }
 
   public void requireExternal(External fixed) {

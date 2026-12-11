@@ -61,6 +61,20 @@ public final class DelegationCommands {
     }
   }
 
+  @Command(name = "grant", description = "Manage scoped standing Plan grants")
+  public static final class Grants extends RootAction {
+    @Parameters(index="0") String action;
+    @Parameters(index="1",arity="0..1") String id;
+    @Option(names="--expect") String revision;
+    public Integer call() {
+      return root.delegationOutput(() -> {
+        if (!java.util.Set.of("list","apply","revoke").contains(action)
+            || ("list".equals(action) != (id==null))) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+        return root.fixedPlans().grants(root.manualDelegationOwner(),action,id,revision);
+      });
+    }
+  }
+
   @Command(name = "attempt", description = "Inspect and fence an owned Plan attempt",
       subcommands = {ShowAttempt.class, StopAttempt.class, ReconcileAttempt.class, RunAgain.class})
   public static final class Attempt extends RootAction {
@@ -244,7 +258,7 @@ public final class DelegationCommands {
   @Command(
       name = "backend",
       description = "Inspect Local profiles and model metadata",
-      subcommands = {Models.class, Status.class})
+      subcommands = {Models.class, Status.class, Route.class})
   public static final class Backend extends RootAction {
     @Override
     public Integer call() {
@@ -278,6 +292,19 @@ public final class DelegationCommands {
     public Integer call() {
       return group.root.delegationOutput(
           () -> group.root.administration().models(profile, type, connection, account, refresh, offline));
+    }
+  }
+
+  @Command(name = "route", description = "Activate an attested new account, suspend admissions or drain to legacy")
+  public static final class Route implements Callable<Integer> {
+    @ParentCommand Backend group;
+    @Parameters(index="0") String action;
+    @Parameters(index="1") String profile;
+    public Integer call() {
+      return group.root.delegationOutput(() -> {
+        if(!java.util.Set.of("activate","suspend","rollback").contains(action)) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+        return group.root.fixedPlans().route(group.root.manualDelegationOwner(),action,profile);
+      });
     }
   }
 
