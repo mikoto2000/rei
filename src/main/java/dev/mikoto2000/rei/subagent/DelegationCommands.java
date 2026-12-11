@@ -61,6 +61,44 @@ public final class DelegationCommands {
     }
   }
 
+  @Command(name = "attempt", description = "Inspect and fence an owned Plan attempt",
+      subcommands = {ShowAttempt.class, StopAttempt.class, ReconcileAttempt.class})
+  public static final class Attempt extends RootAction {
+    public Integer call() {
+      return root.delegationOutput(() -> { throw new DelegationProblem(Code.INVALID_ARGUMENTS); });
+    }
+  }
+
+  abstract static class AttemptAction implements Callable<Integer> {
+    @ParentCommand Attempt group;
+    @Parameters(index = "0") String id;
+    abstract dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action();
+    public Integer call() {
+      return group.root.delegationOutput(() -> group.root.attempt(id, action()));
+    }
+  }
+
+  @Command(name = "show", description = "Show saved operations and observed usage")
+  public static final class ShowAttempt extends AttemptAction {
+    @Override dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action() {
+      return dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.SHOW;
+    }
+  }
+
+  @Command(name = "stop", description = "Fence dispatch and result adoption")
+  public static final class StopAttempt extends AttemptAction {
+    @Override dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action() {
+      return dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.STOP;
+    }
+  }
+
+  @Command(name = "reconcile", description = "Reconcile the local ledger without resending")
+  public static final class ReconcileAttempt extends AttemptAction {
+    @Override dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action() {
+      return dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.RECONCILE;
+    }
+  }
+
   @Command(name = "plan", description = "Preview a Local delegation without executing")
   public static final class Plan extends RootAction {
     @Parameters(index = "0")
@@ -117,9 +155,15 @@ public final class DelegationCommands {
     @Option(names = "--connection")
     String connection;
 
+    @Option(names = "--account")
+    String account;
+
     @Override
     public Integer call() {
       return group.root.delegationOutput(() -> {
+        if ("plan-http".equals(type) && "profile".equals(kind) && connection == null)
+          return group.root.administration().planProfileTemplate(id, account);
+        if (account != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
         if (!"rei".equals(type)) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
         return group.root.administration().template(kind, id, connection);
       });
@@ -199,6 +243,9 @@ public final class DelegationCommands {
     @Option(names = "--connection")
     String connection;
 
+    @Option(names = "--account")
+    String account;
+
     @Option(names = "--refresh")
     boolean refresh;
 
@@ -208,7 +255,7 @@ public final class DelegationCommands {
     @Override
     public Integer call() {
       return group.root.delegationOutput(
-          () -> group.root.administration().models(profile, type, connection, refresh, offline));
+          () -> group.root.administration().models(profile, type, connection, account, refresh, offline));
     }
   }
 

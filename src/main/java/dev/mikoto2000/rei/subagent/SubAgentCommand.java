@@ -36,6 +36,7 @@ import picocli.CommandLine.Spec;
       DelegationCommands.Backends.class,
       DelegationCommands.Config.class,
       DelegationCommands.Backend.class,
+      DelegationCommands.Attempt.class,
       DelegationCommands.Plan.class
     })
 public class SubAgentCommand implements Callable<Integer> {
@@ -151,6 +152,35 @@ public class SubAgentCommand implements Callable<Integer> {
     this.runLocal = runner == null ? null : runner::run;
     this.runExternal = (request, selection) -> RunCommand.runExternal(runner, request, selection);
     this.selectedOwner = () -> RunCommand.selectedOwner(projects);
+  }
+
+  private dev.mikoto2000.rei.core.chat.AgentRunContext manualDelegationOwner() {
+    if (selectedOwner == null)
+      throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
+
+    OwnerSelection selection;
+    try {
+      selection = selectedOwner.get();
+    } catch (IllegalArgumentException unavailable) {
+      throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
+    }
+    return new dev.mikoto2000.rei.core.chat.AgentRunContext(
+        java.util.UUID.randomUUID().toString(),
+        selection.session(),
+        selection.root(),
+        selection.project());
+  }
+
+  private dev.mikoto2000.rei.toolcontract.DelegationAttemptControl attempts;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  public void configureAttempts(dev.mikoto2000.rei.toolcontract.DelegationAttemptControl attempts) {
+    this.attempts = attempts;
+  }
+
+  Object attempt(String id, dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action) {
+    if (attempts == null) throw new DelegationProblem(Code.DELEGATION_UNAVAILABLE);
+    return attempts.apply(manualDelegationOwner(), id, action);
   }
 
   /** ターミナルへの表示先。 */
@@ -315,22 +345,7 @@ public class SubAgentCommand implements Callable<Integer> {
       return runner.runManualBackend(request, owner, true, null);
     }
 
-    private dev.mikoto2000.rei.core.chat.AgentRunContext manualDelegationOwner() {
-      if (parent.selectedOwner == null)
-        throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
 
-      OwnerSelection selection;
-      try {
-        selection = parent.selectedOwner.get();
-      } catch (IllegalArgumentException unavailable) {
-        throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
-      }
-      return new dev.mikoto2000.rei.core.chat.AgentRunContext(
-          java.util.UUID.randomUUID().toString(),
-          selection.session(),
-          selection.root(),
-          selection.project());
-    }
 
     /** 親。 */
     @ParentCommand SubAgentCommand parent;
@@ -382,7 +397,7 @@ public class SubAgentCommand implements Callable<Integer> {
               || !sources.isEmpty()
               || expected != null
               || context != null) throw new DelegationProblem(Code.LOCAL_OPTIONS_CONFLICT);
-          return parent.administration().run(role, task, profile, model, manualDelegationOwner());
+          return parent.administration().run(role, task, profile, model, parent.manualDelegationOwner());
         });
       }
       return parent.execute(() -> {

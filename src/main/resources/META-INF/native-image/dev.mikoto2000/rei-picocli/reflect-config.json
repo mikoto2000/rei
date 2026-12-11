@@ -1891,6 +1891,7 @@
     "allDeclaredMethods" : true,
     "allPublicMethods" : true,
     "fields" : [
+      { "name" : "account" },
       { "name" : "connection" },
       { "name" : "id" },
       { "name" : "kind" },
@@ -1904,6 +1905,7 @@
     "allDeclaredMethods" : true,
     "allPublicMethods" : true,
     "fields" : [
+      { "name" : "account" },
       { "name" : "connection" },
       { "name" : "group" },
       { "name" : "offline" },
@@ -1911,6 +1913,36 @@
       { "name" : "refresh" },
       { "name" : "type" }
     ]
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Attempt",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$AttemptAction",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$ShowAttempt",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$StopAttempt",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$ReconcileAttempt",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
   },
   {
     "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Plan",
