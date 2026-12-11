@@ -34,3 +34,7 @@ Role／Workflow の要求 → 実装・Profile・モデル・環境の積集合�
 U1 の監査は `StandingGrant(id, revision)` と `OneTimeApproval(id, revision)` を区別する。期限切れや scope 超過は待機または拒否し、決定待ちの plan revision を固定して再開する。プレビューや Policy 判定から実際の Tool 呼び出しまでに対象が変われば新判定が必要。
 
 認可済み transport と限定 callback が個別操作の発行を仲介する。Runtime の内部操作は実効 sandbox と事前公開範囲の検証を通す。 [R5〜R9](review-r5-r9.md)
+
+## 外部 Runtime のホスト Tool
+
+Phase 6 の Tool-free 能力は暫定である。ホスト Tool 実行と追加開示の能力は個別に立証する。 [判断と検証条件](../implementation-progress/review-r37-r40.md#r37)。

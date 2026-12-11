@@ -18,3 +18,7 @@
 [Phase 5 の継続実装、再検証、製品有効化に残る条件](phase-05-continuation.md)。
 
 [Phase 5 の製品接続・検証結果](phase-05-product.md) · [独立レビュー R33〜R36](review-r33-r36.md)。R33 は Phase 9 の既存環境移行、R34 は Phase 8 の恒常許可設計レビューで扱う。R35・R36 は後続への引き継ぎ。
+
+## Phase 6
+
+固定 Snapshot の [実装](phase-06.md) と [当初の検証](phase-06-verification.md) に続く独立レビューを記録した。 [判断と検証条件](review-r37-r40.md#r37)。
