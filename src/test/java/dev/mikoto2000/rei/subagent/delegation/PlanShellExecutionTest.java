@@ -693,8 +693,15 @@ class PlanShellExecutionTest {
           if (!disconnect && !appMode.endsWith("no-usage"))
             assertThat(attempt.operations().getFirst().observedTokens()).isEqualTo(14L);
           else assertThat(attempt.operations().getFirst().observedTokens()).isNull();
-          assertThat(ledger.copilotSession(scope, id))
+          var journal = ledger.copilotSession(scope, id);
+          assertThat(journal)
               .containsEntry("stage", appMode.endsWith("disconnect") ? "SEND_INTENT" : "RECEIVED");
+          if (!disconnect) {
+            assertThat(journal)
+                .containsKeys("idle_event", "turn", "final_message")
+                .containsEntry("abort_requested", "0");
+            if (!appMode.endsWith("no-usage")) assertThat(journal).containsKey("usage_samples");
+          }
           assertThat(shell.execute(run)).isNotZero();
           assertThat(wire).isEmpty();
           return;

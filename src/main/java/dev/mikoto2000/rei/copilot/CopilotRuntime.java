@@ -127,6 +127,19 @@ final class CopilotRuntime implements AutoCloseable {
     return home;
   }
 
+  /**
+   * A receipt already delivered at a stop boundary remains evidence. Adoption has its own fence.
+   */
+  <T> T observation(CompletableFuture<T> future) {
+    try {
+      return await(future);
+    } catch (IllegalStateException stoppedOrFailed) {
+      if (future.isDone() && !future.isCompletedExceptionally() && !future.isCancelled())
+        return future.join();
+      throw stoppedOrFailed;
+    }
+  }
+
   <T> T await(CompletableFuture<T> future) {
     while (!stopped.getAsBoolean()) {
       long nanos = deadline - System.nanoTime();

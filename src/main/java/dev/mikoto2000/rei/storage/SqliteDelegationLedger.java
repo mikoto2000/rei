@@ -846,6 +846,8 @@ public final class SqliteDelegationLedger
                   "turn",
                   "final_message",
                   "usage_samples",
+                  "idle_event",
+                  "abort_accepted",
                   "observed_tokens",
                   "abort_requested")) {
             var value = r.getString(field);

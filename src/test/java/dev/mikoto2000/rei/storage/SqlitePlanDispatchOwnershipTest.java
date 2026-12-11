@@ -83,6 +83,38 @@ class SqlitePlanDispatchOwnershipTest {
   }
 
   @Test
+  void version32UpgradePreservesOwnershipAndRequiresAnIntactCopilotJournal() throws Exception {
+    try (var migrations = new StorageMigrationCoordinator(root)) {
+      migrations.prepare();
+    }
+    reopen().requireLegacy(SCOPE);
+    String url = "jdbc:sqlite:" + root.resolve("storage.db");
+    try (var db = java.sql.DriverManager.getConnection(url);
+        var sql = db.createStatement()) {
+      sql.execute("DROP TABLE delegation_copilot_sessions");
+      sql.execute("DELETE FROM storage_migrations WHERE version=33");
+      sql.execute("PRAGMA user_version=32");
+    }
+    try (var migrations = new StorageMigrationCoordinator(root)) {
+      assertThat(migrations.prepare().backup()).isNotNull();
+    }
+    reopen().requireLegacy(SCOPE);
+    try (var db = java.sql.DriverManager.getConnection(url);
+        var sql = db.createStatement()) {
+      CopilotMigration.verify(db);
+      try (var rows = sql.executeQuery("SELECT count(*) FROM delegation_copilot_sessions")) {
+        assertThat(rows.next()).isTrue();
+        assertThat(rows.getInt(1)).isZero();
+      }
+      sql.execute(
+          "ALTER TABLE delegation_copilot_sessions RENAME COLUMN idle_event TO different_event");
+    }
+    try (var migrations = new StorageMigrationCoordinator(root)) {
+      assertThatThrownBy(migrations::prepare).isInstanceOf(java.io.IOException.class);
+    }
+  }
+
+  @Test
   void version31UpgradeAddsAnEmptyJournalAndKeepsExistingOwnership() throws Exception {
     try (var migrations = new StorageMigrationCoordinator(root)) {
       migrations.prepare();

@@ -151,6 +151,27 @@ final class CopilotSnapshot {
             }
           }
 
+          public void terminal(UUID event) {
+            update(
+                "UPDATE delegation_copilot_sessions SET idle_event=?"
+                    + OWNER
+                    + " AND stage IN ('SEND_INTENT','RECEIVED') AND idle_event IS NULL",
+                event.toString(),
+                instance,
+                lease.attempt(),
+                lease.epoch());
+          }
+
+          public void abortAccepted() {
+            update(
+                "UPDATE delegation_copilot_sessions SET abort_accepted=1"
+                    + OWNER
+                    + " AND abort_requested=1",
+                instance,
+                lease.attempt(),
+                lease.epoch());
+          }
+
           public void abortRequested() {
             update(
                 "UPDATE delegation_copilot_sessions SET abort_requested=1" + OWNER,

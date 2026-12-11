@@ -58,7 +58,11 @@ public final class CopilotTurn {
 
     void usage(List<Usage> observed);
 
+    void terminal(UUID idleEvent);
+
     void abortRequested();
+
+    void abortAccepted();
   }
 
   /** Per-call counters and optional SDK billing observations. Quota counters are cumulative. */
@@ -123,18 +127,26 @@ public final class CopilotTurn {
                 sending.set(
                     session.send(
                         new MessageOptions().setPrompt(prompt).setClientTurnId(clientTurn))));
-        var receipt = runtime.await(sending.get());
+        var receipt = runtime.observation(sending.get());
         if (!id(receipt)) throw CopilotRuntime.unavailable();
         journal.receipt(receipt);
-        var observed = runtime.await(events.done);
+        var observed = runtime.observation(events.done);
         if (!receipt.equals(observed.message())) throw CopilotRuntime.unavailable();
         return observed;
       } finally {
-        if (!events.done.isDone()
-            || events.done.isCompletedExceptionally()
-            || stopped.getAsBoolean()) {
+        if (!events.done.isDone() || events.done.isCompletedExceptionally()) {
           journal.abortRequested();
-          session.abort();
+          try {
+            session.abort().get(250, java.util.concurrent.TimeUnit.MILLISECONDS);
+            journal.abortAccepted();
+          } catch (java.util.concurrent.TimeoutException
+              | java.util.concurrent.ExecutionException
+              | java.util.concurrent.CancellationException unconfirmed) {
+            // The local intent remains durable. Runtime termination cannot confirm provider
+            // cancellation.
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          }
         }
       }
     }
@@ -342,6 +354,7 @@ public final class CopilotTurn {
                 || data == null
                 || Boolean.TRUE.equals(data.aborted())
                 || data.mode() == SessionMode.AUTOPILOT) throw CopilotRuntime.unavailable();
+            journal.terminal(event.getId());
             done.complete(
                 new Result(
                     text,

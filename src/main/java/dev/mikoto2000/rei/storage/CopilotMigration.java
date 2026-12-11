@@ -14,6 +14,7 @@ final class CopilotMigration {
         stage TEXT NOT NULL CHECK(stage IN ('LAUNCH','CREATE_INTENT','CREATED','SEND_INTENT','RECEIVED')),
         message TEXT, turn TEXT, final_message TEXT, observed_tokens INTEGER CHECK(observed_tokens>=0),
         usage_samples TEXT CHECK(usage_samples IS NULL OR length(usage_samples)<=16384),
+        idle_event TEXT, abort_accepted INTEGER NOT NULL DEFAULT 0 CHECK(abort_accepted IN (0,1)),
         abort_requested INTEGER NOT NULL DEFAULT 0 CHECK(abort_requested IN (0,1)),
         CHECK((message IS NOT NULL) = (stage='RECEIVED'))
       ) STRICT
