@@ -65,6 +65,23 @@ class PlanShellExecutionTest {
       agents: [{id: inspect, role: inspect, policy: docs, backend: {default: personal}}]
       """;
 
+  @org.junit.jupiter.api.Test
+  void appServerProfileRequiresAnEnvironmentAndFixedSnapshot() throws Exception {
+    String configured = YAML.replace("type: plan-http", "type: codex-app-server\n    settings: {environment-ref: fixture}");
+    Path file = root.resolve("profile.yaml");
+    Files.writeString(file, configured);
+    var loader = new DelegationConfigLoader(root, new SubAgentToolPolicy(Set.of()), ignored -> false);
+    assertThat(loader.load().profiles().get("personal").type()).isEqualTo("codex-app-server");
+    for (String invalid : List.of(
+        configured.replace("environment-ref: fixture", "executable: fixture"),
+        configured.replace("environment-ref: fixture", "environment-ref: ../other"),
+        configured.replace("data-mode: fixed-snapshot, paths: [docs/**]", "data-mode: local-only"),
+        configured.replace("approval: {external: per-run}", "approval: {external: per-run}\n    budget: {units: {llm-calls: {mode: strict, limit: 1}}}"))) {
+      Files.writeString(file, invalid);
+      org.assertj.core.api.Assertions.assertThatThrownBy(loader::load).isInstanceOf(DelegationConfigLoader.Diagnostic.class);
+    }
+  }
+
   @ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
     "false,false,false",

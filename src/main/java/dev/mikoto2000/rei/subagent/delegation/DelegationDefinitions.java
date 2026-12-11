@@ -38,7 +38,16 @@ public record DelegationDefinitions(
       Set<String> allowedModels,
       boolean enabled,
       String account,
-      String billingRoute) {
+      String billingRoute, String environment) {
+    public Profile(String id, String type, String connection, String model, Set<String> allowedModels,
+        boolean enabled, String account, String billingRoute) {
+      this(id, type, connection, model, allowedModels, enabled, account, billingRoute, null);
+    }
+
+    public boolean fixedExternal() {
+      return "plan-http".equals(type) || "codex-app-server".equals(type);
+    }
+
     public Profile(
         String id,
         String type,
@@ -98,7 +107,7 @@ public record DelegationDefinitions(
       int maxSnapshotBytes,
       Map<String, Grant> grants,
       int callLimit,
-      boolean strictConcurrency) {
+      boolean strictConcurrency, boolean strictCalls) {
     public Policy(
         String id,
         Set<String> tools,
@@ -119,7 +128,7 @@ public record DelegationDefinitions(
           262144,
           Map.of(),
           16,
-          false);
+          false, false);
     }
 
     public boolean permitsSource(String relative) {

@@ -171,8 +171,10 @@ public final class DelegationAdministration {
 
   public Map<String, Object> status(String id) {
     var profile = require(config.snapshot().profiles(), id, Code.PROFILE_UNKNOWN);
-    if ("plan-http".equals(profile.type())) {
-      return Map.of(
+    if (profile.fixedExternal()) {
+      var status = new java.util.LinkedHashMap<String,Object>();
+      if (profile.environment() != null) status.put("environment", profile.environment());
+      status.putAll(Map.of(
           "profile",
           id,
           "backend",
@@ -194,7 +196,8 @@ public final class DelegationAdministration {
           "dispatch",
           "DISABLED",
           "remoteStop",
-          "UNSUPPORTED");
+          "UNSUPPORTED"));
+      return Map.copyOf(status);
     }
     if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
     config.requireProfileAllowed(id);
@@ -250,6 +253,7 @@ public final class DelegationAdministration {
       var profile = require(config.snapshot().profiles(), profileId, Code.PROFILE_UNKNOWN);
       if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
       config.requireProfileAllowed(profileId);
+      if ("codex-app-server".equals(profile.type())) return new Catalog("UNVERIFIED", "NONE", profile.environment(), null, false, List.of());
       if ("plan-http".equals(profile.type()))
         return planModels(profile.account(), refresh, offline);
       connection = profile.connection();
