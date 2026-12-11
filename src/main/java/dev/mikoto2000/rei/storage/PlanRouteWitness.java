@@ -15,11 +15,11 @@ import java.util.UUID;
 final class PlanRouteWitness {
   private final Path directory;
 
-  PlanRouteWitness(Path root, String scope) throws IOException {
+  PlanRouteWitness(Path directory, String scope) throws IOException {
     if (!scope.matches("plan-[a-f0-9]{64}"))
       throw new IllegalArgumentException("Invalid provider account");
-    this.directory = root.resolve(".storage/plan-route-witnesses").resolve(scope);
-    StorageBackup.requireSafePath(directory);
+    this.directory = directory.resolve(scope);
+    StorageBackup.requireSafePath(this.directory);
   }
 
   private boolean recorded(String name) throws IOException {

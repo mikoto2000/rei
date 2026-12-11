@@ -59,7 +59,7 @@ class SqlitePlanDispatchOwnershipTest {
     var after = root.resolve("active.db");
     java.nio.file.Files.copy(original, after);
     new PlanShellActivations(db).activate(SCOPE, "registration", "route");
-    var witness = new PlanRouteWitness(root, SCOPE);
+    var witness = new PlanRouteWitness(db.planWitnessDirectory(), SCOPE);
     String installation =
         db.read(c -> {
           try (var q = c.createStatement();

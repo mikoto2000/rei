@@ -11,8 +11,14 @@ public final class SqlitePlanDispatchOwnership implements PlanDispatchOwnership 
   private final StorageDatabase database;
 
   @Autowired
-  public SqlitePlanDispatchOwnership(StorageObjectRegistry registry) {
+  public SqlitePlanDispatchOwnership(
+      StorageObjectRegistry registry,
+      @org.springframework.beans.factory.annotation.Value(
+              "${rei.chatgpt-plan.credential-directory:}")
+          String credentials) {
     this(new StorageDatabase(registry.root()));
+    if (!credentials.isBlank())
+      database.usePlanCredentialDirectory(java.nio.file.Path.of(credentials));
   }
 
   public SqlitePlanDispatchOwnership(StorageDatabase database) {
@@ -43,7 +49,7 @@ public final class SqlitePlanDispatchOwnership implements PlanDispatchOwnership 
       if ("LEGACY".equals(lane)) {
         if (matches(connection, scope, "MANAGED"))
           throw new IllegalStateException("Managed delegation owns this provider account");
-        new PlanRouteWitness(database.root(), scope)
+        new PlanRouteWitness(database.planWitnessDirectory(), scope)
             .permitLegacy(matches(connection, scope, "LEGACY"));
       }
       try (var sql =

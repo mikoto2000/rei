@@ -671,7 +671,7 @@ public final class SqliteDelegationLedger
                     row.exposureScope());
             var route = sql.executeQuery()) {
           if (route.next())
-            new PlanRouteWitness(database.root(), row.exposureScope())
+            new PlanRouteWitness(database.planWitnessDirectory(), row.exposureScope())
                 .issue(route.getString(1), operation.id());
           else if (existsShellActivation(db, row.id()))
             throw refused("The activation belongs to a different installation or boot");

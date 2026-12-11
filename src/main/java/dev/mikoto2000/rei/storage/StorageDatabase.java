@@ -33,6 +33,8 @@ public final class StorageDatabase {
     /** 処理中に再利用するデータベース接続。 */
     Connection retained;
 
+    volatile Path planWitnessDirectory;
+
     /** アプリケーションが接続を保持しているか。 */
     volatile boolean keepOpen;
 
@@ -78,8 +80,26 @@ public final class StorageDatabase {
     read(connection -> null);
   }
 
-  Path root() {
-    return file.getParent();
+  /**
+   * A live managed account needs an independent installation witness outside the restored data
+   * directory.
+   */
+  public boolean usePlanCredentialDirectory(Path credentials) {
+    if (credentials == null || !credentials.isAbsolute()) return false;
+    var directory = credentials.toAbsolutePath().normalize().resolve("delegation-witnesses");
+    if (directory.startsWith(file.getParent())) return false;
+    return withWriterLock(() -> {
+      if (state.planWitnessDirectory != null && !directory.equals(state.planWitnessDirectory))
+        return false;
+      state.planWitnessDirectory = directory;
+      return true;
+    });
+  }
+
+  Path planWitnessDirectory() {
+    return state.planWitnessDirectory != null
+        ? state.planWitnessDirectory
+        : file.getParent().resolve(".storage/plan-route-witnesses");
   }
 
   /** 同じ保存先への書き込みと関連する処理を一続きに実行する。 */
