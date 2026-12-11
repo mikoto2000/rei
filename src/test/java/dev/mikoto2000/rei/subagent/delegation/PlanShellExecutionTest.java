@@ -105,9 +105,20 @@ class PlanShellExecutionTest {
 
   @ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"complete", "disconnect", "stop", "tool"})
+      strings = {
+        "complete",
+        "disconnect",
+        "stop",
+        "tool",
+        "lost-turn-receipt",
+        "thread-save",
+        "foreign-account",
+        "hidden-model",
+        "launch-failure",
+        "reactivate"
+      })
   void approvedAppServerTurnUsesOnlyItsOwnedChannel(String mode) throws Exception {
-    scenario(mode.equals("disconnect") || mode.equals("tool"), false, mode.equals("stop"), mode);
+    scenario(!Set.of("complete", "stop").contains(mode), false, mode.equals("stop"), mode);
   }
 
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
@@ -287,16 +298,40 @@ class PlanShellExecutionTest {
         var output = new StringWriter();
         var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
         assertThat(shell.execute("config", "reload")).isZero();
-        assertThat(
-                shell.execute(
-                    "backend",
-                    "models",
-                    "--type",
-                    "plan-http",
-                    "--account",
-                    "default",
-                    "--refresh"))
-            .isZero();
+        if (appMode == null) {
+          assertThat(
+                  shell.execute(
+                      "backend",
+                      "models",
+                      "--type",
+                      "plan-http",
+                      "--account",
+                      "default",
+                      "--refresh"))
+              .isZero();
+        } else {
+          output.getBuffer().setLength(0);
+          assertThat(
+                  shell.execute("backend", "models", "personal", "--refresh", "--format", "json"))
+              .isZero();
+          assertThat(output.toString()).contains("PLAN_PROVIDER_", "allowed");
+          output.getBuffer().setLength(0);
+          assertThat(
+                  shell.execute(
+                      "backend",
+                      "models",
+                      "--type",
+                      "codex-app-server",
+                      "--environment",
+                      "fixture",
+                      "--account",
+                      "default",
+                      "--offline",
+                      "--format",
+                      "json"))
+              .isZero();
+          assertThat(output.toString()).contains("PLAN_PROVIDER_", "allowed");
+        }
         String[] plan = {
           "plan",
           "inspect",
@@ -384,6 +419,26 @@ class PlanShellExecutionTest {
                     dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.STOP);
           });
         }
+        if ("reactivate".equals(appMode)) {
+          assertThat(shell.execute("backend", "route", "suspend", "personal")).isZero();
+          assertThat(shell.execute("backend", "route", "activate", "personal")).isZero();
+          var refused =
+              org.assertj.core.api.Assertions.catchThrowable(
+                  () -> fixedPlans.execute(stoppingOwner, id));
+          assertThat(dev.mikoto2000.rei.toolcontract.DelegationProblem.find(refused).code())
+              .isEqualTo(dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.PROFILE_REVOKED);
+          assertThat(wire).isEmpty();
+          return;
+        }
+        if ("thread-save".equals(appMode)) {
+          db.transaction(connection -> {
+            try (var sql = connection.createStatement()) {
+              sql.execute(
+                  "CREATE TRIGGER fail_thread_receipt BEFORE UPDATE OF thread ON delegation_app_sessions BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END");
+            }
+            return null;
+          });
+        }
         Files.writeString(source, "replacement");
         assertThat(shell.execute(run))
             .as(output.toString())
@@ -393,8 +448,14 @@ class PlanShellExecutionTest {
                   dev.mikoto2000.rei.toolcontract.DelegationProblem.find(concurrent.get()).code())
               .isEqualTo(dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.POLICY_BUSY);
         int sent = grouped ? (disconnect ? 2 : 3) : 1;
+        int turns =
+            appMode != null
+                    && Set.of("thread-save", "foreign-account", "hidden-model", "launch-failure")
+                        .contains(appMode)
+                ? 0
+                : sent;
         assertThat(wire)
-            .hasSize(sent)
+            .hasSize(turns)
             .allSatisfy(
                 body -> assertThat(body).contains("original").doesNotContain("replacement"));
         output.getBuffer().setLength(0);
@@ -408,8 +469,29 @@ class PlanShellExecutionTest {
         else assertThat(op.path("observedTokens").asInt()).isEqualTo(34);
         assertThat(op.path("adopted").asBoolean()).isEqualTo(!disconnect && !stopped);
         assertThat(shell.execute(run)).isEqualTo(6);
-        assertThat(wire).hasSize(sent);
+        assertThat(wire).hasSize(turns);
         if (appMode != null) {
+          var observed = report.path("runtime");
+          if (turns == 0) {
+            assertThat(observed.path("stage").asString())
+                .isEqualTo("thread-save".equals(appMode) ? "THREAD_INTENT" : "LAUNCH");
+            assertThat(observed.has("turn")).isFalse();
+            return;
+          }
+          if ("lost-turn-receipt".equals(appMode)) {
+            assertThat(observed.path("stage").asString()).isEqualTo("TURN_INTENT");
+            assertThat(observed.has("turn")).isFalse();
+            return;
+          }
+          if ("complete".equals(appMode)) {
+            assertThat(observed.path("finalItem").asString()).isEqualTo("message-1");
+            assertThat(observed.path("observedTokens").asString()).isEqualTo("34");
+          }
+          if ("disconnect".equals(appMode))
+            assertThat(observed.path("observedTokens").asString()).isEqualTo("17");
+          if ("stop".equals(appMode))
+            assertThat(observed.path("terminalStatus").asString()).isEqualTo("completed");
+
           assertThat(report.path("runtime").path("thread").asString()).isEqualTo("thread-1");
           assertThat(report.path("runtime").path("turn").asString()).isEqualTo("turn-1");
           var reopened =
@@ -422,6 +504,41 @@ class PlanShellExecutionTest {
                   dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.RECONCILE);
           assertThat(observation.state()).isEqualTo(report.path("state").asString());
           assertThat(observation.remoteLookup()).isEqualTo("UNSUPPORTED");
+          var foreign =
+              dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
+                  "foreign", "other-session", project, stoppingOwner.projectId());
+          org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                  reopened.apply(
+                      foreign,
+                      id,
+                      dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.SHOW))
+              .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+          var legacy =
+              new dev.mikoto2000.rei.chatgpt.PlanAppServerClient(
+                  client,
+                  (auth, deadline, cancel) -> {
+                    throw new AssertionError("Legacy runtime started on managed account");
+                  },
+                  permissions);
+          try (var ownerScope =
+              dev.mikoto2000.rei.core.chat.AgentRunScope.open(
+                  new dev.mikoto2000.rei.core.chat.AgentRunContext(
+                      "legacy", "test-shell", project, stoppingOwner.projectId()))) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    legacy.inferHistory(
+                        "default",
+                        "allowed",
+                        "instructions",
+                        List.of(
+                            new dev.mikoto2000.rei.chatgpt.PlanClient.Input(
+                                "user", "{\"sources\":[]}")),
+                        java.time.Duration.ofSeconds(3),
+                        4096,
+                        4096,
+                        () -> false,
+                        () -> {}))
+                .isInstanceOf(IllegalStateException.class);
+          }
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> ownership.requireLegacy(account.billingScope()))
               .isInstanceOf(IllegalStateException.class);

@@ -31,8 +31,12 @@ import org.springframework.stereotype.Service;
 public final class PlanShellExecution
     implements FixedPlanShell, dev.mikoto2000.rei.toolcontract.StandingPlanDispatch {
   private VerifiedAppServerEnvironments environments = new VerifiedAppServerEnvironments(List.of());
-  private dev.mikoto2000.rei.chatgpt.PlanAppServerClient.Launcher launcher;
-  private final java.util.concurrent.ConcurrentMap<String, String> activeBackend =
+  private java.util.Optional<dev.mikoto2000.rei.chatgpt.PlanAppServerClient.Launcher> runtime =
+      java.util.Optional.empty();
+
+  private record RouteActivation(String identity, String generation) {}
+
+  private final java.util.concurrent.ConcurrentMap<String, RouteActivation> activeBackend =
       new java.util.concurrent.ConcurrentHashMap<>();
 
   @org.springframework.beans.factory.annotation.Autowired
@@ -40,7 +44,7 @@ public final class PlanShellExecution
       VerifiedAppServerEnvironments configured,
       java.util.Optional<dev.mikoto2000.rei.chatgpt.PlanAppServerClient.Launcher> runtime) {
     this.environments = configured;
-    this.launcher = runtime.orElse(null);
+    this.runtime = runtime;
   }
 
   private static boolean app(DelegationAdministration.External resolved) {
@@ -54,6 +58,7 @@ public final class PlanShellExecution
   private final DelegationAdministration administration;
   private final PlanClient client;
   private final SqliteDelegationLedger ledger;
+  private final StorageDatabase database;
   private final ProtectedDelegationSnapshots snapshots;
   private final PlanDisclosure disclosure;
   private final PlanShellActivations activations;
@@ -93,7 +98,7 @@ public final class PlanShellExecution
     this.administration = administration;
     this.client = client;
     this.ledger = ledger;
-    var database = new StorageDatabase(storage.root());
+    this.database = new StorageDatabase(storage.root());
     this.snapshots = new ProtectedDelegationSnapshots(database);
     this.disclosure = new PlanDisclosure(snapshots);
     this.independentWitness = database.usePlanCredentialDirectory(settings.credentialDirectory());
@@ -224,8 +229,41 @@ public final class PlanShellExecution
   }
 
   @Override
+  public Object appModels(String environment, String account, boolean refresh, boolean offline) {
+    if (refresh && offline) throw new DelegationProblem(Code.MODEL_FLAGS_CONFLICT);
+    if (environment == null || account == null)
+      throw new DelegationProblem(Code.MODEL_TARGET_REQUIRED);
+    var registration = client.delegationBinding(account);
+    var allowed =
+        environments.require(
+            environment,
+            account,
+            registration.registration(),
+            registration.billingScope(),
+            runtime.orElse(null));
+    var provider = client.discover(account, refresh, offline);
+    return new DelegationAdministration.Catalog(
+        provider.state(),
+        "PLAN_PROVIDER_" + provider.source(),
+        environment,
+        provider.fetchedAt(),
+        provider.stale(),
+        provider.models().stream().filter(allowed.model()::equals).toList());
+  }
+
+  @Override
   public Object status(Map<String, Object> profile) {
     var result = new java.util.LinkedHashMap<>(profile);
+    if ("codex-app-server".equals(profile.get("backend"))) {
+      result.put("runtimeAvailability", runtime.isEmpty() ? "UNAVAILABLE" : "CONFIGURED");
+      result.put("handshake", "CHECKED_ON_APPROVED_LAUNCH");
+      result.put("snapshotTools", "UNSUPPORTED");
+      result.put("lookup", "UNSUPPORTED_EPHEMERAL_THREAD");
+      if (runtime.isPresent()) {
+        result.put("launcherAuthority", runtime.orElseThrow().authority());
+        result.put("expectedVersion", runtime.orElseThrow().version());
+      }
+    }
     if (!Boolean.TRUE.equals(profile.get("enabled"))
         || !"REGISTERED".equals(profile.get("authentication"))) return result;
     var account = client.delegationBinding((String) profile.get("account"));
@@ -234,15 +272,16 @@ public final class PlanShellExecution
       String route = evidence(yaml, account);
       result.put("billingVerification", "OPERATOR_ATTESTED");
       if ("codex-app-server".equals(yaml.type())) {
-        result.put("runtimeVersion", launcher.version());
-        result.put("platform", launcher.platform());
+        result.put("runtimeVersion", runtime.orElseThrow().version());
+        result.put("platform", runtime.orElseThrow().platform());
         result.put(
             "installationRef",
             environments
-                .require(yaml, account.registration(), account.billingScope(), launcher)
+                .require(yaml, account.registration(), account.billingScope(), runtime.orElse(null))
                 .installationRef());
       }
-      if (!route.equals(activeBackend.get(account.billingScope()))) return result;
+      var active = activeBackend.get(account.billingScope());
+      if (active == null || !route.equals(active.identity())) return result;
       activations.requireVerified(
           account.billingScope(), account.registration(), yaml.billingRoute());
       result.put("dispatch", "MANAGED");
@@ -257,16 +296,23 @@ public final class PlanShellExecution
     SubAgentRunner.requireShellDelegationOwner(selected);
     var yaml = administration.planProfile(id);
     var account = client.delegationBinding(yaml.account());
-    if ("activate".equals(action)) {
-      if (!independentWitness) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
-      String identity = evidence(yaml, account);
-      activations.activate(account.billingScope(), account.registration(), yaml.billingRoute());
-      ledger.registerExposureLimit(account.billingScope(), 1);
-      activeBackend.put(account.billingScope(), identity);
-    } else {
-      activeBackend.remove(account.billingScope());
-      activations.suspend(account.billingScope(), "rollback".equals(action));
-    }
+    database.withWriterLock(() -> {
+      if ("activate".equals(action)) {
+        if (!independentWitness) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+        String identity = evidence(yaml, account);
+        activations.activate(account.billingScope(), account.registration(), yaml.billingRoute());
+        ledger.registerExposureLimit(account.billingScope(), 1);
+        activeBackend.compute(
+            account.billingScope(),
+            (scope, previous) ->
+                previous != null && previous.identity().equals(identity)
+                    ? previous
+                    : new RouteActivation(identity, UUID.randomUUID().toString()));
+      } else {
+        activeBackend.remove(account.billingScope());
+        activations.suspend(account.billingScope(), "rollback".equals(action));
+      }
+    });
     return Map.of("profile", id, "action", action);
   }
 
@@ -479,7 +525,7 @@ public final class PlanShellExecution
               resolved.profile(),
               doc.profile().registration(),
               doc.profile().billingScope(),
-              launcher);
+              runtime.orElse(null));
       String digest = AppServerSnapshot.digest(doc, environment, execution.maxInputBytes());
       return new PlanReviewWorkflow.Rules(
           List.of(doc), List.of(digest), 0, execution.maxInputBytes(), execution.maxOutputBytes());
@@ -505,7 +551,8 @@ public final class PlanShellExecution
       PlanClient.AccountBinding account) {
     if ("codex-app-server".equals(yaml.type())) {
       var environment =
-          environments.require(yaml, account.registration(), account.billingScope(), launcher);
+          environments.require(
+              yaml, account.registration(), account.billingScope(), runtime.orElse(null));
       return "codex-app-server/" + yaml.id() + "/" + environment.evidenceSha256();
     }
     if (verifiedRoutes.stream()
@@ -528,13 +575,20 @@ public final class PlanShellExecution
     var account = client.delegationBinding(yaml.account());
     activations.requireVerified(
         account.billingScope(), account.registration(), yaml.billingRoute());
-    if (!evidence(yaml, account).equals(activeBackend.get(account.billingScope())))
+    var active = activeBackend.get(account.billingScope());
+    if (active == null || !evidence(yaml, account).equals(active.identity()))
       throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     return new PlanDisclosure.Profile(
         yaml.account(),
         account.registration(),
         yaml.model(),
-        safety.bind(resolved.snapshot().revision(), yaml.id(), yaml.account(), owner.projectId()),
+        safety.bind(
+            app(resolved)
+                ? resolved.snapshot().revision() + "." + active.generation()
+                : resolved.snapshot().revision(),
+            yaml.id(),
+            yaml.account(),
+            owner.projectId()),
         account.billingScope());
   }
 
@@ -703,7 +757,7 @@ public final class PlanShellExecution
         nativeTurn
             ? AppServerSnapshot.operation(
                 client,
-                launcher,
+                runtime.orElseThrow(),
                 ledger,
                 lease,
                 frozen,
@@ -713,7 +767,8 @@ public final class PlanShellExecution
                 timeout,
                 Math.min(
                     execution.maxOutputBytes(), ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
-                fence)
+                fence,
+                recheck)
             : workflow
                 ? new PlanReviewWorkflow(
                     client,

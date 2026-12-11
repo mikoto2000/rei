@@ -34,8 +34,20 @@ public record VerifiedAppServerEnvironments(List<Environment> environments) {
       String generation,
       String scope,
       PlanAppServerClient.Launcher launcher) {
-    var matches =
-        environments.stream().filter(e -> Objects.equals(e.id(), profile.environment())).toList();
+    var environment =
+        require(profile.environment(), profile.account(), generation, scope, launcher);
+    if (!profile.billingRoute().equals(environment.billingRoute())
+        || !profile.model().equals(environment.model())) throw unverified();
+    return environment;
+  }
+
+  Environment require(
+      String id,
+      String account,
+      String generation,
+      String scope,
+      PlanAppServerClient.Launcher launcher) {
+    var matches = environments.stream().filter(e -> Objects.equals(e.id(), id)).toList();
     if (launcher == null || matches.size() != 1) throw unverified();
     var e = matches.getFirst();
     if (e.installationRef() == null
@@ -43,11 +55,11 @@ public record VerifiedAppServerEnvironments(List<Environment> environments) {
         || !launcher.authority().equals(e.launcherAuthority())
         || !launcher.platform().equals(e.platform())
         || !launcher.version().equals(e.version())
-        || !profile.account().equals(e.account())
+        || !account.equals(e.account())
         || !generation.equals(e.registration())
         || !scope.equals(e.providerScope())
-        || !profile.billingRoute().equals(e.billingRoute())
-        || !profile.model().equals(e.model())
+        || e.billingRoute() == null
+        || e.model() == null
         || e.evidenceSha256() == null
         || !e.evidenceSha256().matches("[a-f0-9]{64}")) throw unverified();
     return e;

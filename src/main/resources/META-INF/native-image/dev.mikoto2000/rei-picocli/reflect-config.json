@@ -1907,12 +1907,18 @@
     "fields" : [
       { "name" : "account" },
       { "name" : "connection" },
+      { "name" : "environment" },
       { "name" : "group" },
       { "name" : "offline" },
       { "name" : "profile" },
       { "name" : "refresh" },
       { "name" : "type" }
     ]
+  },
+  {
+    "name" : "dev.mikoto2000.rei.delegationplan.VerifiedAppServerEnvironments$Environment",
+    "allDeclaredConstructors" : true,
+    "allDeclaredMethods" : true
   },
   {
     "name" : "dev.mikoto2000.rei.delegationplan.PlanDisclosure$Document",
