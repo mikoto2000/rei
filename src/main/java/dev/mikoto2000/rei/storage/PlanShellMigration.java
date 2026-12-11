@@ -8,6 +8,20 @@ final class PlanShellMigration {
 
   static void apply(Connection db, boolean pristine) throws SQLException {
     try (var sql = db.createStatement()) {
+      // An older storage version can retain a complete extension. Never recreate its provenance or
+      // receipts.
+      boolean alreadyPresent;
+      try (var table =
+          sql.executeQuery(
+              "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delegation_rollout_origin'")) {
+        alreadyPresent = table.next();
+      }
+      if (alreadyPresent) {
+        verify(db);
+        if (sql.executeUpdate("UPDATE delegation_rollout_origin SET pristine=0 WHERE singleton=1")
+            != 1) throw new SQLException("Missing managed Plan installation provenance");
+        return;
+      }
       sql.execute(
           "CREATE TABLE delegation_rollout_origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1), pristine INTEGER NOT NULL CHECK(pristine IN (0,1))) STRICT");
       try (var origin = db.prepareStatement("INSERT INTO delegation_rollout_origin VALUES(1,?)")) {
@@ -99,6 +113,17 @@ final class PlanShellMigration {
 
   static void verify(Connection db) throws SQLException {
     try (var sql = db.createStatement()) {
+      try (var required =
+          sql.executeQuery(
+              """
+              SELECT (SELECT count(*) FROM delegation_rollout_origin WHERE singleton=1 AND pristine IN (0,1)) +
+                     (SELECT count(*) FROM sqlite_schema WHERE
+                       (type='trigger' AND name='delegation_notice_after_fence' AND tbl_name='delegation_attempts') OR
+                       (type='index' AND name='pending_delegation_notices' AND tbl_name='delegation_notices'))
+              """)) {
+        if (!required.next() || required.getInt(1) != 3)
+          throw new SQLException("Incomplete managed Plan storage");
+      }
       sql.executeQuery(
               """
               SELECT x.pristine, v.boot,v.installation, u.operation,u.activation,u.tokens,

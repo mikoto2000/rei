@@ -82,6 +82,37 @@ class SqlitePlanDispatchOwnershipTest {
     }
   }
 
+  @Test
+  void upgradingRetainedPlanTablesPreservesLegacyOwnershipAndClosesFreshRollout() throws Exception {
+    try (var migrations = new StorageMigrationCoordinator(root)) {
+      migrations.prepare();
+    }
+    reopen().requireLegacy(SCOPE);
+    try (var db =
+            java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+        var sql = db.createStatement()) {
+      sql.execute("DELETE FROM storage_migrations WHERE version=31");
+      sql.execute("PRAGMA user_version=30");
+    }
+    try (var migrations = new StorageMigrationCoordinator(root)) {
+      assertThat(migrations.prepare().backup()).isNotNull();
+    }
+    reopen().requireLegacy(SCOPE);
+    var original = new StorageDatabase(root);
+    var subject = "plan-" + "b".repeat(64);
+    assertThatThrownBy(
+            () -> new PlanShellActivations(original).activate(subject, "registration", "billing"))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    try (var db =
+            java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+        var sql = db.createStatement()) {
+      sql.execute("DROP TRIGGER delegation_notice_after_fence");
+    }
+    try (var migrations = new StorageMigrationCoordinator(root)) {
+      assertThatThrownBy(migrations::prepare).isInstanceOf(java.io.IOException.class);
+    }
+  }
+
   private static Callable<Boolean> assign(CountDownLatch start, Runnable operation) {
     return () -> {
       start.await();

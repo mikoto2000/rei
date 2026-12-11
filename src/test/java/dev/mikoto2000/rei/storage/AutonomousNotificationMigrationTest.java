@@ -98,6 +98,19 @@ class AutonomousNotificationMigrationTest {
     var topic = sources.register("公開利用を許可した話題", true, "fixture");
     try (var db = connection();
         var sql = db.createStatement()) {
+      // Reconstruct version 26 before dropping the tables used by its later extensions.
+      sql.execute("DROP TRIGGER delegation_notice_after_fence");
+      for (var table :
+          List.of(
+              "delegation_shell_activations",
+              "delegation_notices",
+              "delegation_budget_actions",
+              "delegation_parent_usage",
+              "delegation_review_steps",
+              "delegation_snapshot_writers",
+              "delegation_grant_requests",
+              "delegation_verified_plan_routes",
+              "delegation_rollout_origin")) sql.execute("DROP TABLE " + table);
       sql.execute("DROP TABLE delegation_dispatch_routes");
       sql.execute("DROP TABLE delegation_preparations");
       sql.execute("DROP TABLE delegation_protected_attempts");
