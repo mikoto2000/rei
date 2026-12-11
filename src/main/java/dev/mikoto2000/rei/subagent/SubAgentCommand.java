@@ -189,6 +189,11 @@ public class SubAgentCommand implements Callable<Integer> {
     this.attempts = attempts;
   }
 
+  Object pruneSnapshots() {
+    if (attempts == null) throw new DelegationProblem(Code.DELEGATION_UNAVAILABLE);
+    return Map.of("removed", attempts.prune(manualDelegationOwner()));
+  }
+
   Object attempt(String id, dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action) {
     if (attempts == null) throw new DelegationProblem(Code.DELEGATION_UNAVAILABLE);
     return attempts.apply(manualDelegationOwner(), id, action);

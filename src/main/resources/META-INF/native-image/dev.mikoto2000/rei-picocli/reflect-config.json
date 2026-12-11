@@ -1965,6 +1965,11 @@
     ]
   },
   {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$PruneSnapshots",
+    "allDeclaredConstructors" : true,
+    "allDeclaredMethods" : true
+  },
+  {
     "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Policies",
     "allDeclaredConstructors" : true,
     "allPublicConstructors" : true,

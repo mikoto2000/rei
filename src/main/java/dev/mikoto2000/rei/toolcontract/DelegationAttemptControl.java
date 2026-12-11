@@ -7,7 +7,7 @@ import java.util.List;
 public interface DelegationAttemptControl {
   enum Action { SHOW, STOP, RECONCILE }
 
-  record Operation(int ordinal, boolean terminal, Long observedTokens, boolean adopted) {}
+  record Operation(int ordinal, boolean terminal, Long observedTokens, boolean adopted, String summary) {}
   record Report(String attempt, String state, List<Operation> operations, String remoteStop,
       String remoteLookup) {
     public Report {
@@ -15,5 +15,6 @@ public interface DelegationAttemptControl {
     }
   }
 
+  int prune(ReadingRun owner);
   Report apply(ReadingRun owner, String attempt, Action action);
 }

@@ -143,6 +143,7 @@ public final class DelegationCommands {
         Validate.class,
         Reload.class,
         DisableProfile.class,
+        PruneSnapshots.class,
         EnableProfile.class
       })
   public static final class Config extends RootAction {
@@ -184,6 +185,11 @@ public final class DelegationCommands {
         return group.root.administration().template(kind, id, connection);
       });
     }
+  }
+
+  @Command(name = "prune-snapshots", description = "Remove old unreferenced material from the selected settled session")
+  public static final class PruneSnapshots extends ConfigAction {
+    public Integer call() { return group.root.delegationOutput(group.root::pruneSnapshots); }
   }
 
   @Command(name = "validate", description = "Validate v1 YAML without runtime I/O")
