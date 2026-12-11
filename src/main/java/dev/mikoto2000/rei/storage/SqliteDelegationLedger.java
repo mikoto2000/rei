@@ -129,6 +129,10 @@ public final class SqliteDelegationLedger
     this.database = database;
   }
 
+  public ProtectedDelegationSnapshots protectedContents() {
+    return new ProtectedDelegationSnapshots(database);
+  }
+
   public void registerExposureLimit(String scope, int limit) {
     requireReference(scope);
     if (limit <= 0) throw new IllegalArgumentException("Invalid exposure cap");
@@ -154,6 +158,12 @@ public final class SqliteDelegationLedger
   public Attempt prepareProtected(Scope scope, Plan plan) {
     if (plan.payloadDigests().size() != 1)
       throw new IllegalArgumentException("A protected operation needs its own budget receipt");
+    return prepare(scope, plan, true);
+  }
+
+  /** The ordered slots are approved group and repair rules in the protected workflow manifest. */
+  public Attempt prepareReview(Scope scope, Plan plan) {
+    if (!plan.planRef().startsWith("review-v1:")) throw refused("Missing review manifest");
     return prepare(scope, plan, true);
   }
 
@@ -536,6 +546,86 @@ public final class SqliteDelegationLedger
         startTransport);
   }
 
+  /** Bind a derived payload before the only claim that can send it. */
+  public void stageReview(Lease lease, int ordinal, int group, boolean repair, String slot,
+      String payload, ProtectedDelegationSnapshots.Ref material, Instant now) {
+    requireDigest(payload);
+    database.transaction(db -> {
+      var row = owned(db, lease.scope(), lease.attempt());
+      var slots = payloads(row);
+      var history = operations(db, row.id());
+      if (!managed(db, row.id()) || !current(row, lease, now) || ordinal != history.size() + 1
+          || ordinal > slots.size() || !slots.get(ordinal - 1).equals(slot))
+        throw refused("Review step is outside its approved slots");
+      requireManagedReceipts(db, row, now);
+      requireChanged(update(db, """
+          INSERT INTO delegation_review_steps(attempt,ordinal,cohort,kind,digest,source)
+          SELECT ?,?,?,?,?,s.id FROM delegation_snapshots s
+          JOIN delegation_shell_activations a ON a.attempt=? AND a.reserved=1
+          WHERE s.id=? AND s.digest=? AND s.project=? AND s.session=? AND s.principal=?
+          """, row.id(),ordinal,group,repair ? "REPAIR" : "REVIEW",payload,row.id(),
+          material.id(),material.sha256(),lease.scope().project(),lease.scope().session(),lease.scope().principal()));
+      return null;
+    });
+  }
+
+  public void rejectReview(Lease lease, String operation, Instant now) {
+    database.transaction(db -> {
+      var row = owned(db, lease.scope(), lease.attempt());
+      if (!current(row,lease,now)) throw refused("Fenced review");
+      requireChanged(update(db, """
+          UPDATE delegation_review_steps SET rejected=1 WHERE attempt=? AND ordinal=(
+            SELECT ordinal FROM delegation_operations WHERE id=? AND attempt_id=? AND epoch=?
+            AND state='TERMINAL' AND validated_ref IS NULL)
+          """,row.id(),operation,row.id(),lease.epoch()));
+      return null;
+    });
+  }
+
+  public void finishReview(Lease lease, int groups, java.time.Clock clock, java.util.function.Consumer<Runnable> fence) {
+    database.withWriterLock(() -> {
+      fence.accept(() -> finishReview(lease,groups,clock.instant()));
+      return null;
+    });
+  }
+
+  private void finishReview(Lease lease, int groups, Instant now) {
+    database.transaction(db -> {
+      var row = owned(db,lease.scope(),lease.attempt());
+      if (!current(row,lease,now)) throw refused("Fenced review");
+      requireAllowed(db,row.exposureScope());
+      requireStillGranted(db,row,now);
+      requireManagedReceipts(db,row,now);
+      try (var sql = statement(db,"""
+          SELECT COUNT(DISTINCT s.cohort),MAX(s.cohort),COUNT(*)
+          FROM delegation_review_steps s JOIN delegation_operations o
+          ON o.attempt_id=s.attempt AND o.ordinal=s.ordinal
+          WHERE s.attempt=? AND o.validated_ref IS NOT NULL
+          """,row.id()); var result = sql.executeQuery()) {
+        if (groups < 1 || !result.next() || result.getInt(1)!=groups || result.getInt(2)!=groups
+            || result.getInt(3)!=groups) throw refused("Missing validated review group");
+      }
+      fence(db,row,State.COMPLETE);
+      return null;
+    });
+  }
+
+  private static boolean staged(Connection db,String attempt) throws SQLException {
+    try (var sql=statement(db,"SELECT 1 FROM delegation_review_steps WHERE attempt=? LIMIT 1",attempt);
+         var rows=sql.executeQuery()) { return rows.next(); }
+  }
+
+  private static boolean matchesStep(Connection db, String attempt, int ordinal, String digest) throws SQLException {
+    try (var sql=statement(db,"""
+        SELECT 1 FROM delegation_review_steps s WHERE s.attempt=? AND s.ordinal=? AND s.digest=?
+        AND (s.kind='REVIEW' OR EXISTS(SELECT 1 FROM delegation_review_steps p
+            WHERE p.attempt=s.attempt AND p.ordinal=s.ordinal-1 AND p.rejected=1 AND p.cohort=s.cohort))
+        AND NOT EXISTS(SELECT 1 FROM delegation_operations o
+            LEFT JOIN delegation_review_steps p ON p.attempt=o.attempt_id AND p.ordinal=o.ordinal
+            WHERE o.attempt_id=s.attempt AND (o.state<>'TERMINAL' OR (o.validated_ref IS NULL AND p.rejected<>1)))
+        """,attempt,ordinal,digest); var rows=sql.executeQuery()) { return rows.next(); }
+  }
+
   /** Records possible transmission, approval consumption and exposure in the same commit. */
   public Operation claim(Lease lease, int ordinal, String payloadDigest, Instant now) {
     requireDigest(payloadDigest);
@@ -550,8 +640,9 @@ public final class SqliteDelegationLedger
       if (ordinal <= 0
           || ordinal > allowed.size()
           || ordinal != operations.size() + 1
-          || !payloadDigest.equals(allowed.get(ordinal - 1))
-          || operations.stream().anyMatch(previous -> previous.validatedRef() == null))
+          || (staged(db,row.id()) ? !matchesStep(db,row.id(),ordinal,payloadDigest)
+              : !payloadDigest.equals(allowed.get(ordinal - 1))
+                  || operations.stream().anyMatch(previous -> previous.validatedRef() == null)))
         throw refused("Operation is out of sequence or differs from the fixed plan");
       try (var sql =
               statement(
@@ -702,7 +793,7 @@ public final class SqliteDelegationLedger
               row.id(),
               lease.epoch()));
       var history = operations(db, row.id());
-      if (history.size() == payloads(row).size()) fence(db, row, State.COMPLETE);
+      if (history.size() == payloads(row).size() && !staged(db, row.id())) fence(db, row, State.COMPLETE);
       return null;
     });
   }

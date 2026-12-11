@@ -78,6 +78,22 @@ public final class PlanShellActivations {
     });
   }
 
+  /** Excludes adopted groups when an operator proposes an independent U3 attempt. */
+  public java.util.Set<Integer> adoptedGroups(SqliteDelegationLedger.Scope scope, String attempt) {
+    return db.read(connection -> {
+      var groups = new java.util.HashSet<Integer>();
+      try (var sql=connection.prepareStatement("""
+          SELECT s.cohort FROM delegation_review_steps s JOIN delegation_operations o
+          ON s.attempt=o.attempt_id AND s.ordinal=o.ordinal JOIN delegation_attempts a ON a.id=s.attempt
+          WHERE s.attempt=? AND a.project=? AND a.session=? AND a.principal=? AND o.validated_ref IS NOT NULL
+          """)) {
+        sql.setString(1,attempt);sql.setString(2,scope.project());sql.setString(3,scope.session());sql.setString(4,scope.principal());
+        try (var rows=sql.executeQuery()) { while(rows.next()) groups.add(rows.getInt(1)); }
+      }
+      return java.util.Set.copyOf(groups);
+    });
+  }
+
   /** Reserve the one call granted to this host activation only after its human approval. */
   public String reserve(Activation activation) {
     db.transaction(connection -> {

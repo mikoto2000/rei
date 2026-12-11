@@ -52,8 +52,8 @@ class PlanShellExecutionTest {
       """;
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void approvedShellPlanUsesClaimedTransportAndNeverReissues(boolean disconnect) throws Exception {
+  @org.junit.jupiter.params.provider.CsvSource({"false,false","true,false","false,true","true,true"})
+  void approvedShellPlanUsesClaimedTransportAndNeverReissues(boolean disconnect, boolean grouped) throws Exception {
     var wire = new CopyOnWriteArrayList<String>();
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext("/v1/models", exchange -> {
@@ -67,14 +67,14 @@ class PlanShellExecutionTest {
       try (exchange) {
         var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
         wire.add(body);
-        if (disconnect) return;
+        if (disconnect && (!grouped || wire.size() > 1)) return;
         var input = JSON.readTree(JSON.readTree(body).path("input").get(0).path("content").asString());
         var source = input.path("sources").get(0);
         var result = Map.of("conclusion","checked","subagent",Map.of("status","SUCCESS","summary","checked","result",Map.of(),"warnings",List.of()),
-            "findings",List.of(),"proposals",List.of(),"unverified",List.of(),"scope",List.of("docs/a.md"),
-            "references",List.of(Map.of("referenceId",source.path("referenceId").asString(),"path","docs/a.md",
+            "findings",List.of(),"proposals",List.of(),"unverified",List.of(),"scope",List.of(source.path("path").asString()),
+            "references",List.of(Map.of("referenceId",source.path("referenceId").asString(),"path",source.path("path").asString(),
                 "quote","original","sha256",source.path("sha256").asString())));
-        byte[] bytes = ManagedPlanClientFixture.stream(JSON.writeValueAsString(result)).getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = ManagedPlanClientFixture.stream(grouped && !disconnect && wire.size()==1 ? "{}" : JSON.writeValueAsString(result)).getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type","text/event-stream");
         exchange.sendResponseHeaders(200, bytes.length);
         exchange.getResponseBody().write(bytes);
@@ -92,7 +92,7 @@ class PlanShellExecutionTest {
       ManagedPlanOwnershipFixture.provision(ownership, account.billingScope());
       ledger.registerExposureLimit(account.billingScope(), 1);
       var configDir = Files.createDirectory(root.resolve("config"));
-      Files.writeString(configDir.resolve("plan.yaml"), YAML);
+      Files.writeString(configDir.resolve("plan.yaml"), grouped ? YAML.replace("system-prompt: Review sources", "system-prompt: Review sources, limits: {max-repairs: 1}") : YAML);
       var policy = new SubAgentToolPolicy(Set.of());
       var config = new DelegationConfiguration(new DelegationConfigLoader(configDir, policy, ignored -> false));
       var backends = new BackendRegistry(List.of(new PlanHttpDelegationBackend()));
@@ -103,7 +103,8 @@ class PlanShellExecutionTest {
           new AgentEventFactory(clock), event -> {});
       var project = Files.createDirectory(root.resolve("project"));
       Files.createDirectory(project.resolve("docs"));
-      var source = Files.writeString(project.resolve("docs/a.md"),"original");
+      var source = Files.writeString(project.resolve("docs/a.md"), grouped ? "original" + "a ".repeat(17000) : "original");
+      if (grouped) Files.writeString(project.resolve("docs/b.md"), "original" + "b ".repeat(17000));
       var projects = new ProjectService(project,new ProjectRegistry(root.resolve("projects.yaml")));
       try (var selected = projects.newClient().open()) {
         projects.selectSession("test-shell");
@@ -112,12 +113,13 @@ class PlanShellExecutionTest {
         command.configureDelegation(administration);
         command.configureAttempts(new PlanAttemptAdministration(ledger,clock));
         command.configureFixedPlans(new PlanShellExecution(administration,client,ledger,
-            new StorageObjectRegistry(root.resolve("data")),approvals,permissions,clock));
+            new StorageObjectRegistry(root.resolve("data")),approvals,permissions,clock,new dev.mikoto2000.rei.subagent.SubAgentProperties()));
         var output = new StringWriter();
         var shell = new CommandLine(command).setOut(new PrintWriter(output,true));
         assertThat(shell.execute("config","reload")).isZero();
         assertThat(shell.execute("backend","models","--type","plan-http","--account","default","--refresh")).isZero();
         String[] plan = {"plan","inspect","--task","review","--source","docs/a.md","--format","json"};
+        if (grouped) plan = new String[]{"plan","inspect","--task","review","--source","docs/a.md","--source","docs/b.md","--format","json"};
         assertThat(shell.execute(plan)).isEqualTo(4);
         db.transaction(connection -> {
           try (var sql = connection.prepareStatement("INSERT INTO delegation_verified_plan_routes VALUES(?,?,?,1)")) {
@@ -138,17 +140,18 @@ class PlanShellExecutionTest {
         assertThat(new CommandLine(approval).execute("approve",data.path("approval").asString())).isZero();
         Files.writeString(source,"replacement");
         assertThat(shell.execute(run)).as(output.toString()).isEqualTo(disconnect ? 6 : 0);
-        assertThat(wire).singleElement().asString().contains("original").doesNotContain("replacement");
+        int sent = grouped ? (disconnect ? 2 : 3) : 1;
+        assertThat(wire).hasSize(sent).allSatisfy(body -> assertThat(body).contains("original").doesNotContain("replacement"));
         output.getBuffer().setLength(0);
         assertThat(shell.execute("attempt","reconcile",id,"--format","json")).isZero();
         var report = JSON.readTree(output.toString()).path("data");
         assertThat(report.path("state").asString()).isEqualTo(disconnect ? "UNKNOWN" : "COMPLETE");
-        var op = report.path("operations").get(0);
+        var op = report.path("operations").get(sent-1);
         if (disconnect) assertThat(op.path("observedTokens").isNull()).isTrue();
         else assertThat(op.path("observedTokens").asInt()).isEqualTo(34);
         assertThat(op.path("adopted").asBoolean()).isEqualTo(!disconnect);
         assertThat(shell.execute(run)).isEqualTo(6);
-        assertThat(wire).hasSize(1);
+        assertThat(wire).hasSize(sent);
         var notices = new CopyOnWriteArrayList<String>();
         var storage = new StorageObjectRegistry(root.resolve("data"));
         var firstDelivery = new dev.mikoto2000.rei.event.PlanDelegationNotices(storage,event -> {
@@ -169,14 +172,15 @@ class PlanShellExecutionTest {
           var newId = retry.path("plan").asString();
           assertThat(newId).isNotEqualTo(id);
           assertThat(shell.execute("run","--plan",newId)).isEqualTo(3);
-          assertThat(wire).hasSize(1);
+          assertThat(wire).hasSize(sent);
           assertThat(new CommandLine(approval).execute("approve",retry.path("approval").asString())).isZero();
           assertThat(shell.execute("run","--plan",newId)).as(output.toString()).isEqualTo(6);
-          assertThat(wire).hasSize(2);
-          assertThat(wire.get(1)).isEqualTo(wire.get(0));
+          assertThat(wire).hasSize(sent+1);
+          assertThat(wire.get(sent)).isEqualTo(wire.get(sent-1));
+          if (grouped) assertThat(wire.get(sent)).doesNotContain("docs/a.md");
           assertThat(shell.execute("run","--plan",id)).isEqualTo(6);
           assertThat(shell.execute("run","--plan",newId)).isEqualTo(6);
-          assertThat(wire).hasSize(2);
+          assertThat(wire).hasSize(sent+1);
         }
       }
     } finally { server.stop(0); }

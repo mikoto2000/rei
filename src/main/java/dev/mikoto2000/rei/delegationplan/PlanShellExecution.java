@@ -36,10 +36,12 @@ public final class PlanShellExecution implements FixedPlanShell {
   private final DelegationApprovalPort approvals;
   private final ToolPermissionGuard permissions;
   private final Clock clock;
+  private final dev.mikoto2000.rei.subagent.SubAgentProperties budgets;
 
   public PlanShellExecution(DelegationAdministration administration, PlanClient client,
       SqliteDelegationLedger ledger, StorageObjectRegistry storage, DelegationApprovalPort approvals,
-      ToolPermissionGuard permissions, Clock clock) {
+      ToolPermissionGuard permissions, Clock clock, dev.mikoto2000.rei.subagent.SubAgentProperties budgets) {
+    this.budgets = budgets;
     this.administration = administration;
     this.client = client;
     this.ledger = ledger;
@@ -96,8 +98,17 @@ public final class PlanShellExecution implements FixedPlanShell {
       permissions.check("readFile", owner.projectRoot().resolve(source.path()).toString(), owner);
     }
     permissions.checkAuthorizedPlanPolicy(TOOL, profile.model(), owner);
+    var oldRules = rules(resolved,document);
+    if (plan.planRef().startsWith("review-v1:") && !oldRules.slots().equals(plan.payloadDigests()))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    var completed = activations.adoptedGroups(scope,prior);
+    var remaining = new java.util.ArrayList<dev.mikoto2000.rei.subagent.ChatGptSubAgentBackend.Source>();
+    for (int i=0;i<oldRules.groups().size();i++) {
+      if (!completed.contains(i+1)) remaining.addAll(oldRules.groups().get(i).sources());
+    }
+    if (remaining.isEmpty()) throw new DelegationProblem(Code.CONFLICT);
     var copy = new PlanDisclosure.Document(document.root(),owner.runId(),"manual-retry-" + prior,
-        profile, document.agent(), document.instructions(), document.task(), document.sources());
+        profile, document.agent(), document.instructions(), document.task(), remaining);
     return offer(owner, resolved, profile, disclosure.save(owner, copy), prior);
   }
 
@@ -105,12 +116,17 @@ public final class PlanShellExecution implements FixedPlanShell {
       PlanDisclosure.Profile profile, PlanDisclosure.Frozen frozen, String predecessor) {
     String agent = resolved.agent();
     var ref = frozen.reference();
-    var plan = new SqliteDelegationLedger.Plan(owner.runId(), ref.id(), ref.sha256(), ref.id(),
+    var rules = rules(resolved, disclosure.restore(owner,ref));
+    boolean workflow = rules.slots().size()>1;
+    var plan = new SqliteDelegationLedger.Plan(owner.runId(), workflow ? "review-v1:" + ref.id() : ref.id(), ref.sha256(), ref.id(),
         profile.revision(), profile.registration(), profile.billingScope(), profile.model(),
-        clock.instant().plusSeconds(300), List.of(frozen.payloadDigest()));
-    var saved = ledger.prepareProtected(PlanDisclosure.scope(owner), plan);
+        clock.instant().plusSeconds(300), workflow ? rules.slots() : List.of(frozen.payloadDigest()));
+    var saved = workflow ? ledger.prepareReview(PlanDisclosure.scope(owner),plan)
+        : ledger.prepareProtected(PlanDisclosure.scope(owner), plan);
     var sources = frozen.manifest().stream().map(entry -> entry.path() + " [" + entry.sha256() + "]").toList();
-    var summary = String.join(" | ", "Plan HTTP", "1 strict call; token usage and cost are observed and may be unknown; no token or cost ceiling", agent, profile.account(),
+    var summary = String.join(" | ", "Plan HTTP", "Maximum " + rules.slots().size() + " strict calls; " + rules.groups().size() + " frozen groups; at most "
+            + rules.repairs() + " schema repairs using the same group's sources and its previous response; "
+            + "token usage and cost are observed and may be unknown; no token or cost ceiling", agent, profile.account(),
         resolved.profile().billingRoute(), profile.model(), frozen.payloadDigest(), sources.toString());
     if (predecessor != null) summary += " | INDEPENDENT NEW EXECUTION: previous attempt " + predecessor
         + " may still be running or billed. Accept duplicate execution and ONE additional observed exposure; previous usage stays unknown.";
@@ -119,6 +135,14 @@ public final class PlanShellExecution implements FixedPlanShell {
         resolved.profile().id(), approval), predecessor);
     return new Review(saved.id(), approval, profile.model(), resolved.profile().billingRoute(),
         frozen.payloadDigest(), sources);
+  }
+
+  private PlanReviewWorkflow.Rules rules(DelegationAdministration.External resolved, PlanDisclosure.Document doc) {
+    if (budgets.getStandaloneMaxTotalTokens()>0) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    var role = resolved.role().definition();
+    int cap = Math.min(role.maxSteps(),resolved.policy().maxSteps());
+    if (budgets.getStandaloneMaxLlmCalls()>0) cap=Math.min(cap,budgets.getStandaloneMaxLlmCalls());
+    return PlanReviewWorkflow.rules(doc,cap,role.maxRepairs());
   }
 
   private PlanDisclosure.Profile binding(DelegationAdministration.External resolved) {
@@ -144,10 +168,15 @@ public final class PlanShellExecution implements FixedPlanShell {
     if (!frozen.run().equals(owner.runId()) || !frozen.agent().equals(activation.agent())
         || !frozen.profile().equals(binding(resolved))) throw new DelegationProblem(Code.PROFILE_REVOKED);
     var request = PlanDisclosure.fixed(frozen);
-    if (!plan.payloadDigests().equals(List.of(request.payloadDigest()))) throw new DelegationProblem(Code.CONFLICT);
+    var rules = rules(resolved,frozen);
+    boolean workflow = plan.planRef().startsWith("review-v1:");
+    var expectedSlots = workflow ? rules.slots() : List.of(request.payloadDigest());
+    if (!plan.payloadDigests().equals(expectedSlots)) throw new DelegationProblem(Code.CONFLICT);
     var decision = approval(attempt, plan);
     Runnable recheck = () -> {
       administration.requireExternal(resolved);
+      if (budgets.getStandaloneMaxTotalTokens()>0 || (budgets.getStandaloneMaxLlmCalls()>0
+          && budgets.getStandaloneMaxLlmCalls()<expectedSlots.size())) throw new DelegationProblem(Code.PROFILE_DENIED);
       if (!frozen.profile().equals(binding(resolved))) throw new DelegationProblem(Code.PROFILE_REVOKED);
       for (var source : frozen.sources()) {
         if (!resolved.policy().permitsSource(source.path())) throw new DelegationProblem(Code.PROFILE_DENIED);
@@ -169,13 +198,15 @@ public final class PlanShellExecution implements FixedPlanShell {
         ? resolved.policy().timeout() : resolved.role().definition().timeout();
     if (timeout.compareTo(Duration.ofSeconds(25)) > 0) timeout = Duration.ofSeconds(25);
     var lease = ledger.acquire(scope, id, UUID.randomUUID().toString(), clock.instant(), timeout);
-    var operation = new PlanHttpOperation(client, request, ledger, lease,
-        new ProtectedPlanOutcomes(snapshots, scope, id, frozen, resolved.role().definition(), clock),
-        clock, timeout, ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES,
-        start -> administration.withExternalFence(resolved, () -> {
+    java.util.function.Consumer<Runnable> fence = start -> administration.withExternalFence(resolved, () -> {
           recheck.run();
           approvals.withPreparedFence(owner, decision, activation.approval(), start);
-        }));
+        });
+    PlanHttpDelegationBackend.Operation operation = workflow
+        ? new PlanReviewWorkflow(client,ledger,snapshots,lease,owner,resolved.role().definition(),rules,clock,timeout,fence)
+        : new PlanHttpOperation(client, request, ledger, lease,
+            new ProtectedPlanOutcomes(snapshots,scope,id,frozen,resolved.role().definition(),clock),
+            clock,timeout,ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES,fence);
     var bound = new PlanHttpDelegationBackend.Binding(plan.model(), activation.agent(), frozen.task(),
         scope.project(), scope.session(), operation);
     var running = administration.startExternal(resolved, frozen.task(), owner, bound);

@@ -10,12 +10,12 @@ import java.util.function.Predicate;
  *
  * <p>Prepare a bounded, ordered plan before dispatch; no provider retry or source mutation.
  */
-final class ExternalSourcePartitioner {
+public final class ExternalSourcePartitioner {
   /** 外部から直接インスタンス化させないためのコンストラクター。 */
   private ExternalSourcePartitioner() {}
 
   /** 補助エージェントへの委譲で用いる分割を返す。 */
-  static <T> List<List<T>> split(List<T> sources, Predicate<List<T>> fits) {
+  public static <T> List<List<T>> split(List<T> sources, Predicate<List<T>> fits) {
     var groups = new ArrayList<List<T>>();
     split(List.copyOf(sources), fits, groups);
     return List.copyOf(groups);

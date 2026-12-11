@@ -48,7 +48,7 @@ final class ProtectedPlanOutcomes implements PlanHttpOperation.Outcomes {
     var parsed = PlanReviewResultContract.verify(result.text(), definition, expected,
         document.sources(), errors, definition.semanticValidation());
     if (!errors.isEmpty() || parsed == null || parsed.status() != SubAgentOutput.Status.SUCCESS)
-      throw new IllegalArgumentException("Review failed its role or evidence contract");
+      throw new dev.mikoto2000.rei.subagent.SubAgentValidationException(errors);
     var accepted = new SubAgentResult(document.agent(), attempt, SubAgentResult.Status.COMPLETED,
         parsed.summary(), started, clock.instant(), parsed, List.of());
     return new PlanHttpOperation.Validation(save(parsed.summary()), accepted);

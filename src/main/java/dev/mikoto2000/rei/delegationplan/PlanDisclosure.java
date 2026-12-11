@@ -43,6 +43,10 @@ final class PlanDisclosure {
       sources = List.copyOf(sources);
     }
 
+    Document withInput(String nextTask, List<ChatGptSubAgentBackend.Source> fixedSources) {
+      return new Document(root,run,goal,profile,agent,instructions,nextTask,fixedSources);
+    }
+
     @Override
     public String toString() {
       return "PlanDisclosure[protected]";
