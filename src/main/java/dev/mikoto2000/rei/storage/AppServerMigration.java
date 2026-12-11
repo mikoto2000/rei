@@ -38,7 +38,7 @@ final class AppServerMigration {
         var row =
             sql.executeQuery(
                 "SELECT sql FROM sqlite_schema WHERE type='table' AND name='delegation_app_sessions'")) {
-      if (!row.next() || !SCHEMA.strip().equals(row.getString(1)))
+      if (!row.next() || !SCHEMA.strip().equals(row.getString(1).strip()))
         throw new SQLException("Unexpected App Server journal schema");
     }
   }
