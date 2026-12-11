@@ -37,3 +37,7 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 ## 10-C と 10-D の Tool 境界
 
 10-C は Tool-free の固定 Snapshot で実装できる。10-D は Phase 8 との実施順にかかわらず共通契約の成立と SDK 固有の制御能力を有効化前に確認する。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r37)。
+
+## 次の Backend での共通化
+
+10-C が先なら SDK 通知、外部参照、終了と採否を既存 SSE・RPC と比較し、具体的な利用箇所に基づく共通化レビューを担当する。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r38)。

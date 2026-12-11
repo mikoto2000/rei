@@ -15,3 +15,16 @@ Phase 6 の Tool-free は固定 Snapshot に対する暫定的な安全制限。
 | 復旧 | 要求の重複と結果の再配送を別々に識別する。Tool 副作用の重複、実行後・送信前の障害、送信後の切断、Runtime・ホストの再起動を試す。失効・停止後は送信や採用を遮断し、配送済みか不明なら曝露と証拠を保持する。結果不明の操作を自動再送しない。 |
 
 Phase 7 は CLI ごとに Tool 制御境界を確認し、10-A〜C は Tool-free の固定 Snapshot で進められる。Phase 8 の上位機能統合までに共通ホスト Tool 契約を設計レビューする。10-D が先行する場合も有効化前に共通契約を成立させ、対象 SDK の実際の能力と照合する。永続化構造、Tool protocol、製品に提供する範囲はこのレビューで決定する。
+
+## R38
+
+`FixedSnapshotBackend` が所有者と固定 Binding を検査し、`FixedSnapshotOperation` と台帳が発行・停止・採用を順序づける。Phase 7 または 10-C の先に着手する側で、新 Backend の具体的な呼び出し箇所を次表に加え、R35 の再利用範囲を決め直す。
+
+| 現行の場所 | 次の Backend で突き合わせる意味 |
+| --- | --- |
+| `PlanShellExecution`、`PlanDisclosure.Document/Profile`、`PlanBudgetManagement` | 受付主体、固定入力・モデル・宛先、承認消費、操作の発行、予約・曝露。HTTP の複数グループと修復の発行枠を保持する。 |
+| `FixedSnapshotOperation.Transport` の戻り値 `PlanSseAssembler.Result` | HTTP は SSE の部分出力、response ID、終端・利用量・エラーを解釈する。App Server は `AppServerSnapshot` → `ManagedAppServerTurn` で RPC 通知を解釈し同じ結果型へ写す。CLI の部分 stdout・exit code、SDK callback の完了を、それだけで推論の確定・課金停止の証拠にしない。 |
+| `SqliteDelegationLedger`、App Server の journal | 発行 intent と外部参照、process・thread・turn・item の寿命、停止要求、確認済み終端、通信断による結果不明を独立して扱う。観測イベントの順序、重複、再配送、restart 後の帰属を比較する。 |
+| `ProtectedPlanOutcomes`、`PlanAttemptAdministration`、`PlanDelegationNotices` | 証拠・成果の保存、ホストの検証、採否、所有者への照会、監査・通知の意味を比較する。終端証拠だけを受け取ったケースや停止後の到着を採用に変換しない。 |
+
+比較には観測された使用量の単位（累積／差分、呼び出し／turn）、不明分、課金確定の情報源を含める。HTTP の詳細と各 Backend 固有の粒度を保存し、同じ意味と利用箇所が実証できた契約だけを共通化する。Provider 固有の SDK 型を共通 SPI に露出しない。新しいクラス名や継承構造はこの段階で決めない。既存 HTTP と App Server の試験を同じ変更で走らせる。

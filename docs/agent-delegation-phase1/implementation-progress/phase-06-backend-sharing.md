@@ -21,3 +21,7 @@ HTTP は送信バイト列、SSE、厳密な発行回数、グループ別レビ
 | Phase 10-C | `FixedSnapshotBackend` と操作 claim を候補にする。SDK が実際に発行する操作、内部の再試行、Tool 戻り値、停止・状態取得・使用量の意味を先に特性化する。 |
 
 R33 の既存環境移行は Phase 9、R34 の複数 Grant は Phase 8 の予定を維持する。R36 の横断レビュー改善と後続 Backend の依存追加は今回の差分に含まれない。
+
+## 次の Backend での共通化
+
+現在の Plan 型と新 Backend の実利用箇所を、Phase 7 と 10-C の早い方で比較する。 [判断と検証条件](review-r37-r40.md#r38)。

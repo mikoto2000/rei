@@ -109,3 +109,7 @@ Local の `local-only` は [接続先クラスの制限](../../local-delegation.
 ## Phase 5 の現行差分
 
 固定単一操作の Plan HTTP 接続と現行の能力境界を [Phase 5 の実装記録](../implementation-progress/phase-05.md#plan-http-と現行の制約) に記録した。
+
+## 次の Backend での共通化
+
+外部操作の発行・観測・外部終端・採否を新 Backend の実利用箇所で比較し、共通 SPI への追加を判断する。 [判断と検証条件](../implementation-progress/review-r37-r40.md#r38)。
