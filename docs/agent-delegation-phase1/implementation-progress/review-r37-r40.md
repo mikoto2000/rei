@@ -37,8 +37,8 @@ Phase 7 は CLI ごとに Tool 制御境界を確認し、10-A〜C は Tool-free
 | --- | --- |
 | 管理者 | 既存の Spring Boot `rei.chatgpt-plan.execution.timeout`。既定 10 分、正の Duration で最大 30 分。単位付きの `90s`、`2m` や ISO-8601 の `PT90S` を指定できる。0、負値、上限超過は設定エラー。 |
 | Role・Policy | 各 `limits.timeout` の既定は 2 分。単位は `s`・`m`・`h`、先頭 0 のない正整数 1〜5 桁、最大 24 時間。Profile に独立した timeout はない。 |
-| 承認済み計画・lease | 計画は作成から 5 分で失効する。実行時の上限は管理者・Role・Policy・計画残時間・準備済み承認残時間・lease 上限（5 分）の最短。承認待ち時間は計画残時間から差し引く。lease の owner／epoch は一回の取得で全期間を覆い、更新は不要。失効・停止後の再取得や更新は行わない。v1 App Server は手動・per-run のみ。親 Run と Standing Grant は適用外で、既存の拒否を維持する。 |
-| 起動・RPC・turn | 起動を含む同一の残時間を引き継ぐ。版 probe は最大 10 秒かつ残時間以内。初期化 handshake、個々の RPC 応答、turn 通知は残りの単調時計予算を共有し、RPC ごとにリセットしない。短い polling で現行権限、承認、登録、lease を再確認する。 |
+| 承認済み計画・lease | 計画は作成から 5 分で失効する。実行時の上限は管理者・Role・Policy・計画残時間・準備済み承認残時間・lease 上限（5 分）の最短。台帳の期限はミリ秒精度で、承認待ち時間は計画残時間から差し引く。lease の owner／epoch は一回の取得で全期間を覆い、更新は不要。失効・停止後の再取得や更新は行わない。v1 App Server は手動・per-run のみ。親 Run と Standing Grant は適用外で、既存の拒否を維持する。 |
+| 起動・RPC・turn | 起動を含む同一の残時間を引き継ぐ。ワーカーの受付時点で失効・停止していれば、登録情報の取得・更新にも着手しない。版 probe は最大 10 秒かつ残時間以内。初期化 handshake、個々の RPC 応答、turn 通知は残りの単調時計予算を共有し、RPC ごとにリセットしない。短い polling で現行権限、承認、登録、lease を再確認する。 |
 | ホスト待機・外部実行 | Backend の完了待ちも有限。壁時計の承認期限と取得時からの単調経過の早い方で待機を切る。送信前の writer fence と採用時の検証を維持する。ホストの期限で provider の停止や課金終了は証明できない。 |
 | 停止後 | 相関済み turn には best-effort interrupt、セッション close、所有プロセスの後始末を行う。Windows の watchdog と WSL の片付け猶予は追加推論の許可を与えない。発行済みは UNKNOWN、曝露・不明使用量を保持して自動再送を禁止する。有限の後着観測窓で同じ thread/turn の終端と累積使用量を保存できる。未達の証拠は不明のままとし、遅延結果を採用しない。 |
 

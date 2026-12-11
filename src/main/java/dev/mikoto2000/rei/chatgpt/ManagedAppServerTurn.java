@@ -27,6 +27,8 @@ public final class ManagedAppServerTurn {
       Consumer<Runnable> claim,
       PlanAppServerRpc.Journal journal) {
     long deadline = System.nanoTime() + timeout.toNanos();
+    if (!timeout.isPositive()) throw ChatGptException.of(ChatGptException.Code.TIMEOUT);
+    if (cancelled.getAsBoolean()) throw ChatGptException.of(ChatGptException.Code.CANCELLED);
     try (var tracked = client.begin(account, registration, model)) {
       var invalidated = tracked.invalidated().toCompletableFuture();
       var lease = client.managedAppLease(account, registration, model, scope);
