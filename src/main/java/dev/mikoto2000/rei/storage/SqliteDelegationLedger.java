@@ -370,7 +370,7 @@ public final class SqliteDelegationLedger
                 SELECT 1 FROM delegation_preparations WHERE attempt_id=? AND approval_receipt=? AND valid_until>?
                 """,
                 row.id(),
-                row.approval(),
+                row.grant()==null ? row.approval() : "grant-use-"+row.id(),
                 now.toEpochMilli());
         var rows = sql.executeQuery()) {
       if (!rows.next()) throw refused("Protected source receipts are missing or expired");
@@ -399,6 +399,55 @@ public final class SqliteDelegationLedger
               grant.perActivation(),
               grant.lifetime(),
               grant.expires().toEpochMilli()));
+      return null;
+    });
+  }
+
+  public record GrantRequest(String lineage,String name,String revision,String digest,String run,Instant deadline) {}
+
+  public GrantRequest grantRequest(Scope scope, GrantRequest proposed) {
+    return database.transaction(db -> {
+      update(db,"""
+          INSERT INTO delegation_grant_requests(lineage,project,session,principal,name,revision,digest,run,deadline)
+          VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+          """,proposed.lineage(),scope.project(),scope.session(),scope.principal(),proposed.name(),
+          proposed.revision(),proposed.digest(),proposed.run(),proposed.deadline().toEpochMilli());
+      try (var sql=statement(db,"""
+          SELECT lineage,name,revision,digest,run,deadline FROM delegation_grant_requests
+          WHERE project=? AND session=? AND principal=? AND name=?
+          """,scope.project(),scope.session(),scope.principal(),proposed.name());var row=sql.executeQuery()) {
+        if (!row.next() || !row.getString(4).equals(proposed.digest())) throw refused("Grant revision differs");
+        return new GrantRequest(row.getString(1),row.getString(2),row.getString(3),row.getString(4),
+            row.getString(5),Instant.ofEpochMilli(row.getLong(6)));
+      }
+    });
+  }
+
+  public boolean grantActive(String lineage,String digest,Instant now) {
+    return database.read(db -> grant(db,lineage,now).filter(g -> g.bindingDigest().equals(digest)).isPresent());
+  }
+
+  /** Replace a per-run decision only with an active, separately human-approved host scope. */
+  public void prepareGranted(Scope scope,String id,String digest,String lineage,String scopeDigest,
+      String activation,String budget,Instant now) {
+    database.transaction(db -> {
+      var row=owned(db,scope,id);
+      var g=grant(db,lineage,now).orElseThrow(() -> refused("Grant unavailable"));
+      if (!row.digest().equals(digest) || !managed(db,id) || !g.bindingDigest().equals(scopeDigest)
+          || row.deadline()<=now.toEpochMilli()) throw refused("Grant differs from frozen authority");
+      if (row.state()==State.READY && lineage.equals(row.grant()) && activation.equals(row.activation())) return null;
+      if (row.state()!=State.PREPARED) throw refused("Attempt already decided");
+      int prepared=update(db,"""
+          INSERT INTO delegation_preparations(attempt_id,approval_receipt,budget_receipt,snapshot_id,valid_until)
+          SELECT p.attempt_id,?,?,p.snapshot_id,? FROM delegation_protected_attempts p
+          JOIN delegation_shell_activations a ON a.attempt=p.attempt_id
+          JOIN delegation_grant_requests r ON r.lineage=? AND r.project=? AND r.session=? AND r.principal=?
+          WHERE p.attempt_id=? AND a.run=? AND a.reserved=1 AND a.predecessor IS NULL
+          ""","grant-use-"+id,budget,Math.min(g.expires().toEpochMilli(),row.deadline()),lineage,
+          scope.project(),scope.session(),scope.principal(),id,activation);
+      requireChanged(prepared);
+      requireChanged(update(db,"UPDATE delegation_attempts SET grant_lineage=?,activation=?,state='READY' WHERE id=? AND state='PREPARED'",
+          lineage,activation,id));
       return null;
     });
   }

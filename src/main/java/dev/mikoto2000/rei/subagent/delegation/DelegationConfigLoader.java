@@ -329,12 +329,13 @@ final class DelegationConfigLoader {
   }
 
   private static DelegationDefinitions.Policy policy(Object input) {
-    var p = Fields.of(input, "policy", "id", "enabled", "access", "limits", "approval");
+    var p = Fields.of(input, "policy", "id", "enabled", "access", "limits", "approval", "budget", "standing-grants");
     var access =
         p.mapping(
             "access",
             "data-mode",
             "paths",
+            "max-snapshot-bytes",
             "tool-allow",
             "filesystem",
             "shell",
@@ -353,7 +354,8 @@ final class DelegationConfigLoader {
         || access.flag("network", false)
         || access.flag("redelegate", false)) throw invalid("POLICY_UNSUPPORTED", "policy.access");
     var approval = p.mapping("approval", "external", "side-effects");
-    if (!(fixed ? "per-run" : "deny").equals(approval.text("external", "deny"))
+    String external=approval.text("external","deny");
+    if (!(fixed ? Set.of("standing","per-run").contains(external) : "deny".equals(external))
         || !"deny".equals(approval.text("side-effects", "deny")))
       throw invalid("POLICY_UNSUPPORTED", "policy.approval");
     var tools = access.strings("tool-allow", 32);
@@ -365,6 +367,30 @@ final class DelegationConfigLoader {
     var limits = p.mapping("limits", "timeout", "max-steps", "max-attempts", "host-parallel");
     limits.number("max-attempts", 1, 1, 1);
     limits.number("host-parallel", 1, 1, 1);
+    var grants = new LinkedHashMap<String,DelegationDefinitions.Grant>();
+    for (var entry : p.items("standing-grants")) {
+      var grant = readGrant(entry,paths);
+      put(grants,grant.id(),grant);
+    }
+    if (external.equals("standing") != !grants.isEmpty()) throw invalid("INVALID_GRANT_POLICY","standing-grants");
+    int snapshotBytes = access.number("max-snapshot-bytes",262144,1,1048576);
+    if (!fixed && (access.values().containsKey("max-snapshot-bytes") || p.values().containsKey("budget")))
+      throw invalid("POLICY_UNSUPPORTED","policy");
+    var units = p.mapping("budget","units").mapping("units","llm-calls","tokens","attempts","external-concurrency");
+    int calls = 16;
+    for (var name : units.values().keySet()) {
+      String unit = (String)name;
+      var budget = units.mapping(unit,"mode","limit");
+      if ("tokens".equals(unit)) {
+        if (!budget.required("mode").equals("observed") || budget.values().containsKey("limit"))
+          throw invalid("BUDGET_UNSUPPORTED","tokens");
+      } else {
+        if (!budget.required("mode").equals("strict") || !budget.values().containsKey("limit"))
+          throw invalid("BUDGET_UNSUPPORTED",unit);
+        int limit=budget.number("limit",1,1,"llm-calls".equals(unit)?16:1);
+        if ("llm-calls".equals(unit)) calls=limit;
+      }
+    }
     return new DelegationDefinitions.Policy(
         id(p.required("id"), "policy.id"),
         tools,
@@ -374,7 +400,25 @@ final class DelegationConfigLoader {
         p.flag("enabled", true),
         "read".equals(access.text("filesystem", "none"))
             ? DelegationDefinitions.DirectFilesystem.READ
-            : DelegationDefinitions.DirectFilesystem.NONE, paths);
+            : DelegationDefinitions.DirectFilesystem.NONE, paths, Math.min(snapshotBytes,262144),grants,calls);
+  }
+
+  private static DelegationDefinitions.Grant readGrant(Object input, Set<String> policyPaths) {
+    var grant=Fields.of(input,"standing-grant","id","scope","paths","operations","expires-at","limits");
+    var scope=grant.mapping("scope","subjects","projects","roles","agents","profiles","auth-refs","model-modes","billing-routes","purposes");
+    for (String field: List.of("subjects","projects","roles","agents","profiles","auth-refs","billing-routes","purposes"))
+      if (scope.strings(field,32).isEmpty()) throw invalid("EMPTY_GRANT_SCOPE",field);
+    var paths=grant.strings("paths",32);
+    if (!scope.strings("model-modes",1).equals(Set.of("explicit")) || paths.isEmpty()
+        || !policyPaths.containsAll(paths) || !grant.strings("operations",2).equals(Set.of("dispatch","snapshot-send")))
+      throw invalid("GRANT_SCOPE_UNSUPPORTED","scope");
+    var limits=grant.mapping("limits","per-activation-attempts","lifetime-attempts");
+    if (!limits.values().containsKey("lifetime-attempts")) throw invalid("REQUIRED_FIELD","lifetime-attempts");
+    int lifetime=limits.number("lifetime-attempts",1,1,10000);
+    return new DelegationDefinitions.Grant(id(grant.required("id"),"grant.id"),scope.strings("subjects",32),
+        scope.strings("projects",32),scope.strings("roles",32),scope.strings("agents",32),scope.strings("profiles",32),
+        scope.strings("auth-refs",32),scope.strings("billing-routes",32),scope.strings("purposes",32),paths,
+        java.time.Instant.parse(grant.required("expires-at")),limits.number("per-activation-attempts",1,1,lifetime),lifetime);
   }
 
   private static DelegationDefinitions.Agent agent(Object input) {
