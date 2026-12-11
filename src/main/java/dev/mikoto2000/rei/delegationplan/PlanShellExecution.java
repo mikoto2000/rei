@@ -107,6 +107,7 @@ public final class PlanShellExecution
             || resolved.policy().grants().isEmpty()))
       throw new DelegationProblem(Code.PROFILE_DENIED);
     var profile = binding(resolved);
+    ledger.requireAdmission(PlanDisclosure.scope(owner), profile.billingScope());
     var role = resolved.role();
     String instructions =
         role.definition().systemPrompt()
@@ -266,7 +267,15 @@ public final class PlanShellExecution
   public Object grants(ReadingRun selected, String action, String id, String expect) {
     SubAgentRunner.requireShellDelegationOwner(selected);
     var owner = selected;
-    if ("list".equals(action)) return administration.configuredGrants();
+    if ("list".equals(action))
+      return administration.configuredGrants().stream()
+          .map(name ->
+              Map.of(
+                  "grant",
+                  name,
+                  "record",
+                  ledger.grantStatus(PlanStandingGrants.lineage(owner, name), clock.instant())))
+          .toList();
     if ("revoke".equals(action)) {
       if (expect != null && !administration.grantTarget(id).snapshot().revision().equals(expect))
         throw new DelegationProblem(Code.CONFLICT);
@@ -518,6 +527,8 @@ public final class PlanShellExecution
     Runnable recheck =
         () -> {
           active.run();
+          if (!frozen.goal().startsWith("manual-retry-"))
+            ledger.requireAdmission(scope, frozen.profile().billingScope());
           administration.requireExternal(resolved);
           if (tokenCeiling.getAsLong() > 0
               || (callCeiling.getAsInt() > 0 && callCeiling.getAsInt() < expectedSlots.size()))

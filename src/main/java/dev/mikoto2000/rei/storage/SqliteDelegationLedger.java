@@ -229,6 +229,36 @@ public final class SqliteDelegationLedger
     });
   }
 
+  /**
+   * An operational hold blocks ordinary admissions independently of any external concurrency
+   * charge.
+   */
+  public void requireAdmission(Scope owner, String exposure) {
+    boolean held =
+        database.read(db -> {
+          try (var sql =
+                  statement(
+                      db,
+                      """
+                      SELECT 1 FROM delegation_attempts a JOIN delegation_operations o ON o.attempt_id=a.id
+                      WHERE a.project=? AND a.session=? AND a.principal=? AND a.exposure_scope=?
+                        AND a.state='UNKNOWN' AND o.state='POSSIBLE'
+                        AND NOT EXISTS(SELECT 1 FROM delegation_budget_actions d WHERE d.operation=o.id AND d.kind='release-hold' AND d.applied=1)
+                      LIMIT 1
+                      """,
+                      owner.project(),
+                      owner.session(),
+                      owner.principal(),
+                      exposure);
+              var rows = sql.executeQuery()) {
+            return rows.next();
+          }
+        });
+    if (held)
+      throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+          dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.CONFLICT);
+  }
+
   public Optional<Attempt> inspect(Scope scope, String id) {
     return database.read(db -> {
       var row = find(db, scope, "id", id);
@@ -496,6 +526,35 @@ public final class SqliteDelegationLedger
             return null;
           });
         }));
+  }
+
+  public java.util.Map<String, Object> grantStatus(String lineage, Instant now) {
+    return database.read(db -> {
+      try (var sql =
+              statement(
+                  db,
+                  """
+                  SELECT g.revoked,g.expires,g.per_activation,g.lifetime,(SELECT COUNT(*) FROM delegation_grant_debits d WHERE d.lineage=g.lineage)
+                  FROM delegation_grants g WHERE g.lineage=?
+                  """,
+                  lineage);
+          var row = sql.executeQuery()) {
+        if (!row.next()) return java.util.Map.of("state", "APPROVAL_REQUIRED");
+        return java.util.Map.of(
+            "state",
+            row.getInt(1) != 0
+                ? "REVOKED"
+                : row.getLong(2) <= now.toEpochMilli() ? "EXPIRED" : "RECORDED",
+            "expires",
+            Instant.ofEpochMilli(row.getLong(2)).toString(),
+            "perActivation",
+            row.getInt(3),
+            "lifetime",
+            row.getInt(4),
+            "consumed",
+            row.getInt(5));
+      }
+    });
   }
 
   /** Replace a per-run decision only with an active, separately human-approved host scope. */

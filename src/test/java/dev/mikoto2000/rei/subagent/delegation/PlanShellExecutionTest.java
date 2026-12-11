@@ -520,6 +520,8 @@ class PlanShellExecutionTest {
             assertThat(wire).hasSize(sent);
           }
           output.getBuffer().setLength(0);
+          assertThat(shell.execute(plan)).isEqualTo(6);
+          output.getBuffer().setLength(0);
           assertThat(shell.execute("budget", "usage", id, "--format", "json")).isZero();
           assertThat(JSON.readTree(output.toString()).path("data").path("unknownUsage").asInt())
               .isEqualTo(1);
@@ -556,6 +558,8 @@ class PlanShellExecutionTest {
           assertThat(shell.execute("budget", "holds", id, "--format", "json")).isZero();
           var holds = JSON.readTree(output.toString()).path("data");
           assertThat(holds.path("holdReleased").asBoolean()).isTrue();
+          assertThat(shell.execute(plan)).isZero();
+          assertThat(wire).hasSize(sent);
           assertThat(holds.path("unconfirmedExternal").asInt()).isEqualTo(1);
           assertThat(holds.path("unknownUsage").asInt()).isEqualTo(1);
           output.getBuffer().setLength(0);
