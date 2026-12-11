@@ -86,6 +86,31 @@ class PlanAppServerRpcTest {
     }
   }
 
+  @Test
+  void terminalAndUsageArrivingBeforeTurnReplyAreCorrelatedAfterAcceptance() {
+    var session = new Fake();
+    session.incoming.remove(TURN);
+    session.incoming.addAll(List.of(USAGE, USAGE, done("completed"), TURN));
+    var result = run(session, () -> false, path -> fail("unexpected tool")).result();
+    assertEquals(PlanSseAssembler.State.COMPLETED, result.state());
+    assertEquals(17, result.totalTokens());
+    assertEquals(
+        1,
+        session.sent.stream().filter(n -> "turn/start".equals(n.path("method").asText())).count());
+  }
+
+  @Test
+  void terminalWithoutThreadOwnerCannotProveCompletion() {
+    var result =
+        run(
+                new Fake(done("completed").replace("\"threadId\":\"thread-1\",", "")),
+                () -> false,
+                path -> "")
+            .result();
+    assertEquals(PlanSseAssembler.State.OUTCOME_UNKNOWN, result.state());
+    assertTrue(result.text().isEmpty());
+  }
+
   /** 同一終端を利用することを確認する。 */
   @Test
   void pinnedWindowsHandshakeUsesSameTerminalAndBudgetProtocol() {

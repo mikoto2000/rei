@@ -97,6 +97,10 @@ public final class PlanAppServerRpc {
   /** 使用状況。 */
   private Integer usage;
 
+  // turn/started and even turn/completed can arrive before the reply identifying the turn.
+  // Frames are counted against the same byte/event bounds in next() and checked on delivery.
+  private final java.util.Deque<JsonNode> pendingTurnFrames = new java.util.ArrayDeque<>();
+
   /** 引き渡し済み／中断要求された。 */
   private boolean dispatched, interruptRequested;
 
@@ -253,7 +257,7 @@ public final class PlanAppServerRpc {
       if (!running.path("turn").path("status").asText().equals("inProgress"))
         throw ChatGptException.of(PROTOCOL);
       for (; ; ) {
-        JsonNode frame = next();
+        JsonNode frame = pendingTurnFrames.isEmpty() ? next() : pendingTurnFrames.removeFirst();
         var method = frame.path("method").asText();
         var p = frame.path("params");
         if (!frame.path("method").isTextual() || !p.isObject()) throw ChatGptException.of(PROTOCOL);
@@ -337,6 +341,8 @@ public final class PlanAppServerRpc {
             throw ChatGptException.of(PERMISSION_DENIED);
           }
         } else if (method.equals("thread/tokenUsage/updated")) {
+          if (!thread.equals(p.path("threadId").asText())
+              || !turn.equals(p.path("turnId").asText())) throw ChatGptException.of(PROTOCOL);
           var n = p.path("tokenUsage").path("total").path("totalTokens");
           if (!n.isIntegralNumber() || !n.canConvertToInt() || n.intValue() < 0)
             throw ChatGptException.of(PROTOCOL);
@@ -345,7 +351,8 @@ public final class PlanAppServerRpc {
           onUsage.accept(usage);
         } else if (method.equals("turn/completed")) {
           var terminal = p.path("turn");
-          if (!turn.equals(terminal.path("id").asText())) throw ChatGptException.of(PROTOCOL);
+          if (!thread.equals(p.path("threadId").asText())
+              || !turn.equals(terminal.path("id").asText())) throw ChatGptException.of(PROTOCOL);
           String status = terminal.path("status").asText();
           if (status.equals("completed") && denied == 0) {
             String answer = null;
@@ -441,13 +448,15 @@ public final class PlanAppServerRpc {
       var n = next();
       if (n.has("id")) {
         if (!n.path("id").isIntegralNumber()
+            || !n.path("id").canConvertToInt()
             || n.path("id").intValue() != id
             || n.has("method")
             || n.has("error")
             || !n.path("result").isObject()) throw ChatGptException.of(PROTOCOL);
         return n.get("result");
       }
-      if (!n.has("method")) throw ChatGptException.of(PROTOCOL);
+      if (!n.path("method").isTextual()) throw ChatGptException.of(PROTOCOL);
+      if (method.equals("turn/start")) pendingTurnFrames.addLast(n);
     }
     throw ChatGptException.of(PROTOCOL);
   }
