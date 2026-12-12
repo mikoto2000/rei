@@ -53,3 +53,23 @@
 元の Attempt debit を増やさず、Tool、送信、外部サービス、追加 turn、モデル観測を別々に記録。turn の累積 usage は同じ stream の最新一貫値で集計し、親と D に重複加算しない。追加 turn は初回契約外。モデル変更や追加呼出、部分値・欠損を採否と別に保存し、不明課金を残す。受け取った終端が D まで覆う証明がなければ D は未解消。R41 に従い割込後も有限に drain する。
 
 合格条件は [D 群](test-strategy.md)と[依頼書](implementation-briefs/phase-08-d.md)。10-D は SDK 個別の宣言・Permission・callback・使用量、10-E は再接続・継続・自動化、10-F は隔離実装を別検証する。初回 Tool・Backend は上記制限なら技術選定可能。動的な探索、外部サービスや自動公開への拡張は別の設計判断が必要。
+
+## R59 同一 turn の追加発行
+
+[SqliteDelegationLedger](../../src/main/java/dev/mikoto2000/rei/storage/SqliteDelegationLedger.java).claim が制限するのは scope 内の POSSIBLE 行（特定の U3 predecessor 調整あり）。requireAdmission の同一 owner の運用保留とも別。[DelegationConfigLoader](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java) の budget.units は tokens が observed、attempts と external-concurrency の strict 上限は 1、llm-calls は最大 16。spawned の strictConcurrency / strict calls は非対応。[PlanBudgetManagement](../../src/main/java/dev/mikoto2000/rei/delegationplan/PlanBudgetManagement.java).handle は usage / holds / exposure を同じ status から返し、spawned の add-budget は attempts、strictConcurrency なら add-parallel を拒否する。この設定・旧表示・既存 U3 を子送信枠に読み替えない。
+
+初回の成功例は **Attempt 1、実体 1、turn 1、実行 K 1、親 P と応答 D の発行 2、両方未確認なら曝露 2**。内部推論数は UNKNOWN。per-run のため Grant debit は 0。将来 Grant が正当に使える経路でも同じ Attempt の初回だけ 1。人が許可した専用配備でのみ、同じ原資に対し通常枠 1 のほか親に従属する D 専用 1、総曝露上限 2 を設定。個別の管理者上限・計画・承認と整合し全 writer が共通計数する場合だけ利用可。従来の max_active=1 のまま加算例外を設けない。通常発行の同時制限 1 を別途強制し、残った D のために旧経路も拘束する。専用枠の誤用を防げない共存構成は停止。
+
+| 単位 | 予約 → 消費または占有 | 解放・表示 |
+|---|---|---|
+| Attempt / 親予算 | 実行前に既存全必要枠を確保、子登録と初回 claim に対応。D の費用上限も計画 | 一試行。既消費は返さず、未使用証明のある予約だけ閉鎖後に返す |
+| 管理 Runtime 同時数 | 起動前予約 → instance 起動意図で 1 | 所有個体と子孫の終了確認まで保持。外部曝露と無関係 |
+| 管理 turn 同時数 | turn 開始前予約 → 開始意図で 1 | 元 turn 終端の確認まで保持。切断だけなら不明 |
+| Host Tool | K 受理で一枠 → 実行 CAS で一回消費 | 固定取得に失敗しても再消費・返金なし |
+| Operation 発行数 / 未終端数 | P と D の slot を固定。各 claim で一回消費し未終端に加算 | 回数は通算。対象別の終端で未終端だけ減少。未送信の D 予約は発行数に含めない |
+| 未確認外部曝露 | P 前に P と D の容量を別予約、各 claim で当該予約を POSSIBLE に置換 | 予約と使用中を重複計数しない。D が未発行なら送信権閉鎖・未発行証明後だけ解放。発行後は下記の効果別証明が必要 |
+| 内部 model calls・tokens・費用・課金 | 強制不能な Strict は拒否。Observed の明示許可がある範囲で相関済みの値を追記 | 小計・報告額・確定値・不明を分離。外部同時数、非同期処理や請求確定を上記のホスト上限から推測しない |
+
+ホストが強制する上五行と曝露の**許可枠**だけを個別の Strict とする。S writer で既存 POSSIBLE ＋未使用予約＋新規必要量を全経路で検査。事前に上限 1 と分かれば P 前に拒否、既発行後の縮小・競合なら D の発行ゼロ。D のみ、既存逐次 claim と別の限定分岐で、同じ owner / epoch・lease と原資、未終端 P、元 instance / thread / turn、唯一の K と結果、四つの認可、固定 frame、残期限を照合。D 予約の一回消費、決定使用、子 ordinal、POSSIBLE を一括 commit。R56 の開始検査・独立 witness を経て元 RPC へ。P 終端が先なら D を閉鎖し、D 先行なら両方を照合する。親子併存は他の並列発行に使用不可。
+
+送信済み、RPC 受領、追加推論、turn 完了、Provider 終端、課金停止を別記録にする。両方を閉じるには、D の受領より後で、同じ turn の終端がその送信と派生処理をすべて含み継続が残らないという実証済み契約・相関証拠が必要。P だけ確認なら D、D だけなら P の曝露を保持。両方不明なら 2。停止や使用量報告だけでは減らさない。usage は instance・turn・stream・単位別に一つの累積系列を持ち、更新順と単調性を照合。例 40 → 70 → 70、内訳 D=30 なら親への増分は 40 と 30 の一回ずつ、総量 70。重複・古い値は増減ゼロ。独立差分は一意な証拠と非重複性を確認した場合のみ加算。矛盾・欠落なら小計と不明を残し照合。
