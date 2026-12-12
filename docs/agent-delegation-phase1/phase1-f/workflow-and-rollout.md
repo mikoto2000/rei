@@ -2,6 +2,8 @@
 
 ## 公開 Workflow
 
+初回は [8-F の限定経路](../../agent-delegation-phase8/isolated-implementation-workflow-design.md)と[P8-U1=C](../../agent-delegation-phase8/confirmed-decisions.md)を適用する。
+
 ```mermaid
 sequenceDiagram
   participant U as 利用者
@@ -13,11 +15,13 @@ sequenceDiagram
   W->>A: plan と grant を照合
   U->>A: 作業範囲と実行を承認
   W->>G: 予定した base から Worktree を作成
-  W->>D: 実装とテストを委譲
-  D-->>W: 差分と結果
+  W->>D: 限定した変更提案を委譲
+  D-->>W: 固定資料への提案
+  W->>G: ホストが検査と隔離適用を行い管理テストで成果を固定
   W->>D: 別の評価者に評価を委譲
   D-->>W: 評価と根拠
-  U->>A: 差分を受領し commit を承認
+  U->>A: 評価済みの固定成果を受領
+  U->>A: 受領とは別に commit を承認
   W->>G: 承認した head を commit
   U->>A: 対象と head を再確認し merge を承認
   W->>G: claim を照合して merge
@@ -74,3 +78,5 @@ U4 は明示的な所有関係と allowlist を満たす旧 ExternalAgent 固有
 各 Release 段階で、[R33 の移行手順](../implementation-progress/review-r33-r36.md#r33-既存環境の移行) に従って対象ごとの owner・保留・操作証跡を引き継ぐ。U0 で既存領域と旧経路利用済み口座を診断し、U2〜U3 の切替では旧新規受付の停止、未確定分の照合、発行権移行、新規受付開始に個別の判定を置く。旧経路は残存 ID の照合先を確保してから撤去する。切り戻し時の受付停止と対象の保留も個別に記録する。
 
 Release 段階 U3（入口統合）とは別に、[利用者判断 U3](../confirmed-decisions.md) は旧実行が不明のままの独立した新規委譲を扱う。U4 の処分承認を R33 の移行や有効化の前提に含めない。
+
+[Phase 9 の R62 ゲート](implementation-briefs/phase-09.md#r62-経路別の切替と撤去判定)を入口・利用契約別に適用する。限定 Workflow が成功しても旧の非代替機能と未解消成果を保持し、認証・課金変更、所有権移転、撤去、U4 処分を個別に判断する。

@@ -56,4 +56,4 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 
 上位 Run と複数 Grant を設計するときは、Grant の個別 lifetime と口座共通の消費・不明曝露を区別し、Copilot と Claude の単一支払主体・単一スコープ制限に照合する。[R55 の解除・試験条件](../../implementation-progress/review-r51-r55.md)
 
-設計レビュー案は [R34 の七判断](../../../agent-delegation-phase8/standing-grant-design-r34.md) と [R37 の実行・追加開示](../../../agent-delegation-phase8/host-tool-and-disclosure-design-r37.md) に記録した。実装時の合格証拠と、[独立評価者の未決事項](../../../agent-delegation-phase8/user-decision-points.md)は別途確認する。
+設計レビュー案は [R34 の七判断](../../../agent-delegation-phase8/standing-grant-design-r34.md) と [R37 の実行・追加開示](../../../agent-delegation-phase8/host-tool-and-disclosure-design-r37.md) に記録した。[P8-U1=C](../../../agent-delegation-phase8/confirmed-decisions.md) は確定済み。独立評価は必須とし、異なる実効モデルの要求を評価 Policy で指定する。[R56〜R62 の設計対応](../../../agent-delegation-phase8/review-r56-r62.md)と追加試験を各依頼書で適用する。限定経路の合格と旧経路の撤去は[別判定](phase-09.md#r62-経路別の切替と撤去判定)。
