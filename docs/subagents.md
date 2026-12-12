@@ -224,3 +224,5 @@ Codex CLI の固定資料レビューを停止した後は、`/subagent attempt 
 ## Claude Code による固定資料のレビュー
 
 `claude-code` は手動で人間が資料と送信先を承認する限定レビュー用の Profile です。`/subagent backend status <profile> --format json` で設定と有効化状態を確認できます。標準配布の実環境判定は **NOT READY** です。旧 `/agent claude` は既存の購読認証を使用します。新経路のモデル確認、公開前の資料確認、元の Session からの停止・使用量照会を運用手順にまとめています。[設定例と手順](agent-delegation-phase1/implementation-progress/phase-07-b-claude-code.md)
+
+Claude Code の `attempt show` / `reconcile` は元の Session の会計証拠を表示する。`budget usage` の `reportedCostUsd` は CLI 推計額、`confirmedCostUsd` は未確定を表す null。全 API 登録が同じ曝露枠を共有するため、独立した支払者の登録も他の未確認操作により停止する場合がある。[照会・移行条件](agent-delegation-phase1/implementation-progress/review-r51-r55.md)
