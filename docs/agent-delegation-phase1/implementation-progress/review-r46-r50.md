@@ -68,3 +68,18 @@ writer は claim の処理が戻った後に動く。DB・承認のフェンス�
 **配布物での照合。** Windows x64 と WSL2 Linux x64 の公式配布物の hash を再照合した。空の専用 home と限定環境で `features list` を実行し、該当キーだけを省いた場合は `stable true`、製品と同じ設定では `stable false` を両 OS で確認した。推論・ログイン・認証状態の探索は不要だった。既存設定でこの特定の retry は閉じている。 [固定版の feature 既定値](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/features/src/lib.rs#L1345-L1350)
 
 **有効化前の証拠。** 同じ配備・明示モデル・認証主体・課金経路で、送信されたモデル、実効モデル、reroute、再認証、切断、内部の再送、Tool loop・追加 turn、外部発行回数、停止・請求を照合する。照合できるまで Provider のモデル呼び出し回数は Strict に含めない。7-B でも採用版と配備に固有のイベントと課金契約から調べる。
+
+## R50
+
+Phase 7-B で比較する単位を下表に示す。今回、共通 SPI、継承関係、永続状態の追加はない。
+
+| 同じ責務なら再利用を検討する処理 | 各 CLI で実際に比較する点 |
+| --- | --- |
+| 登録済み executable と制御済みの起動 | どの時点で発行し得るか。配備 hash、OS 隔離、許可、claim と実プロセスを対応付けられるか。 |
+| 固定 stdin、writer、独立した stdout/stderr、上限と有限 drain | 入力の承認単位、最初・途中の失効確認、pipe 詰まり、端点継承、終了後の未読分、診断、未確認時の一時領域保全を実プロセスで比較する。 |
+| 期限、取消、プロセス停止、子孫と専用 home/cwd、限定環境、cleanup | 起動前・実行中・クラッシュ後の OS 所有権、外部停止、CLI の終了証拠を比較する。R47 の writer は新規発行の権限を持たない。 |
+| 既存の採否・台帳 | `FixedSnapshotOperation`、`SnapshotObservation`、`ProtectedPlanOutcomes` が既に担う claim、観測、保護保存、検証・採否を使う。CLI 通知型を共通 SPI に渡さない。 |
+
+認証、起動引数、Provider 設定、stdin の符号化、JSONL / stream-json の意味、thread・Session owner、実効モデル、利用量の単位、終端・exit code、Tool・Permission、retry、外部 Session 復旧は各 Backend の契約として検査する。`CodexCliEvents`・`CodexCliJournal` の型を、Claude Code の schema や台帳の前提にしない。
+
+7-B の順序は [正式な実装依頼書](../phase1-f/implementation-briefs/phase-07.md#7-b-の作業順序) に定める。R35・R38 に従い、実際の二つの利用箇所で意味と異常時の振る舞いが一致したものを抽出する。Phase 8 は複数 Grant と共有原資、追加開示・ホスト Tool の認可／会計、Phase 9 は新旧経路の所有権・既存曝露の移行、Phase 11 は実環境別の有効化証拠と Native 配布の採否を引き継ぐ。R33〜R45 の担当時期は従来の計画に従う。

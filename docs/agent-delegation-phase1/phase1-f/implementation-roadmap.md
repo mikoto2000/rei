@@ -62,3 +62,5 @@ Local 経路の拒否、停止、異常結果は既存保証を保持する。�
 Phase 7 と 10-A〜C は Tool-free で着手できる。共通契約は Phase 8 までにレビューし、先行する 10-D ではホスト Tool 有効化前に成立させる。 [判断と検証条件](../implementation-progress/review-r37-r40.md#r37)。
 
 [R41〜R45 の担当フェーズと着手条件](../implementation-progress/review-r41-r45.md#後続の担当)。
+
+7-A の独立レビューでは stdin の失効と有限待機を検証し、実環境の隔離・回収・モデル証拠を開通条件に追加した。7-B は別作業として、旧 Claude Code の特性化から開始する。 [レビュー判断](../implementation-progress/review-r46-r50.md)・[7-B の作業順序](implementation-briefs/phase-07.md#7-b-の作業順序)

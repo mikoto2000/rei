@@ -218,3 +218,5 @@ Goal内のdelegateTask / delegateTasksでは、子の初回呼び出し・各Too
 ## Copilot による固定資料のレビュー
 
 この機能は JVM 版（Spring Boot JAR）の手動委譲で利用する設計です。管理者が配布物、利用権、課金経路、隔離と異常終了時の回収を実証した構成が必要です。GraalVM Native Image 版で Copilot の起動を選ぶと、推論前に `CAPABILITY_UNVERIFIED` と診断します。[JVM 版の管理設定](agent-delegation-phase1/implementation-progress/phase-10-b-administration.md)・[対応範囲とリリース判断](agent-delegation-phase1/implementation-progress/review-r41-r45.md#r44)
+
+Codex CLI の固定資料レビューを停止した後は、`/subagent attempt show <plan> --format json` で入力の異常・終端・観測小計を、`/subagent budget exposure <plan>` で残った外部曝露を確認できます。入力の終了や課金を確認できない場合は、同じ計画を再送せず `/subagent attempt reconcile <plan>` で照合します。 [入力診断の読み方](agent-delegation-phase1/implementation-progress/review-r46-r50.md#r47)

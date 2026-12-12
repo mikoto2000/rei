@@ -32,3 +32,5 @@ Codex CLI の手動固定資料レビューを追加した。 [製品経路と�
 Windows x64 の公式 Runtime 起動と、公式 Java SDK を通す固定 Snapshot 委譲を実装した。運用例と対象別の判定を参照する。 [SDK と Runtime](phase-10-a-sdk-and-runtime.md) · [登録とモデル](phase-10-b-administration.md) · [固定 Snapshot](phase-10-c-fixed-snapshot.md) · [R38](phase-10-backend-sharing.md) · [検証記録](phase-10-a-c-verification.md)
 
 [A〜C 独立レビューの判断と後続工程](review-r41-r45.md)。 [最終検証と個別判定](review-r41-r45-verification.md)。
+
+7-A レビュー後の stdin と停止・照合の契約、および実環境の未確認事項は [R46〜R50](review-r46-r50.md) を参照。

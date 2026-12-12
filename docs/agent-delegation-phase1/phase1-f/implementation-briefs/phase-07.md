@@ -51,3 +51,14 @@ CLI の終了、停止確認、部分出力、使用量を既存の SSE・RPC �
 Codex CLI と Claude Code ごとに、管理された実行体・依存物と実際のインストール領域を特定する。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r40)。
 
 [各 CLI の停止・回収、後着観測、口座単位の曝露、R35/R38 の検証事項](../../implementation-progress/review-r41-r45.md#後続の担当)。
+
+## 7-B の作業順序
+
+1. 旧 Claude Code の実行入口、認証、停止、結果保存を特性化する。
+2. 採用 CLI の Session owner、イベント、出力・使用量、モデル・retry、Tool、プロセス回収と実効隔離を調べる。
+3. 管理・固定 Snapshot・人間承認・予算・claim から保護保存、採否、照合まで製品経路を通す。
+4. Codex CLI と同じ責務を持つ実際の呼出箇所を特定する。
+5. stdin の失効、出力 drain、終了・回収等を障害試験で比較し、意味が一致する部分だけを抽出する。
+6. 新旧 Codex CLI と Claude Code の製品経路を両 OS で回帰検証する。
+
+判断対象は [R50 の引き継ぎ表](../../implementation-progress/review-r46-r50.md#r50) に記載した。
