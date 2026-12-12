@@ -1,0 +1,168 @@
+package dev.mikoto2000.rei.subagent.delegation;
+
+import dev.mikoto2000.rei.chatgpt.PlanClient;
+import dev.mikoto2000.rei.copilot.CopilotInstallation;
+import dev.mikoto2000.rei.delegationplan.CodexCliAdmission;
+import dev.mikoto2000.rei.delegationplan.CodexCliInstallations;
+import dev.mikoto2000.rei.delegationplan.PlanShellExecution;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * No network or real credentials. The native fixture consumes precisely the shipped exec argv and
+ * stdin.
+ */
+final class CodexCliFixture {
+  private CodexCliFixture() {}
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+
+  static void install(
+      PlanShellExecution shell,
+      Path root,
+      String mode,
+      PlanClient.AccountBinding account,
+      String review)
+      throws Exception {
+    Path install = Files.createDirectory(root.resolve("install"));
+    boolean windows = System.getProperty("os.name").startsWith("Windows");
+    Path binary = install.resolve(windows ? "codex.exe" : "codex");
+    var lines = new java.util.ArrayList<String>();
+    lines.add(
+        "{\"type\":\"thread.started\",\"thread_id\":\"00000000-1234-1234-1234-123456789abc\"}");
+    lines.add("{\"type\":\"turn.started\"}");
+    String kind = mode.equals("cli-tool") ? "command_execution" : "agent_message";
+    lines.add(
+        JSON.writeValueAsString(
+            Map.of(
+                "type",
+                "item.completed",
+                "item",
+                Map.of("id", "item_0", "type", kind, "text", review))));
+    String end =
+        JSON.writeValueAsString(
+            Map.of(
+                "type",
+                "turn.completed",
+                "usage",
+                Map.of(
+                    "input_tokens",
+                    mode.equals("cli-no-usage") ? 0 : 5,
+                    "output_tokens",
+                    mode.equals("cli-no-usage") ? 0 : 2,
+                    "cached_input_tokens",
+                    0,
+                    "reasoning_output_tokens",
+                    0)));
+    if (!mode.equals("cli-incomplete")) lines.add(end);
+    if (mode.equals("cli-duplicate")) lines.add(end);
+    if (mode.equals("cli-extra")) lines.add("{\"type\":\"turn.started\"}");
+    if (mode.equals("cli-broken")) lines.add("{");
+    if (mode.equals("cli-limit")) lines.add("x".repeat(300000));
+    Files.writeString(install.resolve("events"), String.join("\n", lines) + "\n");
+    String version = mode.equals("cli-version") ? "0.0.0" : CodexCliInstallations.VERSION;
+    String args =
+        "-a never exec --ephemeral --skip-git-repo-check --ignore-rules --json --model allowed -";
+    if (windows) {
+      Path src = root.resolve("Peer.cs");
+      Files.writeString(
+          src,
+          """
+          using System;
+          using System.IO;
+          class Peer {
+            static int Main(string[] argv) {
+              if (String.Join(" ",argv)=="--version") {Console.WriteLine("codex-cli VERSION");return 0;}
+              string install=AppDomain.CurrentDomain.BaseDirectory;
+              string root=Path.GetDirectoryName(install.TrimEnd(Path.DirectorySeparatorChar));
+              string home=Environment.GetEnvironmentVariable("CODEX_HOME");
+              File.AppendAllText(Path.Combine(root,"issued"),home+Environment.NewLine);
+              string input=Console.In.ReadToEnd();
+              if (String.Join(" ",argv)!="ARGS" || !input.Contains("original") || input.Contains("replacement")
+                  || !input.Contains("Review sources") || Path.GetDirectoryName(Environment.CurrentDirectory)!=home
+                  || String.IsNullOrEmpty(Environment.GetEnvironmentVariable("REI_PLAN_ACCESS_TOKEN"))
+                  || Environment.GetEnvironmentVariable("OPENAI_API_KEY")!=null) return 13;
+              Console.Write(File.ReadAllText(Path.Combine(install,"events"))); Console.Out.Flush();
+              if ("MODE"=="cli-stop") {using(var watcher=new FileSystemWatcher(root,"release")) {
+                watcher.EnableRaisingEvents=true;
+                if(!File.Exists(Path.Combine(root,"release")))watcher.WaitForChanged(WatcherChangeTypes.Created,10000);
+              }}
+              return "MODE"=="cli-nonzero"?9:0;
+            }
+          }
+          """
+              .replace("VERSION", version)
+              .replace("ARGS", args)
+              .replace("MODE", mode));
+      var csc =
+          Path.of(
+              System.getenv("SystemRoot"), "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+      var compiler =
+          new ProcessBuilder(csc.toString(), "/nologo", "/out:" + binary, src.toString())
+              .redirectErrorStream(true)
+              .redirectOutput(root.resolve("compile.log").toFile())
+              .start();
+      try {
+        if (!compiler.waitFor(15, TimeUnit.SECONDS) || compiler.exitValue() != 0)
+          throw new AssertionError("Fixture compilation failed");
+      } finally {
+        if (compiler.isAlive()) compiler.destroyForcibly();
+      }
+    } else {
+      Files.writeString(
+          binary,
+          """
+          #!/usr/bin/python3 -I
+          import os,sys,pathlib,select
+          install=pathlib.Path(__file__).resolve().parent
+          if sys.argv[1:]==['--version']:
+              print('codex-cli VERSION')
+              sys.exit(0)
+          home=os.environ['CODEX_HOME']
+          with (install.parent/'issued').open('a') as out: print(home,file=out)
+          data=sys.stdin.read()
+          if (' '.join(sys.argv[1:])!='ARGS' or 'original' not in data or 'replacement' in data
+              or 'Review sources' not in data or pathlib.Path.cwd().parent!=pathlib.Path(home)
+              or not os.getenv('REI_PLAN_ACCESS_TOKEN') or os.getenv('OPENAI_API_KEY')): sys.exit(13)
+          sys.stdout.buffer.write((install/'events').read_bytes()); sys.stdout.flush()
+          if 'MODE'=='cli-stop': select.select([],[],[],10)
+          sys.exit(9 if 'MODE'=='cli-nonzero' else 0)
+          """
+              .replace("VERSION", version)
+              .replace("ARGS", args)
+              .replace("MODE", mode));
+      Files.setPosixFilePermissions(
+          binary, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+    }
+    var registered =
+        new CodexCliInstallations.Installation(
+            "fixture",
+            "fixture-install",
+            install,
+            CopilotInstallation.treeDigest(install),
+            HexFormat.of()
+                .formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(binary))),
+            CopilotInstallation.platform(),
+            CodexCliInstallations.VERSION,
+            "default",
+            account.registration(),
+            account.billingScope(),
+            "fixture-plan",
+            "allowed");
+    CodexCliAdmission isolated =
+        candidate -> {
+          if (!registered.equals(candidate))
+            throw new IllegalArgumentException("Different fixture deployment");
+        };
+    shell.configureCodexCli(
+        new CodexCliInstallations(List.of(registered)),
+        mode.equals("cli-unverified") ? Optional.empty() : Optional.of(isolated));
+  }
+}
