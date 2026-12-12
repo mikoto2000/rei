@@ -15,6 +15,10 @@
 | 切り戻し | 種別単位で閉じる。未確定 process/session は照合待ち |
 | 残留依存とリスク | Windows と他 OS の process 管理の差、catalog unsupported |
 
+## 7-A と 7-B の進捗
+
+7-A は Codex CLI の手動固定資料レビューを製品経路に接続した。実環境は配備別の立証待ち。7-B は未着手で、Claude Code の認証・Session owner・出力・使用量を個別に検証する。 [7-A の設定と運用](../../implementation-progress/phase-07-a-codex-cli.md)・[共通処理と引き継ぎ](../../implementation-progress/phase-07-a-backend-sharing.md)・[検証](../../implementation-progress/phase-07-a-verification.md)
+
 ## 実装を始める前に
 
 [Phase 1 の確定方針](../../confirmed-decisions.md)、[レビュー反映](../../phase1-e/review-r10-r15.md)、[Phase 1-F 計画](../README.md) を確認してください。当該 Phase の主要参照は [component-and-backend-migration.md](../component-and-backend-migration.md) · [backend-contract-tests.md](../backend-contract-tests.md) です。fetch 後に最新 origin/main と前 Phase の成果 SHA を比較し、差分が触れる機能・設定 schema・DB・権限を確認してください。前提が変わっていた場合は影響を示して実装計画を更新し、契約の変更が必要な場合はレビューに戻してください。
