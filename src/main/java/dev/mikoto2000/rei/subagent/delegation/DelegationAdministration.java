@@ -126,6 +126,7 @@ public final class DelegationAdministration {
 
   public void registerParentAuthority(
       dev.mikoto2000.rei.toolcontract.ParentCommands.Authority authority) {
+    if (Thread.holdsLock(registration)) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
     synchronized (registration) {
       if (!authority.installed()
           || (parents != null && parents != authority && parents.installed()))
@@ -135,6 +136,7 @@ public final class DelegationAdministration {
   }
 
   public <T> T changeAuthority(java.util.function.Supplier<T> update) {
+    if (Thread.holdsLock(registration)) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
     dev.mikoto2000.rei.toolcontract.ParentCommands.Authority bound;
     synchronized (registration) {
       bound = parents;

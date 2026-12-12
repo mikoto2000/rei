@@ -64,6 +64,29 @@ class DelegationAdministrationTest {
     org.mockito.Mockito.verifyNoInteractions(connections);
   }
 
+  @Test
+  void initialAuthorityCannotRegisterOrReenterDuringAnUnboundConfigUpdate() {
+    var admin = admin(mock(ChatConnectionService.class));
+    var first = mock(dev.mikoto2000.rei.toolcontract.ParentCommands.Authority.class);
+    var second = mock(dev.mikoto2000.rei.toolcontract.ParentCommands.Authority.class);
+    when(first.installed()).thenReturn(true);
+    when(second.installed()).thenReturn(true);
+    admin.changeAuthority(() -> {
+      assertThatThrownBy(() -> admin.registerParentAuthority(first))
+          .hasMessageContaining("OWNERSHIP_UNAVAILABLE");
+      assertThatThrownBy(() -> admin.changeAuthority(() -> true))
+          .hasMessageContaining("OWNERSHIP_UNAVAILABLE");
+      return true;
+    });
+    admin.registerParentAuthority(first);
+    assertThatThrownBy(() -> admin.registerParentAuthority(second))
+        .hasMessageContaining("OWNERSHIP_UNAVAILABLE");
+    when(first.installed()).thenReturn(false);
+    admin.registerParentAuthority(second);
+    assertThatThrownBy(() -> admin.registerParentAuthority(first))
+        .hasMessageContaining("OWNERSHIP_UNAVAILABLE");
+  }
+
   private DelegationAdministration admin(ChatConnectionService connections) {
     return new DelegationAdministration(
         new DelegationConfiguration(

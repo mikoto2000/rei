@@ -26,7 +26,7 @@ public final class ParentBoot
   private final Object mutex = new Object();
 
   private boolean changing;
-  private final java.util.Set<Key> live = new java.util.HashSet<>();
+  private final java.util.Map<Key, Runnable> live = new java.util.HashMap<>();
 
   @Override
   public boolean installed() {
@@ -45,7 +45,7 @@ public final class ParentBoot
       require(installed() && !changing);
       verify();
       changing = true;
-      roots = java.util.List.copyOf(live);
+      roots = java.util.List.copyOf(live.keySet());
     }
     try {
       for (var root : roots) stop(root);
@@ -72,7 +72,7 @@ public final class ParentBoot
   <T> T guard(Key key, Runnable authority, java.util.function.Supplier<T> work) {
     require(!inside());
     synchronized (mutex) {
-      require(installed() && !changing && live.contains(key));
+      require(installed() && !changing && authority != null && live.get(key) == authority);
       active(key);
       authority.run();
       verify();
@@ -216,15 +216,27 @@ public final class ParentBoot
 
   void active(Key k) {
     verify();
+    witness(name(k), k);
+    require(
+        Files.notExists(directory.resolve(name(k) + ".pending"), LinkOption.NOFOLLOW_LINKS)
+            && Files.notExists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS));
+    origin.current(k);
+  }
+
+  void childWitness(Key k, String receipt) {
+    witness("child-" + receipt, k);
+  }
+
+  private void witness(String name, Key k) {
+    var path = directory.resolve(name);
     try {
       require(
-          Files.readString(directory.resolve(name(k))).equals(ParentActivation.digest(k))
-              && Files.notExists(directory.resolve(name(k) + ".pending")));
-    } catch (IOException e) {
+          Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+              && Files.readString(path).equals(ParentActivation.digest(k)));
+    } catch (IOException | RuntimeException e) {
       failed = true;
       throw new IllegalStateException("Parent ownership unknown", e);
     }
-    origin.current(k);
   }
 
   // Read-only diagnostics. A pending record is not proof of an S commit.
@@ -274,6 +286,7 @@ public final class ParentBoot
       verify();
       require(!changing && installed());
       current.run();
+      verify();
       require(Files.notExists(directory.resolve(name(k))));
       record(name(k), ParentActivation.digest(k));
       try {
@@ -297,7 +310,7 @@ public final class ParentBoot
                   == 1);
           return null;
         });
-        live.add(k);
+        live.put(k, current);
         return new ParentActivation(this, k, current);
       } catch (RuntimeException e) {
         failed = true;

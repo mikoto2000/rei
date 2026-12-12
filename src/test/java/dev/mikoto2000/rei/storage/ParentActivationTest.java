@@ -554,6 +554,22 @@ class ParentActivationTest {
   }
 
   @Test
+  void doesNotAcceptAnUnverifiedFileSystemProvider() throws Exception {
+    try (var archive =
+        java.nio.file.FileSystems.newFileSystem(
+            base.resolve("unknown.zip"), java.util.Map.of("create", "true"))) {
+      var file = Files.createFile(archive.getPath("/owner"));
+      assertThatThrownBy(
+              () -> {
+                try (var lock = new ParentOwnerLock(file)) {
+                  lock.verify();
+                }
+              })
+          .isInstanceOf(IllegalStateException.class);
+    }
+  }
+
+  @Test
   void anotherJvmCannotAcquireTheBootLock() throws Exception {
     var independent = Files.createDirectory(base.resolve("independent"));
     try (var boot = new ParentBoot(db, origin, independent)) {
@@ -718,7 +734,7 @@ class ParentActivationTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"installation", "ownership-v1", "independent", "data"})
+      strings = {"installation", "ownership-v1", "independent", "data", "root", "child"})
   void replacedIdentityFencesAdoptionButKeepsUsage(String changed) throws Exception {
     var independent = Files.createDirectory(base.resolve("independent"));
     try (var boot = new ParentBoot(db, origin, independent)) {
@@ -754,6 +770,15 @@ class ParentActivationTest {
         Files.move(retired, original);
       } else {
         Path witness = independent.resolve(changed);
+        if (changed.equals("root") || changed.equals("child")) {
+          try (var files = Files.list(independent)) {
+            witness =
+                files
+                    .filter(f -> f.getFileName().toString().startsWith(changed + "-"))
+                    .findFirst()
+                    .orElseThrow();
+          }
+        }
         Files.move(witness, base.resolve("previous"));
         if ("installation".equals(changed)) Files.copy(base.resolve("previous"), witness);
       }
@@ -792,6 +817,8 @@ class ParentActivationTest {
       var original =
           new ParentOrigin.Key(
               run.root(), "project", "session", "local-shell", "parent", "task", "policy");
+      assertThatThrownBy(() -> boot.guard(original, () -> {}, calls::incrementAndGet))
+          .isInstanceOf(IllegalStateException.class);
       run.beforeModel();
       run.accept("protected", List.of(local("x")), List.of());
       assertThatThrownBy(() ->

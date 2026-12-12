@@ -214,6 +214,7 @@ public final class ParentActivation implements ParentCommands {
                 ref),
             StandardCharsets.UTF_8);
     return guard(() -> {
+      boot.childWitness(key, s.receipt());
       java.util.Objects.requireNonNull(permissions.get(s.receipt()), "Unverified projection").run();
       boot.origin.response(key, s, ref.encoded(), digest(value));
       return value;
@@ -269,8 +270,10 @@ public final class ParentActivation implements ParentCommands {
         touch(c);
         return null;
       });
-      for (var slot : slots)
+      for (var slot : slots) {
+        boot.childWitness(key, slot.receipt());
         java.util.Objects.requireNonNull(permissions.get(slot.receipt())).run();
+      }
       ScopedValue.where(ParentOrigin.ACK, ack).run(save);
       return null;
     });
@@ -341,6 +344,7 @@ public final class ParentActivation implements ParentCommands {
 
     void check(Connection c, String id) throws SQLException {
       touch(c);
+      boot.childWitness(key, slot.receipt());
       require(
           update(
                   c,
@@ -424,6 +428,7 @@ public final class ParentActivation implements ParentCommands {
 
     public void startLocal(Runnable subscribe) {
       guard(() -> {
+        boot.childWitness(key, slot.receipt());
         boot.db.transaction(c -> {
           touch(c);
           require(
@@ -487,6 +492,7 @@ public final class ParentActivation implements ParentCommands {
 
     public boolean reserveLocal(java.util.function.BooleanSupplier reserve) {
       return guard(() -> {
+        boot.childWitness(key, slot.receipt());
         boot.db.transaction(c -> {
           touch(c);
           require(
@@ -533,6 +539,7 @@ public final class ParentActivation implements ParentCommands {
     }
 
     private void adoptHeld() {
+      boot.childWitness(key, slot.receipt());
       writeHeld(c -> {
         require(
             update(

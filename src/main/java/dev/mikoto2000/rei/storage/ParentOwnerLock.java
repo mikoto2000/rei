@@ -71,7 +71,10 @@ final class ParentOwnerLock implements AutoCloseable {
   }
 
   private static String identity(Path path) throws IOException {
-    require(path.equals(path.toRealPath()) && !Files.isSymbolicLink(path));
+    require(
+        path.getFileSystem() == java.nio.file.FileSystems.getDefault()
+            && path.equals(path.toRealPath())
+            && !Files.isSymbolicLink(path));
     if (windows()) {
       try (var handle = new Windows(path, false)) {
         return handle.id();
@@ -161,7 +164,11 @@ final class ParentOwnerLock implements AutoCloseable {
     private final WinNT.HANDLE handle;
 
     Windows(Path path, boolean keep) throws IOException {
-      require("NTFS".equalsIgnoreCase(Files.getFileStore(path).type()));
+      var drive = java.util.Objects.requireNonNull(path.getRoot()).toString();
+      require(
+          drive.length() == 3
+              && Kernel32.INSTANCE.GetDriveType(drive) == WinBase.DRIVE_FIXED
+              && "NTFS".equalsIgnoreCase(Files.getFileStore(path).type()));
       // Deny FILE_SHARE_DELETE from before the FileChannel open until after its close.
       int share =
           WinNT.FILE_SHARE_READ | WinNT.FILE_SHARE_WRITE | (keep ? 0 : WinNT.FILE_SHARE_DELETE);
