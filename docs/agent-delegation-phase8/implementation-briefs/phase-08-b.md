@@ -1,6 +1,6 @@
 # Phase 8-B 実装依頼　同一口座の複数 Standing Grant
 
-れいの Phase 8-B だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../standing-grant-design-r34.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[判断保留](../user-decision-points.md)を参照してください。
+れいの Phase 8-B だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../standing-grant-design-r34.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。
 
 ## 開始条件
 
@@ -16,6 +16,12 @@ A の root と子 Run の関連が承認済みで、R34 の七判定と旧 write
 4. 共通 claim で既存 scope 集計と全管理者上限、Grant・発火・親枠を同時検査。既存 grant_debits は初回だけ。Plan の手動・別 Backend からの共有枠迂回も拒否。usage / exposure を本人の範囲に制限してください。
 
 既存 writer の transaction と claim を用い、別 DB は同一 receipt で照合してください。S の変更には着手時点の次の migration と verify・backup 復元試験を使用してください。Project / Session / principal、現在権限との積、期限と owner epoch、承認、親・原資の予約を発行直前に照合し、停止後の採用、UNKNOWN の再発行、未報告量のゼロ化、暗黙の経路変更を禁止します。
+
+## R58 の追加条件
+
+[R58 の管理操作](../standing-grant-design-r34.md#r58-用途の確定と管理操作)を list → 既存用途更新／独立新設の明示 → 管理者の履歴・重複審査 → owner の人間承認 → apply 確定 → revoke まで通してください。purpose と lineage は一対一。設定版と承認版を分離し、判断根拠・判断者・時刻・元系列・累積消費を監査可能にします。改名・削除後の再作成でも失効、lifetime、不明量・口座曝露を残し、同一性不明、重複、分割・統合は拒否してください。
+
+履歴照合、管理操作、一つの共有原資での競合、移行・復元の順に分割できます。R34 の七点を個別判定し、[追加試験](../test-strategy.md#レビュー追加試験) R58a〜c で口座制限、候補と承認版を差し替えないこと、既存の R43・R55 制限も示してください。
 
 ## テストと完了条件
 
