@@ -1,6 +1,5 @@
 package dev.mikoto2000.rei.delegationplan;
 
-import dev.mikoto2000.rei.chatgpt.PlanSseAssembler;
 import dev.mikoto2000.rei.storage.ProtectedDelegationSnapshots;
 import dev.mikoto2000.rei.storage.SqliteDelegationLedger;
 import dev.mikoto2000.rei.storage.StorageDatabase;
@@ -42,12 +41,12 @@ final class ProtectedPlanOutcomes implements FixedSnapshotOperation.Outcomes {
   }
 
   @Override
-  public String preserve(PlanSseAssembler.Result result) {
-    return save(result);
+  public String preserve(SnapshotObservation result) {
+    return save(result.evidence());
   }
 
   @Override
-  public FixedSnapshotOperation.Validation validate(PlanSseAssembler.Result result) {
+  public FixedSnapshotOperation.Validation validate(SnapshotObservation result) {
     if (result.text() == null
         || ExternalDelegationContentGuard.hasUnmaskedCredentials(result.text()))
       throw new IllegalArgumentException("Restricted review result");

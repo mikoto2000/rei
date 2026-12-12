@@ -83,6 +83,59 @@ class SqlitePlanDispatchOwnershipTest {
   }
 
   @Test
+  void aRenamedCopilotPayerCannotEscapeTheIndependentWitnessAfterRestore() throws Exception {
+    try (var migration = new StorageMigrationCoordinator(root)) {
+      migration.prepare();
+    }
+    var original = root.resolve("storage.db");
+    var before = java.nio.file.Files.copy(original, root.resolve("before-copilot.db"));
+    var routes = new PlanShellActivations(new StorageDatabase(root));
+    String payer = "copilot-" + "a".repeat(64);
+    String alias = "copilot-" + "b".repeat(64);
+    routes.activateCopilot(payer, "first-generation", "route");
+    routes.suspend(payer, false);
+    routes.activateCopilot(payer, "second-generation", "route-2");
+    assertThatThrownBy(() -> routes.activateCopilot(alias, "second-generation", "route-2"))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    java.nio.file.Files.copy(before, original, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    var restored = new PlanShellActivations(new StorageDatabase(root));
+    assertThatThrownBy(() -> restored.activateCopilot(alias, "third-generation", "route-3"))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+  }
+
+  @Test
+  void version32UpgradePreservesOwnershipAndRequiresAnIntactCopilotJournal() throws Exception {
+    try (var migrations = new StorageMigrationCoordinator(root)) {
+      migrations.prepare();
+    }
+    reopen().requireLegacy(SCOPE);
+    String url = "jdbc:sqlite:" + root.resolve("storage.db");
+    try (var db = java.sql.DriverManager.getConnection(url);
+        var sql = db.createStatement()) {
+      sql.execute("DROP TABLE delegation_copilot_sessions");
+      sql.execute("DELETE FROM storage_migrations WHERE version=33");
+      sql.execute("PRAGMA user_version=32");
+    }
+    try (var migrations = new StorageMigrationCoordinator(root)) {
+      assertThat(migrations.prepare().backup()).isNotNull();
+    }
+    reopen().requireLegacy(SCOPE);
+    try (var db = java.sql.DriverManager.getConnection(url);
+        var sql = db.createStatement()) {
+      CopilotMigration.verify(db);
+      try (var rows = sql.executeQuery("SELECT count(*) FROM delegation_copilot_sessions")) {
+        assertThat(rows.next()).isTrue();
+        assertThat(rows.getInt(1)).isZero();
+      }
+      sql.execute(
+          "ALTER TABLE delegation_copilot_sessions RENAME COLUMN idle_event TO different_event");
+    }
+    try (var migrations = new StorageMigrationCoordinator(root)) {
+      assertThatThrownBy(migrations::prepare).isInstanceOf(java.io.IOException.class);
+    }
+  }
+
+  @Test
   void version31UpgradeAddsAnEmptyJournalAndKeepsExistingOwnership() throws Exception {
     try (var migrations = new StorageMigrationCoordinator(root)) {
       migrations.prepare();

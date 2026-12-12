@@ -89,29 +89,30 @@ final class AppServerSnapshot {
         profile.model(),
         digest,
         (stopped, handoff) ->
-            ManagedAppServerTurn.execute(
-                client,
-                launcher,
-                profile.account(),
-                profile.registration(),
-                profile.billingScope(),
-                profile.model(),
-                doc.instructions(),
-                PlanDisclosure.input(doc),
-                remaining.get(),
-                receiveLimit,
-                () -> {
-                  if (stopped.getAsBoolean()) return true;
-                  try {
-                    currentPolicy.run();
-                    ledger.requireLiveLease(lease, clock.instant());
-                    return false;
-                  } catch (RuntimeException fenced) {
-                    return true;
-                  }
-                },
-                handoff,
-                journal),
+            PlanHttpOperation.observe(
+                ManagedAppServerTurn.execute(
+                    client,
+                    launcher,
+                    profile.account(),
+                    profile.registration(),
+                    profile.billingScope(),
+                    profile.model(),
+                    doc.instructions(),
+                    PlanDisclosure.input(doc),
+                    remaining.get(),
+                    receiveLimit,
+                    () -> {
+                      if (stopped.getAsBoolean()) return true;
+                      try {
+                        currentPolicy.run();
+                        ledger.requireLiveLease(lease, clock.instant());
+                        return false;
+                      } catch (RuntimeException fenced) {
+                        return true;
+                      }
+                    },
+                    handoff,
+                    journal)),
         ledger,
         lease,
         outcomes,

@@ -297,14 +297,19 @@ public final class DelegationCommands {
     @Override
     public Integer call() {
       return group.root.delegationOutput(() -> {
-        if ("codex-app-server".equals(type) && "profile".equals(kind) && connection == null)
+        if (("copilot".equals(type) || "codex-app-server".equals(type))
+            && "profile".equals(kind)
+            && connection == null)
           return group
               .root
               .administration()
               .planProfileTemplate(id, account)
               .replace(
                   "type: plan-http",
-                  "type: codex-app-server\n    settings: {environment-ref: replace-environment}");
+                  "type: " + type + "\n    settings: {environment-ref: replace-environment}")
+              .replace(
+                  "method: plan-registration",
+                  "copilot".equals(type) ? "method: credential-ref" : "method: plan-registration");
         if ("plan-http".equals(type) && "profile".equals(kind) && connection == null)
           return group.root.administration().planProfileTemplate(id, account);
         if (account != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
@@ -411,6 +416,11 @@ public final class DelegationCommands {
     @Override
     public Integer call() {
       return group.root.delegationOutput(() -> {
+        if ("copilot".equals(type)) {
+          if (profile != null || connection != null)
+            throw new DelegationProblem(Code.MODEL_TARGET_CONFLICT);
+          return group.root.administration().copilotModels(environment, account, refresh, offline);
+        }
         if ("codex-app-server".equals(type) || environment != null) {
           if (!"codex-app-server".equals(type) || profile != null || connection != null)
             throw new DelegationProblem(Code.MODEL_TARGET_CONFLICT);

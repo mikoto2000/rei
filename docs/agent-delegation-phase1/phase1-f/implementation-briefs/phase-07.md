@@ -45,3 +45,5 @@ CLI の終了、停止確認、部分出力、使用量を既存の SSE・RPC �
 ## CLI の配布物
 
 Codex CLI と Claude Code ごとに、管理された実行体・依存物と実際のインストール領域を特定する。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r40)。
+
+[各 CLI の停止・回収、後着観測、口座単位の曝露、R35/R38 の検証事項](../../implementation-progress/review-r41-r45.md#後続の担当)。

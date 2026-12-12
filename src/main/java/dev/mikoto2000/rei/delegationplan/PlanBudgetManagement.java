@@ -51,7 +51,8 @@ final class PlanBudgetManagement {
         ledger
             .inspect(scope, request.attempt())
             .orElseThrow(() -> new DelegationProblem(Code.EXECUTION_OWNER_DENIED));
-    boolean nativeTurn = ledger.protectedPlan(scope, target.id()).planRef().startsWith("app-v1:");
+    String planRef = ledger.protectedPlan(scope, target.id()).planRef();
+    boolean nativeTurn = planRef.startsWith("app-v1:") || planRef.startsWith("copilot-v1:");
     String action = request.action();
     if (Set.of("usage", "holds", "exposure").contains(action)) {
       if (request.reason() != null
@@ -245,6 +246,16 @@ final class PlanBudgetManagement {
             actions));
     if (nativeTurn) {
       report.put("internalModelCalls", "UNKNOWN");
+      var copilot = ledger.copilotSession(scope, attempt.id());
+      if (!copilot.isEmpty()) {
+        String partial = copilot.get("observed_tokens");
+        report.put("observedTokenSubtotal", partial == null ? null : Long.valueOf(partial));
+        // Older Copilot rows also contain per-call observations without a finality proof.
+        report.put("observedTokens", null);
+        report.put("unknownUsage", (long) operations.size());
+        if (copilot.containsKey("observationAfterClose"))
+          report.put("unconfirmedExternal", (long) operations.size());
+      }
       ledger
           .appSession(scope, attempt.id())
           .ifPresent(session -> {

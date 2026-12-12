@@ -34,13 +34,24 @@ final class PlanHttpOperation extends FixedSnapshotOperation {
         request.selectedModel(),
         request.payloadDigest(),
         (stopped, handoff) ->
-            managedApprovalFence == null
-                ? client.inferFixed(request, timeout, receiveLimit, stopped, handoff)
-                : client.inferManagedDelegation(request, timeout, receiveLimit, stopped, handoff),
+            observe(
+                managedApprovalFence == null
+                    ? client.inferFixed(request, timeout, receiveLimit, stopped, handoff)
+                    : client.inferManagedDelegation(
+                        request, timeout, receiveLimit, stopped, handoff)),
         ledger,
         lease,
         outcomes,
         clock,
         managedApprovalFence);
+  }
+
+  static SnapshotObservation observe(dev.mikoto2000.rei.chatgpt.PlanSseAssembler.Result result) {
+    return new SnapshotObservation(
+        result.confirmsTermination(),
+        result.state() == dev.mikoto2000.rei.chatgpt.PlanSseAssembler.State.COMPLETED,
+        result.text(),
+        result.totalTokens() == null ? null : result.totalTokens().longValue(),
+        result);
   }
 }

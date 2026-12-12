@@ -51,6 +51,27 @@ public final class DelegationAdministration {
   private final BiFunction<String, String, LocalDelegationModels.Bound> connections;
   private final Clock clock;
   private dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog planCatalog;
+  private dev.mikoto2000.rei.modeloptions.CopilotDelegationCatalog copilotCatalog;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void configureCopilotCatalog(dev.mikoto2000.rei.modeloptions.CopilotDelegationCatalog catalog) {
+    copilotCatalog = catalog;
+  }
+
+  public Catalog copilotModels(
+      String environment, String account, boolean refresh, boolean offline) {
+    if (environment == null || account == null)
+      throw new DelegationProblem(Code.MODEL_TARGET_REQUIRED);
+    if (copilotCatalog == null) throw new DelegationProblem(Code.DISABLED);
+    var models = copilotCatalog.models(environment, account, refresh, offline);
+    return new Catalog(
+        models.state(),
+        models.source(),
+        environment,
+        models.fetchedAt(),
+        models.stale(),
+        models.ids());
+  }
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   void configurePlanCatalog(dev.mikoto2000.rei.modeloptions.PlanDelegationCatalog catalog) {
@@ -187,9 +208,13 @@ public final class DelegationAdministration {
               "enabled",
               profile.enabled(),
               "authentication",
-              planCatalog != null && planCatalog.registration(profile.account()) != null
-                  ? "REGISTERED"
-                  : "UNAVAILABLE",
+              "copilot".equals(profile.type())
+                  ? (copilotCatalog == null
+                      ? "DISABLED"
+                      : copilotCatalog.authentication(profile.environment(), profile.account()))
+                  : planCatalog != null && planCatalog.registration(profile.account()) != null
+                      ? "REGISTERED"
+                      : "UNAVAILABLE",
               "billingRoute",
               profile.billingRoute(),
               "billingVerification",
@@ -254,6 +279,8 @@ public final class DelegationAdministration {
       var profile = require(config.snapshot().profiles(), profileId, Code.PROFILE_UNKNOWN);
       if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
       config.requireProfileAllowed(profileId);
+      if ("copilot".equals(profile.type()))
+        return copilotModels(profile.environment(), profile.account(), refresh, offline);
       if ("codex-app-server".equals(profile.type())) {
         var provider = planModels(profile.account(), refresh, offline);
         return new Catalog(

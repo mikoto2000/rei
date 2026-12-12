@@ -67,6 +67,7 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
           if (session.turn() != null) runtime.put("turn", session.turn());
           runtime.put("interruptRequested", Boolean.toString(session.interruptRequested()));
         });
+    runtime.putAll(ledger.copilotSession(scope, attempt));
     return new Report(
         result.id(),
         result.state().name(),
@@ -75,13 +76,15 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
                 new Operation(
                     op.ordinal(),
                     op.terminal(),
-                    op.observedTokens(),
+                    "copilot".equals(runtime.get("backend")) ? null : op.observedTokens(),
                     op.validatedRef() != null,
                     result.state() == SqliteDelegationLedger.State.COMPLETE
                         ? summary(scope, op.validatedRef())
                         : null))
             .toList(),
-        runtime.isEmpty() ? "UNSUPPORTED" : "LIVE_INTERRUPT_BEST_EFFORT",
+        "copilot".equals(runtime.get("backend"))
+            ? "BEST_EFFORT_WHILE_CONNECTED"
+            : runtime.isEmpty() ? "UNSUPPORTED" : "LIVE_INTERRUPT_BEST_EFFORT",
         "UNSUPPORTED",
         runtime);
   }

@@ -819,6 +819,72 @@ public final class SqliteDelegationLedger
     });
   }
 
+  /** Already acquired SDK callback crossed teardown. Preserve adoption, fence further issue. */
+  public void quarantineCopilotCallback(Lease lease, String instance, String kind, String event) {
+    database.transaction(db -> {
+      var row = owned(db, lease.scope(), lease.attempt());
+      requireChanged(
+          update(
+              db,
+              """
+              UPDATE delegation_copilot_sessions SET usage_samples=json_set(COALESCE(usage_samples,'{}'),
+                '$.afterClose',json_object('type',?,'event',?))
+              WHERE instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)
+              """,
+              kind,
+              event,
+              instance,
+              lease.attempt(),
+              lease.epoch()));
+      requireChanged(
+          update(db, "UPDATE delegation_exposure SET denied=1 WHERE scope=?", row.exposureScope()));
+      if (row.state() == State.ACTIVE) fence(db, row, State.UNKNOWN);
+      return null;
+    });
+  }
+
+  public java.util.Map<String, String> copilotSession(Scope scope, String attempt) {
+    return database.read(db -> {
+      var row = owned(db, scope, attempt);
+      try (var q =
+          db.prepareStatement(
+              """
+              SELECT s.*, CASE WHEN json_valid(s.usage_samples) THEN json_type(s.usage_samples,'$.afterClose') END AS after_close
+              FROM delegation_copilot_sessions s JOIN delegation_operations o ON s.operation=o.id
+              WHERE o.attempt_id=?
+              """)) {
+        q.setString(1, row.id());
+        try (var r = q.executeQuery()) {
+          if (!r.next()) return java.util.Map.of();
+          var fields = new java.util.LinkedHashMap<String, String>();
+          if (row.state() == State.ACTIVE)
+            fields.put("hostDeadline", Instant.ofEpochMilli(row.leaseUntil()).toString());
+          fields.put("backend", "copilot");
+          if (r.getString("after_close") != null) fields.put("observationAfterClose", "true");
+          for (var field :
+              java.util.List.of(
+                  "operation",
+                  "instance",
+                  "session",
+                  "client_turn",
+                  "stage",
+                  "message",
+                  "turn",
+                  "final_message",
+                  "usage_samples",
+                  "idle_event",
+                  "abort_accepted",
+                  "observed_tokens",
+                  "abort_requested")) {
+            var value = r.getString(field);
+            if (value != null) fields.put(field, value);
+          }
+          return java.util.Map.copyOf(fields);
+        }
+      }
+    });
+  }
+
   public record AppSession(
       String operation,
       String instance,

@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.mikoto2000.rei.chatgpt.ManagedPlanClientFixture;
-import dev.mikoto2000.rei.chatgpt.PlanSseAssembler;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.policy.ApprovalCommand;
 import dev.mikoto2000.rei.core.policy.ToolApprovalRepository;
@@ -226,12 +225,12 @@ class ManagedPlanPreparationTest {
   private PlanHttpOperation.Outcomes fixtureOutcomes(String attempt, Clock clock) {
     return new PlanHttpOperation.Outcomes() {
       @Override
-      public String preserve(PlanSseAssembler.Result result) {
+      public String preserve(SnapshotObservation result) {
         return "fixture-evidence";
       }
 
       @Override
-      public PlanHttpOperation.Validation validate(PlanSseAssembler.Result result) {
+      public PlanHttpOperation.Validation validate(SnapshotObservation result) {
         return new PlanHttpOperation.Validation(
             "fixture-validation",
             new SubAgentResult(

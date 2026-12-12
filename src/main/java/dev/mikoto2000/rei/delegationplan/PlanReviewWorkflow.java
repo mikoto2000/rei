@@ -166,7 +166,8 @@ final class PlanReviewWorkflow implements FixedSnapshotBackend.Operation {
           var outcomes =
               new ProtectedPlanOutcomes(
                   snapshots, lease.scope(), lease.attempt(), group, role, clock);
-          String evidence = outcomes.preserve(result);
+          var observation = PlanHttpOperation.observe(result);
+          String evidence = outcomes.preserve(observation);
           String operation = issued.get().id();
           if (!ledger.observeTerminal(
               lease,
@@ -178,7 +179,7 @@ final class PlanReviewWorkflow implements FixedSnapshotBackend.Operation {
             throw new IllegalStateException("Provider confirmed unsuccessful review");
           FixedSnapshotOperation.Validation checked;
           try {
-            checked = outcomes.validate(result);
+            checked = outcomes.validate(observation);
           } catch (SubAgentValidationException invalid) {
             ledger.rejectReview(lease, operation, clock.instant());
             if (repairs >= rules.repairs()

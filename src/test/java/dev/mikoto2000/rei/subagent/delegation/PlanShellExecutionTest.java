@@ -198,6 +198,70 @@ class PlanShellExecutionTest {
         new Window(admin, role, policy, planAge, elapsed, effective));
   }
 
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "product-success",
+        "product-disconnect",
+        "product-no-usage",
+        "product-late-usage",
+        "product-late-extra",
+        "product-late-model",
+        "product-late-turn",
+        "product-other-session",
+        "product-checkpoint",
+        "product-old-sample",
+        "product-summary-extra",
+        "product-model-lifecycle",
+        "product-post-idle-start",
+        "product-fusion",
+        "product-message-call-mismatch",
+        "product-shutdown",
+        "product-expiry",
+        "product-cancel-approval",
+        "product-foreign-accounting",
+        "product-duplicate",
+        "product-foreign",
+        "product-foreign-user-turn",
+        "product-fallback",
+        "product-tool-usage",
+        "product-denied-model",
+        "product-unbound-route",
+        "product-permission",
+        "product-stop",
+        "product-revoked"
+      })
+  void copilotUsesApprovedSnapshotAndRetainsUncertainCharges(String mode) throws Exception {
+    scenario(
+        mode.endsWith("disconnect")
+            || mode.endsWith("foreign")
+            || mode.endsWith("foreign-user-turn")
+            || mode.endsWith("foreign-accounting")
+            || mode.endsWith("late-extra")
+            || mode.endsWith("post-idle-start")
+            || mode.endsWith("summary-extra")
+            || mode.endsWith("fusion")
+            || mode.endsWith("message-call-mismatch")
+            || mode.endsWith("late-model")
+            || mode.endsWith("late-turn")
+            || mode.endsWith("shutdown")
+            || mode.endsWith("expiry")
+            || mode.endsWith("cancel-approval")
+            || mode.endsWith("fallback")
+            || mode.endsWith("tool-usage")
+            || mode.endsWith("permission")
+            || mode.endsWith("stop")
+            || mode.endsWith("revoked"),
+        false,
+        false,
+        mode);
+  }
+
+  @org.junit.jupiter.api.Test
+  void copilotDisconnectAfterIdleKeepsEvidenceAndExposure() throws Exception {
+    scenario(true, false, false, "product-tail-eof");
+  }
+
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
       throws Exception {
     scenario(disconnect, grouped, stopped, appMode, null);
@@ -267,6 +331,16 @@ class PlanShellExecutionTest {
                   : YAML.replace(
                       "type: plan-http",
                       "type: codex-app-server\n    settings: {environment-ref: fixture}"));
+      boolean copilotMode = appMode != null && appMode.startsWith("product-");
+      if (copilotMode) {
+        var yaml = configDir.resolve("plan.yaml");
+        Files.writeString(
+            yaml,
+            Files.readString(yaml)
+                .replace("codex-app-server", "copilot")
+                .replace("plan-registration", "credential-ref")
+                .replace("id: allowed", "id: fixture-model"));
+      }
       if (window != null && window.role() > 0) {
         var yaml = configDir.resolve("plan.yaml");
         Files.writeString(
@@ -289,7 +363,8 @@ class PlanShellExecutionTest {
           new BackendRegistry(
               List.of(
                   new PlanHttpDelegationBackend(),
-                  new dev.mikoto2000.rei.delegationplan.CodexAppServerBackend()));
+                  new dev.mikoto2000.rei.delegationplan.CodexAppServerBackend(),
+                  new dev.mikoto2000.rei.delegationplan.CopilotBackend()));
       var service =
           new DelegationService(
               backends,
@@ -333,10 +408,15 @@ class PlanShellExecutionTest {
         command.configureExecution(null, projects);
         command.configureDelegation(administration);
         command.configureAttempts(new PlanAttemptAdministration(ledger, clock));
+        var copilotBackend =
+            copilotMode
+                ? dev.mikoto2000.rei.copilot.CopilotFixture.provider(root, clock, appMode)
+                : null;
         var fixedPlans =
             new PlanShellExecution(
                 administration,
-                client,
+                copilotMode ? null : client,
+                java.util.Optional.ofNullable(copilotBackend),
                 ledger,
                 new StorageObjectRegistry(root.resolve("data")),
                 approvals,
@@ -344,7 +424,7 @@ class PlanShellExecutionTest {
                 clock,
                 new dev.mikoto2000.rei.subagent.SubAgentProperties(),
                 new dev.mikoto2000.rei.chatgpt.PlanProperties(
-                    true, root.resolve("credentials"), Set.of("inspect")),
+                    !copilotMode, root.resolve("credentials"), Set.of("inspect")),
                 new VerifiedPlanRoutes(
                     List.of(
                         new VerifiedPlanRoutes.Route(
@@ -366,7 +446,9 @@ class PlanShellExecutionTest {
                     true),
                 new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
                     true, Set.of("default"), Set.of("allowed")));
-        if (appMode != null) {
+        if (copilotMode) {
+          administration.configureCopilotCatalog(copilotBackend);
+        } else if (appMode != null) {
           var launcher =
               dev.mikoto2000.rei.chatgpt.AppServerTurnFixture.launcher(
                   appMode,
@@ -430,6 +512,27 @@ class PlanShellExecutionTest {
                       "default",
                       "--refresh"))
               .isZero();
+        } else if (copilotMode) {
+          assertThat(
+                  shell.execute(
+                      "backend",
+                      "models",
+                      "--type",
+                      "copilot",
+                      "--environment",
+                      "fixture",
+                      "--account",
+                      "default",
+                      "--refresh",
+                      "--format",
+                      "json"))
+              .as(output.toString())
+              .isZero();
+          assertThat(output.toString()).contains("COPILOT_SDK", "fixture-model");
+          assertThat(
+                  shell.execute("backend", "models", "personal", "--offline", "--format", "json"))
+              .isZero();
+          assertThat(output.toString()).contains("CACHE");
         } else {
           output.getBuffer().setLength(0);
           assertThat(
@@ -452,6 +555,21 @@ class PlanShellExecutionTest {
                       "json"))
               .isZero();
           assertThat(output.toString()).contains("PLAN_PROVIDER_", "allowed");
+        }
+        if ("product-denied-model".equals(appMode) || "product-unbound-route".equals(appMode)) {
+          var file = configDir.resolve("plan.yaml");
+          String yaml = Files.readString(file);
+          Files.writeString(
+              file,
+              appMode.endsWith("model")
+                  ? yaml.replace("id: fixture-model", "id: missing-model")
+                  : yaml.replace("billing-route: fixture-plan", "billing-route: different-payer"));
+          assertThat(shell.execute("config", "reload")).isZero();
+          assertThat(shell.execute("backend", "route", "activate", "personal")).isNotZero();
+          assertThat(shell.execute("plan", "inspect", "--task", "review", "--source", "docs/a.md"))
+              .isNotZero();
+          assertThat(wire).isEmpty();
+          return;
         }
         String[] plan = {
           "plan",
@@ -528,7 +646,7 @@ class PlanShellExecutionTest {
             clock.advance(Duration.ofSeconds(window.elapsed()));
           });
         }
-        if ("denied".equals(appMode)) {
+        if ("denied".equals(appMode) || "product-cancel-approval".equals(appMode)) {
           var authoritative =
               new org.springframework.jdbc.core.JdbcTemplate(
                   new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db")));
@@ -592,13 +710,166 @@ class PlanShellExecutionTest {
         }
         Files.writeString(source, "replacement");
         output.getBuffer().setLength(0);
+        var changing = new java.util.concurrent.CompletableFuture<Void>();
+        if (copilotMode
+            && Set.of(
+                    "product-stop", "product-revoked", "product-expiry", "product-cancel-approval")
+                .contains(appMode)) {
+          Thread.ofVirtual()
+              .start(() -> {
+                try {
+                  var scope =
+                      new SqliteDelegationLedger.Scope(
+                          stoppingOwner.projectId(), stoppingOwner.conversationId(), "local-shell");
+                  org.awaitility.Awaitility.await()
+                      .atMost(Duration.ofSeconds(10))
+                      .until(
+                          () -> "RECEIVED".equals(ledger.copilotSession(scope, id).get("stage")));
+                  if (appMode.endsWith("stop")) ledger.stop(scope, id);
+                  else if (appMode.endsWith("expiry")) clock.advance(Duration.ofHours(1));
+                  else if (appMode.endsWith("cancel-approval")) onReceipt.get().run();
+                  else
+                    Files.writeString(root.resolve("copilot-test-token"), "revoked-fixture-token");
+                  changing.complete(null);
+                } catch (Throwable problem) {
+                  changing.completeExceptionally(problem);
+                }
+              });
+        } else changing.complete(null);
         int exit;
         try {
           exit = shell.execute(run);
         } finally {
           if (waitRace != null) waitRace.releaseResponse();
         }
+        changing.get(12, java.util.concurrent.TimeUnit.SECONDS);
         assertThat(exit).as(output.toString()).isEqualTo(disconnect || stopped ? 6 : 0);
+        if (copilotMode) {
+          var scope =
+              new SqliteDelegationLedger.Scope(
+                  stoppingOwner.projectId(), stoppingOwner.conversationId(), "local-shell");
+          var attempt = ledger.inspect(scope, id).orElseThrow();
+          assertThat(attempt.operations()).hasSize(1);
+          assertThat(attempt.state().name()).isEqualTo(disconnect ? "UNKNOWN" : "COMPLETE");
+          assertThat(attempt.operations().getFirst().observedTokens()).isNull();
+          var journal = ledger.copilotSession(scope, id);
+          if (Set.of(
+                  "product-late-usage",
+                  "product-duplicate",
+                  "product-success",
+                  "product-permission",
+                  "product-stop",
+                  "product-revoked",
+                  "product-expiry",
+                  "product-cancel-approval",
+                  "product-tool-usage")
+              .contains(appMode))
+            assertThat(journal).containsEntry("observed_tokens", "14").containsKey("idle_event");
+          if (appMode.endsWith("tail-eof"))
+            assertThat(journal).containsEntry("observed_tokens", "14").containsKey("idle_event");
+          if (appMode.endsWith("late-extra"))
+            assertThat(journal).containsEntry("observed_tokens", "28").containsKey("idle_event");
+          if (appMode.endsWith("foreign-accounting")
+              || appMode.endsWith("other-session")
+              || appMode.endsWith("late-turn")
+              || appMode.endsWith("no-usage"))
+            assertThat(journal).doesNotContainKey("observed_tokens");
+          assertThat(journal)
+              .containsEntry("stage", appMode.endsWith("disconnect") ? "SEND_INTENT" : "RECEIVED");
+          if (!disconnect) {
+            assertThat(journal)
+                .containsKeys("idle_event", "turn", "final_message")
+                .containsEntry("abort_requested", "0");
+            if (!appMode.endsWith("no-usage") && !appMode.endsWith("other-session"))
+              assertThat(journal).containsKey("usage_samples");
+          }
+          var reopened = new SqliteDelegationLedger(new StorageDatabase(root.resolve("data")));
+          assertThat(reopened.copilotSession(scope, id)).isEqualTo(journal);
+          if (appMode.endsWith("old-sample")) {
+            var sample = JSON.readTree(journal.get("usage_samples")).path("calls").get(0);
+            assertThat(sample.path("sequence").asLong()).isEqualTo(3L);
+            assertThat(sample.path("modelMultiplier").asDouble()).isEqualTo(3.0);
+            assertThat(journal).containsEntry("observed_tokens", "14");
+          }
+          if (appMode.endsWith("checkpoint"))
+            assertThat(
+                    JSON.readTree(journal.get("usage_samples"))
+                        .path("checkpoint")
+                        .path("watermark")
+                        .asLong())
+                .isEqualTo(3L);
+          if (appMode.endsWith("shutdown"))
+            assertThat(
+                    JSON.readTree(journal.get("usage_samples"))
+                        .path("shutdown")
+                        .path("nanoAiu")
+                        .asDouble())
+                .isEqualTo(5.0);
+          if (Set.of(
+                  "product-stop",
+                  "product-permission",
+                  "product-revoked",
+                  "product-expiry",
+                  "product-cancel-approval")
+              .contains(appMode))
+            assertThat(journal)
+                .containsEntry("abort_requested", "1")
+                .containsEntry("abort_accepted", "1");
+          command.configureAttempts(new PlanAttemptAdministration(reopened, clock));
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute("attempt", "show", id, "--format", "json")).isZero();
+          assertThat(output.toString())
+              .contains(journal.get("operation"), journal.get("session"), attempt.state().name());
+          assertThat(shell.execute("attempt", "reconcile", id)).isZero();
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute("budget", "usage", id, "--format", "json")).isZero();
+          var accounting = JSON.readTree(output.toString()).path("data");
+          assertThat(accounting.path("unknownUsage").asInt()).isOne();
+          assertThat(accounting.path("observedTokens").isNull()).isTrue();
+          if (journal.containsKey("observed_tokens"))
+            assertThat(accounting.path("observedTokenSubtotal").asLong())
+                .isEqualTo(Long.parseLong(journal.get("observed_tokens")));
+          else assertThat(accounting.path("observedTokenSubtotal").isNull()).isTrue();
+          for (String view : List.of("exposure", "holds"))
+            assertThat(shell.execute("budget", view, id)).isZero();
+          if (appMode.equals("product-late-usage")) {
+            // Use the original issue epoch. The worker has no remaining adoption authority.
+            long issuedEpoch =
+                db.read(c -> {
+                  try (var q =
+                      c.prepareStatement("SELECT epoch FROM delegation_operations WHERE id=?")) {
+                    q.setString(1, journal.get("operation"));
+                    try (var rows = q.executeQuery()) {
+                      assertThat(rows.next()).isTrue();
+                      return rows.getLong(1);
+                    }
+                  }
+                });
+            var ownerLease = new SqliteDelegationLedger.Lease(scope, id, "retired", issuedEpoch);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    reopened.quarantineCopilotCallback(
+                        ownerLease, "wrong-instance", "session.error", "late"))
+                .isInstanceOf(IllegalStateException.class);
+            reopened.quarantineCopilotCallback(
+                ownerLease, journal.get("instance"), "session.error", "late");
+            assertThat(reopened.copilotSession(scope, id))
+                .containsEntry("observationAfterClose", "true");
+            assertThat(reopened.inspect(scope, id).orElseThrow().operations())
+                .isEqualTo(attempt.operations());
+            output.getBuffer().setLength(0);
+            assertThat(shell.execute("budget", "exposure", id, "--format", "json")).isZero();
+            assertThat(
+                    JSON.readTree(output.toString())
+                        .path("data")
+                        .path("unconfirmedExternal")
+                        .asLong())
+                .isOne();
+          }
+          assertThat(shell.execute("backend", "route", "suspend", "personal")).isZero();
+          assertThat(shell.execute(run)).isNotZero();
+          assertThat(wire).isEmpty();
+          return;
+        }
         if (stopped)
           assertThat(
                   dev.mikoto2000.rei.toolcontract.DelegationProblem.find(concurrent.get()).code())

@@ -123,10 +123,13 @@ final class DelegationConfigLoader {
           throw invalid("REFERENCE_UNKNOWN", "agents." + value.id());
         for (var profileId : value.allowedProfiles()) {
           var candidate = profiles.get(profileId);
-          if ("codex-app-server".equals(candidate.type())
-              && !role.definition().requestedTools().isEmpty())
-            throw invalid("APP_SERVER_TOOLS_UNSUPPORTED", "agents." + value.id());
-          if ("codex-app-server".equals(candidate.type())
+          if (candidate.spawned() && !role.definition().requestedTools().isEmpty())
+            throw invalid(
+                "copilot".equals(candidate.type())
+                    ? "COPILOT_TOOLS_UNSUPPORTED"
+                    : "APP_SERVER_TOOLS_UNSUPPORTED",
+                "agents." + value.id());
+          if (candidate.spawned()
               && (policy.strictCalls()
                   || policy.strictConcurrency()
                   || !policy.grants().isEmpty()
@@ -325,8 +328,8 @@ final class DelegationConfigLoader {
             || !knownConnection.test(connection))
           throw invalid("CONNECTION_UNKNOWN", "settings.connection-ref");
       }
-      case "plan-http", "codex-app-server" -> {
-        if ("codex-app-server".equals(type)) {
+      case "plan-http", "codex-app-server", "copilot" -> {
+        if (!"plan-http".equals(type)) {
           environment =
               id(
                   p.mapping("settings", "environment-ref").required("environment-ref"),
@@ -334,7 +337,8 @@ final class DelegationConfigLoader {
         } else if (!p.mapping("settings").values().isEmpty())
           throw invalid("INVALID_FIELDS", "settings");
         var auth = p.mapping("auth", "method", "ref");
-        if (!auth.required("method").equals("plan-registration"))
+        if (!auth.required("method")
+            .equals("copilot".equals(type) ? "credential-ref" : "plan-registration"))
           throw invalid("INVALID_AUTH_METHOD", "auth.method");
         account = accountRef(auth.required("ref"));
         route = id(p.required("billing-route"), "billing-route");

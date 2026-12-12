@@ -163,17 +163,14 @@ final class ManagedPlanPreparation {
     var tracked =
         new FixedSnapshotOperation.Outcomes() {
           @Override
-          public String preserve(dev.mikoto2000.rei.chatgpt.PlanSseAssembler.Result result) {
+          public String preserve(SnapshotObservation result) {
             String stored = outcomes.preserve(result);
-            budget.observe(
-                reservation,
-                result.totalTokens() == null ? null : result.totalTokens().longValue());
+            budget.observe(reservation, result.totalTokens());
             return stored;
           }
 
           @Override
-          public FixedSnapshotOperation.Validation validate(
-              dev.mikoto2000.rei.chatgpt.PlanSseAssembler.Result result) {
+          public FixedSnapshotOperation.Validation validate(SnapshotObservation result) {
             return outcomes.validate(result);
           }
         };
