@@ -9,7 +9,7 @@
 
 `DelegationAdministration` と `FixedSnapshotBackend` が型・Role・手動所有者を決定する。`PlanShellExecution`・`PlanDisclosure`・`PlanShellActivations`・`PlanRouteWitness`・`FixedSnapshotOperation` が公開計画、予算予約、claim、発行所有権、採否の最終フェンスを提供する。`SnapshotObservation` と `ProtectedPlanOutcomes` は Provider 固有型を必要としない。4 経路とも元の操作を保持する。増えた永続化は CLI のプロセス証拠のみ。[7-A の契約と運用](phase-07-a-codex-cli.md)
 
-`ExternalAgentProcessRunner.OwnedTree` は旧 Executor の祖先確認と子孫の回収処理を再利用する。新たな一般 Run、承認、Budget、監視デーモンは追加していない。旧経路の Worktree・認証探索を引き継がない。stdout の framing、stdin の発行、使用量と終端は CLI 固有の変換に留めた。
+`ExternalAgentProcessRunner.OwnedTree` は旧 Executor の祖先確認と子孫の回収処理を再利用する。Windows で PID が再利用された場合に備え、起動時刻と生存を親子リンクごとに確認してから回収対象にする。列挙件数だけでは所有者を確定できない。新たな一般 Run、承認、Budget、監視デーモンは追加していない。旧経路の Worktree・認証探索を引き継がない。stdout の framing、stdin の発行、使用量と終端は CLI 固有の変換に留めた。
 
 ## 後続への引き継ぎ
 

@@ -31,13 +31,18 @@ class OwnedAgentProcessTest {
                 }
               },
               Thread::startVirtualThread);
-      assertThat(signal.get(10, TimeUnit.SECONDS)).isEqualTo("ready");
-      var descendants = root.descendants().toList();
-      assertThat(descendants).hasSize(2);
+      String[] ready = signal.get(10, TimeUnit.SECONDS).split(" ");
+      assertThat(ready).hasSize(3);
+      assertThat(ready[0]).isEqualTo("ready");
+      var child = ProcessHandle.of(Long.parseLong(ready[1])).orElseThrow();
+      var grandchild = ProcessHandle.of(Long.parseLong(ready[2])).orElseThrow();
+      assertThat(child.parent()).contains(root.toHandle());
+      assertThat(grandchild.parent()).contains(child);
       assertThat(tree.hasDescendants()).isTrue();
       tree.close();
       assertThat(root.isAlive()).isFalse();
-      assertThat(descendants).noneMatch(ProcessHandle::isAlive);
+      assertThat(child.isAlive()).isFalse();
+      assertThat(grandchild.isAlive()).isFalse();
     } finally {
       if (root.isAlive()) root.destroyForcibly();
     }
@@ -62,7 +67,8 @@ class OwnedAgentProcessTest {
     public static void main(String[] args) throws Exception {
       int depth = Integer.parseInt(args[0]);
       if (depth == 0) {
-        System.out.println("ready");
+        var self = ProcessHandle.current();
+        System.out.println("ready " + self.parent().orElseThrow().pid() + " " + self.pid());
         new CountDownLatch(1).await(Duration.ofSeconds(20).toMillis(), TimeUnit.MILLISECONDS);
       } else {
         Process child = command(depth - 1).inheritIO().start();

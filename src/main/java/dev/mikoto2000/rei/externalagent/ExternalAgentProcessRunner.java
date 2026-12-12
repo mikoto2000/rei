@@ -330,13 +330,28 @@ public class ExternalAgentProcessRunner {
     if (!process.isAlive() || !started.equals(process.info().startInstant())) return;
     Set<Long> protectedIds = protectedProcessIds();
     for (var child : snapshot) {
-      var childStarted = child.info().startInstant();
       if (child.isAlive()
           && !protectedIds.contains(child.pid())
           && child.pid() != process.pid()
-          && childStarted.isPresent()
-          && !childStarted.get().isBefore(started.get())) known.add(child);
+          && ownedDescendant(process.toHandle(), child)) known.add(child);
     }
+  }
+
+  static boolean ownedDescendant(ProcessHandle root, ProcessHandle child) {
+    // A newer leaf can descend from an older, unrelated process whose parent PID was reused.
+    // Verify every live link before retaining the handle for cleanup, even on Windows.
+    var born = child.info().startInstant();
+    for (int depth = 0; depth < 64 && born.isPresent(); depth++) {
+      var parent = child.parent();
+      if (parent.isEmpty()) return false;
+      child = parent.get();
+      var parentBorn = child.info().startInstant();
+      if (parentBorn.isEmpty() || parentBorn.get().isAfter(born.get()) || !child.isAlive())
+        return false;
+      if (child.equals(root)) return true;
+      born = parentBorn;
+    }
+    return false;
   }
 
   /** 外部エージェントへの委譲に必要な取得記録を扱う。 */
