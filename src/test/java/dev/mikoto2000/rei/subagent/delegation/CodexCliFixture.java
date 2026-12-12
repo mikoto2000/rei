@@ -95,9 +95,29 @@ public final class CodexCliFixture {
               if (String.Join(" ",argv)=="--version") {if(File.Exists("approved-input") || Environment.GetEnvironmentVariable("REI_PLAN_ACCESS_TOKEN")!=null) return 11; Console.WriteLine("codex-cli VERSION");return 0;}
               string install=AppDomain.CurrentDomain.BaseDirectory;
               string root=Path.GetDirectoryName(install.TrimEnd(Path.DirectorySeparatorChar));
+              if ("MODE"=="cli-inherited" && argv.Length==1 && argv[0]=="hold") {
+                File.WriteAllText(Path.Combine(root,"holder"),"ready");
+                using(var watcher=new FileSystemWatcher(root,"release")) {
+                  watcher.EnableRaisingEvents=true;
+                  if(!File.Exists(Path.Combine(root,"release"))) watcher.WaitForChanged(WatcherChangeTypes.Created,15000);
+                }
+                File.WriteAllText(Path.Combine(root,"finished"),"done"); return 0;
+              }
               string home=Environment.GetEnvironmentVariable("CODEX_HOME");
               File.AppendAllText(Path.Combine(root,"issued"),home+Environment.NewLine);
               if ("MODE"=="cli-closed-input") {Console.Write(File.ReadAllText(Path.Combine(install,"events"))); return 0;}
+              if ("MODE"=="cli-inherited") {
+                if(Console.OpenStandardInput().ReadByte()<0) return 14;
+                File.WriteAllText(Path.Combine(root,"root-pid"),System.Diagnostics.Process.GetCurrentProcess().Id.ToString());
+                using(var watcher=new FileSystemWatcher(root,"fork")) {
+                  watcher.EnableRaisingEvents=true;
+                  if(!File.Exists(Path.Combine(root,"fork"))) watcher.WaitForChanged(WatcherChangeTypes.Created,10000);
+                }
+                var info=new System.Diagnostics.ProcessStartInfo(Path.Combine(install,"codex.exe"),"hold");
+                info.UseShellExecute=false;
+                using(var holder=System.Diagnostics.Process.Start(info)) { }
+                return 0;
+              }
               if ("MODE"=="cli-hash") {
                 using(var hash=System.Security.Cryptography.SHA256.Create())
                   File.WriteAllText(Path.Combine(root,"digest"),BitConverter.ToString(hash.ComputeHash(Console.OpenStandardInput())).Replace("-","").ToLowerInvariant());
@@ -131,8 +151,11 @@ public final class CodexCliFixture {
       var csc =
           Path.of(
               System.getenv("SystemRoot"), "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+      // Redirected GUI-subsystem fixtures use the Java pipes directly on Windows. A console
+      // subsystem can add a conhost child before the test-controlled child is created.
       var compiler =
-          new ProcessBuilder(csc.toString(), "/nologo", "/out:" + binary, src.toString())
+          new ProcessBuilder(
+                  csc.toString(), "/nologo", "/target:winexe", "/out:" + binary, src.toString())
               .redirectErrorStream(true)
               .redirectOutput(root.resolve("compile.log").toFile())
               .start();
@@ -153,10 +176,24 @@ public final class CodexCliFixture {
               if pathlib.Path('approved-input').exists() or os.getenv('REI_PLAN_ACCESS_TOKEN'): sys.exit(11)
               print('codex-cli VERSION')
               sys.exit(0)
+          if 'MODE'=='cli-inherited' and sys.argv[1:]==['hold']:
+              import time
+              (install.parent/'holder').touch()
+              until=time.monotonic()+15
+              while not (install.parent/'release').exists() and time.monotonic()<until: select.select([],[],[],0.02)
+              (install.parent/'finished').touch(); sys.exit(0)
           home=os.environ['CODEX_HOME']
           with (install.parent/'issued').open('a') as out: print(home,file=out)
           if 'MODE'=='cli-closed-input':
               sys.stdout.buffer.write((install/'events').read_bytes()); sys.exit(0)
+          if 'MODE'=='cli-inherited':
+              import subprocess,time
+              if not os.read(0,1): sys.exit(14)
+              (install.parent/'root-pid').write_text(str(os.getpid()))
+              until=time.monotonic()+10
+              while not (install.parent/'fork').exists() and time.monotonic()<until: select.select([],[],[],0.02)
+              subprocess.Popen([sys.executable,'-I',__file__,'hold'],stdin=sys.stdin,stdout=sys.stdout,stderr=sys.stderr)
+              sys.exit(0)
           if 'MODE'=='cli-hash':
               import hashlib
               (install.parent/'digest').write_text(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())

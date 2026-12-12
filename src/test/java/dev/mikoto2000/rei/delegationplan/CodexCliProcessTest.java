@@ -116,6 +116,68 @@ class CodexCliProcessTest {
   }
 
   @Test
+  void inheritedPipeDoesNotHoldTheSupervisorOrPretendThatTheWriterFinished() throws Exception {
+    var caller = Thread.currentThread();
+    var signalled = new AtomicBoolean();
+    var published = root.resolve("root-pid");
+    var clock = new java.util.concurrent.atomic.AtomicLong();
+    BooleanSupplier stop =
+        () -> {
+          if (Thread.currentThread() != caller
+              || !Files.exists(published)
+              || !signalled.compareAndSet(false, true)) return false;
+          try {
+            org.awaitility.Awaitility.await()
+                .atMost(Duration.ofSeconds(5))
+                .until(() -> !Files.readString(published).isBlank());
+            var process =
+                ProcessHandle.of(Long.parseLong(Files.readString(published))).orElseThrow();
+            Files.createFile(root.resolve("fork"));
+            process.onExit().get(8, java.util.concurrent.TimeUnit.SECONDS);
+            org.awaitility.Awaitility.await()
+                .atMost(Duration.ofSeconds(5))
+                .until(() -> Files.exists(root.resolve("holder")));
+            clock.set(System.nanoTime());
+            return true;
+          } catch (Exception e) {
+            throw new AssertionError(e);
+          }
+        };
+    try {
+      assertThatThrownBy(() -> run("cli-inherited", new byte[160 * 1024], stop))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("Incomplete Codex stream");
+      assertThat(clock.get())
+          .as("the original process exited with its child holding the pipes")
+          .isPositive();
+      assertThat(Duration.ofNanos(System.nanoTime() - clock.get()))
+          .isLessThan(Duration.ofSeconds(8));
+      verify(journal).exited(eq(0), eq(false), eq("STDIN_UNCONFIRMED"));
+    } finally {
+      Files.createFile(root.resolve("release"));
+      if (Files.exists(root.resolve("holder"))) {
+        org.awaitility.Awaitility.await()
+            .atMost(Duration.ofSeconds(8))
+            .until(() -> Files.exists(root.resolve("finished")));
+        // This fixture owns these exact paths. Leave any unexpected entry untouched.
+        var home = Path.of(Files.readString(root.resolve("issued")).strip());
+        if (Files.exists(home)) {
+          assertThat(home.toRealPath().getParent().getParent())
+              .isEqualTo(Path.of(System.getProperty("java.io.tmpdir")).toRealPath());
+          assertThat(home.getParent().getFileName().toString()).startsWith("rei-codex-cli-");
+          assertThat(Files.readString(home.resolve("config.toml")))
+              .isEqualTo(CodexCliProcess.CONFIG);
+          Files.delete(home.resolve("config.toml"));
+          Files.delete(home.resolve("workspace"));
+          Files.delete(home);
+          Files.delete(home.resolveSibling("probe"));
+          Files.delete(home.getParent());
+        }
+      }
+    }
+  }
+
+  @Test
   void bufferedTerminalAndUsageAreReceivedAfterHostStop() throws Exception {
     var stopped = new AtomicBoolean();
     var lateUsage = new AtomicBoolean();

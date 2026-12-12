@@ -141,6 +141,12 @@ class PlanShellExecutionTest {
         "cli-extra",
         "cli-broken",
         "cli-limit",
+        "cli-pressure-stop",
+        "cli-pressure-revoke",
+        "cli-pressure-auth",
+        "cli-pressure-expiry",
+        "cli-pressure-policy",
+        "cli-pressure-unread",
         "cli-issue-fault",
         "cli-expiry",
         "cli-revoke",
@@ -435,6 +441,8 @@ class PlanShellExecutionTest {
       var source =
           Files.writeString(
               project.resolve("docs/a.md"), grouped ? "original" + "a ".repeat(17000) : "original");
+      boolean pressure = cliMode && appMode.startsWith("cli-pressure-");
+      if (pressure) Files.writeString(source, "original " + "a ".repeat(72000));
       if (grouped) Files.writeString(project.resolve("docs/b.md"), "original" + "b ".repeat(17000));
       var projects =
           new ProjectService(project, new ProjectRegistry(root.resolve("projects.yaml")));
@@ -800,7 +808,8 @@ class PlanShellExecutionTest {
         Files.writeString(source, "replacement");
         output.getBuffer().setLength(0);
         var changing = new java.util.concurrent.CompletableFuture<Void>();
-        if (cliMode && Set.of("cli-stop", "cli-expiry", "cli-revoke").contains(appMode)) {
+        if (pressure
+            || cliMode && Set.of("cli-stop", "cli-expiry", "cli-revoke").contains(appMode)) {
           Thread.startVirtualThread(() -> {
             try {
               var scope =
@@ -809,8 +818,14 @@ class PlanShellExecutionTest {
               org.awaitility.Awaitility.await()
                   .atMost(Duration.ofSeconds(15))
                   .until(() -> "completed".equals(ledger.cliProcess(scope, id).get("terminal")));
-              if (appMode.equals("cli-expiry")) clock.advance(Duration.ofMinutes(8));
-              else if (appMode.equals("cli-revoke")) {
+              if (appMode.endsWith("-expiry")) clock.advance(Duration.ofMinutes(8));
+              else if (appMode.equals("cli-pressure-auth")) {
+                ManagedPlanClientFixture.clearFixtureTokens(root.resolve("credentials"));
+              } else if (appMode.equals("cli-pressure-policy")) {
+                var file = configDir.resolve("plan.yaml");
+                Files.writeString(file, Files.readString(file).replace("docs/**", "private/**"));
+                config.reload();
+              } else if (appMode.endsWith("-revoke")) {
                 var jdbc =
                     new org.springframework.jdbc.core.JdbcTemplate(
                         new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db")));
@@ -891,6 +906,14 @@ class PlanShellExecutionTest {
               assertThat(evidence)
                   .containsEntry("subtotal", "7")
                   .containsEntry("terminal", "completed");
+            if (pressure) {
+              assertThat(evidence)
+                  .containsEntry("subtotal", "7")
+                  .containsEntry("terminal", "completed")
+                  .containsEntry("drained", "0")
+                  .containsEntry("anomaly", "STDIN_INCOMPLETE");
+              assertThat(attempt.operations().getFirst().observedTokens()).isNull();
+            }
             if (appMode.equals("cli-no-usage")) assertThat(evidence).doesNotContainKey("subtotal");
             assertThat(shell.execute(run)).isNotZero();
             assertThat(Files.readAllLines(root.resolve("issued"))).hasSize(1);
@@ -904,7 +927,8 @@ class PlanShellExecutionTest {
             assertThat(Files.exists(Path.of(Files.readString(root.resolve("issued")).strip())))
                 .isFalse();
           }
-          assertThat(shell.execute("backend", "route", "suspend", "personal")).isZero();
+          if (!appMode.equals("cli-pressure-auth"))
+            assertThat(shell.execute("backend", "route", "suspend", "personal")).isZero();
           assertThat(wire).isEmpty();
           return;
         }

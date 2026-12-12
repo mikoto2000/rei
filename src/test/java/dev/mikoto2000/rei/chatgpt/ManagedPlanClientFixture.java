@@ -69,6 +69,15 @@ public final class ManagedPlanClientFixture {
     return client;
   }
 
+  /** Invalidate only the local test registration, as after token removal on logout. */
+  public static void clearFixtureTokens(Path root) {
+    var store = new ProtectedCredentialStore(root, ProtectedCredentialStoreTest.TEST_PROTECTION);
+    store.locked(s -> {
+      s.save("default", s.load("default").withoutTokens());
+      return null;
+    });
+  }
+
   /** Redirects only the fixture client's whitelisted endpoints to a loopback HTTP server. */
   public static PlanClient loopback(
       Path root, Clock clock, PlanDispatchOwnership ownership, int port) {
