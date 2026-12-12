@@ -49,3 +49,5 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 ## A〜C の実装記録
 
 公式 Java SDK 2.0.12 と Runtime 1.0.125 の組み合わせを固定した。A〜C の設定、実装した能力、各環境の有効化条件、D〜F への引き継ぎは実装記録を参照する。 [10-A](../../implementation-progress/phase-10-a-sdk-and-runtime.md) · [10-B](../../implementation-progress/phase-10-b-administration.md) · [10-C](../../implementation-progress/phase-10-c-fixed-snapshot.md) · [R38 の結果](../../implementation-progress/phase-10-backend-sharing.md) · [品質検証](../../implementation-progress/phase-10-a-c-verification.md)
+
+[10-E の再認証・所有権・重複排除と Runtime 回収の前提](../../implementation-progress/review-r41-r45.md#後続の担当)。

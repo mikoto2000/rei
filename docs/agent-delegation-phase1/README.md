@@ -70,3 +70,5 @@ R37〜R40 の判断、期限、後続フェーズの有効化条件を参照す�
 ## Phase 10-A〜C の実装
 
 [SDK と配備](implementation-progress/phase-10-a-sdk-and-runtime.md) · [登録・モデル・v1 YAML](implementation-progress/phase-10-b-administration.md) · [固定資料の実行と切り戻し](implementation-progress/phase-10-c-fixed-snapshot.md) · [3 Backend の比較](implementation-progress/phase-10-backend-sharing.md) · [検証と判定](implementation-progress/phase-10-a-c-verification.md)
+
+[独立レビューの判断と現行の有効化条件](implementation-progress/review-r41-r45.md)。

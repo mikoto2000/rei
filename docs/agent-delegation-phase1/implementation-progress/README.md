@@ -26,3 +26,5 @@
 ## Phase 10-A〜C
 
 Windows x64 の公式 Runtime 起動と、公式 Java SDK を通す固定 Snapshot 委譲を実装した。運用例と対象別の判定を参照する。 [SDK と Runtime](phase-10-a-sdk-and-runtime.md) · [登録とモデル](phase-10-b-administration.md) · [固定 Snapshot](phase-10-c-fixed-snapshot.md) · [R38](phase-10-backend-sharing.md) · [検証記録](phase-10-a-c-verification.md)
+
+[A〜C 独立レビューの判断と後続工程](review-r41-r45.md)。

@@ -66,3 +66,24 @@ Rei の JVM が動作し続ける場合、`close()` は SDK の `forceStop` を�
 | GraalVM Native Image | 未対応。`CopilotRuntime.owned` が imagecode を検知し、配置物の検査・Runtime spawn・推論より前に `CAPABILITY_UNVERIFIED` で拒否する。通常の Native チャットや Local の起動に Copilot 配備を要求しない。 |
 
 Phase 11 は採用時点の SDK の Native 対応と配布条件を再確認する。multi-release JAR、JNA と platform 依存物、reflection、Jackson、ServiceLoader、resource を照合した後、Windows/Linux・x64/ARM64 の実バイナリで起動、stdio RPC、callback、停止・異常終了、通常機能とサイズを比較する。選択肢は実証済み classifier のみを有効化する方式と JVM 版限定の継続。ユーザー向けの機能差、診断、依存物とリリース制限を記録する。今回の JVM 上の拒否試験と Native 設定の静的照合は、Native バイナリの動作試験とは別の証跡である。
+
+## R45
+
+手作業による hash・設定・報告の転記を減らす将来の UX 課題。既存の管理 CLI、設定生成、offline/refresh の区別を利用し、diagnose・installation 初期設定・evidence template の形を検討する。コマンド名は未確定。Phase 11 の必須条件には含めない。
+
+| 出所 | 候補となる内容 | 操作者の判断 |
+| --- | --- | --- |
+| ローカル・静的 | SDK 版、OS/architecture、登録済み配置先・配布物と配置ツリーの hash、設定、権限、登録世代、静的 Capability | 管理者が指定したパスだけを読む。Runtime 起動・資格情報探索・生値の出力を行わない。 |
+| 明示的な外部メタデータ操作 | 実測 Runtime version/protocol、認証主体、モデル一覧、取得できた状態と観測時刻 | 明示的な操作と許可済みの登録を要する。静的生成と分離し、推論を開始しない。 |
+| 管理者の実証 | 契約・モデル利用権、組織条件、実際の支払主体・ルート、実効 Tool-free・固定コンテキストと隔離、Provider 発行回数・内部 retry、停止・課金、異常時回収 | 対象と期限を指定した実証報告を保存する。ひな形の verified は false/未設定。実証・承認・明示的な適用を経てから有効化できる。 |
+
+## 後続の担当
+
+| フェーズ | このレビューから引き継ぐ判定 |
+| --- | --- |
+| 7 | Codex/Claude 各 CLI でプロセス回収、外部終端、後着会計、支払主体・曝露の単位を確かめる。R35/R38 は実際の共通呼び出し箇所で判断する。 |
+| 8 | R34 の複数 Grant と口座共通の予算・曝露を台帳で保全する。R37 の Tool と追加開示は Grant・支払主体・承認の各境界で再検査する。 |
+| 10-E | Session/Runtime の所有者と epoch、再認証、再接続・再配送、使用量の重複排除、回収と主体移行を検証してから継続・自動委譲を扱う。 |
+| 11 | R44 の配布判断を行う。実環境ごとの同一性、利用権、隔離、実効 Tool-free、Provider 単一発行、停止・回収・課金を検証し、運用者向け診断と制限を示す。 |
+
+実アカウントの権利、課金経路・停止、実 Provider 発行回数や内部 retry、実効 OS 隔離、crash 回収と課金主体移行の実証が揃うまで実環境は **NOT READY**。Fixture の成功は配備の verified に転用しない。R33〜R40 の既存の実施時期を維持する。
