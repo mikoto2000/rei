@@ -114,3 +114,7 @@ agents: [{id: inspect, role: inspect, policy: docs, backend: {default: personal}
 - 専用 home/cwd と環境の許可リストに加え、OS での filesystem・Shell・Git・ネットワーク・昇格を検証する。MCP、Skills、プラグイン、AGENTS.md、システム設定、自動コンテキスト、再委譲、Provider Tool、モデル変更、内部 retry と実際の発行回数を配備別に確認する。CLI の read-only や approval=never 単独では有効化しない。
 - Windows では Job Object 相当の親死亡・子孫回収、Linux ではプロセスグループ・離脱・WSL 終了を検証する。JVM crash・電断後は独立 witness と未確定操作を保持し、PID やディレクトリ名だけから回収しない。通常終了時の Java ProcessHandle 回収・一時領域削除とは別の検証である。
 - 診断、確認した権限、宛先、隔離、実際の請求と停止証拠が揃うまで、標準配布で有効化する操作はない。登録用の自由な bool や任意の UUID を追加してこの判定を解除しない。
+
+### 送信停止時の照合
+
+`/subagent attempt show <plan> --format json` で CLI の `anomaly`、`drained`、終端・小計を確認する。入力完了が不明な計画は `attempt reconcile` と `budget exposure` で元の操作を調べる。 [R47 の診断値と保全条件](review-r46-r50.md#r47)

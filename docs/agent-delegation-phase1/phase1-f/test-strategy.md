@@ -68,3 +68,5 @@ Phase 9 では旧実装由来の fixture と停止・照会能力を切り替え
 仮想時計で起動・RPC・turn の残時間、最短上限、失効・停止後の lease、UNKNOWN と後着証拠の非採用を検証する。別 DB の人間承認の取消、登録と設定変更、HTTP・Local の回帰を含む。 [判断と検証条件](../implementation-progress/review-r37-r40.md#r39)。
 
 [実 SDK と stdio Fixture による順不同・重複・停止・失効と再オープンの試験](../implementation-progress/review-r41-r45.md#r41)。
+
+7-A の停止試験には、固定入力が pipe の容量を超える場合、部分読取・無読取、両出力を残した先行終了、子孫に継承された pipe を含める。停止と権限変更は Fixture の通知／耐久台帳の受領点で同期し、同一計画の再送拒否と DB 再オープンまで検査する。 [R47](../implementation-progress/review-r46-r50.md#r47)
