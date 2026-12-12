@@ -105,5 +105,7 @@ final class LocalStreamUsage {
       }
     }
     parent.recordLocalTokens(null);
+    if (completed && parent.tokenLimitEnabled())
+      throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
   }
 }

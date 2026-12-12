@@ -64,6 +64,18 @@ class DelegationShellIntegrationTest {
     exercise(true, true);
   }
 
+  private boolean incomplete;
+  private boolean streamFailure;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void incompleteStreamRetainsKnownParentCostWithoutCertifyingUsage(boolean failure)
+      throws Exception {
+    incomplete = true;
+    streamFailure = failure;
+    exercise(true, false);
+  }
+
   private void exercise(boolean parentCase, boolean modelLoop) throws Exception {
     var file = root.resolve("local.yaml");
     var definition =
@@ -150,23 +162,33 @@ class DelegationShellIntegrationTest {
                 assertThat(request.getOptions().getModel()).isEqualTo("fixture-model");
                 var next = delayed.getAndSet(null);
                 if (next != null) return Flux.defer(() -> Flux.just(next.get()));
-                if (parentCase)
-                  return Flux.just(0, 5, 40, 40, 80)
-                      .index()
-                      .map(chunk ->
-                          new ChatResponse(
-                              List.of(
-                                  new Generation(
-                                      new AssistantMessage(
-                                          chunk.getT1() == 4L
-                                              ? "{\"status\":\"SUCCESS\",\"summary\":\"done\",\"result\":{},\"warnings\":[]}"
-                                              : ""))),
-                              org.springframework.ai.chat.metadata.ChatResponseMetadata.builder()
-                                  .id("series")
-                                  .usage(
-                                      new org.springframework.ai.chat.metadata.DefaultUsage(
-                                          0, chunk.getT2()))
-                                  .build()));
+                if (parentCase) {
+                  var chunks =
+                      Flux.just(0, 5, 40, 40, 80)
+                          .index()
+                          .map(chunk ->
+                              new ChatResponse(
+                                  List.of(
+                                      new Generation(
+                                          new AssistantMessage(
+                                              chunk.getT1() == 4L
+                                                  ? "{\"status\":\"SUCCESS\",\"summary\":\"done\",\"result\":{},\"warnings\":[]}"
+                                                  : ""))),
+                                  org.springframework.ai.chat.metadata.ChatResponseMetadata
+                                      .builder()
+                                      .id("series")
+                                      .usage(
+                                          new org.springframework.ai.chat.metadata.DefaultUsage(
+                                              0, chunk.getT2()))
+                                      .build()));
+                  if (streamFailure)
+                    return chunks.concatWith(
+                        Flux.error(new IllegalStateException("stream failed")));
+                  return incomplete
+                      ? chunks.concatWithValues(
+                          new ChatResponse(List.of(new Generation(new AssistantMessage("")))))
+                      : chunks;
+                }
                 return Flux.just(
                     new ChatResponse(
                         List.of(
@@ -240,13 +262,39 @@ class DelegationShellIntegrationTest {
               event -> {});
       execution.setRunContext(owner);
       try (var scope = dev.mikoto2000.rei.core.chat.AgentRunScope.open(owner)) {
-        ParentFixture.dispatch(
-            root,
-            db,
-            tools,
-            execution,
-            "{\"agent\":\"review\",\"task\":\"Inspect\",\"backendId\":\"rei-local\"}",
-            modelLoop);
+        org.assertj.core.api.ThrowableAssert.ThrowingCallable dispatch =
+            () ->
+                ParentFixture.dispatch(
+                    root,
+                    db,
+                    tools,
+                    execution,
+                    "{\"agent\":\"review\",\"task\":\"Inspect\",\"backendId\":\"rei-local\"}",
+                    modelLoop);
+        if (streamFailure) {
+          org.assertj.core.api.Assertions.assertThatThrownBy(dispatch)
+              .isInstanceOf(RuntimeException.class);
+          assertThat(calls).hasValue(1);
+          assertThat(shared.totalTokens()).isEqualTo(80);
+          assertThat(shared.usageUnknown()).isTrue();
+          int partial =
+              db.read(c -> {
+                try (var q = c.createStatement();
+                    var row =
+                        q.executeQuery(
+                            """
+                            SELECT count(*) FROM delegation_parent_admissions
+                            WHERE local_reserved=1 AND local_calls=1 AND local_unknown=1 AND local_tokens=80
+                              AND adopted=0 AND version=0 AND attempt IS NULL
+                            """)) {
+                  row.next();
+                  return row.getInt(1);
+                }
+              });
+          assertThat(partial).isOne();
+          return;
+        }
+        org.assertj.core.api.Assertions.assertThatCode(dispatch).doesNotThrowAnyException();
       }
       assertThat(calls).hasValue(2);
       assertThat(execution.sharedLlmReservation().remaining()).isZero();
@@ -257,16 +305,18 @@ class DelegationShellIntegrationTest {
                     q.executeQuery(
                         """
                         SELECT count(DISTINCT child) FROM delegation_parent_admissions WHERE local_calls=1 AND attempt IS NULL AND version=1
-                        AND local_reserved=1 AND adopted=1 AND local_tokens=80 AND local_unknown=0
+                        AND local_reserved=1 AND adopted=1 AND local_tokens=80 AND local_unknown=%d
                         AND NOT EXISTS (SELECT 1 FROM delegation_operations)
-                        """)) {
+                        AND NOT EXISTS (SELECT 1 FROM delegation_grant_debits)
+                        """
+                            .formatted(incomplete ? 1 : 0))) {
               row.next();
               return row.getInt(1);
             }
           });
       assertThat(children).isEqualTo(2);
       assertThat(shared.totalTokens()).isEqualTo(160);
-      assertThat(shared.usageUnknown()).isFalse();
+      assertThat(shared.usageUnknown()).isEqualTo(incomplete);
       return;
     }
     assertThat(shell.execute("plan", "review", "--task", "Inspect"))

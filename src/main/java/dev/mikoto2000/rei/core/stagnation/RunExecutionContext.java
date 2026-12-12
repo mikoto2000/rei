@@ -2233,9 +2233,8 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
       @Override
       public void recordLocalTokens(Integer increment) {
         budget.recordLocalTokens(increment);
-        if (budget.tokenLimitEnabled() && budget.usageUnknown())
-          throw new ExecutionStoppedException(TOKEN_USAGE_UNKNOWN);
-        if (budget.tokenExceeded()) throw new ExecutionStoppedException(TOKEN_BUDGET_EXCEEDED);
+        if (increment != null && budget.tokenExceeded())
+          throw new ExecutionStoppedException(TOKEN_BUDGET_EXCEEDED);
       }
 
       /** トークン数による実行予算の制限が有効かどうかを返す。 */
