@@ -33,3 +33,17 @@ schema 33 の操作行と `delegation_copilot_sessions` を再利用する。ins
 同一 event UUID を再加算せず、同一 API call の補完は小計を再計算する。古い accounting sequence を請求状態の更新に使わず、累積 quota は最大観測値として保持する。provider call の矛盾や再試行を検出した場合は拒否し、相関できる既知分を残す。event ID だけの資料は固有の API call 数に換算しない。SDK の input/output のうち既知の項目だけが `observed_tokens` の小計になる。quota、model multiplier、AI credit status、nano-AIU は通貨額・最終 token に変換しない。上限は event ID 2,048、異なる使用量キー 8、quota 16 件。上限を越えた観測の完全性は保証できず、成果を拒否する。
 
 `attempt show/reconcile` は所有者に紐づく元の台帳を開く。`budget usage/exposure` は証拠が無ければ小計 null、既知なら小計を表示し、確定使用量は null、unknownUsage は残す。古い行の per-call 値も確定請求として表示しない。Strict は従来の一発行予約のまま。Ledger・承認 DB・保護結果の所有権と Plan HTTP/App Server の会計を変更しない。
+
+## R42
+
+Rei の JVM が動作し続ける場合、`close()` は SDK の `forceStop` を要求して最長 5 秒待ち、`client.close()` を呼び、作成した home/cwd を片付ける。SDK は spawned stdio の直接の子 Process と採取した子孫 ProcessHandle を持ち、終了時に再取得した子孫と統合して深い順に停止・強制終了・待機する。Rei は home 全体の権限を OS sandbox とみなさない。プロセスが exit した事実、Pipe が EOF になった事実、Provider 側で作業・課金が停止した事実は各々独立している。[固定版のプロセス管理](https://github.com/microsoft/copilot-sdk/blob/04645ce13c6ccc80738c7db89706bacc9c04ae30/java/sdk/src/main/java/com/microsoft/copilot/CliServerManager.java)
+
+| 実環境有効化前の試験 | 証跡と判定 |
+| --- | --- |
+| Windows x64 | JVM 強制終了・crash、stdio 切断、Runtime が生成した子・孫を含む残存を実測。Job Object 等の寿命管理または SDK が提供する同等の仕組みの範囲を実証する。 |
+| Linux x64 / WSL2 | プロセスグループ・セッションからの離脱、親の異常終了・EOF、WSL インスタンス停止と再起動を区別する。Runtime・孫の回収とローカル資源残存を確認する。 |
+| OS 異常終了・電断・次回起動 | 原 instance・操作・起動世代と OS 所有者を照合し、必要な監査記録を保全する。残存する一時 home/cwd・状態・資格情報の範囲を調査し、所有者確認後に処理する。PID の再利用や名前の似た第三者ディレクトリを含む陰性試験が必要。 |
+| 台帳・課金 | 元の操作、承認・claim、使用量不明、未確認の外部曝露を再オープンして確認する。ローカルの掃除またはプロセス消滅で曝露を解放しない。 |
+| ARM64 | 配布 classifier と実マシンの OS ごとに同じ系列を検証する。x64 の結果で代用しない。 |
+
+上記を配備単位で実証し `verified.runtime-crash-recovery` に結び付ける。異常終了で finally が実行される保証も、標準入出力切断で Provider まで停止する保証もない。今回の x64 無認証試験の範囲は通常の起動・終了である。Phase 7 と 10-E は各 Runtime の既存の回収・照合手段から確認し、OS 固有の方式を検証結果で選ぶ。

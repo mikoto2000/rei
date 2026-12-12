@@ -50,3 +50,5 @@ Get-FileHash -Algorithm SHA256 C:/staging/rei-copilot/copilot-sdk-runtime-2.0.12
 WSL2 の配布 JAR SHA-256 は `8b18fbe9b69a2e635923c212121be0a5446257ea362fdc4211d29542034f5c76`、`native/linux-x64` 全体は `93f92741e22b56c57172fe1d63e3875011fccfe0fa97cd25c20ba4b2d372defd`。Windows と同じ Maven 座標の classifier を `linux-x64` にして取得できる。Linux のファイルシステムに展開し、`copilot-runtime` と `copilot-launcher` に実行権限を付け、サービス主体がディレクトリを書き換えられないように配置する。
 
 実 GitHub 認証・推論は今回の検証に含まれない。認証・課金証拠の設定と実行手順は [10-B の管理手順](phase-10-b-administration.md)、[10-C の手順](phase-10-c-fixed-snapshot.md) に記載した。
+
+[強制終了時の回収試験と配備別の証跡](review-r41-r45.md#r42)。
