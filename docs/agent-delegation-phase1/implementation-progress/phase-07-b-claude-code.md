@@ -122,3 +122,5 @@ result.usage はメインループの値。input、output、cache read、cache c
 単一の API 原資を新規に activate するには、既存 rollout 台帳が新規環境と識別した DB と、SQLite バックアップの外にある正規の witness が必要。同じ DB の他の管理経路と witness ディレクトリが食い違う場合は拒否する。旧環境のデータを削除してこの条件を満たす運用は行わない。[R33 の既存環境の扱い](review-r33-r36.md#r33-既存環境の移行)
 
 CLI が `error_during_execution` を返した場合は、exit 0 でも元 Operation の外部曝露を保持する。`attempt show` の `terminal=failed` は CLI が失敗を報告した証拠である。`UNCONFIRMED_ERROR_RESULT` は Provider 側の終端確認が欠けていることを示す。サブエージェントの init は元 Session の所有証拠として登録しない。
+
+R51〜R53 適用後の会計では、使用量が欠損した result の UUID・推計額と、追加 request の個別証拠も照会できる。[観測範囲と表示例](review-r51-r55.md)

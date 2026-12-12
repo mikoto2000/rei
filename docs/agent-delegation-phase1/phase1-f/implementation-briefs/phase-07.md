@@ -62,3 +62,5 @@ Codex CLI と Claude Code ごとに、管理された実行体・依存物と実
 6. 新旧 Codex CLI と Claude Code の製品経路を両 OS で回帰検証する。
 
 判断対象は [R50 の引き継ぎ表](../../implementation-progress/review-r46-r50.md#r50) に記載した。
+
+Phase 7 の提出範囲は両 CLI の手動・承認付き固定資料レビュー。実環境の有効化は配備ごとに判定する。[全6経路の能力比較](../../implementation-progress/phase-07-b-backend-sharing.md#phase-7-完了時の能力一覧)・[レビュー対応と最終検証](../../implementation-progress/review-r51-r55-verification.md)

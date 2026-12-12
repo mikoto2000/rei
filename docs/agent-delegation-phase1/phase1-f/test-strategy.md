@@ -72,3 +72,5 @@ Phase 9 では旧実装由来の fixture と停止・照会能力を切り替え
 7-A の停止試験には、固定入力が pipe の容量を超える場合、部分読取・無読取、両出力を残した先行終了、子孫に継承された pipe を含める。停止と権限変更は Fixture の通知／耐久台帳の受領点で同期し、同一計画の再送拒否と DB 再オープンまで検査する。 [R47](../implementation-progress/review-r46-r50.md#r47)
 
 7-B では別 Operation における外部 Session ID の再出現、拒否・中断後の使用量、固定 stdin と停止・権限失効を実プロセスで検査する。Codex CLI と Claude の両方で共有された R47 の pipe 処理を通す。 [実施内容](../implementation-progress/phase-07-b-verification.md)
+
+Claude の会計変更では message/request、主ループ result、モデル別累計を個別に試験し、実プロセス経由の再配送・停止・DB 再オープンを確認する。[R51〜R55 の検証](../implementation-progress/review-r51-r55-verification.md)

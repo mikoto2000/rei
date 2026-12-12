@@ -82,3 +82,5 @@ Phase 7-A の独立レビューでは R47 の入力停止を修正し、R46・R4
 ## Phase 7-B の実装
 
 Claude Code による手動固定資料レビューの運用、外部 Session の所有権、全6 Backend の対応能力を記録した。 [設定と運用](implementation-progress/phase-07-b-claude-code.md)・[能力比較と引き継ぎ](implementation-progress/phase-07-b-backend-sharing.md)・[検証結果](implementation-progress/phase-07-b-verification.md)
+
+Phase 7 のレビュー対象には、[Claude の会計・認証・課金判断](implementation-progress/review-r51-r55.md)、[6 Backend の能力一覧](implementation-progress/phase-07-b-backend-sharing.md#phase-7-完了時の能力一覧)、[最終検証](implementation-progress/review-r51-r55-verification.md)がある。
