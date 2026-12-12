@@ -68,6 +68,7 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
           runtime.put("interruptRequested", Boolean.toString(session.interruptRequested()));
         });
     runtime.putAll(ledger.copilotSession(scope, attempt));
+    runtime.putAll(ledger.cliProcess(scope, attempt));
     return new Report(
         result.id(),
         result.state().name(),
@@ -84,7 +85,9 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
             .toList(),
         "copilot".equals(runtime.get("backend"))
             ? "BEST_EFFORT_WHILE_CONNECTED"
-            : runtime.isEmpty() ? "UNSUPPORTED" : "LIVE_INTERRUPT_BEST_EFFORT",
+            : "codex-cli".equals(runtime.get("backend"))
+                ? "LOCAL_PROCESS_ONLY"
+                : runtime.isEmpty() ? "UNSUPPORTED" : "LIVE_INTERRUPT_BEST_EFFORT",
         "UNSUPPORTED",
         runtime);
   }
