@@ -79,7 +79,7 @@ final class CodexCliFixture {
           using System.IO;
           class Peer {
             static int Main(string[] argv) {
-              if (String.Join(" ",argv)=="--version") {Console.WriteLine("codex-cli VERSION");return 0;}
+              if (String.Join(" ",argv)=="--version") {if(File.Exists("approved-input") || Environment.GetEnvironmentVariable("REI_PLAN_ACCESS_TOKEN")!=null) return 11; Console.WriteLine("codex-cli VERSION");return 0;}
               string install=AppDomain.CurrentDomain.BaseDirectory;
               string root=Path.GetDirectoryName(install.TrimEnd(Path.DirectorySeparatorChar));
               string home=Environment.GetEnvironmentVariable("CODEX_HOME");
@@ -89,8 +89,9 @@ final class CodexCliFixture {
                   || !input.Contains("Review sources") || Path.GetDirectoryName(Environment.CurrentDirectory)!=home
                   || String.IsNullOrEmpty(Environment.GetEnvironmentVariable("REI_PLAN_ACCESS_TOKEN"))
                   || Environment.GetEnvironmentVariable("OPENAI_API_KEY")!=null) return 13;
+              if ("MODE"=="cli-stderr") Console.Error.Write(new String('x',300000));
               Console.Write(File.ReadAllText(Path.Combine(install,"events"))); Console.Out.Flush();
-              if ("MODE"=="cli-stop") {using(var watcher=new FileSystemWatcher(root,"release")) {
+              if ("MODE"=="cli-stop" || "MODE"=="cli-revoke" || "MODE"=="cli-expiry") {using(var watcher=new FileSystemWatcher(root,"release")) {
                 watcher.EnableRaisingEvents=true;
                 if(!File.Exists(Path.Combine(root,"release")))watcher.WaitForChanged(WatcherChangeTypes.Created,10000);
               }}
@@ -131,8 +132,9 @@ final class CodexCliFixture {
           if (' '.join(sys.argv[1:])!='ARGS' or 'original' not in data or 'replacement' in data
               or 'Review sources' not in data or pathlib.Path.cwd().parent!=pathlib.Path(home)
               or not os.getenv('REI_PLAN_ACCESS_TOKEN') or os.getenv('OPENAI_API_KEY')): sys.exit(13)
+          if 'MODE'=='cli-stderr': sys.stderr.write('x'*300000);sys.stderr.flush()
           sys.stdout.buffer.write((install/'events').read_bytes()); sys.stdout.flush()
-          if 'MODE'=='cli-stop': select.select([],[],[],10)
+          if 'MODE' in ['cli-stop','cli-revoke','cli-expiry']: select.select([],[],[],10)
           sys.exit(9 if 'MODE'=='cli-nonzero' else 0)
           """
               .replace("VERSION", version)

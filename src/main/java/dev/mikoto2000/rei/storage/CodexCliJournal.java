@@ -13,7 +13,7 @@ public final class CodexCliJournal {
       CREATE TABLE delegation_cli_processes(
         operation TEXT PRIMARY KEY NOT NULL REFERENCES delegation_operations(id),
         instance TEXT NOT NULL UNIQUE, thread TEXT, terminal TEXT CHECK(terminal IN ('completed','failed')),
-        subtotal INTEGER CHECK(subtotal>0), anomaly TEXT, exit_code INTEGER, drained INTEGER CHECK(drained IN (0,1))
+        subtotal INTEGER CHECK(subtotal>0), usage TEXT CHECK(length(usage)<=512), anomaly TEXT, exit_code INTEGER, drained INTEGER CHECK(drained IN (0,1))
       ) STRICT
       """;
   private final StorageDatabase db;
@@ -55,11 +55,11 @@ public final class CodexCliJournal {
   private static final String OWNER =
       " WHERE instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)";
 
-  public void observe(String thread, String terminal, Long subtotal, String anomaly) {
+  public void observe(String thread, String terminal, Long subtotal, String usage, String anomaly) {
     update(
         """
         UPDATE delegation_cli_processes SET thread=COALESCE(thread,?),terminal=COALESCE(terminal,?),
-        subtotal=CASE WHEN ? IS NULL THEN subtotal ELSE MAX(COALESCE(subtotal,0),?) END, anomaly=COALESCE(anomaly,?)
+        subtotal=CASE WHEN ? IS NULL THEN subtotal ELSE MAX(COALESCE(subtotal,0),?) END, usage=CASE WHEN subtotal IS NULL OR ?>subtotal THEN COALESCE(?,usage) ELSE usage END, anomaly=COALESCE(anomaly,?)
         """
             + OWNER
             + " AND (thread IS NULL OR thread=?)",
@@ -67,6 +67,8 @@ public final class CodexCliJournal {
         terminal,
         subtotal,
         subtotal,
+        subtotal,
+        usage,
         anomaly,
         instance,
         lease.attempt(),
@@ -115,6 +117,7 @@ public final class CodexCliJournal {
                 "thread",
                 "terminal",
                 "subtotal",
+                "usage",
                 "anomaly",
                 "exit_code",
                 "drained")) {

@@ -11,7 +11,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -19,7 +18,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** Owned CLI process. A pre-opened stdin file makes launch the only disclosure boundary. */
+/** Launch and submission of the immutable stdin buffer belong to the same claimed operation. */
 final class CodexCliProcess {
   private CodexCliProcess() {}
 
@@ -48,18 +47,19 @@ final class CodexCliProcess {
       Consumer<Runnable> claim,
       CodexCliJournal journal,
       int limit) {
-    Path home = null;
+    Path root = null;
     Process[] child = new Process[1];
-    var descendants = new LinkedHashSet<ProcessHandle>();
+    var stdin = new java.util.concurrent.atomic.AtomicReference<CompletableFuture<Void>>();
+    ExternalAgentProcessRunner.OwnedTree tree = null;
     try {
-      home = Files.createTempDirectory("rei-codex-cli-").toRealPath();
-      Path cwd = Files.createDirectory(home.resolve("workspace"));
-      Path stdin = Files.write(home.resolve("approved-input"), input);
-      Files.writeString(home.resolve("config.toml"), CONFIG);
+      root = Files.createTempDirectory("rei-codex-cli-").toRealPath();
+      var probeHome = Files.createDirectory(root.resolve("probe"));
       var binary = installation.verify();
-      probe(builder(binary, home, cwd, List.of("--version")), remaining.get());
-      var builder =
-          builder(binary, home, cwd, arguments(installation.model())).redirectInput(stdin.toFile());
+      probe(builder(binary, probeHome, probeHome, List.of("--version")), remaining.get());
+      Path home = Files.createDirectory(root.resolve("home"));
+      Path cwd = Files.createDirectory(home.resolve("workspace"));
+      Files.writeString(home.resolve("config.toml"), CONFIG);
+      var builder = builder(binary, home, cwd, arguments(installation.model()));
       builder.environment().put("REI_PLAN_ACCESS_TOKEN", accessToken);
       claim.accept(() -> {
         installation.verify();
@@ -68,20 +68,30 @@ final class CodexCliProcess {
         journal.launchIntent();
         try {
           child[0] = builder.start();
+          var process = child[0];
+          stdin.set(
+              read(() -> {
+                try (var stream = process.getOutputStream()) {
+                  if (stopped.getAsBoolean() || !remaining.get().isPositive())
+                    throw new IOException("Codex input revoked");
+                  stream.write(input);
+                }
+              }));
         } catch (IOException unavailable) {
           throw new IllegalStateException("Codex exec could not start");
         }
       });
       Process process = child[0];
+      tree = new ExternalAgentProcessRunner.OwnedTree(process);
       var events = new CodexCliEvents(limit, journal::observe);
       var stdout = read(() -> events.read(process.getInputStream()));
       var stderr = read(() -> discard(process.getErrorStream(), Math.min(65536, limit)));
       boolean active = true;
       while (process.isAlive()) {
-        ExternalAgentProcessRunner.rememberDescendants(process, descendants);
-        if (!descendants.isEmpty()
+        if (tree.hasDescendants()
             || stopped.getAsBoolean()
             || !remaining.get().isPositive()
+            || stdin.get().isCompletedExceptionally()
             || stdout.isCompletedExceptionally()
             || stderr.isCompletedExceptionally()) {
           active = false;
@@ -89,16 +99,17 @@ final class CodexCliProcess {
         }
         process.waitFor(25, TimeUnit.MILLISECONDS);
       }
-      if (process.isAlive() || !descendants.isEmpty())
-        ExternalAgentProcessRunner.cleanup(process, descendants);
+      tree.close();
+      tree = null;
       boolean drained = false;
       try {
-        CompletableFuture.allOf(stdout, stderr).get(2, TimeUnit.SECONDS);
+        CompletableFuture.allOf(stdout, stderr, stdin.get()).get(2, TimeUnit.SECONDS);
         drained = true;
       } catch (java.util.concurrent.TimeoutException
           | java.util.concurrent.ExecutionException incomplete) {
         // Preserve already journaled observations; both EOFs are required for adoption.
       }
+      events.closeObservation();
       Integer exit = process.isAlive() ? null : process.exitValue();
       journal.exited(exit, drained);
       if (!drained) throw new IllegalStateException("Incomplete Codex stream");
@@ -110,8 +121,8 @@ final class CodexCliProcess {
       throw new IllegalStateException("Codex runtime interrupted");
     } finally {
       if (child[0] != null) {
-        if (child[0].isAlive() || !descendants.isEmpty())
-          ExternalAgentProcessRunner.cleanup(child[0], descendants);
+        if (tree != null) tree.close();
+        else if (child[0].isAlive()) child[0].destroyForcibly();
         // Close asynchronously: an inherited pipe held by an escaped child must not delay return.
         Thread.startVirtualThread(() -> {
           try {
@@ -122,7 +133,7 @@ final class CodexCliProcess {
           }
         });
       }
-      if (home != null) remove(home);
+      if (root != null) remove(root);
     }
   }
 
@@ -153,10 +164,16 @@ final class CodexCliProcess {
       throws IOException, InterruptedException {
     if (!remaining.isPositive()) throw CodexCliInstallations.unavailable();
     Process p = builder.redirectError(ProcessBuilder.Redirect.DISCARD).start();
-    try {
+    try (var tree = new ExternalAgentProcessRunner.OwnedTree(p)) {
       p.getOutputStream().close();
-      if (!p.waitFor(Math.min(3000, Math.max(1, remaining.toMillis())), TimeUnit.MILLISECONDS)
-          || p.exitValue() != 0) throw CodexCliInstallations.unavailable();
+      long deadline =
+          System.nanoTime() + Math.min(remaining.toNanos(), TimeUnit.SECONDS.toNanos(3));
+      while (p.isAlive()) {
+        if (tree.hasDescendants() || System.nanoTime() >= deadline)
+          throw CodexCliInstallations.unavailable();
+        p.waitFor(25, TimeUnit.MILLISECONDS);
+      }
+      if (p.exitValue() != 0) throw CodexCliInstallations.unavailable();
       var output =
           CompletableFuture.supplyAsync(
               () -> {
@@ -176,8 +193,6 @@ final class CodexCliProcess {
           | java.util.concurrent.TimeoutException invalid) {
         throw CodexCliInstallations.unavailable();
       }
-    } finally {
-      if (p.isAlive()) p.destroyForcibly();
     }
   }
 

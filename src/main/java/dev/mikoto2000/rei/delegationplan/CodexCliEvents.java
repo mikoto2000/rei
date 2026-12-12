@@ -16,7 +16,7 @@ import java.util.Map;
 /** One owned stdout, one ephemeral thread, one turn. JSONL has no per-event turn identifier. */
 final class CodexCliEvents {
   interface Journal {
-    void record(String thread, String terminal, Long subtotal, String anomaly);
+    void record(String thread, String terminal, Long subtotal, String usage, String anomaly);
   }
 
   private static final JsonMapper JSON =
@@ -37,7 +37,13 @@ final class CodexCliEvents {
   private String item;
   private String text;
   private Long tokens;
+  private String usageSample;
   private String anomaly;
+  private volatile boolean closed;
+
+  void closeObservation() {
+    closed = true;
+  }
 
   CodexCliEvents(int limit, Journal journal) {
     this.limit = limit;
@@ -74,8 +80,15 @@ final class CodexCliEvents {
   }
 
   private void accept(JsonNode event) {
-    if (!correlated) return;
+    if (closed || !correlated) return;
     String type = event.path("type").asText("");
+    if (event.has("turn_id")
+        || event.has("session_id")
+        || event.has("thread_id") && !"thread.started".equals(type)) {
+      correlated = false;
+      fault("UNBOUND_CORRELATION");
+      return;
+    }
     if ("thread.started".equals(type)) {
       String id = event.path("thread_id").asText("");
       if (thread != null || !id.matches("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")) {
@@ -105,11 +118,29 @@ final class CodexCliEvents {
       return;
     }
     if ("turn.completed".equals(type)) {
-      Long subtotal = subtotal(event.path("usage"));
+      var usage = event.path("usage");
+      Long subtotal = subtotal(usage);
+      var sample = JSON.createObjectNode();
+      if (subtotal != null)
+        for (var key :
+            java.util.List.of(
+                "input_tokens",
+                "output_tokens",
+                "cached_input_tokens",
+                "cache_write_input_tokens",
+                "reasoning_output_tokens")) {
+          if (!usage.has(key)) continue;
+          if (!count(usage.get(key))) fault("INVALID_USAGE");
+          else sample.put(key, usage.get(key).longValue());
+        }
+      String detail = subtotal == null ? null : sample.toString();
       if (terminal != null
-          && (!"completed".equals(terminal) || !java.util.Objects.equals(subtotal, tokens)))
+          && (!"completed".equals(terminal) || !java.util.Objects.equals(detail, usageSample)))
         fault("CONFLICTING_TERMINAL");
-      if (subtotal != null && (tokens == null || subtotal > tokens)) tokens = subtotal;
+      if (subtotal != null && (tokens == null || subtotal > tokens)) {
+        tokens = subtotal;
+        usageSample = detail;
+      }
       if (terminal == null) terminal = "completed";
       save();
       return;
@@ -160,7 +191,7 @@ final class CodexCliEvents {
   }
 
   private void save() {
-    journal.record(thread, terminal, tokens, anomaly);
+    journal.record(thread, terminal, tokens, usageSample, anomaly);
   }
 
   private void fault(String reason) {

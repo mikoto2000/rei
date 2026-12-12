@@ -200,7 +200,37 @@ public class ExternalAgentProcessRunner {
   }
 
   /** 外部エージェントへの委譲に関する後片付けを処理する。 */
-  public static void cleanup(Process process, Set<ProcessHandle> known) {
+  private static void cleanup(Process process, Set<ProcessHandle> known) {
+    cleanup(process, known, Long.MAX_VALUE);
+  }
+
+  /** Tracks descendants only while the owned root and its start time can be verified. */
+  public static final class OwnedTree implements AutoCloseable {
+    private final Process process;
+    private final Set<ProcessHandle> children = new LinkedHashSet<>();
+
+    public OwnedTree(Process process) {
+      this.process = process;
+    }
+
+    public boolean hasDescendants() {
+      rememberDescendants(process, children);
+      return !children.isEmpty();
+    }
+
+    @Override
+    public void close() {
+      try {
+        cleanup(process, children, System.nanoTime() + TimeUnit.SECONDS.toNanos(1));
+      } finally {
+        if (process.isAlive()) process.destroyForcibly();
+      }
+      if (process.isAlive() || children.stream().anyMatch(ProcessHandle::isAlive))
+        throw new IllegalStateException("Owned process cleanup incomplete");
+    }
+  }
+
+  private static void cleanup(Process process, Set<ProcessHandle> known, long waitUntil) {
     rememberDescendants(process, known);
     // Kill children while their parent can still reap them; retain handles across parent exit.
     List<ProcessHandle> children = new ArrayList<>(known);
@@ -214,7 +244,12 @@ public class ExternalAgentProcessRunner {
     boolean interrupted = false;
     for (var child : children) {
       try {
-        child.onExit().get(500, TimeUnit.MILLISECONDS);
+        long wait =
+            waitUntil == Long.MAX_VALUE
+                ? TimeUnit.MILLISECONDS.toNanos(500)
+                : Math.min(TimeUnit.MILLISECONDS.toNanos(500), waitUntil - System.nanoTime());
+        if (wait <= 0) break;
+        child.onExit().get(wait, TimeUnit.NANOSECONDS);
       } catch (InterruptedException failure) {
         interrupted = true;
         break;
@@ -282,7 +317,7 @@ public class ExternalAgentProcessRunner {
   }
 
   /** 外部エージェントへの委譲に関するrememberDescendantsを処理する。 */
-  public static void rememberDescendants(Process process, Set<ProcessHandle> known) {
+  private static void rememberDescendants(Process process, Set<ProcessHandle> known) {
     // Windows can retain a stale parent PID after exit. Never infer ownership from
     // an exited root, an older process, or a snapshot taken across root exit.
     if (!process.isAlive()) return;

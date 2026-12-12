@@ -141,6 +141,13 @@ class PlanShellExecutionTest {
         "cli-extra",
         "cli-broken",
         "cli-limit",
+        "cli-issue-fault",
+        "cli-expiry",
+        "cli-revoke",
+        "cli-missing",
+        "cli-stderr",
+        "cli-denied-model",
+        "cli-wrong-payer",
         "cli-version",
         "cli-unverified",
         "cli-drift",
@@ -556,13 +563,24 @@ class PlanShellExecutionTest {
         } else if (cliMode) {
           assertThat(
                   shell.execute("backend", "models", "personal", "--offline", "--format", "json"))
-              .as(output.toString()).isEqualTo(4);
+              .as(output.toString())
+              .isEqualTo(4);
           assertThat(output.toString()).contains("CONFIGURED_MODEL", "allowed");
           assertThat(
                   shell.execute("backend", "models", "personal", "--refresh", "--format", "json"))
               .isZero();
           assertThat(output.toString()).contains("PLAN_PROVIDER_");
-          if (appMode.equals("cli-unverified")) {
+          if (Set.of("cli-unverified", "cli-denied-model", "cli-wrong-payer").contains(appMode)) {
+            if (!appMode.equals("cli-unverified")) {
+              var yaml = configDir.resolve("plan.yaml");
+              var value = Files.readString(yaml);
+              Files.writeString(
+                  yaml,
+                  appMode.equals("cli-denied-model")
+                      ? value.replace("id: allowed", "id: other")
+                      : value.replace("billing-route: fixture-plan", "billing-route: alias"));
+              assertThat(shell.execute("config", "reload")).isZero();
+            }
             assertThat(shell.execute("backend", "route", "activate", "personal")).isNotZero();
             assertThat(root.resolve("issued")).doesNotExist();
             return;
@@ -764,12 +782,25 @@ class PlanShellExecutionTest {
             return null;
           });
         }
+        if ("cli-issue-fault".equals(appMode))
+          db.transaction(c -> {
+            try (var sql = c.createStatement()) {
+              sql.execute(
+                  "CREATE TRIGGER fail_cli BEFORE INSERT ON delegation_cli_processes BEGIN SELECT RAISE(ABORT,'issue fault'); END");
+            }
+            return null;
+          });
+        if ("cli-missing".equals(appMode))
+          Files.delete(
+              root.resolve("install")
+                  .resolve(
+                      System.getProperty("os.name").startsWith("Windows") ? "codex.exe" : "codex"));
         if ("cli-drift".equals(appMode))
           Files.writeString(root.resolve("install/added-dependency"), "changed");
         Files.writeString(source, "replacement");
         output.getBuffer().setLength(0);
         var changing = new java.util.concurrent.CompletableFuture<Void>();
-        if ("cli-stop".equals(appMode)) {
+        if (cliMode && Set.of("cli-stop", "cli-expiry", "cli-revoke").contains(appMode)) {
           Thread.startVirtualThread(() -> {
             try {
               var scope =
@@ -778,7 +809,17 @@ class PlanShellExecutionTest {
               org.awaitility.Awaitility.await()
                   .atMost(Duration.ofSeconds(15))
                   .until(() -> "completed".equals(ledger.cliProcess(scope, id).get("terminal")));
-              ledger.stop(scope, id);
+              if (appMode.equals("cli-expiry")) clock.advance(Duration.ofMinutes(8));
+              else if (appMode.equals("cli-revoke")) {
+                var jdbc =
+                    new org.springframework.jdbc.core.JdbcTemplate(
+                        new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db")));
+                assertThat(
+                        jdbc.update(
+                            "UPDATE tool_approvals SET status='DENIED' WHERE id=? AND status='DELEGATION_PREPARED'",
+                            data.path("approval").asString()))
+                    .isOne();
+              } else ledger.stop(scope, id);
               Files.writeString(root.resolve("release"), "stop");
               changing.complete(null);
             } catch (Throwable problem) {
@@ -824,7 +865,14 @@ class PlanShellExecutionTest {
               new SqliteDelegationLedger.Scope(
                   stoppingOwner.projectId(), "test-shell", "local-shell");
           var reopened = new SqliteDelegationLedger(new StorageDatabase(root.resolve("data")));
-          if (Set.of("cli-drift", "cli-version").contains(appMode)) {
+          if (Set.of("cli-drift", "cli-version", "cli-missing", "cli-issue-fault")
+              .contains(appMode)) {
+            if (appMode.equals("cli-issue-fault")) {
+              var attempt = reopened.inspect(scope, id).orElseThrow();
+              assertThat(attempt.state().name()).isEqualTo("UNKNOWN");
+              assertThat(attempt.operations()).hasSize(1);
+              assertThat(shell.execute(run)).isNotZero();
+            }
             assertThat(root.resolve("issued")).doesNotExist();
           } else {
             var attempt = reopened.inspect(scope, id).orElseThrow();

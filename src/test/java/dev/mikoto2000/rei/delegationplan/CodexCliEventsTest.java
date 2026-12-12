@@ -27,7 +27,7 @@ class CodexCliEventsTest {
   private final CodexCliEvents events =
       new CodexCliEvents(
           65536,
-          (thread, terminal, tokens, anomaly) -> {
+          (thread, terminal, tokens, usage, anomaly) -> {
             if (tokens != null) seen.add(tokens);
           });
 
@@ -66,6 +66,23 @@ class CodexCliEventsTest {
     read(START + MESSAGE + START + END);
     assertThat(events.finish(true, true).successful()).isFalse();
     assertThat(seen).isEmpty();
+  }
+
+  @Test
+  void aForeignThreadCannotDonateItsTerminalOrSubtotal() throws Exception {
+    read(START + MESSAGE + END.replace("\"usage\"", "\"thread_id\":\"foreign\",\"usage\""));
+    assertThat(events.finish(true, true).successful()).isFalse();
+    assertThat(seen).isEmpty();
+  }
+
+  @Test
+  void invalidUtf8DuplicateKeysAndDeepJsonNeverBecomeResults() {
+    assertThatThrownBy(() -> events.read(new ByteArrayInputStream(new byte[] {(byte) 0xff, 10})))
+        .isInstanceOf(IOException.class);
+    assertThatThrownBy(() -> read("{\"type\":\"turn.started\",\"type\":\"turn.completed\"}\n"))
+        .isInstanceOf(IOException.class);
+    assertThatThrownBy(() -> read("[".repeat(40) + "0" + "]".repeat(40) + "\n"))
+        .isInstanceOf(IOException.class);
   }
 
   @Test
