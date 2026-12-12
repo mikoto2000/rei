@@ -36,3 +36,17 @@ writer は claim の処理が戻った後に動く。DB・承認のフェンス�
 **運用上の読み方。** schema 34 の `drained=1` は所有ルートの回収処理と三つの I/O の正常完了を表す。OS 隔離、ホスト障害時の完全回収、一時領域の削除や Provider 停止の証明には使えない。`STDIN_INCOMPLETE` は writer の異常完了、`STDIN_UNCONFIRMED` は有限待機後も writer の終了を確認できなかったことを示す。先に観測した異常には入力診断を追記する。バイト数・本文・トークンの生値から外部実行を推定しない。未確認の writer/reader 又は回収失敗があれば専用 home を保全し、自動削除を控える。通常の削除失敗は `Codex runtime cleanup incomplete` となる。
 
 部分送信、切断、停止後に外部終端を確定できない場合は、元の operation を UNKNOWN とし、同じ計画の再実行を拒否する。たとえば Fixture の累積小計 7 と `terminal=completed` が DB 再オープン後に見えても、確定使用量は不明で曝露を保持する。読取端を保持した未捕捉の子孫には OS 隔離による回収が必要であり、writer 自体の絶対時間内の終了は保証できない。
+
+## R48
+
+**所有の照合。** `OwnedTree.hasDescendants` と `close` は、ルートの生存と開始時刻を列挙前後で照合する。子からルートまで、生きている親と開始時刻の前後関係を各段で確認し、JVM 自身と祖先を除いて得た `ProcessHandle` を保持する。終了前にも除外対象、生存、開始時刻の取得可否を確認し、捕捉済みの子から停止を要求する。終了待機を超え、生存を確認した対象があれば失敗を返す。PID のみを保存して再起動後に kill する経路はない。
+
+| 対象 | 確認できたことと限界 |
+| --- | --- |
+| Java SE 25 | `descendants()` は変化するプロセス集合のスナップショット。開始時刻は Optional。保持した handle は PID に加えて実装が取得した開始時刻を持つ。`isAlive()` のあとに同じ所有関係が存続するという API の保証はない。 [ProcessHandle](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ProcessHandle.html)・[OpenJDK 実装](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/java.base/share/classes/java/lang/ProcessHandleImpl.java) |
+| Windows x64、Oracle JDK 25+36 | 終了要求時に PID で OS handle を開き、そこから得た開始時刻と保存値が一致すれば、同じ OS handle に `TerminateProcess` を適用する。保存時刻が 0 の場合は例外扱い。取得時刻の精度、親 PID の再利用や列挙漏れを含め、完全捕捉の証拠にはできない。 [Windows の destroy0](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/java.base/windows/native/libjava/ProcessHandleImpl_win.c#L329-L365) |
+| WSL2 Linux x64、Ubuntu OpenJDK 25.0.5.1+2 | 開始時刻を取得して保存値と照合した後に `kill(pid, signal)` を別に呼ぶ。時刻 0 の例外があり、照合からシグナルまでを単一の OS handle に固定しない。実行環境の `libjava.so` の `destroy0` でもこの順序を確認した。Java 側で直前にもう一度時刻を読むだけではこの競合は解消できない。 [Unix の destroy0](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/java.base/unix/native/libjava/ProcessHandleImpl_unix.c#L271-L289) |
+
+**通常回収と異常終了。** 所有を確認できた子孫について停止を要求できる。全子孫の発見、停止要求の成功、ホスト異常終了後の回収、Provider の停止、課金停止には、それぞれ別の証拠が要る。継承 pipe の試験では、ルートの生存中の列挙と次の列挙の間に子を作り、ルートを終了させた。元の pipe が開いたままでも監視は有限で戻り、writer の終了は未確認と報告する。自分のテスト用子プロセスは明示の release で終了させる。第三者プロセスの誤終了を再現したという結果ではない。
+
+**有効化前の検証。** 短命な中間親の終了、再親化、グループ離脱、pipe 継承、PID 再利用、所有確認と終了要求の競合を対象とする。Windows では Job Object 等への起動時からの所属と離脱制限、Linux では process group の限界、cgroup や安定した OS handle による所有・停止を検証する。さらに親強制終了、JVM crash、WSL インスタンス停止、電断・再起動で、実際の子孫、残った資格情報、一時 home/cwd の所有者と instance を照合する。所有者を特定できない対象は保全し、元の不明曝露・予算・witness を維持する。Phase 7-B の launcher も独立に立証する。
