@@ -19,7 +19,7 @@
 
 ## R52　追加証拠の保存と照会
 
-以前は result にトークン項目がないと、先行する sample が存在するだけで金額・UUID・内訳を落としていた。現在は同じ操作の parser が、観測ごとに検証済みの証拠全体を journal へ渡す。SQLite は小計の単調性と証拠 JSON の更新を独立に処理する。変更可能な writer は元の instance・operation・epoch に束縛される。別 Session の一意制約と所有者照会は引き続き有効。schema 35 のままで migration や既存行の書換えは不要。旧形式の JSON にも既存の `reported_cost_usd` があれば予算照会で読む。
+以前は result にトークン項目がないと、先行する sample が存在するだけで金額・UUID・内訳を落としていた。現在は同じ操作の parser が、観測ごとに検証済みの証拠全体を journal へ渡す。以前の SQL でも既存 subtotal が NULL なら JSON を更新できた。一方、既知小計に対して次の subtotal が NULL の場合は更新を抑えていた。現在の SQLite は小計の単調性と証拠 JSON の更新を独立に処理する。変更可能な writer は元の instance・operation・epoch に束縛される。別 Session の一意制約と所有者照会は引き続き有効。schema 35 のままで migration や既存行の書換えは不要。旧形式の JSON にも既存の `reported_cost_usd` があれば予算照会で読む。
 
 - `/subagent attempt show <plan> --format json` と `attempt reconcile` で、Session、message、terminal、anomaly、exit、drain と runtime の usage JSON を照会する。v2 は messages、result_usage、model_usage を分け、相反する会計では先の値と異常を残す。
 - `/subagent budget usage <plan> --format json` には observedTokenSubtotal、unknownUsage、reportedCostUsd、confirmedCostUsd がある。confirmedCostUsd は null。外部終端を証明できない操作は `budget exposure` の unconfirmedExternal に残る。
@@ -29,6 +29,8 @@
 ## R53　追加実行と相関
 
 外部 Session を一意に所有する専用プロセス内でだけ追加観測を受け取る。別 request または別 message の観測では成果を拒否し、正しい Session と検証済み ID に相関した項目は別系列として有限保存する。同じ系列の再配送は一度分の観測である。追加分を確定使用量や確定呼び出し回数に換算しない。request ID の省略は専用の「未報告」の組に置く。モデル不一致では固定モデルと異なる旨を記録し、任意文字列を公開しない。
+
+固定版の assistant は API の BetaMessage を運ぶ。API の `usage.iterations` では、同じ request/message に複数試行が含まれ、`fallback_message` 単独でも切替を示し得る。報告された配列長と先頭2項目の許可カウンタ・種別・モデル一致を、その観測元の内訳として保存する。複数項目、別モデル、fallback・compaction・未知種別は採用を閉じる。上位カウンタへの加算や確定した請求回数への換算はしない。無報告から再試行ゼロを推定しない。[API の試行とフォールバック](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)
 
 追加 turn、retry、supersedes、resume reason、親 Tool・agent の入れ子は許可外。入れ子・別 Session の本文や会計を元の操作へ付け替えない。後続の正常 result は先の成果拒否を解除しない。元の操作を再送せず、停止・失効後は所有済み pipe の有限 drain と台帳の監査権限だけを使う。報告された終端、ホストの成果採用、外部停止、課金停止は個別に判定する。[プロセスと停止の契約](review-r46-r50.md#r47)
 
