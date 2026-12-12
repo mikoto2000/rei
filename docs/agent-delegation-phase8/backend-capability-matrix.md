@@ -35,3 +35,18 @@
 | [Copilot](../agent-delegation-phase1/implementation-progress/review-r41-r45.md) | abort 受付、idle、有限 callback | 配備別単一支払主体。event / API call を区別した小計 | 標準 NOT READY。実・Windows / Linux x64 無認証。JVM 限定 |
 
 外部五経路の再起動は元の台帳によるローカル照合が基本。UNKNOWN を自動再送せず、後着監査を採用と分離する。上記は履歴とコードの比較で今回の実機検証ではない。
+
+## R61 実効モデルの証拠
+
+設定や自己申告は選択意図、実行時報告は当該呼出しの観測、検証済み配布・経路との対応は由来の根拠。別々に出所・版・対象・期限を記録する。現行に全経路共通の実効重み証明はない。下表右列を証明できない比較は原則 UNKNOWN。
+
+| Backend | 現行で得られる情報 | 8-F で実証を要する対応 |
+|---|---|---|
+| Rei Local | [LocalAgentBackend](../../src/main/java/dev/mikoto2000/rei/subagent/LocalAgentBackend.java).observeModel は選択した接続で応答 metadata の既知名を記録。初期 UNKNOWN | 全呼出しの実接続とロードした配布物、重み hash・親版・量子化履歴を管理登録と照合。最後の既知名だけでは不可 |
+| Plan HTTP | [PlanClient](../../src/main/java/dev/mikoto2000/rei/chatgpt/PlanClient.java) の可視カタログと要求 model。[PlanSseAssembler](../../src/main/java/dev/mikoto2000/rei/chatgpt/PlanSseAssembler.java) のエラー分類は由来を返さない | 固定登録・宛先と全応答の実効 revision、ルーティング保証 |
+| Codex App Server | [PlanAppServerRpc](../../src/main/java/dev/mikoto2000/rei/chatgpt/PlanAppServerRpc.java) の model/list、thread 開始時の model・modelProvider 検査 | turn 内部を含む実モデル、変更通知とサーバ側の固定版 |
+| Codex CLI | 明示指定と管理実体、[CodexCliEvents](../../src/main/java/dev/mikoto2000/rei/delegationplan/CodexCliEvents.java) の JSONL による turn・usage 観測 | 実効モデル確認が別途必要。CLI 本体の hash は重みの hash ではない |
+| Claude Code | [ClaudeCodeEvents](../../src/main/java/dev/mikoto2000/rei/delegationplan/ClaudeCodeEvents.java) の init と message.model、[ClaudeCodeAccounting](../../src/main/java/dev/mikoto2000/rei/delegationplan/ClaudeCodeAccounting.java) の modelUsage | 主・補助呼出し別の由来、別名と実版の対応、欠落・重複の識別 |
+| Copilot Java SDK | [CopilotTurn](../../src/main/java/dev/mikoto2000/rei/copilot/CopilotTurn.java) の model イベント、usage、model metrics、変更検出 | SDK 報告と Provider の全実効版・fallback の対応。能力追加は 10-D〜F の該当段階 |
+
+同一配布の重み、証明済み別名・別サーバー・同じ原型の量子化違いは SAME。確認できた別基盤は DISTINCT。同系列のサイズ・revision 違い、fine-tune は初回は由来が同じ単なる変換なら SAME、別学習で異なる基盤と検証できる場合に限り DISTINCT、それ以外は UNKNOWN。複数実効モデルなら全組の相違が立証されて初めて DISTINCT。一つでも同一なら SAME、残りの未確定は UNKNOWN。Provider、Runtime、接続、Profile、ファイル hash の相違だけで昇格しない。DISTINCT でも評価主体の独立性、見落としの非相関を保証しない。[選定規則](isolated-implementation-workflow-design.md#r61-選定と実効モデルの再照合)を適用する。

@@ -37,9 +37,37 @@ F1 は既存の [ImplementationRequestService](../../src/main/java/dev/mikoto200
 
 ## 独立評価
 
-[AcceptanceEvaluation](../../src/main/java/dev/mikoto2000/rei/externalagent/AcceptanceEvaluation.java)、既存 C.implementation_acceptance_evaluations の criterion と根拠を利用する。機械テスト、親コメント、独立評価、人の判断には別の provenance を持たせる。現行 [DelegationDefinitions](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationDefinitions.java).Role は成果・必須能力、Profile は type・接続・model・account・route、Policy は許可範囲を与えるが、異なる ID だけでは評価者の独立性を証明できない。管理側に実装担当と評価担当の実効主体・モデル・共有環境の関係を登録し、基準を満たす版を承認対象に追加する。管理者の評価用 Role / Profile allowlist から、実装者と別の登録評価主体、別の Run・会話・モデルコンテキスト、変更できない Policy の評価者をホストが選定。別名 Profile や自己選任を拒否する。独立性の証明が取れなければ保留。[評価者の選択肢](user-decision-points.md)を適用する。
+[AcceptanceEvaluation](../../src/main/java/dev/mikoto2000/rei/externalagent/AcceptanceEvaluation.java)、既存 C.implementation_acceptance_evaluations の criterion と根拠を利用する。機械テスト、親コメント、独立評価、人の判断には別の provenance を持たせる。現行 [DelegationDefinitions](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationDefinitions.java).Role は成果・必須能力、Profile は type・接続・model・account・route、Policy は許可範囲を与えるが、異なる ID だけでは評価者の独立性を証明できない。管理側に実装担当と評価担当の実効主体・モデル・共有環境の関係を登録し、基準を満たす版を承認対象に追加する。管理者の評価用 Role / Profile allowlist から、実装者と別の登録評価主体、別の Run・会話・モデルコンテキスト、変更できない Policy の評価者をホストが選定。別名 Profile や自己選任を拒否する。独立性の証明が取れなければ保留。[確定した P8-U1=C](confirmed-decisions.md)を適用する。
 
 評価者には仕様・基準・固定差分・テスト結果の read-only コピーだけを許可。公開範囲や課金が変わる評価は独立の認可・承認・予約と Attempt が必要。各基準の verdict / 根拠 / 欠落、評価者、成果 digest を保存。再評価は旧版を残し、新決定を発行。失敗を除外する評価者の自動差替えは不可。矛盾・不足は人に保留を提示し、単なる受領入力で PASS にしない。
+
+## R61 選定と実効モデルの再照合
+
+### 設定案
+
+[DelegationConfigLoader](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java) の v1 は policies の許可キーを列挙しており以下は未対応。評価用 Agent が参照する Policy にだけ追加する案。Role は評価の職務と必要能力、Profile は選択モデルと接続、Policy は制約を持つ。候補ごとに弱い Policy を探せないよう、依頼側で評価に使う共通の最低条件を**候補比較前**に固定する。
+
+```yaml
+# policies の一要素に加える部分
+evaluation:
+  model-diversity: preferred
+```
+
+有効な既存 Policy で任意の evaluation 節全体を省略した場合だけ preferred。節内欠落、null、未知値・キー、重複は validate / reload 拒否。必要な Policy・管理設定・登録の欠損や読取失敗は新規評価を停止する。管理者最低条件、依頼時の固定条件、現在の条件、各評価用 Policy の最強を採る（allowed < preferred < required）。管理下限への明示的な緩和要求は診断して拒否し、省略時も管理下限を維持。管理設定変更で既決条件は緩まない。
+
+| 実装と評価の関係 | allowed | preferred | required |
+|---|---|---|---|
+| SAME | 可 | 次順位 | 拒否 |
+| DISTINCT | 可 | 優先 | 可 |
+| UNKNOWN | 基本条件成立時のみ可 | 基本条件成立時のみ次順位 | 拒否 |
+
+### 選定、発行、完了
+
+1. 登録版から評価担当を列挙。実効主体・権限管理者の関係、別 Run・新規コンテキスト、独立した読取専用 Role、実装者が変更できない範囲を検査。本人の別名、同一の実行主体、不明な独立性は除外。認可・有効な Profile / Policy / Capability、明示モデル利用権、固定公開資料、予算、課金原資、残期限を満たす候補だけ残す。
+2. [証拠と比較規則](backend-capability-matrix.md#r61-実効モデルの証拠)を適用。required 未達は除外。共通条件が preferred なら DISTINCT が先、残りは同順位。allowed は関係に順位を付けない。適格な候補内で管理者の固定優先順、次に不変の評価者 ID のバイト順。個別のより強い制約も守る。候補版、除外理由、比較根拠、選定順を保存。preferred で SAME / UNKNOWN を採った場合は適格な DISTINCT がなかった理由を記録。候補なしは保留。上限不足や失効でも自動降格しない。
+3. 評価計画・承認 digest に実装者・実装 Attempt と実測証拠、選定評価者・Role・Profile、Policy 版と実効条件、選定理由、予定モデルと比較結果、証拠の版・期限、artifact digest、基準 ID と本文 hash、公開範囲、予算、Backend・宛先・登録世代・原資・期限を含める。評価用の別 Attempt・認可・予約に固定。発行直前に同じ決定と現在条件の積を照合し、変更で不成立なら停止。
+4. 完了時に全呼出しの実測、主体、基準、artifact、資料範囲、権限と期限を再確認して比較を追記。UNKNOWN を許せるのは実行認可されたモデル同士の**由来の関係だけ**。予定外モデル、fallback、認証世代変更、証拠矛盾、必要な実行証明欠落は全段階で不採用。required で相違が証明できない結果は PASS 不可。既発行の会計と不適合の証拠は保存。
+5. 人の受領、commit、merge の各決定・実行時にも元の評価版と証拠・現在条件、成果を照合。既決定の条件と異なる場合は保留。再評価は理由を伴う別の人間決定・新評価版。旧 verdict と全根拠を残し、不利な結果の自動引き直しや別経路への切替を禁止。
 
 ## Git の確定と片側障害
 
