@@ -1,6 +1,6 @@
 # Phase 8-D 実装依頼　ホストの限定資料取得と追加開示
 
-れいの Phase 8-D だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../host-tool-and-disclosure-design-r37.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[判断保留](../user-decision-points.md)を参照してください。
+れいの Phase 8-D だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../host-tool-and-disclosure-design-r37.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。
 
 ## 開始条件
 
@@ -16,6 +16,15 @@ A と R37 の対象設計が承認済みで、採用版 App Server の RPC と�
 4. 親推論を維持した追加発行の予算・曝露・claim・witness を強制し、同じ channel へ一回だけ送ります。応答後の再推論・usage・終端と遅延を記録。既存の逐次 claim 制限を他経路で緩めないでください。
 
 既存 writer の transaction と claim を用い、別 DB は同一 receipt で照合してください。S の変更には着手時点の次の migration と verify・backup 復元試験を使用してください。Project / Session / principal、現在権限との積、期限と owner epoch、承認、親・原資の予約を発行直前に照合し、停止後の採用、UNKNOWN の再発行、未報告量のゼロ化、暗黙の経路変更を禁止します。
+
+## R59・R60 の実装順と合格条件
+
+[R59 の計数](../host-tool-and-disclosure-design-r37.md#r59-同一-turn-の追加発行)と[R60 の待機](../host-tool-and-disclosure-design-r37.md#r60-追加承認と生きている応答先)を適用してください。以下は依頼内の作業順で、既存試験 ID の D1〜D3 とは別です。
+
+1. D1 は事前承認済みの固定資料一つ。要求・実行・開示・発行の四認可、K と D、停止・失効、予約・claim・witness、重複排除と観測を最初から強制。1 実体・1 turn・1 Tool・2 Operation を上限 1 で拒否、専用追加曝露を明示した Fixture でだけ許可します。
+2. D2 は加工済み frame、決定版、元 channel と RPC、slot に固定した別承認を実装。0.162.1 の無応答・待機上限・割込・再配送・id 寿命・追加推論の実証を要求し、未証明の人待ちは無効にします。
+3. D3 は親・計画・元決定・適用 Grant・Role・Policy・管理者・lease・Runtime と待機上限の最短期限、停止、失効、実体消失を競合試験。遅着承認、再接続、空応答・拒否応答でも送信を再開しません。
+4. D4 は送信後切断と部分終端、累積・内訳の重複、有限観測、再起動を検証。発行数、各同時枠、Grant debit、既知小計・不明と未解消曝露を照合します。[追加試験](../test-strategy.md#レビュー追加試験) R59a〜c・R60a〜c を必須とし、Fixture と実機を別判定にしてください。
 
 ## テストと完了条件
 

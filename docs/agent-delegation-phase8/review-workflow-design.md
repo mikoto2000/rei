@@ -26,3 +26,7 @@
 ## 公開順序
 
 E1 は履歴の読取りと固定一件の request → plan → run → status → accept、E2 は旧指摘照合・教材・提案、E3 は対象別 parity を比較。親は作成、許可済みの状態・結果参照と提案依頼まで。実行や追加開示を「提案」の副作用にしない。障害時は新規入口だけ閉じ、元 owner の取消・照合と既存履歴を保持。E の提出には業務ごとの [E 群](test-strategy.md) と、未代替の旧入口が使える証拠が必要。
+
+## R56・R57 による業務の再配送
+
+C の review_revisions に request、固定 revision、用途、明示の決定内の順序を一意に保存し、[親受付](upper-execution-and-activation.md)の step と slot に対応させる。再レビューや提案への移行は別の決定。同一受付の再配送は S の既存結果版を返し、再発行しない。取消・置換時は[共通停止](persistence-and-recovery.md#r56-停止の確定と排他)で旧版の root または祖先配下の該当枝を閉じ、旧版の採用・親投影・人の新規受領を止める。既受領は履歴、旧版の後着は監査のみ。旧レビューの未代替機能は [Phase 9](../agent-delegation-phase1/phase1-f/implementation-briefs/phase-09.md)で別途判断する。

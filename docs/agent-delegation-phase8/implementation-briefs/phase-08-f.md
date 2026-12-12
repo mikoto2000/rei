@@ -1,10 +1,10 @@
 # Phase 8-F 実装依頼　隔離実装、独立評価、人間採否、Git
 
-れいの Phase 8-F だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../isolated-implementation-workflow-design.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[判断保留](../user-decision-points.md)を参照してください。
+れいの Phase 8-F だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../isolated-implementation-workflow-design.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。
 
 ## 開始条件
 
-A と Local の対象経路が承認済みであること。E はレビュー起点だけに必要。P8-U1 未決なら候補比較・隔離と検証まで進め、独立 PASS による受領と Git の製品経路は保留すること。設計案の承認状況を確認し、未承認の選択肢を既定で有効にしないでください。[U1〜U4](../../agent-delegation-phase1/confirmed-decisions.md) と R1〜R55 を維持してください。
+A と Local の対象経路が承認済みであること。E はレビュー起点だけに必要。P8-U1=C は確定済みです。独立性や要求された多様性を証明できない場合は、当該成果の受領・Git を閉じます。設計案の承認状況を確認し、未承認の選択肢を既定で有効にしないでください。[U1〜U4](../../agent-delegation-phase1/confirmed-decisions.md) と R1〜R55 を維持してください。
 
 `git fetch origin --prune` 後、最新 main と承認済み成果の SHA・ツリー・追加差分を照合し、専用ブランチ `codex/agent-delegation-phase8-f` と専用 Worktree を作成してください。他の作業ツリー・未コミット変更・ローカル main に干渉しないでください。
 
@@ -16,6 +16,12 @@ A と Local の対象経路が承認済みであること。E はレビュー起
 4. commit / merge は別の人間確認、専用 ref、永続 claim と独立証跡、期待 OID と保護条件の CAS で各一回。reconcile は ref と意図から結果だけ補記。既存 .merge-claim を解除しないでください。
 
 既存 writer の transaction と claim を用い、別 DB は同一 receipt で照合してください。S の変更には着手時点の次の migration と verify・backup 復元試験を使用してください。Project / Session / principal、現在権限との積、期限と owner epoch、承認、親・原資の予約を発行直前に照合し、停止後の採用、UNKNOWN の再発行、未報告量のゼロ化、暗黙の経路変更を禁止します。
+
+## P8-U1=C・R61・R62 の合格条件
+
+- [選定規則](../isolated-implementation-workflow-design.md#r61-選定と実効モデルの再照合)を実装。別主体・Run・コンテキスト・評価 Role・最小読取権限、固定基準と artifact は常に必須。v1 Policy に allowed / preferred（既定）/ required を追加し、管理下限、SAME / DISTINCT / UNKNOWN と認可を別に検査。ホストだけが登録候補を決定的に選び、理由と実装・評価モデルの証拠を計画・承認に束縛します。
+- 発行直前、評価完了、人間受領と各 Git 決定時に版・実測・権限を再検査。失効、fallback、必要な証明不足で停止し、降格・再抽選・古い評価の流用を禁止。評価結果を保持し、受領・commit・merge は別の人間判断とします。
+- 要求と隔離、提案と検証、独立評価と受領、Git と障害照合の順に分割可能。[追加試験](../test-strategy.md#レビュー追加試験) R61a〜d・R62a〜c と[新旧比較](../isolated-implementation-workflow-design.md#r62-既存契約との比較)を提出。限定実装、実配備、機能同等性、Phase 9 撤去の四判定を分離し、旧 Session・認証課金・Worktree・成果・claim の非回帰を確認。撤去や処分は行わないでください。
 
 ## テストと完了条件
 
