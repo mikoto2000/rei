@@ -54,3 +54,38 @@
 | 同時停止と採用 | 同じ版への CAS と親停止フェンスで直列化 | 停止先行なら不採用。採用先行なら採用記録を保持し未配送分を現在権限で抑止 |
 
 再起動は元の owner と Checkpoint revision、親 receipt、残枠、witness を先に照合。`reconcile` は照会・反映だけ。`resume` は安全なホスト再開点から未実行の残工程のみ。`continuation` は確認済み外部 Session の新規 turn を伴い別能力・再認可・追加予約が必要。`retry` は未発行証明または既知の安全な終端がある場合だけ同じ受付の新試行。U3 は人がリスクと独立性を確認して旧 UNKNOWN を残す別計画・新規受付で、保留副作用を共有する場合は禁止。いずれも通常の `/resume` の意味を変えない。試験は [A 群](test-strategy.md)。
+
+上表の異常・取消は [R56 の確定順序](persistence-and-recovery.md#r56-停止の確定と排他)で処理する。要求受付、S 閉鎖、子停止、外部終端、課金確認は別々に表示する。
+
+## R57 親の Tool 要求を固定する位置
+
+### 現行経路の調査
+
+| 現行位置 | 保存しているものと限界 |
+|---|---|
+| [StagnationChatModel](../../src/main/java/dev/mikoto2000/rei/core/stagnation/StagnationChatModel.java) → [ToolLoopSupport](../../src/main/java/dev/mikoto2000/rei/core/chat/ToolLoopSupport.java).executeResumable | 親の応答を確認し planTools。承認継続等では単一 generation の assistant を persist 後、PendingTools を executePending へ。executePendingWithinBudget は保存した assistant と completed prefix の ID、順序、名前、現在の callback を検査し個別に call。承認中断は prefix を保存。再開側 takePendingApprovalTools からも executePending を通る |
+| ToolLoopSupport.execute / [BoundedToolLoop](../../src/main/java/dev/mikoto2000/rei/core/chat/BoundedToolLoop.java) | 通常分岐では persist 後 manager.executeToolCalls へ一括委譲。Exchange が不要な場合は参照なしもある。後者の iteration は batchRejection 後 tools.execute、戻った履歴で次の反復。remaining・ループ回数は永続 step ではない。親の全呼出しが BoundedToolLoop とは限らない |
+| [RunExecutionContext](../../src/main/java/dev/mikoto2000/rei/core/stagnation/RunExecutionContext.java).beginDurableTool / completeDurableTool | 境界イベントと要約。[PersistentCheckpointService](../../src/main/java/dev/mikoto2000/rei/checkpoint/PersistentCheckpointService.java).beforeBoundary は未解決操作を検査。[ChatExecutionService](../../src/main/java/dev/mikoto2000/rei/core/chat/ChatExecutionService.java) が設定した preserveResults には preserveToolResults 経由で**実行後**の履歴・進捗、raw 参照等が届く。[PersistentCheckpointRepository](../../src/main/java/dev/mikoto2000/rei/checkpoint/PersistentCheckpointRepository.java).save の期待 revision・event key はあるが委譲ごとの送達 receipt はない |
+| [RunRegistry](../../src/main/java/dev/mikoto2000/rei/application/run/RunRegistry.java) と [ApprovalContinuationStore](../../src/main/java/dev/mikoto2000/rei/core/policy/ApprovalContinuationStore.java) | 永続 Run snapshot の CAS、承認再開の所有者を利用。Run 終端や復旧 UNKNOWN、承認済み prefix だけから未発行とは判断できない。保護プロトコル参照と業務受付の寿命は異なる |
+| [SubAgentTools](../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentTools.java).delegateTask → managed.dispatch → PlanShellExecution.offer | 現行は親 Run、共有予約と生存検査を伝え、plan の admission は owner.runId。複数要求をそのまま表現できない。下記のホスト専用参照を追加して子へ解決する |
+
+### 8-A で追加する最小記録と受理点
+
+1. **応答前**。新経路が使える親に限り C の Checkpoint writer 内で、元親受付・枝、期待 head revision と親実行世代を CAS し次のモデル要求に一つの step 番号を割り当てる。既存 event key と結び、継続で Run が替わっても同じ元 step を参照。進行中 step を並行採番せず、回答消失時に再生成した出力で置換しない。保存済み結果のある正規の次の反復だけ新 step。既存の未確定要求を迂回する反復は禁止。
+2. **callback 前**。対象を明示した親は executeResumable で一括 manager への短絡を使わず、単一の完全な応答、登録 Tool・重複 ID・引数・順序を全件検査。保護した assistant の元参照と digest を固定。executePending の個別実行に入る前に **C の step CAS と全対象 slot、command receipt を同時 commit**。ここがホストの Tool 要求受理点。結果保存後の推定は禁止。保護参照が別保存なら先に保管し、保持権・digest が確認できなければ実行しない。初回は保存可能な委譲だけの batch に限定し、不透明な一括実行・揮発親は新経路を公開しない。
+3. C に step（U(origin,callerPath,step)、元 Checkpoint と受理 revision・event key、assistant 保護参照、ordered batch digest、状態）と command receipt（FK step、U(step 親キー一式,ordinal)、U(root,callerPath,hostSlot)）を追加。`hostSlot = 版付き(step番号, assistant 内の元の0始まり位置)`。全件中の位置を保持し、継続時に残件を詰め直さない。Tool 名・入力 schema 版、認可済み owner と宛先、明示指定、Task の正確な文字列、資料参照と順序等を型・長さ付きで canonical 化して hash。重複キー・曖昧な正規化を拒否。外部 call ID、配送時刻や再試行数は含めず相関列に残す。解決後の資料内容・選択版は別の固定 plan digest。再配送で再読込しない。
+4. **callback 内**。個別 call の直前に当該 ordinal の内部参照をホストの実行 context に限定して渡す。引数や ToolContext の生 ID を信用しない。owner・元親・枝・step・入力と R56 を確認し、S で同じキーの admission を検索、なければ一意 INSERT と同じ確定単位で候補・Grant 版・課金原資・保護計画参照を固定。C に S receipt を補記後、子 Run を割り当てる。S の Attempt と関連を同時作成し、shell activation・承認・必要な予約が揃うまで claim 不可。既存 receipt は現在権限下の照会のみ。同じ要求の同時配送は一意制約の勝者以外が参照に回る。
+5. **応答**。S で元受付に対応する応答版・最小結果参照を固定 → C で command receipt に admission、応答版、保護参照・digest、配送状態を CAS 保存 → callback から返す。親の結果保存で宛先・step・ordinal・応答版に一意な受領を確認し、同じ Checkpoint 更新で prefix と結ぶ。受領前の再取得は現在権限で同じ応答のみ。受領済みなら prefix を再利用。外部通知や次のモデル要求まで exactly-once とはしない。
+
+### 再配送と復旧
+
+| 境界 | 再開時の判断 |
+|---|---|
+| step のみ、slot 保存失敗 | Tool・親予約・発行 0。元回答を一意に再現できる場合だけ同じ step で受理。別回答・対応不明なら保留 |
+| C slot のみ / S 受付のみ | 元の owner、boot の継承根拠、Checkpoint 版系列、event、保護参照・順序・入力を照合。未受付証明と現在権限があれば同じ slot を処理。S 確定済みなら元の固定版を補記。未作成 Attempt の作成は正規 worker が未着手 CAS でのみ行う |
+| callback 中断、発行後・応答前 | S receipt → 子・予約・claim・witness を逆引き。reserved=2 は再予約せず、既発行は状態または UNKNOWN の参照を補記。発行・Grant debit・親消費を反復しない |
+| 応答保存後・受領不明、承認継続 | completed prefix と C の受領を照合して欠けた応答だけ上記から復元。保存済み protocol と異なる ID への書換えはしない。再生成 ID はホストが元 step と ordinal を証明できる場合だけ状態照会、既存の厳格な replay 検査に通らなければ継続不可 |
+| 同じ Task 二件 / 同じキー異 digest | 正規に受理した異なる ordinal は別件で枠を各検査。後者は CONFLICT。類似度で統合・再起票しない。別 owner は存在も非開示 |
+| 親停止、古い Checkpoint、対応不明 | 新 slot、実行、採用を拒否。旧 worker は観測のみ。現在権限でローカル照合。Checkpoint / receipt を片側だけ消去しない |
+
+[ToolLoopSupportTest](../../src/test/java/dev/mikoto2000/rei/core/chat/ToolLoopSupportTest.java).assistantPersistenceFailurePreventsToolDispatch と resultPersistenceFailureStopsTheLoopAfterTheExecutedCallback が挟む区間を狭める。[StagnationChatModelTest](../../src/test/java/dev/mikoto2000/rei/core/stagnation/StagnationChatModelTest.java)、[ApprovalContinuationTest](../../src/test/java/dev/mikoto2000/rei/core/policy/ApprovalContinuationTest.java)、[PersistentCheckpointServiceTest](../../src/test/java/dev/mikoto2000/rei/checkpoint/PersistentCheckpointServiceTest.java)、[DurableRunRegistryTest](../../src/test/java/dev/mikoto2000/rei/application/run/DurableRunRegistryTest.java)、[SubAgentToolsTest](../../src/test/java/dev/mikoto2000/rei/subagent/SubAgentToolsTest.java)、[PlanShellExecutionTest](../../src/test/java/dev/mikoto2000/rei/subagent/delegation/PlanShellExecutionTest.java) は既存の比較対象。上記追加記録は 8-A の新規試験対象。
