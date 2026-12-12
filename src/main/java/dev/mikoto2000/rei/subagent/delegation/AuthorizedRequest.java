@@ -60,6 +60,18 @@ public final class AuthorizedRequest<P extends AgentBackend.BackendConfig> {
     return textResult;
   }
 
+  public String childId() {
+    return checkActive.childId();
+  }
+
+  public void subscribe(Runnable start) {
+    checkActive.subscribe(start);
+  }
+
+  public void usage(Integer tokens) {
+    checkActive.usage(tokens);
+  }
+
   public void checkActive() {
     checkActive.check(java.util.List.of(), 0);
   }

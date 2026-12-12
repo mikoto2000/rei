@@ -18,4 +18,26 @@ public interface ParentCommands {
   void stop();
 
   String parent();
+
+  Child childCommand();
+
+  interface Child {
+    String child();
+
+    void verify(String parentId, String project, String session);
+
+    void local(String agent, String profile, String plan);
+
+    void startLocal(Runnable subscribe);
+
+    void cancelWith(Runnable cancel);
+
+    void finished();
+
+    void usage(Integer tokens);
+
+    void adopt();
+
+    <T> T fenced(Supplier<T> action);
+  }
 }

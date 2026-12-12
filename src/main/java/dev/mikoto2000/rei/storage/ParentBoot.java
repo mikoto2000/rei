@@ -3,7 +3,8 @@ package dev.mikoto2000.rei.storage;
 import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.statement;
 import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.update;
 
-import dev.mikoto2000.rei.storage.ParentOrigin.Key;
+import dev.mikoto2000.rei.toolcontract.ParentOrigin;
+import dev.mikoto2000.rei.toolcontract.ParentOrigin.Key;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -317,7 +318,11 @@ public final class ParentBoot implements AutoCloseable {
         });
     probe.accept("enumerated");
     for (var child : remaining) {
-      if (child.attempt() != null) new SqliteDelegationLedger(db).stop(k.scope(), child.attempt());
+      if (child.attempt() != null)
+        new SqliteDelegationLedger(db)
+            .stop(
+                new SqliteDelegationLedger.Scope(k.project(), k.session(), k.principal()),
+                child.attempt());
       Runnable cancel = children.remove(child.receipt());
       if (cancel != null) cancel.run();
       db.transaction(c ->

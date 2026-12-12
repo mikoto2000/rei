@@ -490,6 +490,106 @@ public final class DelegationAdministration {
     return prepare(config.snapshot(), id, task, profile, model).summary();
   }
 
+  /**
+   * Explicit v1 Local only. The host must attest single, nonblocking subscription without retries.
+   */
+  public Result parentLocal(
+      String id,
+      String task,
+      ReadingRun parent,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation budget,
+      Runnable active,
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Child child) {
+    SubAgentRunner.requireStandingParent(parent);
+    child.verify(parent.runId(), parent.projectId(), parent.conversationId());
+    active.run();
+    var snapshot = config.snapshot();
+    var plan = prepare(snapshot, id, task, null, null);
+    var summary = plan.summary();
+    if (!(plan.pinned() instanceof dev.mikoto2000.rei.subagent.LocalAgentBackend.Config local)
+        || !"rei".equals(summary.backend())
+        || !summary.tools().isEmpty()
+        || !local.capabilities().contains("parent-single-subscription")
+        || local.connection().fingerprint() == null
+        || budget == null
+        || budget.remaining() < 1) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    long started = System.nanoTime();
+    var guard =
+        new DelegationService.OperationGuard() {
+          @Override
+          public String childId() {
+            return child.child();
+          }
+
+          @Override
+          public void check(List<String> names, int call) {
+            active.run();
+            if (!names.isEmpty()
+                || call > 1
+                || !snapshot.revision().equals(config.snapshot().revision()))
+              throw new DelegationProblem(Code.PROFILE_REVOKED);
+            config.requireOperation(
+                snapshot, summary, names, call, Duration.ofNanos(System.nanoTime() - started));
+          }
+
+          @Override
+          public void subscribe(Runnable start) {
+            child.startLocal(() -> {
+              synchronized (config) {
+                check(List.of(), 1);
+                start.run();
+              }
+            });
+          }
+
+          @Override
+          public void usage(Integer tokens) {
+            child.usage(tokens);
+          }
+        };
+    String policy = snapshot.agents().get(id).policy();
+    if (!runningPolicies.add(policy)) throw new DelegationProblem(Code.POLICY_BUSY);
+    try {
+      child.local(
+          id, summary.profile(), summary.revision() + "/" + local.connection().fingerprint());
+      var running =
+          executor
+              .startGuarded(plan, null, parent, budget, guard, ignored -> {})
+              .toCompletableFuture()
+              .join();
+      child.cancelWith(running.cancel());
+      try {
+        var result = running.result().toCompletableFuture().get();
+        if (!"COMPLETED".equals(result.status().name())
+            || !child.child().equals(result.subAgentRunId()))
+          throw new DelegationProblem(Code.LOCAL_EXECUTION_FAILED);
+        child.fenced(() -> {
+          synchronized (config) {
+            guard.check(List.of(), 1);
+            child.adopt();
+          }
+          return null;
+        });
+        return new Result(
+            summary,
+            result.subAgentRunId(),
+            result.status().name(),
+            running.observedModel().get(),
+            result.structuredOutput() == null ? null : result.structuredOutput().status().name(),
+            CredentialMask.redact(result.output()));
+      } catch (InterruptedException stopped) {
+        running.cancel().run();
+        Thread.currentThread().interrupt();
+        throw new DelegationProblem(Code.CANCEL_REQUESTED);
+      } catch (ExecutionException failed) {
+        throw new DelegationProblem(Code.LOCAL_EXECUTION_FAILED);
+      }
+    } finally {
+      child.finished();
+      runningPolicies.remove(policy);
+    }
+  }
+
   public Result run(String id, String task, String profile, String model, ReadingRun owner) {
     SubAgentRunner.requireShellDelegationOwner(owner);
     var snapshot = config.snapshot();

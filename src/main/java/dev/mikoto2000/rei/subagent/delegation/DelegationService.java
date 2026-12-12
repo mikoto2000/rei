@@ -184,6 +184,16 @@ public final class DelegationService {
   @FunctionalInterface
   interface OperationGuard {
     void check(List<String> tools, int modelCall);
+
+    default String childId() {
+      return null;
+    }
+
+    default void subscribe(Runnable start) {
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    }
+
+    default void usage(Integer tokens) {}
   }
 
   CompletionStage<AgentBackend.Run> startGuarded(

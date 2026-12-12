@@ -4,9 +4,10 @@ import static dev.mikoto2000.rei.storage.ParentBoot.require;
 import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.statement;
 import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.update;
 
-import dev.mikoto2000.rei.storage.ParentOrigin.Key;
-import dev.mikoto2000.rei.storage.ParentOrigin.Slot;
 import dev.mikoto2000.rei.toolcontract.ParentCommands;
+import dev.mikoto2000.rei.toolcontract.ParentOrigin;
+import dev.mikoto2000.rei.toolcontract.ParentOrigin.Key;
+import dev.mikoto2000.rei.toolcontract.ParentOrigin.Slot;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -200,7 +201,12 @@ public final class ParentActivation implements ParentCommands {
           }
         });
     var ref = new ProtectedDelegationSnapshots.Ref(result.id(), result.sha());
-    String value = new String(snapshots.read(key.scope(), ref), StandardCharsets.UTF_8);
+    String value =
+        new String(
+            snapshots.read(
+                new SqliteDelegationLedger.Scope(key.project(), key.session(), key.principal()),
+                ref),
+            StandardCharsets.UTF_8);
     return guard(() -> {
       boot.origin.response(key, s, ref.encoded(), digest(value));
       return value;
@@ -213,7 +219,10 @@ public final class ParentActivation implements ParentCommands {
     if (!guard(() -> boot.origin.claim(key, slot))) return replay(slot);
     var command = new Command(slot);
     String value = ScopedValue.where(CURRENT, command).call(callback::get);
-    var ref = snapshots.save(key.scope(), value.getBytes(StandardCharsets.UTF_8));
+    var ref =
+        snapshots.save(
+            new SqliteDelegationLedger.Scope(key.project(), key.session(), key.principal()),
+            value.getBytes(StandardCharsets.UTF_8));
     write(c -> {
       require(
           update(
@@ -252,7 +261,18 @@ public final class ParentActivation implements ParentCommands {
     return CURRENT.isBound() ? CURRENT.get() : null;
   }
 
-  public final class Command {
+  @Override
+  public Command childCommand() {
+    var command = current();
+    require(command != null && command.activation() == this);
+    return command;
+  }
+
+  public final class Command implements ParentCommands.Child {
+    private ParentActivation activation() {
+      return ParentActivation.this;
+    }
+
     private final String child = UUID.randomUUID().toString();
     private final Slot slot;
 

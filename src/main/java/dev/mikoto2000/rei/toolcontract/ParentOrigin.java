@@ -1,4 +1,4 @@
-package dev.mikoto2000.rei.storage;
+package dev.mikoto2000.rei.toolcontract;
 
 import java.util.List;
 
@@ -11,11 +11,7 @@ public interface ParentOrigin {
       String principal,
       String parent,
       String task,
-      String authority) {
-    public SqliteDelegationLedger.Scope scope() {
-      return new SqliteDelegationLedger.Scope(project, session, principal);
-    }
-  }
+      String authority) {}
 
   record Slot(String key, String receipt, String input, String call) {}
 

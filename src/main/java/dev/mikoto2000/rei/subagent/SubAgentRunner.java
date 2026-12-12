@@ -646,7 +646,11 @@ public final class SubAgentRunner {
         pinned == null || pinned.request().manualOwner() == null
             ? null
             : AgentRunContext.class.cast(pinned.request().manualOwner()).asReadOnly();
-    String runId = manual == null ? UUID.randomUUID().toString() : manual.runId();
+    String admitted = pinned == null ? null : pinned.request().childId();
+    String runId =
+        admitted != null
+            ? admitted
+            : manual == null ? UUID.randomUUID().toString() : manual.runId();
     boolean textResult = pinned != null && pinned.request().textResult();
     var claimed =
         checkpoint == null
@@ -716,7 +720,8 @@ public final class SubAgentRunner {
     CompletableFuture<SubAgentResult> completion = new CompletableFuture<>();
     var denial = new java.util.concurrent.atomic.AtomicReference<DelegationProblem>();
     var repairAttempts = new AtomicInteger();
-    var modelRetries = new BoundedToolLoop.ModelRetries(executionLimits.modelRetries());
+    var modelRetries =
+        new BoundedToolLoop.ModelRetries(admitted == null ? executionLimits.modelRetries() : 0);
     var toolRetries = new SubAgentReadToolRetries(executionLimits.readRetries());
     List<List<ValidationError>> validationHistory = new CopyOnWriteArrayList<>();
     Consumer<SubAgentResult> complete =

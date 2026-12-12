@@ -535,7 +535,7 @@ public class PersistentCheckpointRepository {
   }
 
   /** 後から参照できるよう、指定された情報を保存する。 */
-  public dev.mikoto2000.rei.storage.ParentOrigin parentOrigin() {
+  public dev.mikoto2000.rei.toolcontract.ParentOrigin parentOrigin() {
     return new CheckpointParentOrigin(db, transaction);
   }
 

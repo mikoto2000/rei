@@ -1,6 +1,6 @@
 package dev.mikoto2000.rei.checkpoint;
 
-import dev.mikoto2000.rei.storage.ParentOrigin;
+import dev.mikoto2000.rei.toolcontract.ParentOrigin;
 import java.util.List;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;

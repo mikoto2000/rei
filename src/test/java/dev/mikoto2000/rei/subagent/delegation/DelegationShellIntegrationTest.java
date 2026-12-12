@@ -51,6 +51,15 @@ class DelegationShellIntegrationTest {
 
   @Test
   void reloadPlanAndRunReachOnePinnedLocalRunnerFromTheShell() throws Exception {
+    exercise(false);
+  }
+
+  @Test
+  void explicitlyBoundLocalParentUsesItsRealBudgetWithoutExternalOperations() throws Exception {
+    exercise(true);
+  }
+
+  private void exercise(boolean parentCase) throws Exception {
     var file = root.resolve("local.yaml");
     var definition =
         """
@@ -74,6 +83,8 @@ class DelegationShellIntegrationTest {
             policy: reads
             backend: {default: local}
         """;
+    if (parentCase) definition = definition.replace("[readMultiFile]", "[]");
+    final String activeDefinition = definition;
     Files.writeString(file, definition);
     var toolPolicy = new SubAgentToolPolicy(Set.of("readMultiFile"));
     var tool = mock(org.springframework.ai.tool.ToolCallback.class);
@@ -144,6 +155,19 @@ class DelegationShellIntegrationTest {
                                     """)))));
               }
             });
+    if (parentCase) {
+      var base = connections.bindLocalModel("loopback", null);
+      var bound =
+          new dev.mikoto2000.rei.modeloptions.LocalDelegationModels.Bound(
+              "loopback",
+              base.selectedModel(),
+              "fixture",
+              Set.of("local-only", "structured-result", "cancel", "parent-single-subscription"),
+              base.model(),
+              base.options(),
+              base.metadata());
+      org.mockito.Mockito.doReturn(bound).when(connections).bindLocalModel("loopback", null);
+    }
     var backend = new LocalAgentBackend(runner, connections);
     var backends = new BackendRegistry(List.of(backend));
     var service = new DelegationService(backends, backend::resolve, toolPolicy);
@@ -168,6 +192,51 @@ class DelegationShellIntegrationTest {
     var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
 
     assertThat(shell.execute("config", "reload")).isZero();
+    if (parentCase) {
+      var data = root.resolve("data");
+      try (var coordinator = new dev.mikoto2000.rei.storage.StorageMigrationCoordinator(data)) {
+        coordinator.prepare();
+      }
+      var db = new dev.mikoto2000.rei.storage.StorageDatabase(data);
+      var tools = new dev.mikoto2000.rei.subagent.SubAgentTools(runner, legacy);
+      tools.parentAdministration(administration);
+      var owner =
+          new dev.mikoto2000.rei.core.chat.AgentRunContext(
+              "parent", "session", root, projectService.currentContext().id());
+      var execution =
+          new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
+              "parent",
+              new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 2),
+              new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(root),
+              new AgentEventFactory(clock),
+              event -> {});
+      execution.setRunContext(owner);
+      try (var scope = dev.mikoto2000.rei.core.chat.AgentRunScope.open(owner)) {
+        ParentFixture.dispatch(
+            root,
+            db,
+            tools,
+            execution,
+            "{\"agent\":\"review\",\"task\":\"Inspect\",\"backendId\":\"rei-local\"}");
+      }
+      assertThat(calls).hasValue(2);
+      assertThat(execution.sharedLlmReservation().remaining()).isZero();
+      int children =
+          db.read(c -> {
+            try (var q = c.createStatement();
+                var row =
+                    q.executeQuery(
+                        """
+                        SELECT count(DISTINCT child) FROM delegation_parent_admissions WHERE local_calls=1 AND attempt IS NULL AND version=1
+                        AND NOT EXISTS (SELECT 1 FROM delegation_operations)
+                        """)) {
+              row.next();
+              return row.getInt(1);
+            }
+          });
+      assertThat(children).isEqualTo(2);
+      return;
+    }
     assertThat(shell.execute("plan", "review", "--task", "Inspect"))
         .withFailMessage(output.toString())
         .isZero();
@@ -185,7 +254,7 @@ class DelegationShellIntegrationTest {
     delayed.set(() -> {
       try {
         Files.writeString(
-            file, definition.replace("tool-allow: [readMultiFile]", "tool-allow: []"));
+            file, activeDefinition.replace("tool-allow: [readMultiFile]", "tool-allow: []"));
       } catch (java.io.IOException error) {
         throw new java.io.UncheckedIOException(error);
       }
