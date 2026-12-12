@@ -657,49 +657,52 @@ public final class SubAgentRunner {
             ? null
             : durable.claim(parent, checkpoint.id(), checkpoint.revision(), runId);
     var effectiveReservation =
-        claimed == null
-            ? (reservation == null && parent == null
-                ? StandaloneSubAgentBudget.create(executionLimits.standalone())
-                : reservation)
-            : new dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation() {
-              /** 補助エージェントへの委譲で判断に用いる試行予約の条件を確認する。 */
-              public boolean tryReserve() {
-                return durable.reserve(claimed.id(), runId) && reservation.tryReserve();
-              }
+        admitted != null
+            ? dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.fenced(
+                reservation, pinned.request()::reserve)
+            : claimed == null
+                ? (reservation == null && parent == null
+                    ? StandaloneSubAgentBudget.create(executionLimits.standalone())
+                    : reservation)
+                : new dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation() {
+                  /** 補助エージェントへの委譲で判断に用いる試行予約の条件を確認する。 */
+                  public boolean tryReserve() {
+                    return durable.reserve(claimed.id(), runId) && reservation.tryReserve();
+                  }
 
-              /** 補助エージェントへの委譲で用いる残量を返す。 */
-              public int remaining() {
-                var current = durable.get(parent, claimed.id());
-                return Math.min(
-                    reservation.remaining(), current.maxCalls() - current.consumedCalls());
-              }
+                  /** 補助エージェントへの委譲で用いる残量を返す。 */
+                  public int remaining() {
+                    var current = durable.get(parent, claimed.id());
+                    return Math.min(
+                        reservation.remaining(), current.maxCalls() - current.consumedCalls());
+                  }
 
-              /** トークン数による実行予算の制限が有効かどうかを返す。 */
-              public boolean tokenLimitEnabled() {
-                return claimed.maxTokens() > 0 || reservation.tokenLimitEnabled();
-              }
+                  /** トークン数による実行予算の制限が有効かどうかを返す。 */
+                  public boolean tokenLimitEnabled() {
+                    return claimed.maxTokens() > 0 || reservation.tokenLimitEnabled();
+                  }
 
-              /** 補助エージェントへの委譲において、トークン残量なしに該当するか判定する。 */
-              public boolean tokenExhausted() {
-                var current = durable.get(parent, claimed.id());
-                return current.maxTokens() > 0
-                        && (current.usageUnknown()
-                            || current.consumedTokens() >= current.maxTokens())
-                    || reservation.tokenExhausted();
-              }
+                  /** 補助エージェントへの委譲において、トークン残量なしに該当するか判定する。 */
+                  public boolean tokenExhausted() {
+                    var current = durable.get(parent, claimed.id());
+                    return current.maxTokens() > 0
+                            && (current.usageUnknown()
+                                || current.consumedTokens() >= current.maxTokens())
+                        || reservation.tokenExhausted();
+                  }
 
-              /** 補助エージェントへの委譲において、使用状況不明に該当するか判定する。 */
-              public boolean usageUnknown() {
-                return durable.get(parent, claimed.id()).usageUnknown()
-                    || reservation.usageUnknown();
-              }
+                  /** 補助エージェントへの委譲において、使用状況不明に該当するか判定する。 */
+                  public boolean usageUnknown() {
+                    return durable.get(parent, claimed.id()).usageUnknown()
+                        || reservation.usageUnknown();
+                  }
 
-              /** 使用したトークン数を実行予算へ記録する。 */
-              public void recordTotalTokens(Integer tokens) {
-                durable.tokens(claimed.id(), runId, tokens);
-                reservation.recordTotalTokens(tokens);
-              }
-            };
+                  /** 使用したトークン数を実行予算へ記録する。 */
+                  public void recordTotalTokens(Integer tokens) {
+                    durable.tokens(claimed.id(), runId, tokens);
+                    reservation.recordTotalTokens(tokens);
+                  }
+                };
     var auxiliaryBudget = auxiliaryBudget(effectiveReservation);
     Instant started = clock.instant();
     long nanos = System.nanoTime();

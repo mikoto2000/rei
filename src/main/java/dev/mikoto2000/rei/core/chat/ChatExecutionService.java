@@ -145,6 +145,13 @@ public class ChatExecutionService implements ChatRunAdmission {
   /** 再開用の記録一覧。 */
   private dev.mikoto2000.rei.checkpoint.PersistentCheckpointService checkpoints;
 
+  private dev.mikoto2000.rei.toolcontract.ParentCommands.Host parentHost;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  public void setParentHost(dev.mikoto2000.rei.toolcontract.ParentCommands.Host host) {
+    this.parentHost = host;
+  }
+
   /** 会話の実行で使用する再開用の記録一覧を設定する。 */
   @Autowired
   void setCheckpoints(dev.mikoto2000.rei.checkpoint.PersistentCheckpointService checkpoints) {
@@ -707,6 +714,27 @@ public class ChatExecutionService implements ChatRunAdmission {
                 : chatConnections.options(context));
       if (resumed == null) turns.startOrdered(context, promptText, clock.instant());
       if (checkpoints != null) checkpoints.start(context, promptText);
+      if (parentHost != null
+          && !structuredCommand
+          && resumed == null
+          && checkpoints != null
+          && context.mode() == AgentRunContext.Mode.EXCLUSIVE
+          && context.requestSource() != AgentRunContext.RequestSource.MCP
+          && context.projectId() != null
+          && !context.conversationId().startsWith("subagent:")) {
+        var task = checkpoints.activeParentTask(context);
+        if (task != null) {
+          var commands = parentHost.open(context, task, execution::checkActive);
+          if (commands != null) {
+            try {
+              execution.bindParent(commands);
+            } catch (RuntimeException error) {
+              commands.stop();
+              throw error;
+            }
+          }
+        }
+      }
       execution.capturePlanBaseline();
       if (checkpoints != null && checkpoints.hasProgressHistory(context)) {
         int omittedToolCalls =

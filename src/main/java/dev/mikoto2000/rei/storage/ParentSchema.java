@@ -24,7 +24,7 @@ final class ParentSchema {
             path TEXT NOT NULL,slot TEXT NOT NULL,input TEXT NOT NULL,agent TEXT NOT NULL,
             profile TEXT NOT NULL,plan TEXT NOT NULL,child TEXT NOT NULL UNIQUE,
             attempt TEXT UNIQUE REFERENCES delegation_attempts(id),lineage TEXT,grant_digest TEXT,
-            local_calls INTEGER NOT NULL DEFAULT 0,local_tokens INTEGER,local_unknown INTEGER NOT NULL DEFAULT 0,
+            local_reserved INTEGER NOT NULL DEFAULT 0,local_calls INTEGER NOT NULL DEFAULT 0,local_tokens INTEGER,local_unknown INTEGER NOT NULL DEFAULT 0,
             adopted INTEGER NOT NULL DEFAULT 0,version INTEGER NOT NULL DEFAULT 0 CHECK(version IN (0,1)),
             response TEXT REFERENCES delegation_snapshots(id),digest TEXT,
             UNIQUE(root,path,slot)

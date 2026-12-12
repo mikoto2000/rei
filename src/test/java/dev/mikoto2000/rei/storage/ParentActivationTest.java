@@ -108,6 +108,8 @@ class ParentActivationTest {
           () -> {
             var command = ParentActivation.current();
             command.local("inspect", "default", "pinned");
+            command.requireProjection(() -> {});
+            assertThat(command.reserveLocal(() -> true)).isTrue();
             command.startLocal(launches::incrementAndGet);
             command.usage(7);
             command.adopt();
@@ -181,6 +183,129 @@ class ParentActivationTest {
             }
           });
       assertThat(closed).isOne();
+    }
+  }
+
+  @Test
+  void preRegistrationStopIsDurableAndCannotBeReopened() throws Exception {
+    var path = java.nio.file.Files.createDirectory(base.resolve("lock"));
+    try (var boot = new ParentBoot(db, origin, path)) {
+      boot.stopBeforeOpen("project", "session", "parent", "task", "policy");
+      assertThatThrownBy(
+              () -> boot.open("project", "session", "parent", "task", "policy", () -> {}))
+          .isInstanceOf(IllegalStateException.class);
+    }
+    try (var next = new ParentBoot(db, origin, path)) {
+      assertThatThrownBy(
+              () -> next.open("project", "session", "parent", "task", "policy", () -> {}))
+          .isInstanceOf(IllegalStateException.class);
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"storage", "checkpoint", "witness"})
+  void partialRestoreNeverRecreatesAuthority(String side) throws Exception {
+    var path = java.nio.file.Files.createDirectory(base.resolve("lock"));
+    try (var boot = new ParentBoot(db, origin, path)) {
+      boot.open("project", "session", "parent", "task", "policy", () -> {}).stop();
+    }
+    switch (side) {
+      case "storage" ->
+          db.transaction(c -> {
+            try (var st = c.createStatement()) {
+              st.executeUpdate("DELETE FROM delegation_parent_stops");
+              st.executeUpdate("DELETE FROM delegation_parent_roots");
+            }
+            return null;
+          });
+      case "checkpoint" ->
+          sql.sql("UPDATE checkpoint_parent_origins SET confirmed=NULL,intent=NULL").update();
+      case "witness" ->
+          java.nio.file.Files.writeString(path.resolve("installation"), "another root");
+      default -> throw new AssertionError();
+    }
+    assertThatThrownBy(() -> new ParentBoot(db, origin, path))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void stopBetweenWorkerAndSubscriptionFencesAdoptionAndLeavesUsageWritable() throws Exception {
+    var path = java.nio.file.Files.createDirectory(base.resolve("lock"));
+    try (var boot = new ParentBoot(db, origin, path);
+        var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var run = boot.open("project", "session", "parent", "task", "policy", () -> {});
+      run.beforeModel();
+      run.accept("protected", java.util.List.of(local("1")), java.util.List.of());
+      var ready = new java.util.concurrent.CountDownLatch(1);
+      var resume = new java.util.concurrent.CountDownLatch(1);
+      var starts = new java.util.concurrent.atomic.AtomicInteger();
+      var future =
+          pool.submit(() ->
+              run.invoke(
+                  0,
+                  () -> {
+                    var child = ParentActivation.current();
+                    child.local("inspect", "local", "fixture");
+                    assertThat(child.reserveLocal(() -> true)).isTrue();
+                    ready.countDown();
+                    try {
+                      assertThat(resume.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException e) {
+                      throw new AssertionError(e);
+                    }
+                    child.startLocal(starts::incrementAndGet);
+                    return "impossible";
+                  }));
+      try {
+        assertThat(ready.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        run.stop();
+      } finally {
+        resume.countDown();
+      }
+      assertThatThrownBy(() -> future.get(10, java.util.concurrent.TimeUnit.SECONDS))
+          .hasCauseInstanceOf(IllegalStateException.class);
+      assertThat(starts).hasValue(0);
+    }
+  }
+
+  @Test
+  void earlierChildMayReportUsageButCannotAdoptAfterStop() throws Exception {
+    try (var boot =
+        new ParentBoot(db, origin, java.nio.file.Files.createDirectory(base.resolve("lock")))) {
+      var run = boot.open("project", "session", "parent", "task", "policy", () -> {});
+      run.beforeModel();
+      run.accept("protected", java.util.List.of(local("1")), java.util.List.of());
+      assertThatThrownBy(() ->
+              run.invoke(
+                  0,
+                  () -> {
+                    var c = ParentActivation.current();
+                    c.local("inspect", "profile", "frozen");
+                    assertThat(c.reserveLocal(() -> true)).isTrue();
+                    c.startLocal(() -> {});
+                    run.stop();
+                    c.usage(17);
+                    c.adopt();
+                    return "denied";
+                  }))
+          .isInstanceOf(IllegalStateException.class);
+      int usage =
+          db.read(c -> {
+            try (var q = c.createStatement();
+                var row =
+                    q.executeQuery(
+                        "SELECT local_tokens FROM delegation_parent_admissions WHERE adopted=0 AND version=0")) {
+              row.next();
+              return row.getInt(1);
+            }
+          });
+      assertThat(usage).isEqualTo(17);
+      assertThatThrownBy(() ->
+              ParentDiagnostics.show(
+                  db,
+                  new SqliteDelegationLedger.Scope("project", "other", "local-shell"),
+                  run.root()))
+          .isInstanceOf(IllegalArgumentException.class);
     }
   }
 }

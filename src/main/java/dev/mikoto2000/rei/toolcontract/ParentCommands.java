@@ -5,6 +5,13 @@ import java.util.function.Supplier;
 
 /** A host-installed capability. No model argument can select a receipt or mint an ordinal. */
 public interface ParentCommands {
+  /** A trusted installation may opt a specific, checkpointed Run in before its first model. */
+  @FunctionalInterface
+  interface Host {
+    ParentCommands open(
+        dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String task, Runnable active);
+  }
+
   record Call(String id, String name, String arguments) {}
 
   void beforeModel();
@@ -37,6 +44,10 @@ public interface ParentCommands {
     void usage(Integer tokens);
 
     void adopt();
+
+    void requireProjection(Runnable check);
+
+    boolean reserveLocal(java.util.function.BooleanSupplier reserve);
 
     <T> T fenced(Supplier<T> action);
   }

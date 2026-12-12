@@ -277,6 +277,17 @@ final class CheckpointParentOrigin implements ParentOrigin {
   public long intent(Key k, String request) {
     return tx.execute(status -> {
       db.sql(
+              "INSERT INTO checkpoint_parent_origins(root,project,task,parent,authority,session,principal) VALUES(?,?,?,?,?,?,?) ON CONFLICT(root) DO NOTHING")
+          .params(
+              k.root(),
+              k.project(),
+              k.task(),
+              k.parent(),
+              k.authority(),
+              k.session(),
+              k.principal())
+          .update();
+      db.sql(
               """
               UPDATE checkpoint_parent_origins SET intent=?,origin_revision=coalesce((SELECT revision FROM checkpoint_heads WHERE project=? AND task=?),0)
               WHERE root=? AND parent=? AND authority=? AND intent IS NULL

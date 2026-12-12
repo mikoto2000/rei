@@ -26,6 +26,8 @@ public final class ParentBoot implements AutoCloseable {
   final Object mutex = new Object();
   final ConcurrentHashMap<String, Runnable> children = new ConcurrentHashMap<>();
   private final Path directory;
+  private static final java.util.Set<Path> OWNERS = ConcurrentHashMap.newKeySet();
+  private final Path owner;
   private final FileChannel channel;
   private final FileLock lock;
   private final String installation;
@@ -49,14 +51,20 @@ public final class ParentBoot implements AutoCloseable {
             && !directory.startsWith(storage.getParent())
             && !storage.startsWith(directory));
     installation = ParentActivation.digest(storage.toString());
-    Path owner = storage.resolveSibling(".parent-owner");
-    channel =
-        FileChannel.open(
-            owner,
-            StandardOpenOption.CREATE,
-            StandardOpenOption.READ,
-            StandardOpenOption.WRITE,
-            LinkOption.NOFOLLOW_LINKS);
+    owner = storage.resolveSibling(".parent-owner");
+    require(OWNERS.add(owner));
+    try {
+      channel =
+          FileChannel.open(
+              owner,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.READ,
+              StandardOpenOption.WRITE,
+              LinkOption.NOFOLLOW_LINKS);
+    } catch (IOException | RuntimeException e) {
+      OWNERS.remove(owner);
+      throw e;
+    }
     try {
       lock = channel.tryLock();
       require(lock != null);
@@ -70,6 +78,7 @@ public final class ParentBoot implements AutoCloseable {
       recover();
     } catch (IOException | RuntimeException e) {
       channel.close();
+      OWNERS.remove(owner);
       throw e;
     }
   }
@@ -144,6 +153,14 @@ public final class ParentBoot implements AutoCloseable {
     record("child-" + receipt, ParentActivation.digest(k));
   }
 
+  /** Close before registration, using the same original checkpoint key as a delayed open. */
+  public void stopBeforeOpen(
+      String project, String session, String parent, String task, String authority) {
+    var root =
+        ParentActivation.digest(java.util.List.of("parent/v1", project, session, task, parent));
+    stop(new Key(root, project, session, "local-shell", parent, task, authority));
+  }
+
   public ParentActivation open(
       String project,
       String session,
@@ -212,6 +229,19 @@ public final class ParentBoot implements AutoCloseable {
     var expected = new java.util.HashSet<String>();
     for (Key k : roots) {
       expected.add(name(k));
+      if (Files.exists(directory.resolve(name(k) + ".done"))) {
+        String done = Files.readString(directory.resolve(name(k) + ".done"));
+        require(origin.closed(k.root(), done));
+        require(
+            db.read(c -> {
+              try (var q =
+                      statement(
+                          c, "SELECT request FROM delegation_parent_stops WHERE root=?", k.root());
+                  var row = q.executeQuery()) {
+                return row.next() && done.equals(row.getString(1));
+              }
+            }));
+      }
       require(Files.readString(directory.resolve(name(k))).equals(ParentActivation.digest(k)));
       db.read(c -> {
         try (var s =
@@ -242,11 +272,26 @@ public final class ParentBoot implements AutoCloseable {
     synchronized (mutex) {
       verify();
       try {
+        record(name(k), ParentActivation.digest(k));
         record(name(k) + ".pending", request);
         probe.accept("pending");
         long revision = origin.intent(k, request);
         probe.accept("intent");
         db.transaction(c -> {
+          update(
+              c,
+              """
+              INSERT INTO delegation_parent_roots(root,project,session,principal,parent,authority,owner,boot,state)
+              VALUES(?,?,?,?,?,?,?,?,'OPEN') ON CONFLICT(root) DO NOTHING
+              """,
+              k.root(),
+              k.project(),
+              k.session(),
+              k.principal(),
+              k.parent(),
+              k.authority(),
+              k.task(),
+              id);
           int changed =
               update(
                   c,
@@ -340,7 +385,10 @@ public final class ParentBoot implements AutoCloseable {
   public void close() throws IOException {
     synchronized (mutex) {
       failed = true;
-      channel.close();
+      if (channel.isOpen()) {
+        channel.close();
+        OWNERS.remove(owner);
+      }
     }
   }
 }

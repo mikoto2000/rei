@@ -25,6 +25,9 @@ public final class ParentActivation implements ParentCommands {
   private final Key key;
   private final Runnable authority;
   private final ProtectedDelegationSnapshots snapshots;
+  private final java.util.concurrent.ConcurrentHashMap<String, Runnable> permissions =
+      new java.util.concurrent.ConcurrentHashMap<>();
+  private volatile boolean stopped;
   private long step;
   private List<Slot> slots = List.of();
 
@@ -57,7 +60,10 @@ public final class ParentActivation implements ParentCommands {
 
   @Override
   public void stop() {
-    boot.stop(key);
+    if (!stopped) {
+      boot.stop(key);
+      stopped = true;
+    }
   }
 
   private void touch(Connection db) throws SQLException {
@@ -81,6 +87,7 @@ public final class ParentActivation implements ParentCommands {
   }
 
   private <T> T guard(Supplier<T> work) {
+    if (Thread.holdsLock(boot.mutex)) return work.get();
     synchronized (boot.mutex) {
       boot.active(key);
       authority.run();
@@ -208,6 +215,7 @@ public final class ParentActivation implements ParentCommands {
                 ref),
             StandardCharsets.UTF_8);
     return guard(() -> {
+      java.util.Objects.requireNonNull(permissions.get(s.receipt()), "Unverified projection").run();
       boot.origin.response(key, s, ref.encoded(), digest(value));
       return value;
     });
@@ -252,6 +260,8 @@ public final class ParentActivation implements ParentCommands {
         touch(c);
         return null;
       });
+      for (var slot : slots)
+        java.util.Objects.requireNonNull(permissions.get(slot.receipt())).run();
       ScopedValue.where(ParentOrigin.ACK, ack).run(save);
       return null;
     });
@@ -402,7 +412,7 @@ public final class ParentActivation implements ParentCommands {
           require(
               update(
                       c,
-                      "UPDATE delegation_parent_admissions SET local_calls=1,local_unknown=1 WHERE receipt=? AND child=? AND attempt IS NULL AND local_calls=0 AND adopted=0",
+                      "UPDATE delegation_parent_admissions SET local_calls=1,local_unknown=1 WHERE receipt=? AND child=? AND attempt IS NULL AND local_calls=0 AND local_reserved=1 AND adopted=0",
                       slot.receipt(),
                       child)
                   == 1);
@@ -422,6 +432,39 @@ public final class ParentActivation implements ParentCommands {
                 tokens,
                 slot.receipt(),
                 child));
+    }
+
+    public void requireProjection(Runnable check) {
+      require(permissions.putIfAbsent(slot.receipt(), check) == null);
+    }
+
+    public boolean reserveLocal(java.util.function.BooleanSupplier reserve) {
+      return guard(() -> {
+        boot.db.transaction(c -> {
+          touch(c);
+          require(
+              update(
+                      c,
+                      "UPDATE delegation_parent_admissions SET local_reserved=2 WHERE receipt=? AND child=? AND local_reserved=0 AND local_calls=0 AND attempt IS NULL",
+                      slot.receipt(),
+                      child)
+                  == 1);
+          return null;
+        });
+        if (!reserve.getAsBoolean()) return false;
+        boot.db.transaction(c -> {
+          touch(c);
+          require(
+              update(
+                      c,
+                      "UPDATE delegation_parent_admissions SET local_reserved=1 WHERE receipt=? AND child=? AND local_reserved=2",
+                      slot.receipt(),
+                      child)
+                  == 1);
+          return null;
+        });
+        return true;
+      });
     }
 
     public void adopt() {

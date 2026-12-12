@@ -13,6 +13,17 @@ public final class ParentDiagnostics {
 
   public static Map<String, Object> show(
       StorageDatabase db, SqliteDelegationLedger.Scope scope, String id) {
+    try {
+      return read(db, scope, id);
+    } catch (IllegalStateException error) {
+      var problem = DelegationProblem.find(error);
+      if (problem != null) throw problem;
+      throw error;
+    }
+  }
+
+  private static Map<String, Object> read(
+      StorageDatabase db, SqliteDelegationLedger.Scope scope, String id) {
     return db.read(c -> {
       var result = new LinkedHashMap<String, Object>();
       String root;
@@ -51,7 +62,7 @@ public final class ParentDiagnostics {
                   c,
                   """
                   SELECT a.receipt,a.slot,a.child,a.attempt,a.agent,a.profile,a.adopted,a.version,d.state AS delivery,
-                    t.state AS outcome,a.local_calls,a.local_tokens,a.local_unknown,shell.reserved,
+                    t.state AS outcome,a.local_calls,a.local_tokens,a.local_unknown,coalesce(shell.reserved,a.local_reserved) AS reserved,
                     count(o.id) AS operations,sum(o.observed_tokens) AS subtotal,count(o.id)-count(o.observed_tokens) AS missing,
                     count(CASE WHEN o.state='POSSIBLE' THEN 1 END) AS possible
                   FROM delegation_parent_admissions a LEFT JOIN delegation_parent_delivery d USING(receipt)

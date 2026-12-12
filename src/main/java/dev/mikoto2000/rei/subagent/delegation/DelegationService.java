@@ -194,6 +194,10 @@ public final class DelegationService {
     }
 
     default void usage(Integer tokens) {}
+
+    default boolean reserve(java.util.function.BooleanSupplier reserve) {
+      return reserve.getAsBoolean();
+    }
   }
 
   CompletionStage<AgentBackend.Run> startGuarded(

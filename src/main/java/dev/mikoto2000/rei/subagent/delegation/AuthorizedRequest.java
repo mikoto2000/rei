@@ -60,6 +60,10 @@ public final class AuthorizedRequest<P extends AgentBackend.BackendConfig> {
     return textResult;
   }
 
+  public boolean reserve(java.util.function.BooleanSupplier reserve) {
+    return checkActive.reserve(reserve);
+  }
+
   public String childId() {
     return checkActive.childId();
   }

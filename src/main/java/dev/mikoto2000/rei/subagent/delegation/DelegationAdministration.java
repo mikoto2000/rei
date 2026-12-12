@@ -543,6 +543,14 @@ public final class DelegationAdministration {
           }
 
           @Override
+          public boolean reserve(java.util.function.BooleanSupplier reserve) {
+            return child.reserveLocal(() -> {
+              check(List.of(), 1);
+              return reserve.getAsBoolean();
+            });
+          }
+
+          @Override
           public void usage(Integer tokens) {
             child.usage(tokens);
           }
@@ -550,6 +558,7 @@ public final class DelegationAdministration {
     String policy = snapshot.agents().get(id).policy();
     if (!runningPolicies.add(policy)) throw new DelegationProblem(Code.POLICY_BUSY);
     try {
+      child.requireProjection(() -> guard.check(List.of(), 1));
       child.local(
           id, summary.profile(), summary.revision() + "/" + local.connection().fingerprint());
       var running =

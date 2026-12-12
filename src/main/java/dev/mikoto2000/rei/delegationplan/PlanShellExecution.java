@@ -973,6 +973,11 @@ public final class PlanShellExecution
             ? grants.matching(owner, resolved, frozen.profile(), frozen)
             : null;
     if (parentBudget != null && standing == null) throw new DelegationProblem(Code.PROFILE_DENIED);
+    if (command != null)
+      command.requireProjection(() -> {
+        recheck.run();
+        grants.withFence(standing, () -> {});
+      });
     var counters =
         parentBudget != null
             ? parentBudget

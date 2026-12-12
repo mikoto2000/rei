@@ -143,6 +143,37 @@ public final class OutputLimitRunBudget {
       };
     }
 
+    /** Serialize the actual debit at the host boundary, retaining the original token owner. */
+    static LlmCallReservation fenced(
+        LlmCallReservation delegate,
+        java.util.function.Function<java.util.function.BooleanSupplier, Boolean> fence) {
+      return new LlmCallReservation() {
+        public boolean tryReserve() {
+          return Boolean.TRUE.equals(fence.apply(delegate::tryReserve));
+        }
+
+        public int remaining() {
+          return delegate.remaining();
+        }
+
+        public boolean tokenLimitEnabled() {
+          return delegate.tokenLimitEnabled();
+        }
+
+        public boolean tokenExhausted() {
+          return delegate.tokenExhausted();
+        }
+
+        public boolean usageUnknown() {
+          return delegate.usageUnknown();
+        }
+
+        public void recordTotalTokens(Integer tokens) {
+          delegate.recordTotalTokens(tokens);
+        }
+      };
+    }
+
     /** Add a revocable admission gate while preserving token accounting in the original owner. */
     static LlmCallReservation guarded(
         LlmCallReservation delegate, java.util.function.BooleanSupplier allowed) {
