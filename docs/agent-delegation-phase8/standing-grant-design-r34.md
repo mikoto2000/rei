@@ -43,6 +43,12 @@ Plan HTTP、App Server、Codex CLI の共有 subject には同じ原資の制限
 
 候補は登録履歴・同一用途の保留も照合し、現行の有効ポインタとは別に評価。取消・枯渇した選択から自動で別系列、単発承認、別 Backend へ逃がさない。正規の解消操作は旧 receipt を閉じ、継承すべき debit と parent を維持して新計画にする。
 
+### 設定と消費版の固定
+
+[DelegationConfigLoader](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java) の v1 は standing-grants の scope、paths、expires-at、limits、explicit と dispatch / snapshot-send を検査し、per-activation は既定 1、lifetime は必須。[DelegationAdministration](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationAdministration.java).configuredGrants は名前を distinct にし、grantTarget は Agent / Profile が一意でなければ拒否する。初回の管理 ID は設定内で一意、各 ID の対象も一つに限定し、複数用途は固有 ID で表す。重名を表示で潰して曖昧な apply を許さない。既存の `UNIQUE(project,session,principal,name)` と別名履歴に反する再利用は拒否する。
+
+[PlanStandingGrants](../../src/main/java/dev/mikoto2000/rei/delegationplan/PlanStandingGrants.java).apply は既存の approval fence で confirmGrant を行う。新規 lineage の承認要求には事前割当した一意の**未有効** ID と元用途の確認参照を結ぶ。確認後に同じ ID を有効化し、拒否しても別用途に転用しない。ローテーション中の予約は版不一致で送信不可。既存 grantActive だけに頼らず、claim と handoff で保存した grant_uses の decision / rev と active_rev を一致させる。
+
 ## 4　保存と一系統からの移行
 
 S の `delegation_grants` を有効投影、`delegation_grant_requests` を現行申請、`delegation_decisions` を一回の決定記録、`delegation_grant_debits` を Attempt ごとの正とする。追加案は[物理設計](persistence-and-recovery.md)を参照。

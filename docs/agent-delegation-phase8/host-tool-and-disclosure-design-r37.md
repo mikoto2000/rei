@@ -32,6 +32,14 @@
 - 新案 `HostToolRequest` と `PreparedDisclosure` は host 内部。RPC parsing と応答 writer は専用 Adapter。[FixedSnapshotOperation](../../src/main/java/dev/mikoto2000/rei/delegationplan/FixedSnapshotOperation.java) の単一終端に同時進行の Tool を押し込まない。S で同一 Attempt に存続中の親と子送信を明示的に関連付ける。現行の逐次発行・曝露判定が並存を許さない場合は専用の親子 claim 検査を追加し、他経路の制約を外さない。[追加表と復旧](persistence-and-recovery.md)。
 - 送信を別の外部曝露として確保できない構成（上限 1 で親が占有する等）は拒否。内部回数は Observed を明示許可しない限り拒否。既存手動・Tool-free の候補には新能力を継承させない。Fixture も実際の予算と許可済みの上限で競合させる。
 
+## 現行制約からの変更点
+
+[DelegationConfigLoader](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java) は spawned で Tool、Grant、auto-select、Strict calls / concurrency を制限し、[DelegationAdministration](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationAdministration.java).external も Tool 要求を拒否する。現行の Role の requestedTools を一括解禁しない。専用の新しい宣言版を管理設定と計画に結び、両検査で同じ App Server の一回限りの関数と per-run だけを照合する。未対応の設定版・実体は静的検証で拒否する。親の経路ではこの Profile を選択できない。
+
+[SqliteDelegationLedger](../../src/main/java/dev/mikoto2000/rei/storage/SqliteDelegationLedger.java).claim は既存の非分割操作で前 ordinal の検証完了と固定 payload を要求する。応答 D は未終端の親の途中に生じるので、固定の送信枠と決定可能な変換規則を承認し、実行後に保護した実バイト digest を別の確定記録にする。専用 claim は同じ writer・attempt・epoch で親が対象の未終端 turn、K が唯一、D の枠が未使用、対応する開示決定が有効であることを検査する。通常 claim ではこの追加枠を使用不可。親の完了処理にも「未解決の D がない」を加え、子の終端で親を採用しない。範囲外の開示を許す場合でも既存計画に追加決定を許す境界と送信枠が必要。なければ新計画に戻る。
+
+初回 Fixture は管理上限・承認が同時曝露二件を明示的に許す専用構成を使用する。現行 route の上限 1 のままでは親が保持中の応答を拒否する負例を必ず通す。通常の上限を一律に増やさない。実配備で内部並列数を強制できない場合は Strict 指定を拒否する。
+
 ## 状態・会計と再開
 
 | 確定した記録 | 資源と副作用 | 障害・失効時 |
