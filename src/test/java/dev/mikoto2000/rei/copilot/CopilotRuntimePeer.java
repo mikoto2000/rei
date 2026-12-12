@@ -165,6 +165,8 @@ public final class CopilotRuntimePeer {
             session,
             "assistant.turn_start",
             Map.of("turnId", turn, "model", "fixture-model", "interactionId", interaction));
+        if (mode.endsWith("model-lifecycle"))
+          event(session, "model.call_start", Map.of("turnId", turn, "model", "fixture-model"));
         event(
             session,
             "assistant.message",
@@ -175,6 +177,8 @@ public final class CopilotRuntimePeer {
                 interaction,
                 "messageId",
                 "answer-fixture",
+                "apiCallId",
+                mode.endsWith("message-call-mismatch") ? "different-call" : "api-fixture",
                 "model",
                 "fixture-model",
                 "content",
@@ -220,6 +224,13 @@ public final class CopilotRuntimePeer {
           event(session, "assistant.usage", usage, duplicate);
           event(session, "assistant.usage", usage, duplicate);
         }
+        if (mode.endsWith("model-lifecycle")) {
+          event(session, "model.call_finished", Map.of("turnId", turn, "outcome", "success"));
+          event(
+              session,
+              "model.call_final_result",
+              Map.of("model", "fixture-model", "result", "success"));
+        }
         event(session, "assistant.turn_end", Map.of("turnId", turn));
         event(session, "session.idle", Map.of("aborted", late));
         if (mode.endsWith("late-usage")) event(session, "assistant.usage", usage);
@@ -237,6 +248,24 @@ public final class CopilotRuntimePeer {
                     Map.of(session, sequence)));
           }
         }
+        if (mode.endsWith("post-idle-start"))
+          event(session, "model.call_start", Map.of("turnId", turn, "model", "fixture-model"));
+        if (mode.endsWith("summary-extra"))
+          event(
+              session,
+              "session.usage_checkpoint",
+              Map.of(
+                  "accountingSnapshot",
+                  Map.of(
+                      "providerModelMetrics",
+                      List.of(
+                          Map.of(
+                              "modelId",
+                              "fixture-model",
+                              "metrics",
+                              Map.of("requests", Map.of("count", 2)))))));
+        if (mode.endsWith("fusion"))
+          event(session, "session.fusion_route_started", Map.of("fusionId", "fixture-fusion"));
         if (mode.endsWith("shutdown"))
           event(session, "session.shutdown", Map.of("shutdownType", "error", "totalNanoAiu", 5.0));
         if (mode.endsWith("late-extra")) {

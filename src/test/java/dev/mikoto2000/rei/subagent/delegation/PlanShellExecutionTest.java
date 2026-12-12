@@ -211,6 +211,11 @@ class PlanShellExecutionTest {
         "product-other-session",
         "product-checkpoint",
         "product-old-sample",
+        "product-summary-extra",
+        "product-model-lifecycle",
+        "product-post-idle-start",
+        "product-fusion",
+        "product-message-call-mismatch",
         "product-shutdown",
         "product-expiry",
         "product-cancel-approval",
@@ -233,6 +238,10 @@ class PlanShellExecutionTest {
             || mode.endsWith("foreign-user-turn")
             || mode.endsWith("foreign-accounting")
             || mode.endsWith("late-extra")
+            || mode.endsWith("post-idle-start")
+            || mode.endsWith("summary-extra")
+            || mode.endsWith("fusion")
+            || mode.endsWith("message-call-mismatch")
             || mode.endsWith("late-model")
             || mode.endsWith("late-turn")
             || mode.endsWith("shutdown")

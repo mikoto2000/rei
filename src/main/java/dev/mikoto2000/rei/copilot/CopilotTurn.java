@@ -158,6 +158,7 @@ public final class CopilotTurn {
       var session = runtime.await(creating.get());
       if (!sessionId.equals(session.getSessionId())) throw CopilotRuntime.unavailable();
       journal.issue("created", () -> {});
+      boolean completed = false;
       try {
         var sending = new AtomicReference<CompletableFuture<String>>();
         journal.issue(
@@ -170,29 +171,23 @@ public final class CopilotTurn {
             });
         receipt = runtime.observation(sending.get().thenApplyAsync(events::receipt));
         runtime.await(events.ready);
-      } catch (RuntimeException failure) {
-        events.reject("host-wait");
-        journal.abortRequested();
-        try {
-          session.abort().get(250, TimeUnit.MILLISECONDS);
-          journal.abortAccepted();
-        } catch (java.util.concurrent.TimeoutException
-            | java.util.concurrent.ExecutionException
-            | java.util.concurrent.CancellationException unconfirmed) {
-          // Keep the intent without inferring that the provider stopped.
-        } catch (InterruptedException interrupted) {
-          Thread.currentThread().interrupt();
-        }
-        throw failure;
+        completed = true;
       } finally {
-        // No additional RPC. Like the App Server observer, allow one bounded passive tail.
         try {
-          TimeUnit.MILLISECONDS.sleep(500);
-        } catch (InterruptedException interrupted) {
-          Thread.currentThread().interrupt();
-          events.reject("interrupted");
+          if (!completed) {
+            events.reject("host-wait");
+            abort(session, journal);
+          }
         } finally {
-          events.seal();
+          // No additional RPC. Like the App Server observer, allow one bounded passive tail.
+          try {
+            TimeUnit.MILLISECONDS.sleep(500);
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            events.reject("interrupted");
+          } finally {
+            events.seal();
+          }
         }
       }
     } finally {
@@ -201,6 +196,20 @@ public final class CopilotTurn {
     if (stopped.getAsBoolean() || remaining.get().compareTo(Duration.ZERO) <= 0)
       throw CopilotRuntime.unavailable();
     return events.result(receipt);
+  }
+
+  private static void abort(CopilotSession session, Journal journal) {
+    journal.abortRequested();
+    try {
+      session.abort().get(250, TimeUnit.MILLISECONDS);
+      journal.abortAccepted();
+    } catch (java.util.concurrent.TimeoutException
+        | java.util.concurrent.ExecutionException
+        | java.util.concurrent.CancellationException unconfirmed) {
+      // Keep the intent without inferring that the provider stopped.
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   private static boolean id(String s) {
@@ -290,6 +299,10 @@ public final class CopilotTurn {
     private boolean sealed;
     private boolean reportedAfterClose;
     private boolean ended;
+    private String modelTurn;
+    private String messageCall;
+    private boolean modelFinished;
+    private boolean modelResult;
 
     Events(
         String session,
@@ -352,6 +365,7 @@ public final class CopilotTurn {
         String type = event.getType();
         if (seen.contains(event.getId())
             || !(type.startsWith("assistant.")
+                || type.startsWith("model.call_")
                 || type.equals("user.message")
                 || type.equals("session.idle")
                 || type.equals("session.usage_checkpoint")
@@ -403,6 +417,7 @@ public final class CopilotTurn {
                 || turn != null
                 || !id(d.turnId())
                 || !model.equals(d.model())
+                || modelTurn != null && !modelTurn.equals(d.turnId())
                 || userTurn != null && !userTurn.equals(d.turnId())
                 || d.parentToolCallId() != null
                 || d.agentMode() == SessionMode.AUTOPILOT
@@ -428,12 +443,56 @@ public final class CopilotTurn {
                 || d.content() == null
                 || d.model() != null && !model.equals(d.model())
                 || d.toolRequests() != null && !d.toolRequests().isEmpty()
+                || d.fusion() != null
+                || d.apiCallId() != null
+                    && (!id(d.apiCallId())
+                        || requests.values().stream()
+                            .anyMatch(call -> changed(d.apiCallId(), call.request())))
                 || d.serverTools() != null
                 || d.content().getBytes(StandardCharsets.UTF_8).length > limit)
               throw CopilotRuntime.unavailable();
+            messageCall = d.apiCallId();
             finalMessage = d.messageId();
             text = d.content();
             journal.observe(turn, finalMessage, null);
+          }
+          case com.microsoft.copilot.generated.ModelCallStartEvent item -> {
+            var d = item.getData();
+            if (!submitted
+                || ended
+                || modelTurn != null
+                || modelResult
+                || modelFinished
+                || !id(d.turnId())
+                || !model.equals(d.model())
+                || d.fusion() != null
+                || d.parentToolCallId() != null
+                || d.previousResponseId() != null
+                || changed(turn, d.turnId())
+                || changed(userTurn, d.turnId())) throw CopilotRuntime.unavailable();
+            modelTurn = d.turnId();
+            journal.evidence(
+                "modelStart", Map.of("event", event.getId().toString(), "turn", modelTurn));
+          }
+          case com.microsoft.copilot.generated.ModelCallFinishedEvent item -> {
+            var d = item.getData();
+            if (modelFinished
+                || !id(d.turnId())
+                || changed(turn, d.turnId())
+                || changed(modelTurn, d.turnId())
+                || d.outcome() != com.microsoft.copilot.generated.ModelCallFinishedOutcome.SUCCESS
+                || Boolean.TRUE.equals(d.containsBuiltInFileEditRequest()))
+              throw CopilotRuntime.unavailable();
+            modelFinished = true;
+          }
+          case com.microsoft.copilot.generated.ModelCallFinalResultEvent item -> {
+            var d = item.getData();
+            if (modelResult
+                || !model.equals(d.model())
+                || Boolean.TRUE.equals(d.isByok())
+                || d.result() != com.microsoft.copilot.generated.ModelCallFinalResult.SUCCESS)
+              throw CopilotRuntime.unavailable();
+            modelResult = true;
           }
           case AssistantUsageEvent item -> usage(item);
           case AssistantTurnEndEvent item -> {
@@ -478,27 +537,24 @@ public final class CopilotTurn {
                 d.totalPremiumRequests());
             var snapshot = d.accountingSnapshot();
             if (snapshot != null
-                && (snapshot.currentModel() != null && !model.equals(snapshot.currentModel())
+                && (changed(model, snapshot.currentModel())
                     || snapshot.totalUserRequests() != null && snapshot.totalUserRequests() > 1
                     || snapshot.modelMetrics() != null
                         && snapshot.modelMetrics().entrySet().stream()
-                            .anyMatch(entry ->
-                                !model.equals(entry.getKey())
-                                    || entry.getValue().requests() != null
-                                        && entry.getValue().requests().count() != null
-                                        && entry.getValue().requests().count() > 1)))
+                            .anyMatch(e -> !model.equals(e.getKey()) || extraCalls(e.getValue()))
+                    || unexpectedProviders(snapshot.providerModelMetrics())
+                    || snapshot.agentMetrics() != null
+                        && snapshot.agentMetrics().entrySet().stream()
+                            .anyMatch(e ->
+                                !"main".equals(e.getKey())
+                                    || e.getValue().invocationCount() != null
+                                        && e.getValue().invocationCount() > 1)))
               reject("checkpoint-contract");
             if (d.toolUsageRequestIds() != null && !d.toolUsageRequestIds().isEmpty()
-                || d.providerModelMetrics() != null
-                    && (d.providerModelMetrics().size() > 1
-                        || d.providerModelMetrics().stream()
-                            .anyMatch(m ->
-                                !model.equals(m.modelId())
-                                    || m.metrics() != null
-                                        && m.metrics().requests() != null
-                                        && m.metrics().requests().count() != null
-                                        && m.metrics().requests().count() > 1)))
-              reject("checkpoint-contract");
+                || d.agentInvocationCounts() != null
+                    && d.agentInvocationCounts().entrySet().stream()
+                        .anyMatch(e -> !"main".equals(e.getKey()) || e.getValue() > 1)
+                || unexpectedProviders(d.providerModelMetrics())) reject("checkpoint-contract");
           }
           default -> {
             var type = event.getType();
@@ -511,7 +567,12 @@ public final class CopilotTurn {
     }
 
     private static boolean violatesContract(String type) {
-      return type.startsWith("tool.")
+      return type.startsWith("session.fusion_")
+          || type.startsWith("assistant.fusion_")
+          || type.startsWith("assistant.server_tool")
+          || type.startsWith("assistant.tool_call")
+          || type.equals("model.call_failure")
+          || type.startsWith("tool.")
           || type.startsWith("subagent.")
           || type.startsWith("permission.")
           || type.equals("session.error")
@@ -520,6 +581,22 @@ public final class CopilotTurn {
           || type.startsWith("session.model_")
           || type.equals("session.resume")
           || type.equals("abort");
+    }
+
+    private boolean unexpectedProviders(
+        List<com.microsoft.copilot.generated.UsageMetricsProviderModelMetric> providers) {
+      return providers != null
+          && (providers.size() > 1
+              || providers.stream()
+                  .anyMatch(p -> !model.equals(p.modelId()) || extraCalls(p.metrics())));
+    }
+
+    private static boolean extraCalls(
+        com.microsoft.copilot.generated.UsageMetricsModelMetric metrics) {
+      return metrics != null
+          && metrics.requests() != null
+          && metrics.requests().count() != null
+          && metrics.requests().count() > 1;
     }
 
     private static boolean changed(Object old, Object observed) {
@@ -613,6 +690,9 @@ public final class CopilotTurn {
       journal.usage(List.copyOf(requests.values()), subtotal);
       if (!model.equals(d.model())
           || Boolean.TRUE.equals(d.isAuto())
+          || Boolean.TRUE.equals(d.isByok())
+          || d.fusion() != null
+          || changed(messageCall, d.apiCallId())
           || d.responseModel() != null && !model.equals(d.responseModel())
           || d.numToolCalls() != null && d.numToolCalls() != 0
           || d.availableToolCount() != null && d.availableToolCount() != 0
