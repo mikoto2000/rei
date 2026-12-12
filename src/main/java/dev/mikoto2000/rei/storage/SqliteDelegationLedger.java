@@ -230,6 +230,7 @@ public final class SqliteDelegationLedger
     var digest = digest(scope, plan);
     return database.transaction(db -> {
       if (parent != null) parent.opening(db);
+      GrantSchema.ready(db, plan.exposureScope());
       var id = UUID.randomUUID().toString();
       update(
           db,
@@ -1322,6 +1323,7 @@ public final class SqliteDelegationLedger
           var row = owned(db, lease.scope(), lease.attempt());
           if (!current(row, lease, now) || (row.approval() == null && row.grant() == null))
             throw refused("Lease or approval is not current");
+          GrantSchema.ready(db, row.exposureScope());
           int cap = requireAllowed(db, row.exposureScope());
           requireManagedReceipts(db, row, now);
           var allowed = payloads(row);

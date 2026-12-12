@@ -23,7 +23,7 @@ import java.util.UUID;
  */
 public final class StorageMigrationCoordinator implements AutoCloseable {
   /** データ形式形式のバージョン。 */
-  public static final int SCHEMA_VERSION = 36;
+  public static final int SCHEMA_VERSION = 37;
 
   /** データ保存の共通処理における段階の選択肢。 */
   public enum Stage {
@@ -371,6 +371,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
       if (version >= 34) CodexCliJournal.verify(db);
       if (version >= 35) ClaudeCodeJournal.verify(db);
       if (version >= 36) ParentSchema.verify(db);
+      if (version >= 37) GrantSchema.verify(db);
       if (version >= 17) {
         boolean briefingExists;
         try (var sql = db.createStatement();
@@ -492,6 +493,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
         if (sourceVersion < 34) CodexCliJournal.migrate(db);
         if (sourceVersion < 35) ClaudeCodeJournal.migrate(db);
         if (sourceVersion < 36) ParentSchema.migrate(db);
+        if (sourceVersion < 37) GrantSchema.migrate(db);
         checkpoint.reached(Stage.ROWS_IMPORTED, backup);
         if (backup != null) {
           StorageBackup.verify(backup);
