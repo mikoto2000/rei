@@ -9,7 +9,7 @@
 | 4 | M | 3 | v1 YAML、検証・再読込、最小の CLI と管理・モデル照会 | [依頼書](implementation-briefs/phase-04.md) |
 | 5 | L | 3、4 | 厳密／観測枠と不明照合を持つ固定 Snapshot の Plan HTTP | [依頼書](implementation-briefs/phase-05.md) |
 | 6 | M | 5 | App Server の限定 Tool、RPC 相関、停止証拠 | [依頼書](implementation-briefs/phase-06.md) |
-| 7 | L（7-A、7-B） | 5、4 | [7-A Codex CLI の製品経路](../implementation-progress/phase-07-a-codex-cli.md)を実装。7-B Claude Code は後続 | [依頼書](implementation-briefs/phase-07.md) |
+| 7 | L（7-A、7-B） | 5、4 | [7-A Codex CLI の製品経路](../implementation-progress/phase-07-a-codex-cli.md)・[7-B Claude Code の製品経路](../implementation-progress/phase-07-b-claude-code.md)を実装。実環境は配備ごとに判定 | [依頼書](implementation-briefs/phase-07.md) |
 | 8 | L（上位・業務を分割） | 5、6、7 は使用する経路分 | Goal/DAG/Scheduler/Dot、[R34 同一口座の複数 Grant 設計レビュー](../implementation-progress/review-r33-r36.md#r34-同一口座の恒常許可)、レビューと隔離 Workflow | [依頼書](implementation-briefs/phase-08.md) |
 | 9 | L（切替と破棄を分割） | 8、各既存経路同等性 | 新規受付の単一所有、[R33 既存領域・旧利用口座の移行と保留](../implementation-progress/review-r33-r36.md#r33-既存環境の移行)、旧経路停止、条件付き U4 撤去 | [依頼書](implementation-briefs/phase-09.md) |
 | 10 | L（A〜F で分割） | 4・5 の共通契約と実環境 readiness。6〜9 の完了は必須でない | Copilot の管理から制限付き実行まで段階追加 | [依頼書](implementation-briefs/phase-10.md) |
@@ -63,4 +63,4 @@ Phase 7 と 10-A〜C は Tool-free で着手できる。共通契約は Phase 8 
 
 [R41〜R45 の担当フェーズと着手条件](../implementation-progress/review-r41-r45.md#後続の担当)。
 
-7-A の独立レビューでは stdin の失効と有限待機を検証し、実環境の隔離・回収・モデル証拠を開通条件に追加した。7-B は別作業として、旧 Claude Code の特性化から開始する。 [レビュー判断](../implementation-progress/review-r46-r50.md)・[7-B の作業順序](implementation-briefs/phase-07.md#7-b-の作業順序)
+7-A の独立レビューでは stdin の失効と有限待機を検証し、実環境の隔離・回収・モデル証拠を開通条件に追加した。7-B は旧 Claude Code の特性化を起点に、専用の認証・Session owner と共通プロセス処理を接続した。 [レビュー判断](../implementation-progress/review-r46-r50.md)・[7-B の作業順序](implementation-briefs/phase-07.md#7-b-の作業順序)

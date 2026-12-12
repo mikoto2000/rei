@@ -78,3 +78,7 @@ Phase 7-A の独立レビューでは R47 の入力停止を修正し、R46・R4
 [SDK と配備](implementation-progress/phase-10-a-sdk-and-runtime.md) · [登録・モデル・v1 YAML](implementation-progress/phase-10-b-administration.md) · [固定資料の実行と切り戻し](implementation-progress/phase-10-c-fixed-snapshot.md) · [3 Backend の比較](implementation-progress/phase-10-backend-sharing.md) · [検証と判定](implementation-progress/phase-10-a-c-verification.md)
 
 [独立レビューの判断と現行の有効化条件](implementation-progress/review-r41-r45.md)。 [最終検証と個別判定](implementation-progress/review-r41-r45-verification.md)。
+
+## Phase 7-B の実装
+
+Claude Code による手動固定資料レビューの運用、外部 Session の所有権、全6 Backend の対応能力を記録した。 [設定と運用](implementation-progress/phase-07-b-claude-code.md)・[能力比較と引き継ぎ](implementation-progress/phase-07-b-backend-sharing.md)・[検証結果](implementation-progress/phase-07-b-verification.md)

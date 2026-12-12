@@ -17,7 +17,7 @@
 
 ## 7-A と 7-B の進捗
 
-7-A は Codex CLI の手動固定資料レビューを製品経路に接続した。実環境は配備別の立証待ち。7-B は未着手で、Claude Code の認証・Session owner・出力・使用量を個別に検証する。 [7-A の設定と運用](../../implementation-progress/phase-07-a-codex-cli.md)・[共通処理と引き継ぎ](../../implementation-progress/phase-07-a-backend-sharing.md)・[検証](../../implementation-progress/phase-07-a-verification.md)
+7-A は Codex CLI の手動固定資料レビューを製品経路に接続した。実環境は配備別の立証待ち。7-B は Claude Code の専有プロセスと Session owner を接続した。手動の固定資料レビュー、認証・原資、終端・使用量の保証範囲を記録した。 [7-B の実装](../../implementation-progress/phase-07-b-claude-code.md)・[6 Backend の比較](../../implementation-progress/phase-07-b-backend-sharing.md)・[7-B の検証](../../implementation-progress/phase-07-b-verification.md)。 [7-A の設定と運用](../../implementation-progress/phase-07-a-codex-cli.md)・[共通処理と引き継ぎ](../../implementation-progress/phase-07-a-backend-sharing.md)・[検証](../../implementation-progress/phase-07-a-verification.md)
 
 ## 実装を始める前に
 

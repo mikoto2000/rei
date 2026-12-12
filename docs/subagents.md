@@ -220,3 +220,7 @@ Codex CLI の固定資料レビューを停止した後は、`/subagent attempt 
 ## Copilot による固定資料のレビュー
 
 この機能は JVM 版（Spring Boot JAR）の手動委譲で利用する設計です。管理者が配布物、利用権、課金経路、隔離と異常終了時の回収を実証した構成が必要です。GraalVM Native Image 版で Copilot の起動を選ぶと、推論前に `CAPABILITY_UNVERIFIED` と診断します。[JVM 版の管理設定](agent-delegation-phase1/implementation-progress/phase-10-b-administration.md)・[対応範囲とリリース判断](agent-delegation-phase1/implementation-progress/review-r41-r45.md#r44)
+
+## Claude Code による固定資料のレビュー
+
+`claude-code` は手動で人間が資料と送信先を承認する限定レビュー用の Profile です。`/subagent backend status <profile> --format json` で設定と有効化状態を確認できます。標準配布の実環境判定は **NOT READY** です。旧 `/agent claude` は既存の購読認証を使用します。新経路のモデル確認、公開前の資料確認、元の Session からの停止・使用量照会を運用手順にまとめています。[設定例と手順](agent-delegation-phase1/implementation-progress/phase-07-b-claude-code.md)
