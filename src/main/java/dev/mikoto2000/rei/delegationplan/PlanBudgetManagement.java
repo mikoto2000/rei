@@ -53,7 +53,8 @@ final class PlanBudgetManagement {
             .orElseThrow(() -> new DelegationProblem(Code.EXECUTION_OWNER_DENIED));
     String planRef = ledger.protectedPlan(scope, target.id()).planRef();
     boolean nativeTurn =
-        planRef.startsWith("cli-v1:")
+        planRef.startsWith("claude-v1:")
+            || planRef.startsWith("cli-v1:")
             || planRef.startsWith("app-v1:")
             || planRef.startsWith("copilot-v1:");
     String action = request.action();
@@ -63,7 +64,7 @@ final class PlanBudgetManagement {
           || request.unit() != null
           || request.limit() != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
       var report = status(scope, target, nativeTurn);
-      if (planRef.startsWith("cli-v1:")) {
+      if (planRef.startsWith("cli-v1:") || planRef.startsWith("claude-v1:")) {
         var subtotal = ledger.cliProcess(scope, target.id()).get("subtotal");
         report.put("observedTokenSubtotal", subtotal == null ? null : Long.valueOf(subtotal));
       }
