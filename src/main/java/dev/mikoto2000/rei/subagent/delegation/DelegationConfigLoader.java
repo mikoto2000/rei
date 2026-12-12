@@ -127,10 +127,11 @@ final class DelegationConfigLoader {
             throw invalid(
                 "copilot".equals(candidate.type())
                     ? "COPILOT_TOOLS_UNSUPPORTED"
-                    : "claude-code".equals(candidate.type()) ? "CLAUDE_CODE_TOOLS_UNSUPPORTED"
-                    : "codex-cli".equals(candidate.type())
-                        ? "CODEX_CLI_TOOLS_UNSUPPORTED"
-                        : "APP_SERVER_TOOLS_UNSUPPORTED",
+                    : "claude-code".equals(candidate.type())
+                        ? "CLAUDE_CODE_TOOLS_UNSUPPORTED"
+                        : "codex-cli".equals(candidate.type())
+                            ? "CODEX_CLI_TOOLS_UNSUPPORTED"
+                            : "APP_SERVER_TOOLS_UNSUPPORTED",
                 "agents." + value.id());
           if (candidate.spawned()
               && (policy.strictCalls()
@@ -341,8 +342,10 @@ final class DelegationConfigLoader {
           throw invalid("INVALID_FIELDS", "settings");
         var auth = p.mapping("auth", "method", "ref");
         if (!auth.required("method")
-            .equals(Set.of("copilot", "claude-code").contains(type) ? "credential-ref" : "plan-registration"))
-          throw invalid("INVALID_AUTH_METHOD", "auth.method");
+            .equals(
+                Set.of("copilot", "claude-code").contains(type)
+                    ? "credential-ref"
+                    : "plan-registration")) throw invalid("INVALID_AUTH_METHOD", "auth.method");
         account = accountRef(auth.required("ref"));
         route = id(p.required("billing-route"), "billing-route");
       }
