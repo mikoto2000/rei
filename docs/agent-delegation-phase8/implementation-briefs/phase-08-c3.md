@@ -4,6 +4,8 @@
 
 ## 開始条件
 
+[親 Host 契約](../parent-host-contract.md)を適用する。着手前に Host の選択・正規起票・現在性・Capability の検証元を特定する。受け入れでは未選択・失効・未証明時の発行と採用を拒否し、予定発火とサービス主体を元 receipt に束縛し、同じ発火の再配送で再発行しないことを示す。個別の ParentBoot や別台帳は作らない。
+
 A が承認済みであること。Local は先行可。外部自動化は B と当該 Caller 専用の人間承認済み Grant が必須。B 未統合なら外部は閉じて部分判定とすること。C1 / C2 に依存しない通常の登録済み action を対象とすること。設計案の承認状況を確認し、未承認の選択肢を既定で有効にしないでください。[U1〜U4](../../agent-delegation-phase1/confirmed-decisions.md) と R1〜R55 を維持してください。
 
 `git fetch origin --prune` 後、最新 main と承認済み成果の SHA・ツリー・追加差分を照合し、専用ブランチ `codex/agent-delegation-phase8-c3` と専用 Worktree を作成してください。他の作業ツリー・未コミット変更・ローカル main に干渉しないでください。

@@ -1,5 +1,7 @@
 # 範囲と切替判定
 
+8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。8-A の対象は制御された二経路。新規 Caller の選択と実環境の有効化は別に審査する。
+
 | 基本設計または現行契約 | Phase 8 の具体化と理由 | 残すゲート |
 |---|---|---|
 | [上位機能](../agent-delegation-phase1/phase1-f/upper-layer-integration.md) は一括計画。現在は一 Run 一受付の Shell | A で親の元 receipt と子 Run を分け、B の原資制限を独立審査。C は DB・停止単位別に四分割 | 既存 Run、Goal、通常チャットと /resume、旧 checkpoint 読取は維持 |

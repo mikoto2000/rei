@@ -4,6 +4,8 @@
 
 ## 開始条件
 
+[親 Host 契約](../parent-host-contract.md)を適用する。着手前に Host の選択・正規起票・現在性・Capability の検証元を特定する。受け入れでは未選択・失効・未証明時の発行と採用を拒否し、隔離実装と独立評価者、受領、Git 操作の権限を分離し、P8-U1=C に従う。個別の ParentBoot や別台帳は作らない。
+
 A と Local の対象経路が承認済みであること。E はレビュー起点だけに必要。P8-U1=C は確定済みです。独立性や要求された多様性を証明できない場合は、当該成果の受領・Git を閉じます。設計案の承認状況を確認し、未承認の選択肢を既定で有効にしないでください。[U1〜U4](../../agent-delegation-phase1/confirmed-decisions.md) と R1〜R55 を維持してください。
 
 `git fetch origin --prune` 後、最新 main と承認済み成果の SHA・ツリー・追加差分を照合し、専用ブランチ `codex/agent-delegation-phase8-f` と専用 Worktree を作成してください。他の作業ツリー・未コミット変更・ローカル main に干渉しないでください。

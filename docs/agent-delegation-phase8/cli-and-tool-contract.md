@@ -1,5 +1,7 @@
 # 利用者操作と Tool の境界
 
+8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。通常配布では親を一般開放しない。root の照会・照合は発行や再接続を許可しない。
+
 [既存 Shell](../agent-delegation-phase1/implementation-progress/phase-05-product.md)を基準にする。以下は新契約の**設計案**。既存と明記した動詞以外は未実装。実行例として扱わない。入力 ID は常に認証済み Project / Session / principal と突合する。
 
 ## 共通の送受信
