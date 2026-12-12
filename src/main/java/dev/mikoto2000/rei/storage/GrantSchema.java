@@ -110,10 +110,14 @@ final class GrantSchema {
     return ddl;
   }
 
+  private static final List<String> CREATION =
+      definitions().stream()
+          .map(sql -> sql.replaceFirst(" (TABLE|TRIGGER) ", " $1 IF NOT EXISTS "))
+          .toList();
+
   static void migrate(Connection c) throws SQLException {
     try (var st = c.createStatement()) {
-      for (var sql : definitions())
-        st.execute(sql.replaceFirst(" (TABLE|TRIGGER) ", " $1 IF NOT EXISTS "));
+      for (String sql : CREATION) st.execute(sql);
       verify(c);
       var before = manifest(c);
       st.executeUpdate(

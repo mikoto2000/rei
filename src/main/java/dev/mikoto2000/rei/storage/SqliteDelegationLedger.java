@@ -774,17 +774,7 @@ public final class SqliteDelegationLedger
               "UPDATE delegation_grant_requests SET boot='revoked',run='revoked' WHERE lineage=?",
               lineage);
       if (granted == 0 && pending == 0) throw refused("No such grant");
-      if (pending != 0) {
-        update(
-            db,
-            """
-            UPDATE delegation_attempts AS a SET epoch=epoch+1,worker=NULL,lease_until=NULL,
-              state=CASE WHEN EXISTS(SELECT 1 FROM delegation_operations o WHERE o.attempt_id=a.id AND o.state='POSSIBLE') THEN 'UNKNOWN' ELSE 'STOPPED' END
-            WHERE (grant_lineage=? OR id IN (SELECT attempt FROM delegation_grant_uses WHERE lineage=?)) AND state IN ('PREPARED','READY','ACTIVE')
-            """,
-            lineage,
-            lineage);
-      }
+      GrantBook.retirePinned(db, lineage);
       return null;
     });
   }

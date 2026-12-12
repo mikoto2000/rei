@@ -96,6 +96,26 @@ public final class GrantBook {
     return count(c, "SELECT serial FROM delegation_grant_books WHERE scope=?", scope);
   }
 
+  public boolean matches(Candidate v, String lineage) {
+    return db.read(c ->
+        count(
+                c,
+                "SELECT count(*) FROM delegation_grant_authorities h JOIN delegation_grant_reviews r ON r.receipt=h.review WHERE h.lineage=? AND r.fingerprint=?",
+                lineage,
+                fingerprint(v))
+            == 1);
+  }
+
+  public boolean unassigned(String project, String name) {
+    return db.read(c ->
+        count(
+                c,
+                "SELECT count(*) FROM delegation_grant_aliases WHERE project=? AND name=?",
+                project,
+                name)
+            == 0);
+  }
+
   public boolean managed(String scope) {
     return db.read(c -> limit(c, scope) > 0);
   }
@@ -146,7 +166,7 @@ public final class GrantBook {
               count(*) FILTER (WHERE o.observed_tokens IS NULL) unknownUsage,
               sum(o.observed_tokens) observedTokens,
               (SELECT count(*) FROM delegation_shell_activations s JOIN delegation_attempts t ON s.attempt=t.id
-                WHERE t.exposure_scope=? AND s.reserved<>0 AND t.state IN ('PREPARED','READY','ACTIVE')
+                WHERE t.exposure_scope=? AND (s.reserved=2 OR (s.reserved=1 AND t.state IN ('PREPARED','READY','ACTIVE')))
                 AND NOT EXISTS(SELECT 1 FROM delegation_operations x WHERE x.attempt_id=t.id)) reserved
             FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id WHERE a.exposure_scope=?
             """,
@@ -352,6 +372,18 @@ public final class GrantBook {
         v.content(),
         revision,
         fingerprint(v));
+    // Changing the selected authority also closes plans pinned before their first reservation.
+    retirePinned(c, lineage);
+    if ("unresolved".equals(kind)) {
+      for (var row :
+          rows(
+              c,
+              "SELECT lineage FROM delegation_grant_authorities WHERE scope=? AND state='ACTIVE'",
+              v.scope())) {
+        var other = (String) row.get("lineage");
+        if (conflict(c, other)) retirePinned(c, other);
+      }
+    }
     return receipt;
   }
 
@@ -532,7 +564,36 @@ public final class GrantBook {
     append(db, c, scope, lineage, "revoke", "local-shell", "owner cancellation", now, "{}");
   }
 
+  static void retirePinned(Connection c, String lineage) throws SQLException {
+    update(
+        c,
+        """
+        UPDATE delegation_attempts AS a SET epoch=epoch+1,worker=NULL,lease_until=NULL,
+          state=CASE WHEN EXISTS(SELECT 1 FROM delegation_operations o WHERE o.attempt_id=a.id AND o.state='POSSIBLE') THEN 'UNKNOWN' ELSE 'STOPPED' END
+        WHERE (grant_lineage=? OR id IN (SELECT attempt FROM delegation_grant_uses WHERE lineage=?))
+          AND state IN ('PREPARED','READY','ACTIVE')
+        """,
+        lineage,
+        lineage);
+  }
+
+  private static boolean conflict(Connection c, String lineage) throws SQLException {
+    return count(
+            c,
+            """
+            SELECT count(*) FROM delegation_grant_authorities a
+            JOIN delegation_grant_reviews selected ON selected.receipt=a.review
+            JOIN delegation_grant_history other ON a.scope=other.scope AND a.lineage<>other.lineage
+            JOIN delegation_grant_reviews previous ON previous.receipt=other.receipt,
+            json_each(selected.candidate,'$.purposes') x,json_each(previous.candidate,'$.purposes') y
+            WHERE a.lineage=? AND x.value=y.value
+            """,
+            lineage)
+        > 0;
+  }
+
   static boolean active(Connection c, String lineage) throws SQLException {
+    if (conflict(c, lineage)) return false;
     return count(
             c,
             """
@@ -654,6 +715,8 @@ public final class GrantBook {
         String lineage = (String) entry.get("lineage");
         String name = (String) entry.remove("grantName");
         entry.put("grant", name);
+        entry.put("overlap", conflict(c, lineage));
+        entry.put("currentApproval", active(c, lineage));
         entry.put(
             "aliases",
             rows(c, "SELECT name FROM delegation_grant_aliases WHERE lineage=?", lineage));

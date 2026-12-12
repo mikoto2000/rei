@@ -580,11 +580,36 @@ public final class PlanShellExecution
     var scope = PlanDisclosure.scope(selected);
     if ("list".equals(action)) {
       var entries = grants.book.list(scope, change.activation(), clock.instant());
-      for (String name : administration.configuredGrants()) {
-        var grant = administration.grantTarget(name).policy().grants().get(name);
-        if (grant.projects().contains(scope.project())
-            && entries.stream().noneMatch(m -> name.equals(m.get("grant"))))
-          entries.add(Map.of("grant", name, "record", Map.of("state", "APPROVAL_REQUIRED")));
+      var names = administration.configuredGrants();
+      for (var entry : entries) {
+        String name = (String) entry.get("grant");
+        if (name == null || !names.contains(name)) entry.put("configuration", "REMOVED");
+        else
+          try {
+            var target = administration.grantTarget(name);
+            var profile = binding(target, selected);
+            var candidate =
+                grants.candidate(selected, target, profile, target.policy().grants().get(name));
+            entry.put(
+                "configuration",
+                grants.book.matches(candidate, (String) entry.get("lineage"))
+                    ? "MATCHED"
+                    : "REVIEW_REQUIRED");
+          } catch (IllegalArgumentException | IllegalStateException unavailable) {
+            entry.put("configuration", "UNAVAILABLE");
+          }
+      }
+      for (String name : names) {
+        if (!grants.book.unassigned(scope.project(), name)) continue;
+        if (administration.grantForProject(name, scope.project()))
+          entries.add(
+              Map.of(
+                  "grant",
+                  name,
+                  "mode",
+                  names.size() > 1 ? "review-required" : "single",
+                  "record",
+                  Map.of("state", "APPROVAL_REQUIRED")));
       }
       return entries;
     }

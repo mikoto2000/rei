@@ -497,6 +497,62 @@ class GrantBookTest {
     }
   }
 
+  @Test
+  void conflictingPendingPurposeAlsoClosesAlreadyReservedGrants() {
+    var grant = activate(A, "first", 4, 2);
+    var lease = reserve(pending("existing", grant));
+    var book = new GrantBook(db);
+    var v = candidate(A, "overlap", "first");
+    long serial = ((Number) book.compare(v).get("serial")).longValue();
+    var held =
+        book.review(v, "unresolved", null, serial, 0, "reviewer", "possible overlap", 4, NOW);
+    assertThat(held).containsEntry("state", "HELD");
+    assertThatThrownBy(() -> ledger.claim(lease, 1, PAYLOAD, NOW))
+        .isInstanceOf(RuntimeException.class);
+    assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("0");
+  }
+
+  @Test
+  void versionReplacementCannotSubstituteForAReservedPlanOrReleaseDebit() {
+    var grant = activate(A, "first", 4, 2);
+    var a = reserve(pending("old", grant));
+    var action = ledger.claim(a, 1, PAYLOAD, NOW);
+    ledger.observeTerminal(a, action.id(), "proof", 7L, NOW);
+    var other = reserve(pending("prior", grant));
+    var book = new GrantBook(db);
+    var v = candidate(A, "replacement", "revised");
+    long serial = ((Number) book.compare(v).get("serial")).longValue();
+    var update =
+        book.review(
+            v, "continue", grant.selection().purpose(), serial, 1, "manager", "same", 4, NOW);
+    var next = book.select(v, "single", (String) update.get("receipt"), true, "boot", NOW);
+    var req =
+        ledger.grantRequest(
+            A,
+            new SqliteDelegationLedger.GrantRequest(
+                next.lineage(), v.name(), "config", next.digest(), "new-run", NOW.plusSeconds(90)),
+            "boot",
+            true,
+            next);
+    ledger.confirmGrant(
+        new SqliteDelegationLedger.StandingGrant(
+            next.lineage(), next.digest(), "next", 1, 1, req.deadline()),
+        req.run(),
+        NOW,
+        Runnable::run);
+    assertThatThrownBy(() -> ledger.claim(other, 1, PAYLOAD, NOW))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(() -> ledger.requireLiveLease(a, NOW)).isInstanceOf(RuntimeException.class);
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_versions")).isEqualTo("2");
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_uses WHERE revision=1"))
+        .isEqualTo("2");
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("1");
+    assertThat(scalar("SELECT state FROM delegation_attempts WHERE admission='prior'"))
+        .isEqualTo("STOPPED");
+    assertThatThrownBy(() -> reserve(pending("changed", new Bound(A, next, "next"))))
+        .isInstanceOf(RuntimeException.class);
+  }
+
   private String scalar(String sql) {
     return db.read(c -> {
       try (var st = c.createStatement();
@@ -543,6 +599,20 @@ class GrantBookTest {
           "INSERT INTO delegation_grant_requests VALUES('original','a','s','local-shell','former','revision','digest','revoked','revoked',1)");
       st.execute("DELETE FROM storage_migrations WHERE version>36");
       st.execute("PRAGMA user_version=36");
+    }
+    try (var failed =
+        new StorageMigrationCoordinator(
+            root,
+            (stage, backup) -> {
+              if (stage == StorageMigrationCoordinator.Stage.ROWS_IMPORTED)
+                throw new java.io.IOException("simulated interruption");
+            })) {
+      assertThatThrownBy(failed::prepare).isInstanceOf(java.io.IOException.class);
+    }
+    try (var c = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+        var st = c.createStatement();
+        var r = st.executeQuery("SELECT count(*) FROM delegation_grant_debits")) {
+      assertThat(r.getInt(1)).isOne();
     }
     for (int i = 0; i < 2; i++) {
       try (var m = new StorageMigrationCoordinator(root)) {
