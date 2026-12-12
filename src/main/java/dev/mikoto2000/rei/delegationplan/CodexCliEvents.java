@@ -5,16 +5,12 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
-import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 /** One owned stdout, one ephemeral thread, one turn. JSONL has no per-event turn identifier. */
-final class CodexCliEvents {
+final class CodexCliEvents implements ClaimedCliProcess.Events {
   interface Journal {
     void record(String thread, String terminal, Long subtotal, String usage, String anomaly);
   }
@@ -41,7 +37,7 @@ final class CodexCliEvents {
   private String anomaly;
   private volatile boolean closed;
 
-  void closeObservation() {
+  public void closeObservation() {
     closed = true;
   }
 
@@ -50,33 +46,8 @@ final class CodexCliEvents {
     this.journal = journal;
   }
 
-  void read(InputStream pipe) throws IOException {
-    try (var input = new BufferedInputStream(pipe)) {
-      var line = new ByteArrayOutputStream();
-      int total = 0;
-      int count = 0;
-      int ch;
-      while ((ch = input.read()) != -1) {
-        if (++total > limit) throw new IOException("Codex stdout limit");
-        if (ch != '\n') {
-          if (line.size() >= Math.min(limit, 256 * 1024))
-            throw new IOException("Codex event limit");
-          line.write(ch);
-          continue;
-        }
-        if (++count > 4096) throw new IOException("Codex event count");
-        String decoded =
-            StandardCharsets.UTF_8
-                .newDecoder()
-                .decode(ByteBuffer.wrap(line.toByteArray()))
-                .toString();
-        line.reset();
-        JsonNode event = JSON.readTree(decoded);
-        if (event == null || !event.isObject()) throw new IOException("Invalid Codex event");
-        accept(event);
-      }
-      if (line.size() != 0) throw new IOException("Incomplete Codex event");
-    }
+  public void read(InputStream pipe) throws IOException {
+    CliJsonLines.read(pipe, limit, this::accept);
   }
 
   private synchronized void accept(JsonNode event) {
@@ -201,7 +172,7 @@ final class CodexCliEvents {
     }
   }
 
-  synchronized SnapshotObservation finish(boolean clean, boolean active) {
+  public synchronized SnapshotObservation finish(boolean clean, boolean active) {
     boolean confirmed = clean && correlated && active && anomaly == null && terminal != null;
     boolean success = confirmed && "completed".equals(terminal) && text != null;
     return new SnapshotObservation(
