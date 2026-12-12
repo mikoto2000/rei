@@ -51,3 +51,5 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 ## 追加開示の設計レビュー
 
 ホスト Tool 実行と結果の外部送信の認可、内部推論・曝露の会計、重複と再起動を設計・障害試験の対象に含める。 [判断と検証条件](../../implementation-progress/review-r37-r40.md#r37)。
+
+[R34 の複数 Grant、R37 の追加開示と課金主体の整合性](../../implementation-progress/review-r41-r45.md#後続の担当)。

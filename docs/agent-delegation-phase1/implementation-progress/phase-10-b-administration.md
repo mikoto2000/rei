@@ -90,6 +90,8 @@ Copilot 利用権、モデルへのアクセス、組織ポリシー・予算、
 | --- | --- |
 | `binding` | 登録値と完全一致するオブジェクト。`environment`、`model`、`account`、`generation`、`credentialSha256`、`principal`、`billingOwner`、`billingRoute`、`installRef`、`distributionSha256`、`treeSha256`、`installDirectory`（その OS の `Path.toString()`）、`classifier`、`runtimeVersion`、`sdkVersion`。 |
 | `expires` / `reportSha256` | 将来の UTC Instant と、運用担当者が保存した検証報告の SHA-256。アプリは形式と証拠の pin を検査する。報告の内容や署名を自動で監査する機能はない。 |
-| `verified` | 報告で実証した各項目を真偽値で記録する。必要項目は `managed-read-only-install`、`isolated-home-and-cwd`、`tool-free`、`fixed-context-only`、`single-provider-issue`、`no-model-fallback`、`copilot-entitlement`、`model-entitlement`、`billing-owner`、`network-isolation`。 |
+| `verified` | 報告で実証した各項目を真偽値で記録する。必要項目は `managed-read-only-install`、`isolated-home-and-cwd`、`tool-free`、`fixed-context-only`、`single-provider-issue`、`no-model-fallback`、`copilot-entitlement`、`model-entitlement`、`billing-owner`、`network-isolation`、`runtime-crash-recovery`、`billing-lineage`。 |
 
 証拠の期限切れ、資格情報やインストール先の変更、未登録モデル、登録主体不一致は推論を閉じる。対象環境の読み取り専用化、プロセス隔離、Provider 側の発行回数、請求経路を本作業で検証していないため、**実環境は NOT READY**。
+
+[課金主体名を変える前の照合と移行条件](review-r41-r45.md#r43)。

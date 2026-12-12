@@ -47,3 +47,13 @@ Rei の JVM が動作し続ける場合、`close()` は SDK の `forceStop` を�
 | ARM64 | 配布 classifier と実マシンの OS ごとに同じ系列を検証する。x64 の結果で代用しない。 |
 
 上記を配備単位で実証し `verified.runtime-crash-recovery` に結び付ける。異常終了で finally が実行される保証も、標準入出力切断で Provider まで停止する保証もない。今回の x64 無認証試験の範囲は通常の起動・終了である。Phase 7 と 10-E は各 Runtime の既存の回収・照合手段から確認し、OS 固有の方式を検証結果で選ぶ。
+
+## R43
+
+`getAuthStatus()` が返すのは認証状態、方式、host、login、状態メッセージ。Rei は設定した GitHub host/login と一致することを検査する。表示名、変更可能な login・組織名、REST の user/org ID、Rei の account ID、認証世代、論理 BillingRoute はそれぞれ異なる。個人、組織、Enterprise の利用権、選択モデル、契約上の支払主体・予算枠は管理者が確かめる。GitHub の安定したオブジェクト ID が得られても、その ID だけで今回の支払主体は確定しない。[SDK の認証結果](https://github.com/microsoft/copilot-sdk/blob/04645ce13c6ccc80738c7db89706bacc9c04ae30/java/sdk/src/main/java/com/microsoft/copilot/rpc/GetAuthStatusResponse.java)・[ユーザー API](https://docs.github.com/en/rest/users/users)・[組織 API](https://docs.github.com/en/rest/orgs/orgs)・[個人の課金](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/billing)・[組織と Enterprise の課金](https://docs.github.com/en/copilot/concepts/billing-and-usage/organizations-and-enterprises/billing)
+
+現在の曝露キーは github.com と小文字化した billingOwner のダイジェスト。Profile、認証ファイル、Account ID、世代や BillingRoute の変更は、それだけで旧曝露を消さない。別名称の billingOwner とそれに対する新しい証拠を登録した場合、従来は別の枠を開けた。固定された独立 witness 配下に初回スコープを排他的に記録し、activation で DB の旧経路と既存の Copilot witness ディレクトリも検査する。既存の同一スコープは照合後に継承し、異なるスコープや旧複数スコープは発行を閉じる。旧 SQLite の復元後も独立 witness による拒否を維持する。認証世代・経路の更新時は既存の suspend・使用中チェックを通す。
+
+この暫定制限では一つの witness 配備で二つ目の真正な支払主体も有効化できない。同一性を判断できるまで、スコープの統合や過去の曝露解放を自動化しない。DB と独立 witness を同時に巻き戻したり新規配置した場合の連続性はソフトウェアだけでは証明できない。運用で witness の場所・アクセス・保全を固定し、`verified.billing-lineage` で履歴の連続性を実証する。
+
+移行では元の主体・別名・認証登録と世代・BillingRoute・共有予算・累積消費・不明使用量・曝露・発行 ownership・承認・audit・独立 witness を突合する。同じ主体の改名では Provider 証拠、または重複登録を検出できる管理 lineage と明示的な移行承認を要する。新 UUID の自由発行は同一性の証明にならない。別主体への変更では旧拘束を保存し、独立した新契約の根拠を要する。旧新が競合する同時発行、別名による二重登録、認証ローテーション、片側バックアップ復元、途中 crash と再試行、未確定・複数 Grant を含む移行を Phase 7/8/10-E の該当経路で試験する。[R33 の移行と R34 の Grant](review-r33-r36.md)
