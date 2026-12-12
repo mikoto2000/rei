@@ -376,6 +376,21 @@ class PlanShellExecutionTest {
     scenario(disconnect, grouped, stopped, appMode, window, false);
   }
 
+  private boolean useParentModel;
+  private boolean cancelAfterSend;
+
+  @org.junit.jupiter.api.Test
+  void parentModelCommitsOrderedCommandsBeforePlanTransport() throws Exception {
+    useParentModel = true;
+    scenario(false, false, false, null, null, true);
+  }
+
+  @org.junit.jupiter.api.Test
+  void parentStopAfterHandoffKeepsDebitAndDoesNotDispatchSibling() throws Exception {
+    cancelAfterSend = true;
+    scenario(false, false, false, null, null, true);
+  }
+
   @org.junit.jupiter.api.Test
   void durableParentUsesOriginalOrdinalsAndSingleGrant() throws Exception {
     scenario(false, false, false, null, null, true);
@@ -1548,7 +1563,7 @@ class PlanShellExecutionTest {
           var parentRun =
               new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
                   "parent",
-                  new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 2),
+                  new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, useParentModel ? 4 : 2),
                   new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(project),
                   new AgentEventFactory(clock),
                   event -> {});
@@ -1593,7 +1608,32 @@ class PlanShellExecutionTest {
                           "allowed",
                           "expectedOutput",
                           input.expected()));
-              String parentId = ParentFixture.dispatch(root, db, tools, parentRun, args);
+              if (cancelAfterSend) {
+                onReceipt.set(parentRun::cancel);
+                org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> ParentFixture.dispatch(root, db, tools, parentRun, args))
+                    .isInstanceOf(RuntimeException.class);
+                assertThat(wire).hasSize(3);
+                int held =
+                    db.read(c -> {
+                      try (var q = c.createStatement();
+                          var row =
+                              q.executeQuery(
+                                  """
+                                  SELECT count(*) FROM delegation_parent_roots r JOIN delegation_parent_admissions a USING(root)
+                                  JOIN delegation_grant_debits d ON d.attempt_id=a.attempt AND d.activation=a.root
+                                  JOIN delegation_operations o ON o.attempt_id=a.attempt
+                                  WHERE r.state='CLOSED' AND a.adopted=0 AND a.version=0 AND o.validated_ref IS NULL
+                                  """)) {
+                        row.next();
+                        return row.getInt(1);
+                      }
+                    });
+                assertThat(held).isOne();
+                return;
+              }
+              String parentId =
+                  ParentFixture.dispatch(root, db, tools, parentRun, args, useParentModel);
               assertThat(parentQuota.remaining()).isZero();
               assertThat(wire).hasSize(4);
               int debits =

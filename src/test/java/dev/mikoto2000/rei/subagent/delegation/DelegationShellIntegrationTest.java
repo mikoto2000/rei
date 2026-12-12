@@ -51,15 +51,20 @@ class DelegationShellIntegrationTest {
 
   @Test
   void reloadPlanAndRunReachOnePinnedLocalRunnerFromTheShell() throws Exception {
-    exercise(false);
+    exercise(false, false);
   }
 
   @Test
   void explicitlyBoundLocalParentUsesItsRealBudgetWithoutExternalOperations() throws Exception {
-    exercise(true);
+    exercise(true, false);
   }
 
-  private void exercise(boolean parentCase) throws Exception {
+  @Test
+  void localFromParentModelUsesCheckpointAndSharesFourSlots() throws Exception {
+    exercise(true, true);
+  }
+
+  private void exercise(boolean parentCase, boolean modelLoop) throws Exception {
     var file = root.resolve("local.yaml");
     var definition =
         """
@@ -206,7 +211,7 @@ class DelegationShellIntegrationTest {
       var execution =
           new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
               "parent",
-              new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 2),
+              new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, modelLoop ? 4 : 2),
               new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(root),
               new AgentEventFactory(clock),
               event -> {});
@@ -217,7 +222,8 @@ class DelegationShellIntegrationTest {
             db,
             tools,
             execution,
-            "{\"agent\":\"review\",\"task\":\"Inspect\",\"backendId\":\"rei-local\"}");
+            "{\"agent\":\"review\",\"task\":\"Inspect\",\"backendId\":\"rei-local\"}",
+            modelLoop);
       }
       assertThat(calls).hasValue(2);
       assertThat(execution.sharedLlmReservation().remaining()).isZero();

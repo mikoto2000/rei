@@ -116,8 +116,9 @@ class SqliteDelegationLedgerTest {
             event -> {});
     var budget = parent.sharedLlmReservation();
     db.transaction(connection -> {
-      try (var statement = connection.prepareStatement(
-          "UPDATE delegation_shell_activations SET reserved=2,call_slots=1 WHERE attempt=?")) {
+      try (var statement =
+          connection.prepareStatement(
+              "UPDATE delegation_shell_activations SET reserved=2,call_slots=1 WHERE attempt=?")) {
         statement.setString(1, saved.id());
         assertThat(statement.executeUpdate()).isOne();
       }

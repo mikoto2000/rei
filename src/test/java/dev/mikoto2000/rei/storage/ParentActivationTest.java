@@ -308,4 +308,147 @@ class ParentActivationTest {
           .isInstanceOf(IllegalArgumentException.class);
     }
   }
+
+  @Test
+  void upgradeFrom35BacksUpAndRetainsProtectedSnapshotAndUnresolvedOperation() throws Exception {
+    var data = base.resolve("data");
+    var ledger = new SqliteDelegationLedger(db);
+    var scope = new SqliteDelegationLedger.Scope("project", "session", "local-shell");
+    var snapshot = ledger.protectedContents().save(scope, new byte[] {1, 2, 3});
+    var now = java.time.Instant.parse("2026-01-01T00:00:00Z");
+    var payload = "a".repeat(64);
+    ledger.registerExposureLimit("billing", 1);
+    var saved =
+        ledger.prepare(
+            scope,
+            new SqliteDelegationLedger.Plan(
+                "legacy",
+                "legacy",
+                snapshot.sha256(),
+                snapshot.id(),
+                "profile",
+                "registration",
+                "billing",
+                "model",
+                now.plusSeconds(100),
+                java.util.List.of(payload)));
+    ledger.approve(scope, saved.id(), saved.digest(), "decision", now);
+    var lease = ledger.acquire(scope, saved.id(), "worker", now, java.time.Duration.ofSeconds(30));
+    String op = ledger.claim(lease, 1, payload, now).id();
+    ledger.stop(scope, saved.id());
+    try (var c = java.sql.DriverManager.getConnection("jdbc:sqlite:" + data.resolve("storage.db"));
+        var st = c.createStatement()) {
+      st.execute("DROP TABLE delegation_parent_delivery");
+      st.execute("DROP TABLE delegation_parent_stops");
+      st.execute("DROP TABLE delegation_parent_admissions");
+      st.execute("DROP TABLE delegation_parent_roots");
+      st.execute("DELETE FROM storage_migrations WHERE version>35");
+      st.execute("PRAGMA user_version=35");
+    }
+    try (var migration = new StorageMigrationCoordinator(data)) {
+      assertThat(migration.prepare().backup()).isNotNull();
+    }
+    var restored = new SqliteDelegationLedger(new StorageDatabase(data));
+    assertThat(restored.protectedContents().read(scope, snapshot)).containsExactly(1, 2, 3);
+    var old = restored.inspect(scope, saved.id()).orElseThrow();
+    assertThat(old.state()).isEqualTo(SqliteDelegationLedger.State.UNKNOWN);
+    assertThat(old.operations().getFirst().id()).isEqualTo(op);
+    assertThat(old.operations().getFirst().observedTokens()).isNull();
+    try (var migration = new StorageMigrationCoordinator(data)) {
+      assertThat(migration.prepare().backup()).isNull();
+    }
+  }
+
+  @Test
+  void duplicateDeliveryAndTwoChildrenContendForOneParentSlot() throws Exception {
+    try (var boot =
+            new ParentBoot(db, origin, java.nio.file.Files.createDirectory(base.resolve("lock")));
+        var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var run = boot.open("project", "session", "parent", "task", "policy", () -> {});
+      run.beforeModel();
+      run.accept("ref", java.util.List.of(local("a"), local("b")), java.util.List.of());
+      var parent = new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 1);
+      var callbacks = new java.util.concurrent.atomic.AtomicInteger();
+      var barrier = new java.util.concurrent.CyclicBarrier(2);
+      var starts = new java.util.concurrent.atomic.AtomicInteger();
+      java.util.function.Supplier<String> invoke =
+          () -> {
+            var child = ParentActivation.current();
+            callbacks.incrementAndGet();
+            child.local("inspect", "local", "locked");
+            child.requireProjection(() -> {});
+            try {
+              barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception e) {
+              throw new AssertionError(e);
+            }
+            if (!child.reserveLocal(parent::tryConsumeLlmCall))
+              throw new IllegalStateException("exhausted");
+            child.startLocal(starts::incrementAndGet);
+            child.adopt();
+            return "answer";
+          };
+      var tasks =
+          java.util.List.of(0, 0, 1).stream()
+              .map(ordinal ->
+                  executor.submit(() -> {
+                    try {
+                      return run.invoke(ordinal, invoke);
+                    } catch (IllegalStateException denied) {
+                      return "closed";
+                    }
+                  }))
+              .toList();
+      for (var task : tasks)
+        assertThat(task.get(15, java.util.concurrent.TimeUnit.SECONDS)).isIn("answer", "closed");
+      assertThat(callbacks).hasValue(2);
+      assertThat(starts).hasValue(1);
+      assertThat(parent.remainingLlmCalls()).isZero();
+    }
+  }
+
+  @Test
+  void projectionRechecksOriginalAuthorityAndNeverSubstitutesAnotherAnswer() throws Exception {
+    try (var boot =
+        new ParentBoot(db, origin, java.nio.file.Files.createDirectory(base.resolve("lock")))) {
+      var run = boot.open("project", "session", "parent", "task", "policy", () -> {});
+      run.beforeModel();
+      run.accept("ref", java.util.List.of(local("x")), java.util.List.of());
+      var revoked = new java.util.concurrent.atomic.AtomicBoolean();
+      assertThat(
+              run.invoke(
+                  0,
+                  () -> {
+                    var child = ParentActivation.current();
+                    child.local("inspect", "local", "fixed");
+                    child.requireProjection(() -> {
+                      if (revoked.get()) throw new IllegalStateException("revoked");
+                    });
+                    assertThat(child.reserveLocal(() -> true)).isTrue();
+                    child.startLocal(() -> {});
+                    child.adopt();
+                    return "original";
+                  }))
+          .isEqualTo("original");
+      revoked.set(true);
+      assertThatThrownBy(() -> run.invoke(0, () -> "other")).hasMessage("revoked");
+      assertThatThrownBy(() ->
+              run.checkpoint(
+                  java.util.List.of("original"),
+                  () -> {
+                    throw new AssertionError();
+                  }))
+          .hasMessage("revoked");
+      assertThatThrownBy(() -> run.waitForApproval(0)).isInstanceOf(IllegalStateException.class);
+      assertThatThrownBy(() ->
+              run.accept(
+                  "ref",
+                  java.util.List.of(
+                      new dev.mikoto2000.rei.toolcontract.ParentCommands.Call(
+                          "x", "delegateTask", local("x").arguments().replace("same", "other"))),
+                  java.util.List.of()))
+          .isInstanceOf(IllegalStateException.class);
+      run.stop();
+    }
+  }
 }
