@@ -57,3 +57,16 @@
 ## 既存チャネルとの接続
 
 R14 の `prepareImplementation` は F request の作成と仕様・実行条件 preview、`getImplementationStatus` は F status の read-only 表示に対応させる案。既存の prepareCodexImplementation / requestCodexImplementation の意味を変更しない。新しい親 Tool に実行権を付けない。review 作成・参照でも同じ制約を適用する。Web は認証した principal、expected revision、idempotency key を共通 Application に渡し、Native は状態確認と人の承認画面を優先。機能未提供の画面を代理決定で補わない。`/resume` には [ResumeConversationCommand](../../src/main/java/dev/mikoto2000/rei/ui/shell/ResumeConversationCommand.java) の会話選択 alias と [ResumeCommand](../../src/main/java/dev/mikoto2000/rei/checkpoint/ResumeCommand.java) の既存タスク操作がある。いずれも変更しない。
+
+## 診断と通知の追加案
+
+| 表示先 | 本人に返す状態と次の操作 | 管理者の照合情報 |
+|---|---|---|
+| activation show / attempt show / 親通知 | 「停止要求を受け付けました」「発行と採用を停止しました」を区別。子ごとの停止要求、Runtime 受付、外部終了不明、課金不明、既採用・投影抑止を別表示。未確認は reconcile | 元停止 intent、S 確定版・receipt、epoch、未配送、復元差異と隔離理由 |
+| 親の Tool 応答 | 同一受付なら同じ receipt と許可済み状態のみ。内容差は競合 6、対応不明は照合、別 owner は 3。通知は owner・宛先・状態版で一回 | step、元順序、digest、Checkpoint 版、送達不明。通知から再実行しない |
+| grant list / apply / revoke | [R58](standing-grant-design-r34.md#r58-用途の確定と管理操作) の継続または独立新設、purpose、系列、表示名、設定版と承認版、失効、同一性不明・保留、残枠。新設と再承認は専用の人の確認画面 | 権限のある原資審査担当に限り旧系列との比較根拠・時点・判断履歴。表示名から自動選択不可 |
+| budget usage / holds / exposure | Attempt、親残枠、Tool、発行済み Operation、占有中の実体・turn、未終端 Operation、予約中・未確認曝露、観測小計、確定・不明を単位別に表示。各上限・残数・Strict / Observed、他 owner 由来は共通拘束の有無のみ | 同一物理枠への関連、P/D と予約変換、終端の対象、usage の重複排除 |
+| 追加開示 | 宛先、必要な人間決定、最短期限と残時間、送信枠、実体消失・送信権閉鎖を表示。「遅れて承認しても送信されません」。本文は権限付きの明示閲覧だけ | K と D、決定参照、失効理由、送信未確認。RPC 生データ・秘密を通知しない |
+| implementation status / evaluate | 主体独立性、実効 Policy と SAME / DISTINCT / UNKNOWN、選定・除外理由、受領不可の理由。限定完成、実機、経路別同等性、撤去 HOLD と維持入口 | 根拠版、候補集合・評価者の監査参照、Git claim。本人にも別所有者の候補・評価本文を公開しない |
+
+通知は保存済み状態の案内に限る。管理者でも他者の資料・消費明細・評価内容の閲覧は別権限が必要。親 Tool から Grant 管理、追加承認、評価者変更、業務受領、Git 決定を実行できない。

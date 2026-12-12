@@ -17,3 +17,7 @@ Phase 9 に引き渡すのは、入口別の代替可否、旧新 ID と発行 o
 ## 実環境を閉じる条件
 
 [Live 条件](../agent-delegation-phase1/phase1-f/live-and-copilot.md)に従い、配布物・launcher・依存物と起動時実体、実主体・資格世代・利用権・モデル・課金経路、同一原資の新旧排他と履歴、OS 隔離、直接アクセスと実効 Tool、固定入力、自動再試行と実発行回数、外部停止・課金停止、後着・重複、異常終了後の子孫回収と所有者確認を配備ごとに立証する。PID やディレクトリ名だけで回収しない。Windows、Linux / WSL2、ARM64、DGX Spark の証拠を相互流用しない。Native 設定の静的検査を実バイナリ検証に代用しない。R44 の JVM 限定判断を保ち、R45 の支援 UX は必須ゲートに追加しない。未立証の配備を開けないまま後続の独立作業は審査できる。
+
+## 切替の判断資料
+
+[R62 の経路比較](isolated-implementation-workflow-design.md#r62-既存契約との比較)に従い、限定実装、実配備、機能同等性、撤去を別々に記録する。8-E / F の合格で切り替えず、[Phase 9 の判定](../agent-delegation-phase1/phase1-f/implementation-briefs/phase-09.md#r62-経路別の切替と撤去判定)へ渡す。R60 の待機は元 channel 内で完結する場合だけ。Copilot 固有のホスト Tool、継続・再接続と隔離実装はそれぞれ 10-D、10-E、10-F に残す。
