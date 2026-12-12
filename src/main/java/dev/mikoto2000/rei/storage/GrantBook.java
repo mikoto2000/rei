@@ -96,6 +96,10 @@ public final class GrantBook {
     return count(c, "SELECT serial FROM delegation_grant_books WHERE scope=?", scope);
   }
 
+  public boolean managed(String scope) {
+    return db.read(c -> limit(c, scope) > 0);
+  }
+
   public Map<String, Object> compare(Candidate v) {
     return db.read(c ->
         Map.of(

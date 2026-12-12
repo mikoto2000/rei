@@ -609,6 +609,9 @@ public final class PlanShellExecution
     var grant = target.policy().grants().get(id);
     var profile = binding(target, owner);
     if ("apply".equals(action)) {
+      boolean managed = grants.book.managed(profile.billingScope());
+      if (managed && reviewer == null || !managed && administration.configuredGrants().size() > 1)
+        throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
       if (change.review() != null && change.config() == null)
         throw new DelegationProblem(Code.CONFLICT);
       return grants.apply(
