@@ -1830,6 +1830,35 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
   /** 実行の識別子。 */
   private final String runId;
 
+  private volatile dev.mikoto2000.rei.toolcontract.ParentCommands parentCommands;
+
+  /**
+   * Installed by the durable parent host before its first inference, never from ToolContext data.
+   */
+  public synchronized void bindParent(dev.mikoto2000.rei.toolcontract.ParentCommands commands) {
+    checkActive();
+    if (parentCommands != null
+        || runContext() == null
+        || !runId.equals(commands.parent())
+        || !runId.equals(runContext().runId()))
+      throw new IllegalStateException("Invalid parent binding");
+    parentCommands = commands;
+  }
+
+  public dev.mikoto2000.rei.toolcontract.ParentCommands parentCommands() {
+    return parentCommands;
+  }
+
+  public void beforeParentModel() {
+    var commands = parentCommands;
+    if (commands != null) commands.beforeModel();
+  }
+
+  private void stopParent() {
+    var commands = parentCommands;
+    if (commands != null) commands.stop();
+  }
+
   /** 予算。 */
   private final OutputLimitRunBudget budget;
 
@@ -1917,7 +1946,21 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
   }
 
   /** 実行の停滞への対処に関するpreserveツールの結果一覧を処理する。 */
-  public synchronized void preserveToolResults(
+  public void preserveToolResults(List<org.springframework.ai.chat.messages.Message> messages) {
+    var commands = parentCommands;
+    if (commands == null) {
+      saveToolResults(messages);
+      return;
+    }
+    if (!(messages.getLast()
+        instanceof org.springframework.ai.chat.messages.ToolResponseMessage results))
+      throw new IllegalStateException("Missing delegated Tool results");
+    commands.checkpoint(
+        results.getResponses().stream().map(r -> r.responseData()).toList(),
+        () -> saveToolResults(messages));
+  }
+
+  private synchronized void saveToolResults(
       List<org.springframework.ai.chat.messages.Message> messages) {
     // Commit the completed batch's counters before taking the existing atomic checkpoint.
     endIteration();
@@ -2307,26 +2350,37 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
   }
 
   /** 実行の停滞への対処で利用した資源や登録を解放し、利用を終了する。 */
-  public synchronized void close() {
-    closed = true;
-    pending.clear();
+  public void close() {
+    stopParent();
+    synchronized (this) {
+      closed = true;
+      pending.clear();
+    }
   }
 
   /** 実行の停滞への対処に関するexpireを処理する。 */
-  public synchronized void expire() {
-    close();
-    if (interventions != null) interventions.discardAndFinish();
+  public void expire() {
+    stopParent();
+    synchronized (this) {
+      closed = true;
+      pending.clear();
+      if (interventions != null) interventions.discardAndFinish();
+    }
   }
 
   /** 対象の実行をキャンセルする。 */
-  public synchronized void cancel() {
-    if (completed) return;
-    cancelled = true;
-    close();
-    int discarded = interventions == null ? 0 : interventions.discardAndFinish();
-    if (discarded > 0)
-      org.slf4j.LoggerFactory.getLogger(RunExecutionContext.class)
-          .info("Cancelled run {}: discarded {} pending guidance", runId, discarded);
+  public void cancel() {
+    stopParent();
+    synchronized (this) {
+      if (completed) return;
+      cancelled = true;
+      closed = true;
+      pending.clear();
+      int discarded = interventions == null ? 0 : interventions.discardAndFinish();
+      if (discarded > 0)
+        org.slf4j.LoggerFactory.getLogger(RunExecutionContext.class)
+            .info("Cancelled run {}: discarded {} pending guidance", runId, discarded);
+    }
   }
 
   /** 実行の停滞への対処において、キャンセル済みかどうかを判定する。 */
@@ -2335,9 +2389,12 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
   }
 
   /** 実行結果を後続の処理へ引き渡すため、実行を完了させる。 */
-  public synchronized void completeRun() {
-    checkActive();
-    completed = true;
+  public void completeRun() {
+    stopParent();
+    synchronized (this) {
+      checkActive();
+      completed = true;
+    }
   }
 
   /** 後続の操作を進められるか判断するため、活動中を確認する。 */

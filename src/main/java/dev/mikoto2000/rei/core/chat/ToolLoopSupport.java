@@ -438,7 +438,8 @@ public final class ToolLoopSupport {
         return rejectedBatch(prompt, context.unavailableToolCorrection(call.id(), call.name()));
       }
     }
-    if (!context.hasApprovalContinuation()
+    if (context.parentCommands() == null
+        && !context.hasApprovalContinuation()
         && output.getToolCalls().stream()
             .noneMatch(call ->
                 context.supportsArgumentCorrection(call.name(), schema(prompt, call.name()))))
@@ -642,6 +643,31 @@ public final class ToolLoopSupport {
             pending.argumentCorrections(),
             pending.assistantReference(),
             pending.completedReference());
+    var commands = context.parentCommands();
+    if (commands != null) {
+      if (original == null
+          || !original.getToolCalls().equals(pending.calls())
+          || !argumentCorrections.isEmpty()
+          || callbacks.size() != toolCallbacks.size())
+        throw new IllegalStateException("Unprovable parent batch");
+      for (var item : pending.calls()) {
+        if (!"function".equals(item.type()))
+          throw new IllegalArgumentException("Unsupported parent request");
+        context.validateToolArguments(
+            item.name(),
+            item.arguments(),
+            callbacks.get(item.name()).getToolDefinition().inputSchema());
+      }
+      var ref = java.util.Objects.requireNonNull(pending.assistantReference());
+      commands.accept(
+          ref.id() + ":" + ref.sha256(),
+          pending.calls().stream()
+              .map(c ->
+                  new dev.mikoto2000.rei.toolcontract.ParentCommands.Call(
+                      c.id(), c.name(), c.arguments()))
+              .toList(),
+          completed.stream().map(r -> r.responseData()).toList());
+    }
     // 承認待ちに入る前に成功した呼び出しは再実行せず、未完了の続きだけを処理する。
     for (int i = completed.size(); i < pending.calls().size(); i++) {
       var call = pending.calls().get(i);
@@ -672,11 +698,14 @@ public final class ToolLoopSupport {
           var values = new java.util.HashMap<String, Object>();
           if (options.getToolContext() != null) values.putAll(options.getToolContext());
           values.put("toolCallId", call.id());
-          String result =
-              callbacks
-                  .get(call.name())
-                  .call(
-                      call.arguments(), new org.springframework.ai.chat.model.ToolContext(values));
+          java.util.function.Supplier<String> invoke =
+              () ->
+                  callbacks
+                      .get(call.name())
+                      .call(
+                          call.arguments(),
+                          new org.springframework.ai.chat.model.ToolContext(values));
+          String result = commands == null ? invoke.get() : commands.invoke(i, invoke);
           completed.add(
               new org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse(
                   call.id(), call.name(), result));

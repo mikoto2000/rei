@@ -369,10 +369,15 @@ public final class StagnationChatModel implements ChatModel {
                 context.checkModelTokenBudget();
                 var outbound = context.prepareInference(projectTools(invocationPrompt, context));
                 context.captureModelInput(outbound);
+                context.beforeParentModel();
                 invoked.set(true);
                 sent.set(outbound);
                 return StreamTimeoutRetry.stream(
-                    delegate, outbound, context, maxStreamTimeoutRetries, aggregate::set);
+                    delegate,
+                    outbound,
+                    context,
+                    context.parentCommands() == null ? maxStreamTimeoutRetries : 0,
+                    aggregate::set);
               })
               : Mono.fromCallable(
                       () -> {
@@ -400,10 +405,15 @@ public final class StagnationChatModel implements ChatModel {
                     context.checkModelTokenBudget();
                     var outbound = context.prepareInference(projectTools(projected, context));
                     context.captureModelInput(outbound);
+                    context.beforeParentModel();
                     invoked.set(true);
                     sent.set(outbound);
                     return StreamTimeoutRetry.stream(
-                        delegate, outbound, context, maxStreamTimeoutRetries, aggregate::set);
+                        delegate,
+                        outbound,
+                        context,
+                        context.parentCommands() == null ? maxStreamTimeoutRetries : 0,
+                        aggregate::set);
                   });
       Flux<ChatResponse> response = requests;
       return response
