@@ -257,6 +257,11 @@ class PlanShellExecutionTest {
         mode);
   }
 
+  @org.junit.jupiter.api.Test
+  void copilotDisconnectAfterIdleKeepsEvidenceAndExposure() throws Exception {
+    scenario(true, false, false, "product-tail-eof");
+  }
+
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
       throws Exception {
     scenario(disconnect, grouped, stopped, appMode, null);
@@ -759,6 +764,8 @@ class PlanShellExecutionTest {
                   "product-cancel-approval",
                   "product-tool-usage")
               .contains(appMode))
+            assertThat(journal).containsEntry("observed_tokens", "14").containsKey("idle_event");
+          if (appMode.endsWith("tail-eof"))
             assertThat(journal).containsEntry("observed_tokens", "14").containsKey("idle_event");
           if (appMode.endsWith("late-extra"))
             assertThat(journal).containsEntry("observed_tokens", "28").containsKey("idle_event");

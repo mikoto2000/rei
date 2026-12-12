@@ -182,6 +182,8 @@ public final class CopilotTurn {
           // No additional RPC. Like the App Server observer, allow one bounded passive tail.
           try {
             TimeUnit.MILLISECONDS.sleep(500);
+            if (runtime.client().getState() != com.microsoft.copilot.ConnectionState.CONNECTED)
+              events.reject("runtime-disconnected");
           } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             events.reject("interrupted");

@@ -233,6 +233,7 @@ public final class CopilotRuntimePeer {
         }
         event(session, "assistant.turn_end", Map.of("turnId", turn));
         event(session, "session.idle", Map.of("aborted", late));
+        if (mode.endsWith("tail-eof")) return;
         if (mode.endsWith("late-usage")) event(session, "assistant.usage", usage);
         if (mode.endsWith("late-model"))
           event(session, "session.model_change", Map.of("newModel", "different-model"));
