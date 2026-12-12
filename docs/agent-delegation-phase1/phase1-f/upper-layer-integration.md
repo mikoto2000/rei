@@ -13,3 +13,5 @@ caller は Role 等の登録や Runtime client を直接保持せず、`plan →
 | Dot Job / チーム | 既存 Job/Dot の持続 ID、Project/主体と明示 Role 選択。承認代理、role 増殖による quota bypass を拒否。 | Job 再配送で同じ receipt、固定メンバーの権限、途中の失効。動的チームは将来。 |
 | Checkpoint / Resume | checkpoint は所属 owner を記録。旧 checkpoints は旧 reader と owner、新 attempt は保存した epoch と operation key。 | 過去の config/auth を暗黙に選び直さず不一致を表示。 |
 | レビュー・隔離実装 | [Workflow](workflow-and-rollout.md) の業務 phase。委譲結果と独立評価、人の受入を独立記録。 | actor、plan digest、artifact digest、head/ref、merge claim を各 checkpoint で照合。 |
+
+Phase 7 統合後の具体案は[上位受付と元発火](../../agent-delegation-phase8/upper-execution-and-activation.md)・[Caller 別の保存と再開](../../agent-delegation-phase8/goal-dag-scheduler-dot-integration.md)に記載した。
