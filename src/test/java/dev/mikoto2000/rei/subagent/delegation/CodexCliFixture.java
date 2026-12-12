@@ -19,7 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
  * No network or real credentials. The native fixture consumes precisely the shipped exec argv and
  * stdin.
  */
-final class CodexCliFixture {
+public final class CodexCliFixture {
   private CodexCliFixture() {}
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -31,6 +31,19 @@ final class CodexCliFixture {
       PlanClient.AccountBinding account,
       String review)
       throws Exception {
+    var registered = provision(root, mode, account.registration(), account.billingScope(), review);
+    CodexCliAdmission isolated =
+        candidate -> {
+          if (!registered.equals(candidate))
+            throw new IllegalArgumentException("Different fixture deployment");
+        };
+    shell.configureCodexCli(
+        new CodexCliInstallations(List.of(registered)),
+        mode.equals("cli-unverified") ? Optional.empty() : Optional.of(isolated));
+  }
+
+  public static CodexCliInstallations.Installation provision(
+      Path root, String mode, String registration, String scope, String review) throws Exception {
     Path install = Files.createDirectory(root.resolve("install"));
     boolean windows = System.getProperty("os.name").startsWith("Windows");
     Path binary = install.resolve(windows ? "codex.exe" : "codex");
@@ -84,6 +97,7 @@ final class CodexCliFixture {
               string root=Path.GetDirectoryName(install.TrimEnd(Path.DirectorySeparatorChar));
               string home=Environment.GetEnvironmentVariable("CODEX_HOME");
               File.AppendAllText(Path.Combine(root,"issued"),home+Environment.NewLine);
+              if ("MODE"=="cli-closed-input") {Console.Write(File.ReadAllText(Path.Combine(install,"events"))); return 0;}
               string input=Console.In.ReadToEnd();
               if (String.Join(" ",argv)!="ARGS" || !input.Contains("original") || input.Contains("replacement")
                   || !input.Contains("Review sources") || Path.GetDirectoryName(Environment.CurrentDirectory)!=home
@@ -124,10 +138,13 @@ final class CodexCliFixture {
           import os,sys,pathlib,select
           install=pathlib.Path(__file__).resolve().parent
           if sys.argv[1:]==['--version']:
+              if pathlib.Path('approved-input').exists() or os.getenv('REI_PLAN_ACCESS_TOKEN'): sys.exit(11)
               print('codex-cli VERSION')
               sys.exit(0)
           home=os.environ['CODEX_HOME']
           with (install.parent/'issued').open('a') as out: print(home,file=out)
+          if 'MODE'=='cli-closed-input':
+              sys.stdout.buffer.write((install/'events').read_bytes()); sys.exit(0)
           data=sys.stdin.read()
           if (' '.join(sys.argv[1:])!='ARGS' or 'original' not in data or 'replacement' in data
               or 'Review sources' not in data or pathlib.Path.cwd().parent!=pathlib.Path(home)
@@ -143,28 +160,19 @@ final class CodexCliFixture {
       Files.setPosixFilePermissions(
           binary, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
     }
-    var registered =
-        new CodexCliInstallations.Installation(
-            "fixture",
-            "fixture-install",
-            install,
-            CopilotInstallation.treeDigest(install),
-            HexFormat.of()
-                .formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(binary))),
-            CopilotInstallation.platform(),
-            CodexCliInstallations.VERSION,
-            "default",
-            account.registration(),
-            account.billingScope(),
-            "fixture-plan",
-            "allowed");
-    CodexCliAdmission isolated =
-        candidate -> {
-          if (!registered.equals(candidate))
-            throw new IllegalArgumentException("Different fixture deployment");
-        };
-    shell.configureCodexCli(
-        new CodexCliInstallations(List.of(registered)),
-        mode.equals("cli-unverified") ? Optional.empty() : Optional.of(isolated));
+    return new CodexCliInstallations.Installation(
+        "fixture",
+        "fixture-install",
+        install,
+        CopilotInstallation.treeDigest(install),
+        HexFormat.of()
+            .formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(binary))),
+        CopilotInstallation.platform(),
+        CodexCliInstallations.VERSION,
+        "default",
+        registration,
+        scope,
+        "fixture-plan",
+        "allowed");
   }
 }
