@@ -21,6 +21,8 @@ class ClaudeCodeEventsTest {
   @ValueSource(
       strings = {
         "aborted",
+        "reported_failure",
+        "nested_init",
         "agent_id",
         "supersedes",
         "resume_reason",
@@ -43,9 +45,11 @@ class ClaudeCodeEventsTest {
   void violationsCloseAdoptionAndKeepOnlyCorrelatedEvidence(String mode) throws Exception {
     var events = new ArrayList<String>();
     events.add(
-        mode.equals("tool_context")
-            ? INIT.replace("\"tools\":[]", "\"agents\":[\"delegate\"],\"tools\":[]")
-            : INIT);
+        mode.equals("nested_init")
+            ? INIT.replace("\"tools\":", "\"agent_id\":\"another\",\"tools\":")
+            : mode.equals("tool_context")
+                ? INIT.replace("\"tools\":[]", "\"agents\":[\"delegate\"],\"tools\":[]")
+                : INIT);
     String msg =
         switch (mode) {
           case "aborted" -> MESSAGE.replace("\"message\":", "\"aborted\":true,\"message\":");
@@ -73,6 +77,10 @@ class ClaudeCodeEventsTest {
               RESULT.replace("\"num_turns\":", "\"deferred_tool_use\":{},\"num_turns\":");
           case "invalid_server_tool" ->
               RESULT.replace("\"input_tokens\":", "\"server_tool_use\":true,\"input_tokens\":");
+          case "reported_failure" ->
+              RESULT
+                  .replace("\"subtype\":\"success\"", "\"subtype\":\"error_during_execution\"")
+                  .replace("\"is_error\":false", "\"is_error\":true");
           case "extra_model" -> RESULT.replace("\"pinned\":{", "\"other\":{");
           case "partial" -> RESULT.replace(",\"output_tokens\":3", "");
           case "zero" ->
@@ -98,9 +106,13 @@ class ClaudeCodeEventsTest {
     var observation = parsed.finish(true, true);
     if (mode.equals("zero")) assertThat(latest.get()).isZero();
     else if (mode.equals("partial")) assertThat(latest.get()).isEqualTo(2L);
-    else if (mode.equals("foreign")) assertThat(latest.get()).isNull();
+    else if (mode.equals("foreign") || mode.equals("nested_init"))
+      assertThat(latest.get()).isNull();
     else assertThat(latest.get()).isEqualTo(5L);
-    if (!mode.equals("zero")) assertThat(observation.successful()).isFalse();
+    if (!mode.equals("zero")) {
+      assertThat(observation.successful()).isFalse();
+      assertThat(observation.confirmsTermination()).isFalse();
+    }
     assertThat(observation.totalTokens()).isNull();
   }
 }

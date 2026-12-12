@@ -61,6 +61,11 @@ final class ClaudeCodeEvents implements ClaimedCliProcess.Events {
       save();
       return;
     }
+    if (event.hasNonNull("parent_tool_use_id") || event.hasNonNull("agent_id")) {
+      fault("NESTED_EXECUTION");
+      save();
+      return;
+    }
     if (session == null && type.equals("system") && "init".equals(event.path("subtype").asText())) {
       session = id;
       if (!"ANTHROPIC_API_KEY".equals(event.path("apiKeySource").asText())
@@ -74,8 +79,6 @@ final class ClaudeCodeEvents implements ClaimedCliProcess.Events {
           || !"dontAsk".equals(event.path("permissionMode").asText())) fault("UNVERIFIED_INIT");
     } else if (!id.equals(session)) {
       fault("FOREIGN_SESSION");
-    } else if (event.hasNonNull("parent_tool_use_id") || event.hasNonNull("agent_id")) {
-      fault("NESTED_EXECUTION");
     } else if ("assistant".equals(type)) {
       assistant(event);
     } else if ("result".equals(type)) {
@@ -127,6 +130,8 @@ final class ClaudeCodeEvents implements ClaimedCliProcess.Events {
                 && !event.path("is_error").booleanValue()
             ? "completed"
             : "failed";
+    // A local error result can be emitted after an uncertain external send.
+    if ("failed".equals(outcome)) fault("UNCONFIRMED_ERROR_RESULT");
     String rawUuid = event.path("uuid").asText("");
     String uuid = uuid(rawUuid) ? rawUuid : null;
     String output = event.path("result").textValue();

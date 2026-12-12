@@ -324,6 +324,7 @@ class PlanShellExecutionTest {
         "claude-init-version",
         "claude-keyref",
         "claude-bad-result-id",
+        "claude-error-result",
         "claude-no-usage",
         "claude-duplicate",
         "claude-tool",
@@ -1005,7 +1006,8 @@ class PlanShellExecutionTest {
             else
               assertThat(info)
                   .containsEntry("subtotal", "7")
-                  .containsEntry("terminal", "completed");
+                  .containsEntry(
+                      "terminal", appMode.equals("claude-error-result") ? "failed" : "completed");
           }
           for (var foreign :
               List.of(

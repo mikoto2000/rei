@@ -86,14 +86,14 @@ final class ClaudeCodeFixture {
                 mode.equals("claude-keyref") ? "req_synthetic-claude-key" : "req_fixture")));
     var end = new LinkedHashMap<String, Object>();
     end.put("type", "result");
-    end.put("subtype", "success");
+    end.put("subtype", mode.equals("claude-error-result") ? "error_during_execution" : "success");
     end.put("session_id", mode.equals("claude-foreign") ? UUID.randomUUID().toString() : sid);
     end.put(
         "uuid",
         mode.equals("claude-bad-result-id")
             ? "synthetic-claude-key"
             : "e6865127-8a66-489d-90dc-c6353a801fd3");
-    end.put("is_error", false);
+    end.put("is_error", mode.equals("claude-error-result"));
     end.put("permission_denials", List.of());
     end.put("num_turns", mode.equals("claude-extra") ? 2 : 1);
     end.put("result", review);
