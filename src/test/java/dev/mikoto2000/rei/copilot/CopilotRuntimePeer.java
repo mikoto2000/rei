@@ -75,7 +75,10 @@ public final class CopilotRuntimePeer {
       if ("session.send".equals(req.path("method").asText()) && mode.endsWith("disconnect")) return;
       write(Map.of("jsonrpc", "2.0", "id", req.get("id"), "result", result));
       if ("session.send".equals(req.path("method").asText())
-          && (mode.endsWith("stop") || mode.endsWith("revoked"))) {
+          && (mode.endsWith("stop")
+              || mode.endsWith("revoked")
+              || mode.endsWith("expiry")
+              || mode.endsWith("cancel-approval"))) {
         delayed = params;
         continue;
       }
@@ -126,7 +129,8 @@ public final class CopilotRuntimePeer {
                               "sha256",
                               source.path("sha256").asText()))));
         }
-        if (mode.endsWith("permission")) {
+        if (mode.endsWith("permission") && !late) {
+          delayed = params;
           write(
               Map.of(
                   "jsonrpc",
@@ -186,18 +190,70 @@ public final class CopilotRuntimePeer {
                     10,
                     "outputTokens",
                     4));
+        if (mode.endsWith("other-session")) event("other-session", "assistant.usage", usage);
+        if (mode.endsWith("late-turn")) {
+          event(
+              session,
+              "assistant.turn_start",
+              Map.of("turnId", "second", "model", "fixture-model"));
+        }
         if (mode.endsWith("fallback")) usage.put("responseModel", "alternate-model");
         if (mode.endsWith("tool-usage")) usage.put("numToolCalls", 1);
-        if (!mode.endsWith("no-usage")) event(session, "assistant.usage", usage);
-        if (mode.endsWith("duplicate")) event(session, "assistant.usage", usage);
+        if (mode.endsWith("foreign-accounting"))
+          usage.put(
+              "accounting",
+              Map.of("sourceSessionId", "foreign-session", "sequence", 1, "usageId", "foreign"));
+        if (!mode.endsWith("no-usage")
+            && !mode.endsWith("late-usage")
+            && !mode.endsWith("other-session")) event(session, "assistant.usage", usage);
+        if (mode.endsWith("old-sample")) {
+          for (long seq : List.of(3L, 1L)) {
+            usage.put(
+                "accounting",
+                Map.of("sourceSessionId", session, "usageId", "one", "sequence", seq));
+            usage.put("cost", seq);
+            event(session, "assistant.usage", usage);
+          }
+        }
+        if (mode.endsWith("duplicate")) {
+          var duplicate = UUID.randomUUID().toString();
+          event(session, "assistant.usage", usage, duplicate);
+          event(session, "assistant.usage", usage, duplicate);
+        }
         event(session, "assistant.turn_end", Map.of("turnId", turn));
-        event(session, "session.idle", Map.of("aborted", false));
+        event(session, "session.idle", Map.of("aborted", late));
+        if (mode.endsWith("late-usage")) event(session, "assistant.usage", usage);
+        if (mode.endsWith("late-model"))
+          event(session, "session.model_change", Map.of("newModel", "different-model"));
+        if (mode.endsWith("checkpoint")) {
+          for (long sequence : List.of(3L, 1L)) {
+            event(
+                session,
+                "session.usage_checkpoint",
+                Map.of(
+                    "totalNanoAiu",
+                    sequence * 2,
+                    "usageAccountingWatermarks",
+                    Map.of(session, sequence)));
+          }
+        }
+        if (mode.endsWith("shutdown"))
+          event(session, "session.shutdown", Map.of("shutdownType", "error", "totalNanoAiu", 5.0));
+        if (mode.endsWith("late-extra")) {
+          usage.put("apiCallId", "second-call");
+          event(session, "assistant.usage", usage);
+        }
       }
     }
   }
 
   private static void event(String session, String type, Map<String, ?> data) throws Exception {
-    var payload = Map.of("id", UUID.randomUUID().toString(), "type", type, "data", data);
+    event(session, type, data, UUID.randomUUID().toString());
+  }
+
+  private static void event(String session, String type, Map<String, ?> data, String id)
+      throws Exception {
+    var payload = Map.of("id", id, "type", type, "data", data);
     write(
         Map.of(
             "jsonrpc",
