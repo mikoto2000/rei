@@ -774,7 +774,9 @@ public final class SqliteDelegationLedger
               "UPDATE delegation_grant_requests SET boot='revoked',run='revoked' WHERE lineage=?",
               lineage);
       if (granted == 0 && pending == 0) throw refused("No such grant");
-      GrantBook.retirePinned(db, lineage);
+      // Direct ledger grants have no Shell application. Preserve their original lease and
+      // let the revoked projection refuse use, as before the managed review path.
+      if (pending != 0) GrantBook.retirePinned(db, lineage);
       return null;
     });
   }
