@@ -1,5 +1,7 @@
 # 8-C　Caller ごとの接続
 
+8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。8-C1〜C4 は元の起票と主体ごとに再配送を照合する。8-A の local-shell をサービス主体へ転用しない。
+
 [上位受付](upper-execution-and-activation.md)を共通に使う。既存の起票機能を有効なまま維持し、新しい委譲だけ個別に opt-in とする。表の右側は設計案。現行の通常 Run が利用できることは、その起票主体が新しい外部操作を発行できる証拠にはならない。
 
 | 受付主体 | Activation / admission key | 親予算・Grant・能力 | 停止・復旧・結果と UNKNOWN |

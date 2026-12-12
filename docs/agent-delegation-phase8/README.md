@@ -1,6 +1,10 @@
 # エージェント委譲基盤　Phase 8-0 詳細設計案
 
-**設計レビュー提出可。実装は未着手。** [PR #691](https://github.com/mikoto2000/rei/pull/691) に統合された六つの Backend を、既存の親 Run・業務から安全に使うための案。実装を調査した main は `13d55ff9f1a0aa7d2c8407cbe17c10f186f8b542`。この文書群の追加クラス、テーブル、操作は提案であり、権限の付与や有効化を行わない。
+8-A の独立レビュー対応は [R63〜R67](implementation-progress/review-r63-r67.md) と[今回の検証](implementation-progress/review-r63-r67-verification.md)を参照。後続の接続条件の正本は[親 Host 契約](parent-host-contract.md)。通常配布では未選択、実環境は NOT READY。
+
+[PR #695](https://github.com/mikoto2000/rei/pull/695) で 8-0 を統合。8-A の限定実装と検証結果は[実装進捗](implementation-progress/README.md)を参照。
+
+**以下は 8-0 設計レビュー提出時の記録。** [PR #691](https://github.com/mikoto2000/rei/pull/691) に統合された六つの Backend を、既存の親 Run・業務から安全に使うための案。実装を調査した main は `13d55ff9f1a0aa7d2c8407cbe17c10f186f8b542`。この文書群の追加クラス、テーブル、操作は提案であり、権限の付与や有効化を行わない。
 
 ## まず確認すること
 

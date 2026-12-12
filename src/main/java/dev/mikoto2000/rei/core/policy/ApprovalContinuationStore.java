@@ -637,7 +637,9 @@ public class ApprovalContinuationStore {
               pending.calls(),
               tool.getResponses(),
               pending.argumentCorrections(),
+              pending.schemaVersion(),
               pending.assistantReference(),
+              pending.completedCount(),
               pending.completedReference());
     }
     var messages =

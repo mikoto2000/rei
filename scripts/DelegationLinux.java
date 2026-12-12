@@ -1,0 +1,53 @@
+import java.io.PrintWriter;
+import org.junit.platform.engine.discovery.DiscoverySelectors;
+import org.junit.platform.launcher.EngineFilter;
+import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
+import org.junit.platform.launcher.core.LauncherFactory;
+import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
+
+public class DelegationLinux {
+  public static void main(String[] args) {
+    var request = LauncherDiscoveryRequestBuilder.request()
+        .filters(EngineFilter.includeEngines("junit-jupiter"));
+    for (String test : java.util.List.of(
+        "storage.ParentActivationTest",
+        "subagent.delegation.LocalStreamUsageTest",
+        "subagent.delegation.DelegationAdministrationTest",
+        "core.chat.ToolLoopSupportTest",
+        "subagent.delegation.DelegationShellIntegrationTest",
+        "subagent.delegation.PlanShellExecutionTest#durableParentUsesOriginalOrdinalsAndSingleGrant",
+        "subagent.delegation.PlanShellExecutionTest#parentModelCommitsOrderedCommandsBeforePlanTransport",
+        "subagent.delegation.PlanShellExecutionTest#parentStopAfterHandoffKeepsDebitAndDoesNotDispatchSibling",
+        "subagent.delegation.PlanShellExecutionTest#expiredParentRetainsExactlyTheCommittedPrefix(java.lang.String)",
+        "delegationplan.ClaudeCodeEventsTest",
+        "externalagent.ClaudeCodeReviewsTest",
+        "externalagent.ClaudeImplementationAdapterTest",
+        "subagent.delegation.PlanShellExecutionTest#claudeCodeUsesApprovedSessionAndRetainsUncertainUsage(java.lang.String)",
+        "subagent.delegation.PlanShellExecutionTest#claudeProfileBindsCredentialAndRefusesPlanRegistration",
+        "externalagent.ExternalAgentProcessCleanupTest",
+        "externalagent.ProcessAncestryTest",
+        "externalagent.OwnedAgentProcessTest",
+        "subagent.delegation.PlanShellExecutionTest#spawnedCodexProfileRequiresAnEnvironmentAndFixedSnapshot(java.lang.String)",
+        "core.process.BackgroundProcessManagerTest#spawnReturnsImmediatelyAndCapturesOutput",
+        "delegationplan.CodexCliProcessTest",
+        "delegationplan.CodexCliEventsTest",
+        "externalagent.CodexExternalAgentExecutorTest",
+        "subagent.delegation.PlanShellExecutionTest#codexCliUsesOnlyItsApprovedProcess(java.lang.String)",
+        "copilot.CopilotRuntimeTest",
+        "copilot.CopilotManagementTest",
+        "subagent.delegation.PlanShellExecutionTest#copilotDisconnectAfterIdleKeepsEvidenceAndExposure",
+        "subagent.delegation.PlanShellExecutionTest#copilotUsesApprovedSnapshotAndRetainsUncertainCharges(java.lang.String)")) {
+      String name = "dev.mikoto2000.rei." + test;
+      if (name.contains("#")) request.selectors(DiscoverySelectors.selectMethod(name));
+      else request.selectors(DiscoverySelectors.selectClass(name));
+    }
+    var result = new SummaryGeneratingListener();
+    LauncherFactory.create().execute(request.build(), result);
+    var summary = result.getSummary();
+    var output = new PrintWriter(System.out, true);
+    summary.printTo(output);
+    summary.printFailuresTo(output);
+    if (summary.getTestsFoundCount() == 0 || summary.getTotalFailureCount() != 0
+        || summary.getTestsSucceededCount() != summary.getTestsFoundCount()) System.exit(1);
+  }
+}

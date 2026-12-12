@@ -150,7 +150,19 @@ public final class PlanShellActivations {
   }
 
   public void record(Activation activation, String predecessor) {
+    var command = ParentActivation.current();
+    if (command == null) recordHeld(activation, predecessor, null);
+    else
+      command.fenced(() -> {
+        recordHeld(activation, predecessor, command);
+        return null;
+      });
+  }
+
+  private void recordHeld(
+      Activation activation, String predecessor, ParentActivation.Command command) {
     db.transaction(connection -> {
+      if (command != null) command.check(connection, activation.attempt());
       try (var insert =
           connection.prepareStatement(
               """
@@ -265,9 +277,21 @@ public final class PlanShellActivations {
       dev.mikoto2000.rei.modeloptions.ModelCallReservation parent) {
     if (calls < 1 || parent == null || parent.tokenLimitEnabled())
       throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    var command = ParentActivation.current();
+    return command == null
+        ? reserveHeld(activation, calls, parent, null)
+        : command.fenced(() -> reserveHeld(activation, calls, parent, command));
+  }
+
+  private String reserveHeld(
+      Activation activation,
+      int calls,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation parent,
+      ParentActivation.Command command) {
     return db.withWriterLock(() -> {
       int held =
           db.transaction(connection -> {
+            if (command != null) command.check(connection, activation.attempt());
             try (var query =
                 connection.prepareStatement(
                     """
@@ -300,6 +324,7 @@ public final class PlanShellActivations {
         for (int i = 0; i < calls; i++)
           if (!parent.tryReserve()) throw new DelegationProblem(Code.PROFILE_DENIED);
         db.transaction(connection -> {
+          if (command != null) command.check(connection, activation.attempt());
           try (var commit =
               connection.prepareStatement(
                   "UPDATE delegation_shell_activations SET reserved=1 WHERE attempt=? AND reserved=2")) {

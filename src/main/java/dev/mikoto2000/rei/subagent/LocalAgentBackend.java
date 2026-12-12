@@ -128,6 +128,7 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
 
       @Override
       public ChatResponse call(Prompt prompt) {
+        if (request.childId() != null) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
         check(prompt);
         var response = delegate.call(prompt);
         observed(response);
@@ -136,6 +137,43 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
 
       @Override
       public Flux<ChatResponse> stream(Prompt prompt) {
+        if (request.childId() != null) {
+          return new Flux<ChatResponse>() {
+            private void observeUsage(ChatResponse response) {
+              dev.mikoto2000.rei.modelmessage.ModelTokenUsage usage;
+              try {
+                usage = dev.mikoto2000.rei.modelmessage.ModelTokenUsage.from(response);
+              } catch (IllegalArgumentException malformed) {
+                usage = null;
+              }
+              request.usage(
+                  response.getMetadata() == null ? null : response.getMetadata().getId(), usage);
+            }
+
+            @Override
+            public void subscribe(reactor.core.CoreSubscriber<? super ChatResponse> subscriber) {
+              try {
+                check(prompt);
+                request.subscribe(() ->
+                    delegate.stream(prompt)
+                        .publishOn(reactor.core.scheduler.Schedulers.parallel())
+                        .doOnNext(response -> {
+                          observeUsage(response);
+                          if (response.hasToolCalls())
+                            throw new DelegationProblem(Code.LOCAL_TOOL_DENIED);
+                          observed(response);
+                        })
+                        .doOnComplete(() -> request.endUsage(true))
+                        .doOnCancel(() -> request.endUsage(false))
+                        .doOnError(ignored -> request.endUsage(false))
+                        .doOnDiscard(ChatResponse.class, this::observeUsage)
+                        .subscribe(subscriber));
+              } catch (RuntimeException failure) {
+                reactor.core.publisher.Operators.error(subscriber, failure);
+              }
+            }
+          };
+        }
         return Flux.defer(() -> {
           check(prompt);
           return delegate.stream(prompt).doOnNext(this::observed);

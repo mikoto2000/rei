@@ -2,7 +2,11 @@
 
 れいの Phase 8-A だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../upper-execution-and-activation.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。
 
+[提出時の実装記録](../implementation-progress/phase-08-a.md)と[受け入れ試験](../implementation-progress/phase-08-a-verification.md)を参照。
+
 ## 開始条件
+
+[親 Host 契約](../parent-host-contract.md)を適用する。着手前に Host の選択・正規起票・現在性・Capability の検証元を特定する。受け入れでは未選択・失効・未証明時の発行と採用を拒否し、元 owner の Checkpoint、単一 Grant の Plan HTTP、制御された Local のみを対象にし、別 JVM・別 authority・不完全な usage・停止障害を再現する。個別の ParentBoot や別台帳は作らない。
 
 Phase 8-0 の A 対象設計が承認済みで、限定親 HTTP と v1 Local の両経路が維持されていること。設計案の承認状況を確認し、未承認の選択肢を既定で有効にしないでください。[U1〜U4](../../agent-delegation-phase1/confirmed-decisions.md) と R1〜R55 を維持してください。
 

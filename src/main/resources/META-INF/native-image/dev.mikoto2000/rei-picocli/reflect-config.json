@@ -2065,6 +2065,12 @@
     "allDeclaredMethods" : true
   },
   {
+    "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Activation",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
     "name" : "dev.mikoto2000.rei.subagent.DelegationCommands$Attempt",
     "allDeclaredConstructors" : true,
     "allDeclaredFields" : true,

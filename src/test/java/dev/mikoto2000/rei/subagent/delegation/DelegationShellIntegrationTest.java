@@ -51,6 +51,32 @@ class DelegationShellIntegrationTest {
 
   @Test
   void reloadPlanAndRunReachOnePinnedLocalRunnerFromTheShell() throws Exception {
+    exercise(false, false);
+  }
+
+  @Test
+  void explicitlyBoundLocalParentUsesItsRealBudgetWithoutExternalOperations() throws Exception {
+    exercise(true, false);
+  }
+
+  @Test
+  void localFromParentModelUsesCheckpointAndSharesFourSlots() throws Exception {
+    exercise(true, true);
+  }
+
+  private boolean incomplete;
+  private boolean streamFailure;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void incompleteStreamRetainsKnownParentCostWithoutCertifyingUsage(boolean failure)
+      throws Exception {
+    incomplete = true;
+    streamFailure = failure;
+    exercise(true, false);
+  }
+
+  private void exercise(boolean parentCase, boolean modelLoop) throws Exception {
     var file = root.resolve("local.yaml");
     var definition =
         """
@@ -74,6 +100,8 @@ class DelegationShellIntegrationTest {
             policy: reads
             backend: {default: local}
         """;
+    if (parentCase) definition = definition.replace("[readMultiFile]", "[]");
+    final String activeDefinition = definition;
     Files.writeString(file, definition);
     var toolPolicy = new SubAgentToolPolicy(Set.of("readMultiFile"));
     var tool = mock(org.springframework.ai.tool.ToolCallback.class);
@@ -134,6 +162,33 @@ class DelegationShellIntegrationTest {
                 assertThat(request.getOptions().getModel()).isEqualTo("fixture-model");
                 var next = delayed.getAndSet(null);
                 if (next != null) return Flux.defer(() -> Flux.just(next.get()));
+                if (parentCase) {
+                  var chunks =
+                      Flux.just(0, 5, 40, 40, 80)
+                          .index()
+                          .map(chunk ->
+                              new ChatResponse(
+                                  List.of(
+                                      new Generation(
+                                          new AssistantMessage(
+                                              chunk.getT1() == 4L
+                                                  ? "{\"status\":\"SUCCESS\",\"summary\":\"done\",\"result\":{},\"warnings\":[]}"
+                                                  : ""))),
+                                  org.springframework.ai.chat.metadata.ChatResponseMetadata
+                                      .builder()
+                                      .id("series")
+                                      .usage(
+                                          new org.springframework.ai.chat.metadata.DefaultUsage(
+                                              0, chunk.getT2()))
+                                      .build()));
+                  if (streamFailure)
+                    return chunks.concatWith(
+                        Flux.error(new IllegalStateException("stream failed")));
+                  return incomplete
+                      ? chunks.concatWithValues(
+                          new ChatResponse(List.of(new Generation(new AssistantMessage("")))))
+                      : chunks;
+                }
                 return Flux.just(
                     new ChatResponse(
                         List.of(
@@ -144,6 +199,24 @@ class DelegationShellIntegrationTest {
                                     """)))));
               }
             });
+    if (parentCase) {
+      var base = connections.bindLocalModel("loopback", null);
+      var bound =
+          new dev.mikoto2000.rei.modeloptions.LocalDelegationModels.Bound(
+              "loopback",
+              base.selectedModel(),
+              "fixture",
+              Set.of(
+                  "local-only",
+                  "structured-result",
+                  "cancel",
+                  "parent-single-subscription",
+                  "parent-usage-cumulative"),
+              base.model(),
+              base.options(),
+              base.metadata());
+      org.mockito.Mockito.doReturn(bound).when(connections).bindLocalModel("loopback", null);
+    }
     var backend = new LocalAgentBackend(runner, connections);
     var backends = new BackendRegistry(List.of(backend));
     var service = new DelegationService(backends, backend::resolve, toolPolicy);
@@ -168,6 +241,84 @@ class DelegationShellIntegrationTest {
     var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
 
     assertThat(shell.execute("config", "reload")).isZero();
+    if (parentCase) {
+      var data = root.resolve("data");
+      try (var coordinator = new dev.mikoto2000.rei.storage.StorageMigrationCoordinator(data)) {
+        coordinator.prepare();
+      }
+      var db = new dev.mikoto2000.rei.storage.StorageDatabase(data);
+      var tools = new dev.mikoto2000.rei.subagent.SubAgentTools(runner, legacy);
+      tools.parentAdministration(administration);
+      var owner =
+          new dev.mikoto2000.rei.core.chat.AgentRunContext(
+              "parent", "session", root, projectService.currentContext().id());
+      var shared = new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, modelLoop ? 4 : 2);
+      var execution =
+          new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
+              "parent",
+              shared,
+              new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(root),
+              new AgentEventFactory(clock),
+              event -> {});
+      execution.setRunContext(owner);
+      try (var scope = dev.mikoto2000.rei.core.chat.AgentRunScope.open(owner)) {
+        org.assertj.core.api.ThrowableAssert.ThrowingCallable dispatch =
+            () ->
+                ParentFixture.dispatch(
+                    root,
+                    db,
+                    tools,
+                    execution,
+                    "{\"agent\":\"review\",\"task\":\"Inspect\",\"backendId\":\"rei-local\"}",
+                    modelLoop);
+        if (streamFailure) {
+          org.assertj.core.api.Assertions.assertThatThrownBy(dispatch)
+              .isInstanceOf(RuntimeException.class);
+          assertThat(calls).hasValue(1);
+          assertThat(shared.totalTokens()).isEqualTo(80);
+          assertThat(shared.usageUnknown()).isTrue();
+          int partial =
+              db.read(c -> {
+                try (var q = c.createStatement();
+                    var row =
+                        q.executeQuery(
+                            """
+                            SELECT count(*) FROM delegation_parent_admissions
+                            WHERE local_reserved=1 AND local_calls=1 AND local_unknown=1 AND local_tokens=80
+                              AND adopted=0 AND version=0 AND attempt IS NULL
+                            """)) {
+                  row.next();
+                  return row.getInt(1);
+                }
+              });
+          assertThat(partial).isOne();
+          return;
+        }
+        org.assertj.core.api.Assertions.assertThatCode(dispatch).doesNotThrowAnyException();
+      }
+      assertThat(calls).hasValue(2);
+      assertThat(execution.sharedLlmReservation().remaining()).isZero();
+      int children =
+          db.read(c -> {
+            try (var q = c.createStatement();
+                var row =
+                    q.executeQuery(
+                        """
+                        SELECT count(DISTINCT child) FROM delegation_parent_admissions WHERE local_calls=1 AND attempt IS NULL AND version=1
+                        AND local_reserved=1 AND adopted=1 AND local_tokens=80 AND local_unknown=%d
+                        AND NOT EXISTS (SELECT 1 FROM delegation_operations)
+                        AND NOT EXISTS (SELECT 1 FROM delegation_grant_debits)
+                        """
+                            .formatted(incomplete ? 1 : 0))) {
+              row.next();
+              return row.getInt(1);
+            }
+          });
+      assertThat(children).isEqualTo(2);
+      assertThat(shared.totalTokens()).isEqualTo(160);
+      assertThat(shared.usageUnknown()).isEqualTo(incomplete);
+      return;
+    }
     assertThat(shell.execute("plan", "review", "--task", "Inspect"))
         .withFailMessage(output.toString())
         .isZero();
@@ -185,7 +336,7 @@ class DelegationShellIntegrationTest {
     delayed.set(() -> {
       try {
         Files.writeString(
-            file, definition.replace("tool-allow: [readMultiFile]", "tool-allow: []"));
+            file, activeDefinition.replace("tool-allow: [readMultiFile]", "tool-allow: []"));
       } catch (java.io.IOException error) {
         throw new java.io.UncheckedIOException(error);
       }

@@ -373,6 +373,110 @@ class PlanShellExecutionTest {
   private void scenario(
       boolean disconnect, boolean grouped, boolean stopped, String appMode, Window window)
       throws Exception {
+    scenario(disconnect, grouped, stopped, appMode, window, false);
+  }
+
+  private boolean useParentModel;
+  private boolean cancelAfterSend;
+  private String lostAt;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"PREPARED", "ACTIVE", "POSSIBLE", "TERMINAL", "COMPLETE", "SAVED"})
+  void expiredParentRetainsExactlyTheCommittedPrefix(String point) throws Exception {
+    lostAt = point;
+    scenario(false, false, false, null, null, true);
+  }
+
+  private static String persistedStage(StorageDatabase database) {
+    return database.read(c -> {
+      try (var s = c.createStatement();
+          var r =
+              s.executeQuery(
+                  """
+                  SELECT CASE WHEN a.version=1 THEN 'SAVED' WHEN t.state='COMPLETE' THEN t.state
+                  ELSE coalesce(o.state,t.state) END
+                  FROM delegation_parent_admissions a JOIN delegation_attempts t ON a.attempt=t.id
+                  LEFT JOIN delegation_operations o ON o.attempt_id=t.id
+                  """)) {
+        return r.next() ? r.getString(1) : "NONE";
+      }
+    });
+  }
+
+  private void recoverStopped(Path root, StorageDatabase db) throws Exception {
+    var data = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("parent.db"));
+    var repo =
+        new dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository(
+            data, new dev.mikoto2000.rei.checkpoint.CheckpointProperties());
+    try (var boot =
+        new dev.mikoto2000.rei.storage.ParentBoot(
+            db, repo.parentOrigin(), root.resolve("independent"))) {
+      assertThat(boot.installed()).isTrue();
+      int issued = java.util.Set.of("PREPARED", "ACTIVE").contains(lostAt) ? 0 : 1;
+      db.read(c -> {
+        try (var s = c.createStatement();
+            var r =
+                s.executeQuery(
+                    """
+                    SELECT r.state,t.state,a.version,o.state,o.validated_ref,o.observed_tokens,d.activation=a.root
+                    FROM delegation_parent_roots r JOIN delegation_parent_admissions a USING(root)
+                    JOIN delegation_attempts t ON t.id=a.attempt LEFT JOIN delegation_operations o ON o.attempt_id=t.id
+                    LEFT JOIN delegation_grant_debits d ON d.attempt_id=t.id
+                    """)) {
+          assertThat(r.next()).isTrue();
+          assertThat(r.getString(1)).isEqualTo("CLOSED");
+          assertThat(r.getInt(3)).isEqualTo("SAVED".equals(lostAt) ? 1 : 0);
+          assertThat(r.getInt(7)).isEqualTo(issued);
+          if (issued == 0) {
+            assertThat(r.getString(4)).isNull();
+          } else if ("POSSIBLE".equals(lostAt)) {
+            assertThat(r.getString(2)).isEqualTo("UNKNOWN");
+            assertThat(r.getString(4)).isEqualTo("POSSIBLE");
+            assertThat(r.getObject(6)).isNull();
+          } else {
+            assertThat(r.getString(4)).isEqualTo("TERMINAL");
+            assertThat(r.getLong(6)).isPositive();
+            assertThat(r.getString(5) != null).isEqualTo(!"TERMINAL".equals(lostAt));
+          }
+          assertThat(r.next()).isFalse();
+          return null;
+        }
+      });
+      assertThat(
+              org.springframework.jdbc.core.simple.JdbcClient.create(data)
+                  .sql("SELECT count(*) FROM checkpoint_parent_commands WHERE state='ACK'")
+                  .query(Integer.class)
+                  .single())
+          .isZero();
+    }
+  }
+
+  @org.junit.jupiter.api.Test
+  void parentModelCommitsOrderedCommandsBeforePlanTransport() throws Exception {
+    useParentModel = true;
+    scenario(false, false, false, null, null, true);
+  }
+
+  @org.junit.jupiter.api.Test
+  void parentStopAfterHandoffKeepsDebitAndDoesNotDispatchSibling() throws Exception {
+    cancelAfterSend = true;
+    scenario(false, false, false, null, null, true);
+  }
+
+  @org.junit.jupiter.api.Test
+  void durableParentUsesOriginalOrdinalsAndSingleGrant() throws Exception {
+    scenario(false, false, false, null, null, true);
+  }
+
+  private void scenario(
+      boolean disconnect,
+      boolean grouped,
+      boolean stopped,
+      String appMode,
+      Window window,
+      boolean durable)
+      throws Exception {
     var onReceipt = new java.util.concurrent.atomic.AtomicReference<Runnable>(() -> {});
     var wire = new CopyOnWriteArrayList<String>();
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -1501,6 +1605,11 @@ class PlanShellExecutionTest {
                       agents: [{id: inspect\
                       """
                           .formatted(projectId, clock.instant().plusSeconds(600)));
+          if (durable)
+            standing =
+                standing.replace(
+                    "per-activation-attempts: 1, lifetime-attempts: 2",
+                    "per-activation-attempts: 2, lifetime-attempts: 3");
           Files.writeString(
               configDir.resolve("plan.yaml"),
               standing.replace(
@@ -1524,13 +1633,24 @@ class PlanShellExecutionTest {
           var parent =
               new dev.mikoto2000.rei.core.chat.AgentRunContext(
                   "parent", "test-shell", project, projectId);
+          var expired = new java.util.concurrent.atomic.AtomicBoolean();
           var parentRun =
               new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
                   "parent",
-                  new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 2),
+                  new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, useParentModel ? 4 : 2),
                   new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(project),
                   new AgentEventFactory(clock),
-                  event -> {});
+                  event -> {}) {
+                @Override
+                public void checkActive() {
+                  super.checkActive();
+                  // Read only committed stages. Never wait for a stop inside the handoff lock.
+                  if (lostAt != null && (expired.get() || lostAt.equals(persistedStage(db)))) {
+                    expired.set(true);
+                    throw new java.util.concurrent.CancellationException("parent expired");
+                  }
+                }
+              };
           parentRun.setRunContext(parent);
           var parentQuota = parentRun.sharedLlmReservation();
           var input =
@@ -1544,6 +1664,7 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.dispatch(parent, parentQuota, parentRun::checkActive, input))
               .isInstanceOf(IllegalArgumentException.class);
+          String activationId = null;
           try (var runScope = dev.mikoto2000.rei.core.chat.AgentRunScope.open(parent)) {
             org.assertj.core.api.Assertions.assertThatThrownBy(
                     () -> fixedPlans.grants(parent, "apply", "docs-review", null))
@@ -1553,21 +1674,137 @@ class PlanShellExecutionTest {
             var tools = new dev.mikoto2000.rei.subagent.SubAgentTools(null, null);
             tools.standingPlanDispatch(
                 beans.getBeanProvider(dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.class));
-            var context =
-                new org.springframework.ai.chat.model.ToolContext(
-                    Map.of(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, parentRun));
-            tools.delegateTask(
-                input.agent(),
-                input.task(),
-                null,
-                "chatgpt-plan",
-                input.account(),
-                input.model(),
-                input.sources(),
-                List.of(),
-                List.of(),
-                input.expected(),
-                context);
+            if (durable) {
+              var args =
+                  JSON.writeValueAsString(
+                      Map.of(
+                          "agent",
+                          "inspect",
+                          "task",
+                          "review",
+                          "backendId",
+                          "chatgpt-plan",
+                          "sourceRefs",
+                          input.sources(),
+                          "accountRef",
+                          "default",
+                          "modelId",
+                          "allowed",
+                          "expectedOutput",
+                          input.expected()));
+              if (lostAt != null) {
+                org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> ParentFixture.dispatch(root, db, tools, parentRun, args))
+                    .isInstanceOf(RuntimeException.class);
+                assertThat(expired).isTrue();
+                recoverStopped(root, db);
+                assertThat(wire)
+                    .hasSize(
+                        java.util.Set.of("TERMINAL", "COMPLETE", "SAVED").contains(lostAt) ? 3 : 2);
+                return;
+              }
+              if (cancelAfterSend) {
+                onReceipt.set(parentRun::cancel);
+                org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> ParentFixture.dispatch(root, db, tools, parentRun, args))
+                    .isInstanceOf(RuntimeException.class);
+                assertThat(wire).hasSize(3);
+                int held =
+                    db.read(c -> {
+                      try (var q = c.createStatement();
+                          var row =
+                              q.executeQuery(
+                                  """
+                                  SELECT count(*) FROM delegation_parent_roots r JOIN delegation_parent_admissions a USING(root)
+                                  JOIN delegation_grant_debits d ON d.attempt_id=a.attempt AND d.activation=a.root
+                                  JOIN delegation_operations o ON o.attempt_id=a.attempt
+                                  WHERE r.state='CLOSED' AND a.adopted=0 AND a.version=0 AND o.validated_ref IS NULL
+                                  """)) {
+                        row.next();
+                        return row.getInt(1);
+                      }
+                    });
+                assertThat(held).isOne();
+                return;
+              }
+              String parentId =
+                  ParentFixture.dispatch(root, db, tools, parentRun, args, useParentModel);
+              assertThat(parentQuota.remaining()).isZero();
+              assertThat(wire).hasSize(4);
+              int debits =
+                  db.read(c -> {
+                    try (var st =
+                        c.prepareStatement(
+                            """
+                            SELECT count(DISTINCT child),count(*),count(DISTINCT p.attempt),sum(o.observed_tokens),
+                              sum(o.state='POSSIBLE'), sum(p.adopted),count(DISTINCT o.id),group_concat(o.id)
+                            FROM delegation_parent_admissions p JOIN delegation_grant_debits d ON p.attempt=d.attempt_id
+                            JOIN delegation_shell_activations a ON a.run=p.child AND a.attempt=p.attempt
+                            JOIN delegation_operations o ON o.attempt_id=p.attempt
+                            WHERE p.root=? AND d.activation=p.root AND a.reserved=1 AND p.version=1 AND o.validated_ref IS NOT NULL
+                            """)) {
+                      st.setString(1, parentId);
+                      try (var row = st.executeQuery()) {
+                        assertThat(row.next()).isTrue();
+                        assertThat(row.getInt(2)).isEqualTo(2);
+                        assertThat(row.getInt(3)).isEqualTo(2);
+                        assertThat(row.getInt(4)).isEqualTo(68);
+                        assertThat(row.getInt(5)).isZero();
+                        assertThat(row.getInt(6)).isEqualTo(2);
+                        assertThat(row.getInt(7)).isEqualTo(2);
+                        try (var paths =
+                            Files.walk(root.resolve("credentials/delegation-witnesses"))) {
+                          var names =
+                              paths
+                                  .filter(Files::isRegularFile)
+                                  .map(path -> path.getFileName().toString())
+                                  .toList();
+                          for (var operation : row.getString(8).split(","))
+                            assertThat(names).contains("op-" + operation);
+                        } catch (java.io.IOException failed) {
+                          throw new java.io.UncheckedIOException(failed);
+                        }
+                        return row.getInt(1);
+                      }
+                    }
+                  });
+              assertThat(debits).isEqualTo(2);
+              activationId = parentId;
+            } else {
+              var context =
+                  new org.springframework.ai.chat.model.ToolContext(
+                      Map.of(
+                          dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, parentRun));
+              tools.delegateTask(
+                  input.agent(),
+                  input.task(),
+                  null,
+                  "chatgpt-plan",
+                  input.account(),
+                  input.model(),
+                  input.sources(),
+                  List.of(),
+                  List.of(),
+                  input.expected(),
+                  context);
+            }
+          }
+          if (durable) {
+            output.getBuffer().setLength(0);
+            assertThat(shell.execute("activation", "show", activationId, "--format", "json"))
+                .as(output.toString())
+                .isZero();
+            var diagnostic = JSON.readTree(output.toString()).path("data");
+            assertThat(diagnostic.path("state").asString()).isEqualTo("CLOSED");
+            assertThat(diagnostic.path("children").size()).isEqualTo(2);
+            var first = diagnostic.path("children").get(0);
+            assertThat(first.path("version").asInt()).isOne();
+            assertThat(first.path("unconfirmedExternal").asInt()).isZero();
+            assertThat(shell.execute("activation", "show", first.path("receipt").asString()))
+                .isZero();
+            assertThat(shell.execute("activation", "show", "missing")).isNotZero();
+            assertThat(wire).hasSize(4);
+            return;
           }
           assertThat(parentQuota.remaining()).isEqualTo(1);
           assertThat(wire).hasSize(3);

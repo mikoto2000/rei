@@ -184,6 +184,22 @@ public final class DelegationService {
   @FunctionalInterface
   interface OperationGuard {
     void check(List<String> tools, int modelCall);
+
+    default String childId() {
+      return null;
+    }
+
+    default void subscribe(Runnable start) {
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    }
+
+    default void usage(String series, dev.mikoto2000.rei.modelmessage.ModelTokenUsage sample) {}
+
+    default void endUsage(boolean completed) {}
+
+    default boolean reserve(java.util.function.BooleanSupplier reserve) {
+      return reserve.getAsBoolean();
+    }
   }
 
   CompletionStage<AgentBackend.Run> startGuarded(

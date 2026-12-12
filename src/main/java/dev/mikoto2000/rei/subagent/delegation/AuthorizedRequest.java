@@ -60,6 +60,26 @@ public final class AuthorizedRequest<P extends AgentBackend.BackendConfig> {
     return textResult;
   }
 
+  public boolean reserve(java.util.function.BooleanSupplier reserve) {
+    return checkActive.reserve(reserve);
+  }
+
+  public String childId() {
+    return checkActive.childId();
+  }
+
+  public void subscribe(Runnable start) {
+    checkActive.subscribe(start);
+  }
+
+  public void usage(String series, dev.mikoto2000.rei.modelmessage.ModelTokenUsage sample) {
+    checkActive.usage(series, sample);
+  }
+
+  public void endUsage(boolean completed) {
+    checkActive.endUsage(completed);
+  }
+
   public void checkActive() {
     checkActive.check(java.util.List.of(), 0);
   }

@@ -308,6 +308,15 @@ public class PersistentCheckpointService implements AutoCloseable {
   }
 
   /** 要求された処理を開始する。 */
+  public String activeParentTask(AgentRunContext context) {
+    var state = active.get(context.runId());
+    if (state == null
+        || !context.runId().equals(state.originalRunId())
+        || !context.conversationId().equals(state.sessionId())
+        || !context.projectId().equals(state.projectId())) return null;
+    return state.taskId();
+  }
+
   public void start(AgentRunContext context, String request) {
     if (!checkpointsEnabled.getAsBoolean() || context.projectId() == null) return;
     PersistentCheckpoint state;

@@ -1,0 +1,511 @@
+package dev.mikoto2000.rei.storage;
+
+import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.statement;
+import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.update;
+
+import dev.mikoto2000.rei.toolcontract.ParentOrigin;
+import dev.mikoto2000.rei.toolcontract.ParentOrigin.Key;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+
+/** Only for an administrator-provisioned private local installation without legacy writers. */
+public final class ParentBoot
+    implements AutoCloseable, dev.mikoto2000.rei.toolcontract.ParentCommands.Authority {
+  final StorageDatabase db;
+  final ParentOrigin origin;
+  final String id = UUID.randomUUID().toString();
+  private final Object mutex = new Object();
+
+  private boolean changing;
+  private final java.util.Map<Key, Runnable> live = new java.util.HashMap<>();
+
+  @Override
+  public boolean installed() {
+    return db.parentBoot().get() == this;
+  }
+
+  /**
+   * Freeze admissions before taking any config, approval or storage writer. Never hold the start
+   * mutex over cancellation callbacks, configuration I/O or publication.
+   */
+  @Override
+  public <T> T change(java.util.function.Supplier<T> update) {
+    require(!inside());
+    java.util.List<Key> roots;
+    synchronized (mutex) {
+      require(installed() && !changing);
+      verify();
+      changing = true;
+      roots = java.util.List.copyOf(live.keySet());
+    }
+    try {
+      for (var root : roots) stop(root);
+      return update.get();
+    } finally {
+      synchronized (mutex) {
+        changing = false;
+      }
+    }
+  }
+
+  // Only private continuations may reuse a checked scope. No callback can enter guard twice.
+  private Key checked;
+  private Runnable checkedAuthority;
+
+  void requireScope(Key key, Runnable authority) {
+    require(inside() && checked == key && checkedAuthority == authority && !changing && !failed);
+  }
+
+  private boolean inside() {
+    return Thread.holdsLock(mutex);
+  }
+
+  <T> T guard(Key key, Runnable authority, java.util.function.Supplier<T> work) {
+    require(!inside());
+    synchronized (mutex) {
+      java.util.Objects.requireNonNull(authority, "Parent authority");
+      require(installed() && !changing && live.get(key) == authority);
+      active(key);
+      authority.run();
+      verify();
+      checked = key;
+      checkedAuthority = authority;
+      try {
+        return work.get();
+      } finally {
+        checked = null;
+        checkedAuthority = null;
+      }
+    }
+  }
+
+  final ConcurrentHashMap<String, Runnable> children = new ConcurrentHashMap<>();
+  private final Path directory;
+  private final Path owner;
+  private final ParentOwnerLock held;
+  private final String binding;
+  private final Path identity;
+  private final String installation;
+  private volatile boolean failed;
+  private final Consumer<String> probe;
+
+  public ParentBoot(StorageDatabase db, ParentOrigin origin, Path independent) throws IOException {
+    this(db, origin, independent, ignored -> {});
+  }
+
+  ParentBoot(StorageDatabase db, ParentOrigin origin, Path independent, Consumer<String> probe)
+      throws IOException {
+    this.db = db;
+    this.origin = origin;
+    this.probe = probe;
+    var storage = db.storageFile().toRealPath();
+    directory = independent.toRealPath();
+    require(
+        directory.equals(independent.toAbsolutePath().normalize())
+            && storage.equals(db.storageFile())
+            && !directory.startsWith(storage.getParent())
+            && !storage.startsWith(directory));
+    installation = ParentActivation.digest(storage.toString());
+    owner = storage.resolveSibling(".parent-owner");
+    identity = storage.resolveSibling(".parent-owner.identity");
+    boolean fresh = Files.notExists(owner, LinkOption.NOFOLLOW_LINKS);
+    if (fresh) {
+      require(
+          Files.notExists(identity, LinkOption.NOFOLLOW_LINKS)
+              && Files.notExists(directory.resolve("installation"), LinkOption.NOFOLLOW_LINKS)
+              && Files.notExists(directory.resolve("ownership-v1"), LinkOption.NOFOLLOW_LINKS));
+      Files.createFile(owner);
+    }
+    require(Files.isRegularFile(owner, LinkOption.NOFOLLOW_LINKS));
+    held = new ParentOwnerLock(owner);
+    try {
+      String place = ParentActivation.digest(directory.toString());
+      if (fresh) {
+        require(held.size() == 0);
+        // A missing lock file must not turn a restored or damaged installation into a fresh one.
+        require(Files.notExists(directory.resolve("installation"), LinkOption.NOFOLLOW_LINKS));
+        require(
+            db.read(c -> {
+              try (var s = c.createStatement();
+                  var rs = s.executeQuery("SELECT count(*) FROM delegation_parent_roots")) {
+                return rs.next() && rs.getLong(1) == 0;
+              }
+            }));
+        // Require local hard-link identity even on file systems without a public fileKey.
+        // Never open/close a second channel to the locked inode on POSIX.
+        Files.createLink(identity, owner);
+        held.initialize(place);
+        record("installation", installation);
+      }
+      binding = held.binding(storage, directory);
+      if (fresh) record("ownership-v1", binding);
+      require(held.readOwner().equals(place));
+      verify();
+      recover();
+      require(db.parentBoot().compareAndSet(null, this));
+    } catch (IOException | RuntimeException | Error e) {
+      held.close();
+      throw e;
+    }
+  }
+
+  static void write(FileChannel out, String value) throws IOException {
+    var b = ByteBuffer.wrap(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    while (b.hasRemaining()) out.write(b);
+    out.force(true);
+  }
+
+  private void record(String name, String value) {
+    Path file = directory.resolve(name);
+    try {
+      if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+        require(
+            Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                && Files.readString(file).equals(value));
+        return;
+      }
+      try (var out =
+          FileChannel.open(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+        write(out, value);
+      }
+    } catch (IOException e) {
+      failed = true;
+      throw new IllegalStateException("Parent witness unavailable", e);
+    }
+  }
+
+  void verify() {
+    try {
+      require(!failed);
+      held.verify();
+      if (java.io.File.separatorChar == '/')
+        require(
+            Integer.valueOf(2)
+                .equals(Files.getAttribute(owner, "unix:nlink", LinkOption.NOFOLLOW_LINKS)));
+      require(
+          binding.equals(held.binding(db.storageFile(), directory))
+              && Files.isRegularFile(directory.resolve("ownership-v1"), LinkOption.NOFOLLOW_LINKS)
+              && Files.readString(directory.resolve("ownership-v1")).equals(binding)
+              && Files.isRegularFile(identity, LinkOption.NOFOLLOW_LINKS)
+              && Files.isRegularFile(owner, LinkOption.NOFOLLOW_LINKS)
+              && Files.isSameFile(identity, owner)
+              && Files.isRegularFile(directory.resolve("installation"), LinkOption.NOFOLLOW_LINKS)
+              && Files.readString(directory.resolve("installation")).equals(installation)
+              && held.readOwner().equals(ParentActivation.digest(directory.toString())));
+    } catch (IOException | RuntimeException e) {
+      failed = true;
+      throw new IllegalStateException("Parent installation unavailable", e);
+    }
+  }
+
+  static void require(boolean condition) {
+    if (!condition) throw new IllegalStateException("Parent activation closed or inconsistent");
+  }
+
+  private String name(Key k) {
+    return "root-" + ParentActivation.digest(k.root());
+  }
+
+  void active(Key k) {
+    verify();
+    witness(name(k), k);
+    require(
+        Files.notExists(directory.resolve(name(k) + ".pending"), LinkOption.NOFOLLOW_LINKS)
+            && Files.notExists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS));
+    origin.current(k);
+  }
+
+  void childWitness(Key k, String receipt) {
+    witness("child-" + receipt, k);
+  }
+
+  private void witness(String name, Key k) {
+    var path = directory.resolve(name);
+    try {
+      require(
+          Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+              && Files.readString(path).equals(ParentActivation.digest(k)));
+    } catch (IOException | RuntimeException e) {
+      failed = true;
+      throw new IllegalStateException("Parent ownership unknown", e);
+    }
+  }
+
+  // Read-only diagnostics. A pending record is not proof of an S commit.
+  String acceptance(String root) {
+    var pending = directory.resolve("root-" + ParentActivation.digest(root) + ".pending");
+    try {
+      if (Files.isRegularFile(pending, LinkOption.NOFOLLOW_LINKS)
+          && Files.readString(pending)
+              .equals(ParentActivation.digest(java.util.List.of("stop/v1", root))))
+        return "REQUESTED";
+      if (!failed && installed() && Files.notExists(pending, LinkOption.NOFOLLOW_LINKS))
+        return "NOT_REQUESTED";
+    } catch (IOException ignored) {
+      return "UNCONFIRMED";
+    }
+    return "UNCONFIRMED";
+  }
+
+  boolean unissued(String receipt) {
+    return Files.notExists(directory.resolve("child-" + receipt));
+  }
+
+  void issue(Key k, String receipt) {
+    record("child-" + receipt, ParentActivation.digest(k));
+  }
+
+  /** Close before registration, using the same original checkpoint key as a delayed open. */
+  public void stopBeforeOpen(
+      String project, String session, String parent, String task, String authority) {
+    var root =
+        ParentActivation.digest(java.util.List.of("parent/v1", project, session, task, parent));
+    stop(new Key(root, project, session, "local-shell", parent, task, authority));
+  }
+
+  public ParentActivation open(
+      String project,
+      String session,
+      String parent,
+      String task,
+      String authority,
+      Runnable current) {
+    var root =
+        ParentActivation.digest(java.util.List.of("parent/v1", project, session, task, parent));
+    var k = new Key(root, project, session, "local-shell", parent, task, authority);
+    require(!inside());
+    synchronized (mutex) {
+      verify();
+      require(!changing && installed());
+      current.run();
+      verify();
+      require(Files.notExists(directory.resolve(name(k))));
+      record(name(k), ParentActivation.digest(k));
+      try {
+        origin.register(k);
+        db.transaction(c -> {
+          require(
+              update(
+                      c,
+                      """
+                      INSERT INTO delegation_parent_roots(root,project,session,principal,parent,authority,owner,boot,state)
+                      VALUES(?,?,?,?,?,?,?,?,'OPEN')
+                      """,
+                      root,
+                      project,
+                      session,
+                      k.principal(),
+                      parent,
+                      authority,
+                      task,
+                      id)
+                  == 1);
+          return null;
+        });
+        live.put(k, current);
+        return new ParentActivation(this, k, current);
+      } catch (RuntimeException e) {
+        failed = true;
+        throw new IllegalStateException("Cannot create parent root", e);
+      }
+    }
+  }
+
+  private void recover() throws IOException {
+    var roots =
+        db.read(c -> {
+          var found = new ArrayList<Key>();
+          try (var s = c.createStatement();
+              var rs =
+                  s.executeQuery(
+                      "SELECT root,project,session,principal,parent,owner,authority FROM delegation_parent_roots")) {
+            while (rs.next())
+              found.add(
+                  new Key(
+                      rs.getString(1),
+                      rs.getString(2),
+                      rs.getString(3),
+                      rs.getString(4),
+                      rs.getString(5),
+                      rs.getString(6),
+                      rs.getString(7)));
+          }
+          return found;
+        });
+    var expected = new java.util.HashSet<String>();
+    for (Key k : roots) {
+      expected.add(name(k));
+      if (Files.exists(directory.resolve(name(k) + ".done"))) {
+        String done = Files.readString(directory.resolve(name(k) + ".done"));
+        require(origin.closed(k.root(), done));
+        require(
+            db.read(c -> {
+              try (var q =
+                      statement(
+                          c, "SELECT request FROM delegation_parent_stops WHERE root=?", k.root());
+                  var row = q.executeQuery()) {
+                return row.next() && done.equals(row.getString(1));
+              }
+            }));
+      }
+      require(Files.readString(directory.resolve(name(k))).equals(ParentActivation.digest(k)));
+      db.read(c -> {
+        try (var s =
+                statement(
+                    c, "SELECT receipt FROM delegation_parent_admissions WHERE root=?", k.root());
+            var r = s.executeQuery()) {
+          while (r.next()) {
+            var file = "child-" + r.getString(1);
+            require(Files.readString(directory.resolve(file)).equals(ParentActivation.digest(k)));
+            expected.add(file);
+          }
+        }
+        return null;
+      });
+    }
+    try (var files = Files.list(directory)) {
+      files
+          .map(p -> java.util.Objects.requireNonNull(p.getFileName()).toString())
+          .filter(f -> f.startsWith("child-") || f.startsWith("root-"))
+          .forEach(f -> require(expected.contains(f.split("[.]")[0])));
+    }
+    for (Key k : roots) stop(k);
+  }
+
+  void stop(Key k) {
+    require(!Thread.holdsLock(mutex));
+    String request = ParentActivation.digest(java.util.List.of("stop/v1", k.root()));
+    synchronized (mutex) {
+      verify();
+      try {
+        record(name(k), ParentActivation.digest(k));
+        record(name(k) + ".pending", request);
+        probe.accept("pending");
+        long revision = origin.intent(k, request);
+        probe.accept("intent");
+        db.transaction(c -> {
+          update(
+              c,
+              """
+              INSERT INTO delegation_parent_roots(root,project,session,principal,parent,authority,owner,boot,state)
+              VALUES(?,?,?,?,?,?,?,?,'OPEN') ON CONFLICT(root) DO NOTHING
+              """,
+              k.root(),
+              k.project(),
+              k.session(),
+              k.principal(),
+              k.parent(),
+              k.authority(),
+              k.task(),
+              id);
+          int changed =
+              update(
+                  c,
+                  """
+                  UPDATE delegation_parent_roots SET epoch=epoch+1,stop_version=stop_version+1,state='CLOSED',revision=revision+1
+                  WHERE root=? AND owner=? AND parent=? AND authority=? AND epoch=1 AND stop_version=0 AND state='OPEN'
+                  """,
+                  k.root(),
+                  k.task(),
+                  k.parent(),
+                  k.authority());
+          if (changed == 1)
+            require(
+                update(
+                        c,
+                        "INSERT INTO delegation_parent_stops(root,version,request,origin_revision,reason) VALUES(?,1,?,?,'PARENT_CLOSED')",
+                        k.root(),
+                        request,
+                        revision)
+                    == 1);
+          else
+            try (var s =
+                    statement(
+                        c,
+                        "SELECT 1 FROM delegation_parent_stops s JOIN delegation_parent_roots r USING(root) WHERE s.root=? AND request=? AND origin_revision=? AND r.state='CLOSED'",
+                        k.root(),
+                        request,
+                        revision);
+                var r = s.executeQuery()) {
+              require(r.next());
+            }
+          return null;
+        });
+        probe.accept("closed");
+        origin.confirm(k, request);
+        require(origin.closed(k.root(), request));
+        record(name(k) + ".done", request);
+        live.remove(k);
+      } catch (RuntimeException | Error error) {
+        failed = true;
+        throw error;
+      }
+    }
+    deliver(k, request);
+  }
+
+  private record Child(String receipt, String attempt) {}
+
+  private void deliver(Key k, String request) {
+    var remaining =
+        db.transaction(c -> {
+          update(
+              c,
+              """
+              INSERT INTO delegation_parent_delivery(receipt,request,state)
+              SELECT receipt,?,'PENDING' FROM delegation_parent_admissions WHERE root=? ON CONFLICT DO NOTHING
+              """,
+              request,
+              k.root());
+          var pending = new ArrayList<Child>();
+          try (var s =
+                  statement(
+                      c,
+                      "SELECT receipt,attempt FROM delegation_parent_admissions JOIN delegation_parent_delivery USING(receipt) WHERE request=? AND state='PENDING'",
+                      request);
+              var rows = s.executeQuery()) {
+            while (rows.next()) pending.add(new Child(rows.getString(1), rows.getString(2)));
+          }
+          return pending;
+        });
+    probe.accept("enumerated");
+    for (var child : remaining) {
+      if (child.attempt() != null)
+        new SqliteDelegationLedger(db)
+            .stop(
+                new SqliteDelegationLedger.Scope(k.project(), k.session(), k.principal()),
+                child.attempt());
+      Runnable cancel = children.remove(child.receipt());
+      if (cancel != null) cancel.run();
+      db.transaction(c ->
+          update(
+              c,
+              "UPDATE delegation_parent_delivery SET state=? WHERE receipt=? AND request=?",
+              cancel == null ? "FENCED" : "CANCEL_REQUESTED",
+              child.receipt(),
+              request));
+      probe.accept("delivered");
+    }
+  }
+
+  @Override
+  public void close() throws IOException {
+    require(!inside());
+    synchronized (mutex) {
+      require(!changing);
+      failed = true;
+      if (db.parentBoot().compareAndSet(this, null)) {
+        held.close();
+      }
+    }
+  }
+}

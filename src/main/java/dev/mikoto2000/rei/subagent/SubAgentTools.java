@@ -38,6 +38,14 @@ public class SubAgentTools {
   private record ChildReconciliation(
       String id, long revision, String operation, String outcome, String evidence) {}
 
+  private dev.mikoto2000.rei.subagent.delegation.DelegationAdministration parentAdmin;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  public void parentAdministration(
+      dev.mikoto2000.rei.subagent.delegation.DelegationAdministration value) {
+    parentAdmin = value;
+  }
+
   private record LocalRequest(String agent, String task, String context) {}
 
   /** 登録台帳。 */
@@ -304,6 +312,27 @@ public class SubAgentTools {
     modelId = DelegationArguments.optional(modelId);
     context = DelegationArguments.optional(context);
     expectedOutput = DelegationArguments.optional(expectedOutput);
+    if (toolContext != null
+        && toolContext.getContext().get(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY)
+            instanceof dev.mikoto2000.rei.core.stagnation.RunExecutionContext bound
+        && bound.parentCommands() != null) {
+      var child = bound.parentCommands().childCommand();
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner = bound.runContext();
+      child.verify(owner.runId(), owner.projectId(), owner.conversationId());
+      if ("rei-local".equals(backendId)
+          && parentAdmin != null
+          && context == null
+          && accountRef == null
+          && modelId == null
+          && sourceRefs == null
+          && constraints == null
+          && completionCriteria == null
+          && expectedOutput == null)
+        return parentAdmin.parentLocal(
+            agent, task, owner, bound.sharedLlmReservation(), bound::checkActive, child);
+      if (!"chatgpt-plan".equals(backendId))
+        throw new IllegalArgumentException("Unsupported durable delegation");
+    }
     if (backendId == null || backendId.equals("local")) {
       if (accountRef != null
           || modelId != null
@@ -335,6 +364,8 @@ public class SubAgentTools {
               sourceRefs == null ? List.of() : sourceRefs,
               expectedOutput));
     }
+    if (run.parentCommands() != null)
+      throw new IllegalStateException("No fallback for a durable request");
     var requirements =
         java.util.Map.of(
             "task",

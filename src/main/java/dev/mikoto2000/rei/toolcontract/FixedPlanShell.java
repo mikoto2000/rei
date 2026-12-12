@@ -25,6 +25,10 @@ public interface FixedPlanShell {
       List<String> sources,
       String expectedResult);
 
+  default Object activation(ReadingRun owner, String id) {
+    throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
+  }
+
   Object disclosure(ReadingRun owner, String attempt, String sourceId);
 
   Object appModels(String environment, String account, boolean refresh, boolean offline);

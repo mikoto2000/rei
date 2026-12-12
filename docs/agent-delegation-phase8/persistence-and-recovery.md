@@ -1,5 +1,7 @@
 # 永続化・発行順序・復旧
 
+8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。S と C の対応に加え、[R63 の所有実体](implementation-progress/review-r63-r67.md#r63)を検査する。schema 36 のまま、旧 Local 使用量は小計と不明を表示する。
+
 本書の追加名は物理設計案。DDL と migration は未実装。基準は [Phase 1-F](../agent-delegation-phase1/phase1-f/persistence-design.md)と schema 35。DB をまたぐ FK や transport と DB の単一 commit に依存しない。
 
 ## 正本と writer
