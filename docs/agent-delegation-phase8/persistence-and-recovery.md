@@ -22,11 +22,11 @@ S 内の論理名には delegation_ を付与する案。ID はホスト発行�
 |---|---|---|
 | A | S activations (id PK, U(owner,kind,origin,generation))、admissions (id PK, FK activation, U(activation,branch,slot)) | owner は Project / Session / principal の衝突しない表現。親 Run・root・祖先予算・権限版・entry owner・停止版。receipt、input hash、呼出元の永続キー、状態と CAS revision |
 | A | S admission_attempts (attempt PK FK attempts, FK admission, U(admission,seq), U(child_run))、projection (U(admission,attempt,result_version,destination)) | execution owner と固定計画、予算参照、取消・投影状態。外部は既存 attempt と同じ transaction で関連。Local は既存子 Checkpoint と Run の参照を admissions 配下の Local 用関連に限定し、架空の外部 Operation を作らない |
-| A / C | 元 DB 内に command receipt (U(owner,source_step,slot))、受領済み結果キー U(destination,attempt,version) | C の親 step、Goal 開始世代と attempt、予定発火 (U(schedule,generation,due))。M の graph / node。S の Dot は request と member。元 owner の CAS と同時記録。旧行を新世代へ自動昇格しない |
+| A / C | 元 DB 内に command receipt (U(owner,root,branch,source_step,slot))、受領済み結果キー U(destination,attempt,version) | C の親 step、Goal 開始世代と attempt、予定発火 (U(schedule,generation,due))。M の graph / node。S の Dot は request と member。元 owner の CAS と同時記録。旧行を新世代へ自動昇格しない |
 | B | S grant_authorities (lineage PK, scope FK exposure, owner, purpose_ref, active_rev)、grant_versions (PK(lineage,rev), FK authority, U(decision))、grant_history (PK(lineage,event_seq)) | 版に設定・承認 digest、境界、承認者、期限、上限、承認決定 FK。失効、更新、目的・別名の関連を追記。現在投影 grants と一括更新。復元不能な旧版は unresolved 参照のまま |
 | B | S grant_uses (attempt PK FK, FK(lineage,rev), root_activation FK)、scope_limits (PK(scope,unit,period))、reservations (PK(resource,unit,attempt,slot), U(receipt)) | use は準備した版の固定、消費本体は既存 grant_debits。物理予算の owner ID を resource とする。全期間は period を固定。PREPARED / COMMITTED / SPENT / RELEASED、額、期限、対応 operation、外部 receipt。既存行で表せる枠に並行する残高を作らない |
 | C1 | C 既存 goal_delegation_reservations、必要なら usage 補足 (U(receipt,stream,version)) | UNIQUE(attempt,ordinal) を保持。binding と active claim を一致させる。元の reported を書き戻して再計上しない |
-| D | S host_tool_calls (id PK, FK operation, U(operation,instance,thread,turn,call_id))、disclosures (call PK FK, U(send_operation), FK operations) | K、RPC id、引数・結果の保護参照、状態、owner epoch。開示に固定 frame digest と決定、D、宛先、別送信 operation。承認更新の履歴は別版、送信は一枠だけ |
+| D | S host_tool_calls (id PK, FK operation, U(operation,instance,thread,turn,call_id))、disclosures (call PK FK, U(parent_operation,send_slot))、disclosure_issues (call PK FK, send_operation UNIQUE FK operations) | K、RPC id、引数・結果の保護参照、状態、owner epoch。開示に固定 frame digest と決定、D、宛先、別送信 operation。承認更新の履歴は別版、送信は一枠だけ |
 | E | C review_requests (id PK)、review_revisions (PK(id,rev))、review_findings (PK(id,rev,finding))、review_attempt_links (U(id,rev,purpose,attempt)) | 旧 review ID は任意参照。前指摘、根拠 digest、評価版、保護参照。accept は結果版を指定して一回、変更は追記 |
 | F | C 既存 request に紐付く implementation_revisions、artifacts、evaluations の version 関連、worktree_owners (U(repo,path), U(repo,ref))、git_actions | PK(request,rev)、U(request,rev,artifact_version)。受領・評価・claim を artifact に結ぶ。U(request,rev,artifact,action) に加え active な repo/ref 単位の排他。claim ID、期待 OID、決定、実 OID と照合結果 |
 
@@ -106,3 +106,16 @@ S 内の論理名には delegation_ を付与する案。ID はホスト発行�
 ### Local への適用
 
 [LocalAgentBackend](../../src/main/java/dev/mikoto2000/rei/subagent/LocalAgentBackend.java) と [SubAgentRunner](../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentRunner.java) の既存 Run、親予約、[RunExecutionContext](../../src/main/java/dev/mikoto2000/rei/core/stagnation/RunExecutionContext.java).checkActive、ToolPermissionGuard と Checkpoint を維持する。子 Run 登録、次の LLM 購読開始、許可した Tool の実行開始ごとに外側排他内で root 条件と元の権限・枠を確認し、保存した step の開始境界を一度だけ通す。外部サービス Tool、内部再試行、再委譲、永続化不能・途中停止を保証できない副作用は初回対象外。長い実行は排他外で既存 cancel。停止後も Checkpoint に中断・不明・証拠を保存し、再開時に閉鎖を継承。成果は Local 関連で検証・採用 CAS、親投影は別の現在性検査。外部 Operation や実行済み証明を生成しない。
+
+## 追加記録の確定と復元
+
+以下も物理案。S は同じ StorageDatabase writer、C は所有 Repository の transaction、M は graph の既存 writer を使う。複数 DB の状態は同じ受付・決定・版の receipt で照合する。一方が古ければ記録を進める前に R56 の閉鎖規則を適用する。
+
+| 対象 | 正本・制約・書込順 | 部分確定の扱い |
+|---|---|---|
+| [R57](upper-execution-and-activation.md#r57-親の-tool-要求を固定する位置) | C checkpoint_heads の期待版と step、各 ordinal の command を同じ writer で確定。S admissions と子関連、S 応答版 U(admission,version)、C command への対応、親受領 U(command,destination,version) の順。保護参照は先に保存 | 一意な元 step と S receipt のみ補記。対応が欠ける旧 Checkpoint は照会専用。未受領の保護参照は保持 |
+| [R58](standing-grant-design-r34.md#r58-用途の確定と管理操作) | S 用途審査と保留系列 → C の一回決定 → S で原資履歴版と有効版の CAS、履歴・版・別名・投影を同時更新。失効と更新に独立 pending と完了記録 | C だけの決定は発行不可。重複申請は同じ未有効 ID、照合不能・失効の巻戻しは原資閉鎖 |
+| [R59・R60](host-tool-and-disclosure-design-r37.md#r59-同一-turn-の追加発行) | S の実体・turn・曝露・発行枠を unit と slot 別に既存予約へ対応。host_tool_calls の K と実行 CAS、結果保護後に disclosures に親 FK、D、channel、frame、登録世代、期限、待機状態、決定版。C 追加決定 → S で claim・予約変換・子 Operation と disclosure_issues を同時 INSERT → witness → 書込 | 実行不明は K 再実行不可。WAITING で再起動なら閉鎖、C 承認だけでは送れない。子表ありで送達不明は D を再送不可。U(instance,turn,stream,unit,証拠キー) の観測と operation ごとの終端が覆う範囲を追記 |
+| [R61・R62](isolated-implementation-workflow-design.md#r61-選定と実効モデルの再照合) | C で U(request,rev,artifact,評価版) に候補版・主体・実装と評価のモデル証拠参照・比較・Policy 版・理由、固定承認 digest を保存。S 受付に結合し、C で評価 Attempt と基準別根拠・結果を一意に追記。受領 CAS 後、commit と merge の claim・独立証跡・ref 更新・結果補記を別々に実行 | 評価後も元 artifact と証拠を再照合。失効・不一致時は保留。未解消 Git claim、旧 Worktree・Session・評価をバックアップ manifest に含め、切替や自動削除を禁止 |
+
+専用枠が B より先に必要なら D の migration で同じ予約キーと writer をその単位に限って導入し、後発側が再利用する。未採用の複数 Grant や第二の残高管理に依存させない。
