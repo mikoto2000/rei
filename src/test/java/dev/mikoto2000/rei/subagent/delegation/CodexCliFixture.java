@@ -24,6 +24,30 @@ public final class CodexCliFixture {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
+  // Return from the real approval transaction and deny that same receipt before the writer starts.
+  static dev.mikoto2000.rei.core.policy.ToolApprovalRepository revokeBeforeInput(
+      javax.sql.DataSource db, java.time.Clock clock, Path root) {
+    return new dev.mikoto2000.rei.core.policy.ToolApprovalRepository(db, clock) {
+      @Override
+      public void withPreparedFence(
+          dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
+          Binding binding,
+          String approval,
+          Runnable start) {
+        super.withPreparedFence(owner, binding, approval, start);
+        org.awaitility.Awaitility.await()
+            .atMost(java.time.Duration.ofSeconds(5))
+            .until(() -> Files.exists(root.resolve("issued")));
+        org.assertj.core.api.Assertions.assertThat(
+                new org.springframework.jdbc.core.JdbcTemplate(db)
+                    .update(
+                        "UPDATE tool_approvals SET status='DENIED' WHERE id=? AND status='DELEGATION_PREPARED'",
+                        approval))
+            .isOne();
+      }
+    };
+  }
+
   static void install(
       PlanShellExecution shell,
       Path root,
@@ -105,6 +129,10 @@ public final class CodexCliFixture {
               }
               string home=Environment.GetEnvironmentVariable("CODEX_HOME");
               File.AppendAllText(Path.Combine(root,"issued"),home+Environment.NewLine);
+              if ("MODE"=="cli-revoke-before-input") {
+                if(Console.OpenStandardInput().ReadByte()>=0) File.WriteAllText(Path.Combine(root,"read-input"),"received");
+                return 0;
+              }
               if ("MODE"=="cli-closed-input") {Console.Write(File.ReadAllText(Path.Combine(install,"events"))); return 0;}
               if ("MODE"=="cli-inherited") {
                 if(Console.OpenStandardInput().ReadByte()<0) return 14;
@@ -184,6 +212,9 @@ public final class CodexCliFixture {
               (install.parent/'finished').touch(); sys.exit(0)
           home=os.environ['CODEX_HOME']
           with (install.parent/'issued').open('a') as out: print(home,file=out)
+          if 'MODE'=='cli-revoke-before-input':
+              if os.read(0,1): (install.parent/'read-input').touch()
+              sys.exit(0)
           if 'MODE'=='cli-closed-input':
               sys.stdout.buffer.write((install/'events').read_bytes()); sys.exit(0)
           if 'MODE'=='cli-inherited':

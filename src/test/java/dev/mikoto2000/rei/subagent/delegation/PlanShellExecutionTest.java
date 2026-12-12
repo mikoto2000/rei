@@ -141,6 +141,7 @@ class PlanShellExecutionTest {
         "cli-extra",
         "cli-broken",
         "cli-limit",
+        "cli-revoke-before-input",
         "cli-pressure-stop",
         "cli-pressure-revoke",
         "cli-pressure-auth",
@@ -426,9 +427,11 @@ class PlanShellExecutionTest {
               client);
       var waitRace = "host-timeout".equals(appMode) ? new BlockedTurn() : null;
       if (waitRace != null) administration = waitRace.delayHost(administration, clock);
+      var approvalData = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db"));
       var approvals =
-          new ToolApprovalRepository(
-              new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db")), clock);
+          "cli-revoke-before-input".equals(appMode)
+              ? CodexCliFixture.revokeBeforeInput(approvalData, clock, root)
+              : new ToolApprovalRepository(approvalData, clock);
       var permissions =
           new ToolPermissionGuard(
               new ToolPermissionPolicy(
@@ -906,6 +909,12 @@ class PlanShellExecutionTest {
               assertThat(evidence)
                   .containsEntry("subtotal", "7")
                   .containsEntry("terminal", "completed");
+            if (appMode.equals("cli-revoke-before-input")) {
+              assertThat(evidence)
+                  .containsEntry("drained", "0")
+                  .containsEntry("anomaly", "STDIN_INCOMPLETE");
+              assertThat(root.resolve("read-input")).doesNotExist();
+            }
             if (pressure) {
               assertThat(evidence)
                   .containsEntry("subtotal", "7")
