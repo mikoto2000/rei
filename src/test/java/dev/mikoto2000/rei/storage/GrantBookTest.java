@@ -553,6 +553,58 @@ class GrantBookTest {
         .isInstanceOf(RuntimeException.class);
   }
 
+  @Test
+  void repairAndSecondGroupUseOneGrantDebitAndOneAccountAttempt() {
+    var grant = activate(A, "first", 1, 1);
+    var ref = new ProtectedDelegationSnapshots(db).save(A, new byte[] {1, 2, 3});
+    var t =
+        ledger.prepareReview(
+            A,
+            new SqliteDelegationLedger.Plan(
+                "review",
+                "review-v1:" + ref.id(),
+                ref.sha256(),
+                ref.id(),
+                "revision",
+                "registration",
+                PAYER,
+                "model",
+                NOW.plusSeconds(100),
+                java.util.List.of(PAYLOAD, PAYLOAD, PAYLOAD)));
+    new GrantBook(db).pin(t.id(), grant.selection().lineage(), grant.decision(), "root");
+    var activation =
+        new PlanShellActivations.Activation(
+            t.id(), "root", "agent", "profile", "standing-" + t.id());
+    routes.record(activation, null);
+    var budget = dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(3, 3, 0);
+    var run = routes.reserve(activation, 3, budget);
+    ledger.prepareGranted(
+        A,
+        t.id(),
+        t.digest(),
+        grant.selection().lineage(),
+        grant.selection().digest(),
+        run,
+        run,
+        NOW);
+    var lease = ledger.acquire(A, t.id(), "worker", NOW, Duration.ofSeconds(15));
+    var clock = java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC);
+    for (int i = 1; i <= 3; i++) {
+      ledger.stageReview(lease, i, i < 3 ? 1 : 2, i == 2, PAYLOAD, PAYLOAD, ref, NOW);
+      var op = ledger.claim(lease, i, PAYLOAD, NOW);
+      ledger.observeTerminal(lease, op.id(), "proof-" + i, 5L, NOW);
+      if (i == 1) ledger.rejectReview(lease, op.id(), NOW);
+      else ledger.adoptProtected(lease, op.id(), "validated-" + i, clock, Runnable::run);
+    }
+    ledger.finishReview(lease, 2, clock, Runnable::run);
+    assertThat(budget.remaining()).isZero();
+    assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("3");
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("1");
+    assertThat(scalar("SELECT state FROM delegation_attempts")).isEqualTo("COMPLETE");
+    assertThatThrownBy(() -> reserve(pending("more", null)))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+  }
+
   private String scalar(String sql) {
     return db.read(c -> {
       try (var st = c.createStatement();

@@ -117,7 +117,7 @@ final class GrantSchema {
 
   static void migrate(Connection c) throws SQLException {
     try (var st = c.createStatement()) {
-      for (String sql : CREATION) st.execute(sql);
+      for (String sql : CREATION) SqliteDelegationLedger.update(c, sql);
       verify(c);
       var before = manifest(c);
       st.executeUpdate(
