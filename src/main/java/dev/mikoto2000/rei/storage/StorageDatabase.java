@@ -96,6 +96,10 @@ public final class StorageDatabase {
     });
   }
 
+  Path storageFile() {
+    return file;
+  }
+
   Path planWitnessDirectory() {
     return state.planWitnessDirectory != null
         ? state.planWitnessDirectory

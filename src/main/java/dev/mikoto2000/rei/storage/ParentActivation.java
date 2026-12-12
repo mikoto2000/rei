@@ -1,0 +1,420 @@
+package dev.mikoto2000.rei.storage;
+
+import static dev.mikoto2000.rei.storage.ParentBoot.require;
+import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.statement;
+import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.update;
+
+import dev.mikoto2000.rei.storage.ParentOrigin.Key;
+import dev.mikoto2000.rei.storage.ParentOrigin.Slot;
+import dev.mikoto2000.rei.toolcontract.ParentCommands;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Supplier;
+
+/**
+ * Per-run authority. Only the ordered, individually dispatched callback receives the capability.
+ */
+public final class ParentActivation implements ParentCommands {
+  private static final ScopedValue<Command> CURRENT = ScopedValue.newInstance();
+  private final ParentBoot boot;
+  private final Key key;
+  private final Runnable authority;
+  private final ProtectedDelegationSnapshots snapshots;
+  private long step;
+  private List<Slot> slots = List.of();
+
+  ParentActivation(ParentBoot boot, Key key, Runnable authority) {
+    this.boot = boot;
+    this.key = key;
+    this.authority = authority;
+    snapshots = new ProtectedDelegationSnapshots(boot.db);
+  }
+
+  static String digest(Object value) {
+    try {
+      return java.util.HexFormat.of()
+          .formatHex(
+              java.security.MessageDigest.getInstance("SHA-256")
+                  .digest(StorageDatabase.JSON.writeValueAsBytes(value)));
+    } catch (java.security.NoSuchAlgorithmException | java.io.IOException e) {
+      throw new IllegalArgumentException(e);
+    }
+  }
+
+  @Override
+  public String parent() {
+    return key.parent();
+  }
+
+  public String root() {
+    return key.root();
+  }
+
+  @Override
+  public void stop() {
+    boot.stop(key);
+  }
+
+  private void touch(Connection db) throws SQLException {
+    require(Thread.holdsLock(boot.mutex));
+    require(
+        update(
+                db,
+                """
+                UPDATE delegation_parent_roots SET revision=revision+1 WHERE root=? AND project=? AND session=? AND principal=?
+                AND parent=? AND authority=? AND owner=? AND boot=? AND epoch=1 AND stop_version=0 AND state='OPEN'
+                """,
+                key.root(),
+                key.project(),
+                key.session(),
+                key.principal(),
+                parent(),
+                key.authority(),
+                key.task(),
+                boot.id)
+            == 1);
+  }
+
+  private <T> T guard(Supplier<T> work) {
+    synchronized (boot.mutex) {
+      boot.active(key);
+      authority.run();
+      return work.get();
+    }
+  }
+
+  private <T> T write(StorageDatabase.Work<T> work) {
+    return guard(() ->
+        boot.db.transaction(c -> {
+          touch(c);
+          return work.run(c);
+        }));
+  }
+
+  @Override
+  public void beforeModel() {
+    guard(() -> {
+      boot.db.transaction(c -> {
+        touch(c);
+        return null;
+      });
+      step = boot.origin.begin(key);
+      slots = List.of();
+      return null;
+    });
+  }
+
+  private static Object input(Call call) {
+    try {
+      var parsed =
+          StorageDatabase.JSON
+              .readerFor(Object.class)
+              .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+              .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+              .readValue(call.arguments());
+      if (!(parsed instanceof java.util.Map<?, ?> args)) throw new IllegalArgumentException();
+      require("delegateTask".equals(call.name()) && call.id() != null && !call.id().isBlank());
+      require(
+          args.get("agent") instanceof String a
+              && !a.isBlank()
+              && args.get("task") instanceof String t
+              && !t.isBlank());
+      var required =
+          "chatgpt-plan".equals(args.get("backendId"))
+              ? java.util.Set.of(
+                  "agent",
+                  "task",
+                  "backendId",
+                  "accountRef",
+                  "modelId",
+                  "sourceRefs",
+                  "expectedOutput")
+              : java.util.Set.of("agent", "task", "backendId");
+      require(
+          required.equals(args.keySet())
+              && ("rei-local".equals(args.get("backendId"))
+                  || "chatgpt-plan".equals(args.get("backendId"))));
+      for (var field : required) {
+        Object value = args.get(field);
+        if (field.equals("sourceRefs"))
+          require(
+              value instanceof List<?> refs
+                  && !refs.isEmpty()
+                  && refs.stream().allMatch(v -> v instanceof String s && !s.isBlank()));
+        else require(value instanceof String s && !s.isBlank());
+      }
+      return args;
+    } catch (java.io.IOException e) {
+      throw new IllegalArgumentException("Ambiguous delegation arguments", e);
+    }
+  }
+
+  @Override
+  public void accept(String reference, List<Call> calls, List<String> completed) {
+    require(
+        step > 0
+            && reference != null
+            && !reference.isBlank()
+            && !calls.isEmpty()
+            && completed.size() <= calls.size());
+    var batch = new ArrayList<Slot>();
+    var ids = new java.util.HashSet<String>();
+    for (var call : calls) {
+      require(ids.add(call.id()));
+      String slot = "v1:" + step + ":" + batch.size();
+      String receipt = digest(List.of(root(), "parent", slot));
+      batch.add(
+          new Slot(slot, receipt, digest(List.of(key, "delegateTask/v1", input(call))), call.id()));
+    }
+    guard(() -> {
+      boot.origin.accept(key, step, reference, digest(batch), batch);
+      slots = List.copyOf(batch);
+      for (int i = 0; i < completed.size(); i++)
+        require(replay(slots.get(i)).equals(completed.get(i)));
+      return null;
+    });
+  }
+
+  private record Saved(String id, String sha) {}
+
+  private String replay(Slot s) {
+    var result =
+        write(c -> {
+          try (var query =
+                  statement(
+                      c,
+                      """
+                      SELECT response,digest FROM delegation_parent_admissions WHERE root=? AND receipt=? AND input=? AND slot=? AND adopted=1 AND version=1
+                      """,
+                      root(),
+                      s.receipt(),
+                      s.input(),
+                      s.key());
+              var row = query.executeQuery()) {
+            require(row.next());
+            return new Saved(row.getString(1), row.getString(2));
+          }
+        });
+    var ref = new ProtectedDelegationSnapshots.Ref(result.id(), result.sha());
+    String value = new String(snapshots.read(key.scope(), ref), StandardCharsets.UTF_8);
+    return guard(() -> {
+      boot.origin.response(key, s, ref.encoded(), digest(value));
+      return value;
+    });
+  }
+
+  @Override
+  public String invoke(int ordinal, Supplier<String> callback) {
+    var slot = slots.get(ordinal);
+    if (!guard(() -> boot.origin.claim(key, slot))) return replay(slot);
+    var command = new Command(slot);
+    String value = ScopedValue.where(CURRENT, command).call(callback::get);
+    var ref = snapshots.save(key.scope(), value.getBytes(StandardCharsets.UTF_8));
+    write(c -> {
+      require(
+          update(
+                  c,
+                  """
+                  UPDATE delegation_parent_admissions SET version=1,response=?,digest=? WHERE receipt=? AND root=? AND child=? AND version=0 AND adopted=1
+                  """,
+                  ref.id(),
+                  ref.sha256(),
+                  slot.receipt(),
+                  root(),
+                  command.child)
+              == 1);
+      return null;
+    });
+    return replay(slot);
+  }
+
+  @Override
+  public void checkpoint(List<String> responses, Runnable save) {
+    require(responses.size() == slots.size() && !slots.isEmpty());
+    var ack =
+        new ParentOrigin.Ack(
+            root(), step, responses.stream().map(ParentActivation::digest).toList());
+    guard(() -> {
+      boot.db.transaction(c -> {
+        touch(c);
+        return null;
+      });
+      ScopedValue.where(ParentOrigin.ACK, ack).run(save);
+      return null;
+    });
+  }
+
+  public static Command current() {
+    return CURRENT.isBound() ? CURRENT.get() : null;
+  }
+
+  public final class Command {
+    private final String child = UUID.randomUUID().toString();
+    private final Slot slot;
+
+    private Command(Slot slot) {
+      this.slot = slot;
+    }
+
+    public String child() {
+      return child;
+    }
+
+    public String rootId() {
+      return root();
+    }
+
+    public void verify(String parentId, String project, String session) {
+      require(
+          parent().equals(parentId)
+              && key.project().equals(project)
+              && key.session().equals(session));
+    }
+
+    public <T> T fenced(Supplier<T> start) {
+      return guard(start);
+    }
+
+    public void cancelWith(Runnable cancel) {
+      try {
+        guard(() -> {
+          boot.children.put(slot.receipt(), cancel);
+          return null;
+        });
+      } catch (RuntimeException e) {
+        cancel.run();
+        throw e;
+      }
+    }
+
+    public void finished() {
+      boot.children.remove(slot.receipt());
+    }
+
+    void check(Connection c, String id) throws SQLException {
+      touch(c);
+      require(
+          update(
+                  c,
+                  "UPDATE delegation_parent_admissions SET plan=plan WHERE receipt=? AND root=? AND child=? AND attempt=? AND adopted=0",
+                  slot.receipt(),
+                  root(),
+                  child,
+                  id)
+              == 1);
+    }
+
+    void bind(
+        Connection c,
+        String agent,
+        String profile,
+        String plan,
+        String attempt,
+        String lineage,
+        String grant)
+        throws SQLException {
+      require(
+          update(
+                  c,
+                  """
+                  INSERT INTO delegation_parent_admissions(receipt,root,path,slot,input,agent,profile,plan,child,attempt,lineage,grant_digest)
+                  VALUES(?,?,'parent',?,?,?,?,?,?,?,?,?)
+                  """,
+                  slot.receipt(),
+                  root(),
+                  slot.key(),
+                  slot.input(),
+                  agent,
+                  profile,
+                  plan,
+                  child,
+                  attempt,
+                  lineage,
+                  grant)
+              == 1);
+    }
+
+    void debit(Connection c, String id, String lineage, String grant) throws SQLException {
+      require(
+          update(
+                  c,
+                  "UPDATE delegation_parent_admissions SET plan=plan WHERE receipt=? AND attempt=? AND lineage=? AND grant_digest=?",
+                  slot.receipt(),
+                  id,
+                  lineage,
+                  grant)
+              == 1);
+    }
+
+    void intent() {
+      boot.issue(key, slot.receipt());
+    }
+
+    void opening(Connection c) throws SQLException {
+      touch(c);
+    }
+
+    void bound() {
+      boot.origin.bind(key, slot);
+    }
+
+    public void local(String agent, String profile, String plan) {
+      intent();
+      write(c -> {
+        bind(c, agent, profile, plan, null, null, null);
+        return null;
+      });
+      bound();
+    }
+
+    public void startLocal(Runnable subscribe) {
+      guard(() -> {
+        boot.db.transaction(c -> {
+          touch(c);
+          require(
+              update(
+                      c,
+                      "UPDATE delegation_parent_admissions SET local_calls=1,local_unknown=1 WHERE receipt=? AND child=? AND attempt IS NULL AND local_calls=0 AND adopted=0",
+                      slot.receipt(),
+                      child)
+                  == 1);
+          return null;
+        });
+        subscribe.run();
+        return null;
+      });
+    }
+
+    public void usage(Integer tokens) {
+      if (tokens != null && tokens >= 0)
+        boot.db.transaction(c ->
+            update(
+                c,
+                "UPDATE delegation_parent_admissions SET local_tokens=?,local_unknown=0 WHERE receipt=? AND child=? AND attempt IS NULL AND local_calls=1 AND local_tokens IS NULL",
+                tokens,
+                slot.receipt(),
+                child));
+    }
+
+    public void adopt() {
+      write(c -> {
+        require(
+            update(
+                    c,
+                    """
+                    UPDATE delegation_parent_admissions SET adopted=1 WHERE receipt=? AND root=? AND child=? AND adopted=0 AND
+                    ((attempt IS NULL AND local_calls=1) OR EXISTS(SELECT 1 FROM delegation_attempts WHERE id=attempt AND state='COMPLETE'))
+                    """,
+                    slot.receipt(),
+                    root(),
+                    child)
+                == 1);
+        return null;
+      });
+    }
+  }
+}

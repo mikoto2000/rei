@@ -535,6 +535,10 @@ public class PersistentCheckpointRepository {
   }
 
   /** 後から参照できるよう、指定された情報を保存する。 */
+  public dev.mikoto2000.rei.storage.ParentOrigin parentOrigin() {
+    return new CheckpointParentOrigin(db, transaction);
+  }
+
   public PersistentCheckpoint save(PersistentCheckpoint state, long expected, String event) {
     var next = state.revision(expected + 1);
     String encoded = encode(next);
@@ -648,6 +652,8 @@ public class PersistentCheckpointRepository {
           db.sql("INSERT INTO checkpoint_event_keys(project,task,event) VALUES(?,?,?)")
               .params(state.projectId(), state.taskId(), event)
               .update();
+          CheckpointParentOrigin.acknowledge(
+              db, state.projectId(), state.taskId(), state.runId(), next.revision(), event);
           return next;
         });
     releaseReferences(removed);

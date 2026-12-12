@@ -1,0 +1,312 @@
+package dev.mikoto2000.rei.checkpoint;
+
+import dev.mikoto2000.rei.storage.ParentOrigin;
+import java.util.List;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/** The existing checkpoint lease, not an assistant call id, owns the next step. */
+final class CheckpointParentOrigin implements ParentOrigin {
+  private final JdbcClient db;
+  private final TransactionTemplate tx;
+
+  CheckpointParentOrigin(JdbcClient db, TransactionTemplate tx) {
+    this.db = db;
+    this.tx = tx;
+    tx.executeWithoutResult(status -> {
+      db.sql(
+              """
+              CREATE TABLE IF NOT EXISTS checkpoint_parent_origins(
+               root TEXT PRIMARY KEY,project TEXT NOT NULL,task TEXT NOT NULL,parent TEXT NOT NULL,authority TEXT NOT NULL,
+               session TEXT NOT NULL,principal TEXT NOT NULL,step INTEGER NOT NULL DEFAULT 0,
+               intent TEXT UNIQUE,origin_revision INTEGER,confirmed TEXT,UNIQUE(project,task))
+              """)
+          .update();
+      db.sql(
+              """
+              CREATE TABLE IF NOT EXISTS checkpoint_parent_steps(
+               root TEXT NOT NULL REFERENCES checkpoint_parent_origins(root),step INTEGER NOT NULL,
+               head INTEGER NOT NULL,lease TEXT NOT NULL,event TEXT NOT NULL UNIQUE,
+               assistant TEXT,batch TEXT,accepted INTEGER,ack INTEGER,PRIMARY KEY(root,step))
+              """)
+          .update();
+      db.sql(
+              """
+              CREATE TABLE IF NOT EXISTS checkpoint_parent_commands(
+               root TEXT NOT NULL,step INTEGER NOT NULL,ordinal INTEGER NOT NULL,slot TEXT NOT NULL,
+               receipt TEXT NOT NULL UNIQUE,call_id TEXT NOT NULL,input TEXT NOT NULL,state TEXT NOT NULL,
+               admission TEXT,response TEXT,digest TEXT,version INTEGER,
+               PRIMARY KEY(root,step,ordinal),UNIQUE(root,slot),FOREIGN KEY(root,step) REFERENCES checkpoint_parent_steps(root,step))
+              """)
+          .update();
+    });
+  }
+
+  private static void require(boolean ok) {
+    if (!ok) throw new IllegalStateException("Parent checkpoint conflict");
+  }
+
+  private long head(Key k) {
+    return db.sql(
+            """
+            SELECT h.revision FROM checkpoint_heads h JOIN checkpoint_revisions r USING(project,task,revision)
+            WHERE h.project=? AND h.task=? AND h.owner=? AND h.lease_run=? AND h.revision>0
+            AND json_extract(r.snapshot,'$.sessionId')=? AND json_extract(r.snapshot,'$.runId')=?
+            AND json_extract(r.snapshot,'$.originalRunId')=? AND json_extract(r.snapshot,'$.status')='RUNNING'
+            """)
+        .params(
+            k.project(),
+            k.task(),
+            PersistentCheckpointRepository.OWNER,
+            k.parent(),
+            k.session(),
+            k.parent(),
+            k.parent())
+        .query(Long.class)
+        .single();
+  }
+
+  private void lock(Key k) {
+    require(
+        db.sql(
+                    """
+                    UPDATE checkpoint_parent_origins SET step=step WHERE root=? AND project=? AND task=? AND parent=?
+                     AND authority=? AND session=? AND principal=? AND intent IS NULL
+                    """)
+                .params(
+                    k.root(),
+                    k.project(),
+                    k.task(),
+                    k.parent(),
+                    k.authority(),
+                    k.session(),
+                    k.principal())
+                .update()
+            == 1);
+  }
+
+  @Override
+  public void register(Key k) {
+    tx.executeWithoutResult(status -> {
+      db.sql(
+              "INSERT INTO checkpoint_parent_origins(root,project,task,parent,authority,session,principal) VALUES(?,?,?,?,?,?,?)")
+          .params(
+              k.root(),
+              k.project(),
+              k.task(),
+              k.parent(),
+              k.authority(),
+              k.session(),
+              k.principal())
+          .update();
+      head(k);
+    });
+  }
+
+  @Override
+  public void current(Key k) {
+    require(
+        db.sql(
+                    "SELECT count(*) FROM checkpoint_parent_origins WHERE root=? AND authority=? AND intent IS NULL AND parent=?")
+                .params(k.root(), k.authority(), k.parent())
+                .query(Integer.class)
+                .single()
+            == 1);
+    head(k);
+  }
+
+  @Override
+  public long begin(Key k) {
+    return tx.execute(status -> {
+      lock(k);
+      long expected = head(k);
+      require(
+          db.sql(
+                      """
+                      UPDATE checkpoint_parent_origins SET step=step+1 WHERE root=? AND NOT EXISTS
+                      (SELECT 1 FROM checkpoint_parent_steps WHERE root=? AND ack IS NULL)
+                      """)
+                  .params(k.root(), k.root())
+                  .update()
+              == 1);
+      long step =
+          db.sql("SELECT step FROM checkpoint_parent_origins WHERE root=?")
+              .param(k.root())
+              .query(Long.class)
+              .single();
+      require(
+          db.sql(
+                      """
+                      INSERT INTO checkpoint_parent_steps(root,step,head,lease,event)
+                      SELECT ?,?,?,?,? FROM checkpoint_heads WHERE project=? AND task=? AND revision=? AND owner=? AND lease_run=?
+                      """)
+                  .params(
+                      k.root(),
+                      step,
+                      expected,
+                      PersistentCheckpointRepository.OWNER,
+                      "parent:" + k.root() + ":" + step,
+                      k.project(),
+                      k.task(),
+                      expected,
+                      PersistentCheckpointRepository.OWNER,
+                      k.parent())
+                  .update()
+              == 1);
+      return step;
+    });
+  }
+
+  @Override
+  public void accept(Key k, long step, String ref, String batch, List<Slot> slots) {
+    tx.executeWithoutResult(status -> {
+      lock(k);
+      long revision = head(k);
+      int changed =
+          db.sql(
+                  """
+                  UPDATE checkpoint_parent_steps SET assistant=?,batch=?,accepted=?
+                  WHERE root=? AND step=? AND head<=? AND lease=? AND assistant IS NULL AND ack IS NULL
+                  """)
+              .params(
+                  ref,
+                  batch,
+                  revision,
+                  k.root(),
+                  step,
+                  revision,
+                  PersistentCheckpointRepository.OWNER)
+              .update();
+      if (changed == 0) {
+        require(
+            db.sql(
+                        "SELECT count(*) FROM checkpoint_parent_steps WHERE root=? AND step=? AND assistant=? AND batch=? AND accepted<=?")
+                    .params(k.root(), step, ref, batch, revision)
+                    .query(Integer.class)
+                    .single()
+                == 1);
+        return;
+      }
+      int ordinal = 0;
+      for (var s : slots)
+        db.sql(
+                """
+                INSERT INTO checkpoint_parent_commands(root,step,ordinal,slot,receipt,call_id,input,state)
+                VALUES(?,?,?,?,?,?,?,'READY')
+                """)
+            .params(k.root(), step, ordinal++, s.key(), s.receipt(), s.call(), s.input())
+            .update();
+    });
+  }
+
+  @Override
+  public boolean claim(Key k, Slot s) {
+    return Boolean.TRUE.equals(
+        tx.execute(status -> {
+          lock(k);
+          head(k);
+          return db.sql(
+                      "UPDATE checkpoint_parent_commands SET state='CLAIMED' WHERE root=? AND slot=? AND input=? AND receipt=? AND state='READY'")
+                  .params(k.root(), s.key(), s.input(), s.receipt())
+                  .update()
+              == 1;
+        }));
+  }
+
+  @Override
+  public void bind(Key k, Slot s) {
+    require(
+        db.sql(
+                    "UPDATE checkpoint_parent_commands SET admission=? WHERE root=? AND receipt=? AND state='CLAIMED' AND input=?")
+                .params(s.receipt(), k.root(), s.receipt(), s.input())
+                .update()
+            == 1);
+  }
+
+  @Override
+  public void response(Key k, Slot s, String ref, String digest) {
+    tx.executeWithoutResult(status -> {
+      lock(k);
+      head(k);
+      require(
+          db.sql(
+                      """
+                      UPDATE checkpoint_parent_commands SET admission=receipt,response=?,digest=?,version=1,
+                        state=CASE WHEN state='ACK' THEN state ELSE 'SAVED' END
+                      WHERE root=? AND receipt=? AND input=? AND call_id=? AND state IN ('CLAIMED','SAVED','ACK')
+                      AND (response IS NULL OR (response=? AND digest=? AND version=1))
+                      """)
+                  .params(ref, digest, k.root(), s.receipt(), s.input(), s.call(), ref, digest)
+                  .update()
+              == 1);
+    });
+  }
+
+  static void acknowledge(
+      JdbcClient db, String project, String task, String run, long revision, String event) {
+    if (!ACK.isBound() || !event.startsWith("raw-results:")) return;
+    var a = ACK.get();
+    require(
+        db.sql(
+                    """
+                    UPDATE checkpoint_parent_steps SET ack=? WHERE root=? AND step=? AND ack IS NULL AND accepted<?
+                    AND EXISTS(SELECT 1 FROM checkpoint_parent_origins WHERE root=? AND project=? AND task=? AND parent=? AND intent IS NULL)
+                    """)
+                .params(revision, a.root(), a.step(), revision, a.root(), project, task, run)
+                .update()
+            == 1);
+    int i = 0;
+    for (String digest : a.digests())
+      require(
+          db.sql(
+                      """
+                      UPDATE checkpoint_parent_commands SET state='ACK' WHERE root=? AND step=? AND ordinal=? AND digest=? AND version=1 AND state='SAVED'
+                      """)
+                  .params(a.root(), a.step(), i++, digest)
+                  .update()
+              == 1);
+    require(
+        db.sql("SELECT count(*) FROM checkpoint_parent_commands WHERE root=? AND step=?")
+                .params(a.root(), a.step())
+                .query(Integer.class)
+                .single()
+            == i);
+  }
+
+  @Override
+  public long intent(Key k, String request) {
+    return tx.execute(status -> {
+      db.sql(
+              """
+              UPDATE checkpoint_parent_origins SET intent=?,origin_revision=coalesce((SELECT revision FROM checkpoint_heads WHERE project=? AND task=?),0)
+              WHERE root=? AND parent=? AND authority=? AND intent IS NULL
+              """)
+          .params(request, k.project(), k.task(), k.root(), k.parent(), k.authority())
+          .update();
+      return db.sql(
+              "SELECT origin_revision FROM checkpoint_parent_origins WHERE root=? AND intent=?")
+          .params(k.root(), request)
+          .query(Long.class)
+          .single();
+    });
+  }
+
+  @Override
+  public void confirm(Key k, String request) {
+    require(
+        db.sql("UPDATE checkpoint_parent_origins SET confirmed=intent WHERE root=? AND intent=?")
+                .params(k.root(), request)
+                .update()
+            == 1);
+  }
+
+  @Override
+  public boolean closed(String root, String request) {
+    return db.sql(
+                "SELECT count(*) FROM checkpoint_parent_origins WHERE root=? AND intent=? AND confirmed=?")
+            .params(root, request, request)
+            .query(Integer.class)
+            .single()
+        == 1;
+  }
+}

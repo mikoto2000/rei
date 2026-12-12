@@ -1709,7 +1709,7 @@ public final class SqliteDelegationLedger
     }
   }
 
-  private static PreparedStatement statement(Connection db, String sql, Object... arguments)
+  static PreparedStatement statement(Connection db, String sql, Object... arguments)
       throws SQLException {
     var result = db.prepareStatement(sql);
     try {
@@ -1725,7 +1725,7 @@ public final class SqliteDelegationLedger
     }
   }
 
-  private static int update(Connection db, String sql, Object... arguments) throws SQLException {
+  static int update(Connection db, String sql, Object... arguments) throws SQLException {
     try (var statement = statement(db, sql, arguments)) {
       return statement.executeUpdate();
     }
