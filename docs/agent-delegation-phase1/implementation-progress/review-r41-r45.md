@@ -57,3 +57,12 @@ Rei の JVM が動作し続ける場合、`close()` は SDK の `forceStop` を�
 この暫定制限では一つの witness 配備で二つ目の真正な支払主体も有効化できない。同一性を判断できるまで、スコープの統合や過去の曝露解放を自動化しない。DB と独立 witness を同時に巻き戻したり新規配置した場合の連続性はソフトウェアだけでは証明できない。運用で witness の場所・アクセス・保全を固定し、`verified.billing-lineage` で履歴の連続性を実証する。
 
 移行では元の主体・別名・認証登録と世代・BillingRoute・共有予算・累積消費・不明使用量・曝露・発行 ownership・承認・audit・独立 witness を突合する。同じ主体の改名では Provider 証拠、または重複登録を検出できる管理 lineage と明示的な移行承認を要する。新 UUID の自由発行は同一性の証明にならない。別主体への変更では旧拘束を保存し、独立した新契約の根拠を要する。旧新が競合する同時発行、別名による二重登録、認証ローテーション、片側バックアップ復元、途中 crash と再試行、未確定・複数 Grant を含む移行を Phase 7/8/10-E の該当経路で試験する。[R33 の移行と R34 の Grant](review-r33-r36.md)
+
+## R44
+
+| 配布 | Copilot 固定 Snapshot の選択時 |
+| --- | --- |
+| JVM / Spring Boot JAR | 登録した公式 SDK/Runtime と有効化証拠を照合し、一回の手動操作を行える。実環境の運用許可は配備別。 |
+| GraalVM Native Image | 未対応。`CopilotRuntime.owned` が imagecode を検知し、配置物の検査・Runtime spawn・推論より前に `CAPABILITY_UNVERIFIED` で拒否する。通常の Native チャットや Local の起動に Copilot 配備を要求しない。 |
+
+Phase 11 は採用時点の SDK の Native 対応と配布条件を再確認する。multi-release JAR、JNA と platform 依存物、reflection、Jackson、ServiceLoader、resource を照合した後、Windows/Linux・x64/ARM64 の実バイナリで起動、stdio RPC、callback、停止・異常終了、通常機能とサイズを比較する。選択肢は実証済み classifier のみを有効化する方式と JVM 版限定の継続。ユーザー向けの機能差、診断、依存物とリリース制限を記録する。今回の JVM 上の拒否試験と Native 設定の静的照合は、Native バイナリの動作試験とは別の証跡である。
