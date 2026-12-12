@@ -29,6 +29,23 @@ public final class DelegationCommands {
     }
   }
 
+  @Command(name = "activation", description = "Show an owned durable parent activation or receipt")
+  public static final class Activation extends RootAction {
+    @Parameters(index = "0")
+    String action;
+
+    @Parameters(index = "1")
+    String id;
+
+    @Override
+    public Integer call() {
+      return root.delegationOutput(() -> {
+        if (!"show".equals(action)) throw new DelegationProblem(Code.INVALID_INPUT);
+        return root.fixedPlans().activation(root.manualDelegationOwner(), id);
+      });
+    }
+  }
+
   @Command(name = "roles", description = "Show delegation roles")
   public static final class Roles extends Definitions {
     @Override

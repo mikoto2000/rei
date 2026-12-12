@@ -1,0 +1,105 @@
+package dev.mikoto2000.rei.storage;
+
+import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.statement;
+
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/** A local owner-scoped read. Never reopens a worker or returns protected material. */
+public final class ParentDiagnostics {
+  private ParentDiagnostics() {}
+
+  public static Map<String, Object> show(
+      StorageDatabase db, SqliteDelegationLedger.Scope scope, String id) {
+    return db.read(c -> {
+      var result = new LinkedHashMap<String, Object>();
+      String root;
+      try (var s =
+              statement(
+                  c,
+                  """
+                  SELECT r.root,r.parent,r.owner,r.state,r.epoch,r.stop_version,t.request,t.committed
+                  FROM delegation_parent_roots r LEFT JOIN delegation_parent_stops t ON r.root=t.root
+                  WHERE r.project=? AND r.session=? AND r.principal=? AND (r.root=? OR r.parent=? OR
+                   EXISTS(SELECT 1 FROM delegation_parent_admissions a WHERE a.root=r.root AND a.receipt=?))
+                  """,
+                  scope.project(),
+                  scope.session(),
+                  scope.principal(),
+                  id,
+                  id,
+                  id);
+          var row = s.executeQuery()) {
+        if (!row.next()) throw new DelegationProblem(DelegationProblem.Code.EXECUTION_OWNER_DENIED);
+        root = row.getString(1);
+        result.put("activation", root);
+        result.put("parent", row.getString(2));
+        result.put("taskId", row.getString(3));
+        result.put("state", row.getString(4));
+        result.put("epoch", row.getLong(5));
+        result.put("stopVersion", row.getLong(6));
+        result.put("stopRequest", row.getString(7));
+        result.put("stopFence", row.getString(8) == null ? "NOT_CONFIRMED" : "COMMITTED");
+        result.put("committed", row.getString(8));
+        if (row.next()) throw new DelegationProblem(DelegationProblem.Code.CONFLICT);
+      }
+      var children = new ArrayList<Map<String, Object>>();
+      try (var s =
+              statement(
+                  c,
+                  """
+                  SELECT a.receipt,a.slot,a.child,a.attempt,a.agent,a.profile,a.adopted,a.version,d.state AS delivery,
+                    t.state AS outcome,a.local_calls,a.local_tokens,a.local_unknown,shell.reserved,
+                    count(o.id) AS operations,sum(o.observed_tokens) AS subtotal,count(o.id)-count(o.observed_tokens) AS missing,
+                    count(CASE WHEN o.state='POSSIBLE' THEN 1 END) AS possible
+                  FROM delegation_parent_admissions a LEFT JOIN delegation_parent_delivery d USING(receipt)
+                  LEFT JOIN delegation_attempts t ON t.id=a.attempt LEFT JOIN delegation_operations o ON o.attempt_id=a.attempt
+                  LEFT JOIN delegation_shell_activations shell ON shell.attempt=a.attempt
+                  WHERE a.root=? GROUP BY a.receipt ORDER BY a.slot
+                  """,
+                  root);
+          var row = s.executeQuery()) {
+        while (row.next()) {
+          var child = new LinkedHashMap<String, Object>();
+          for (String name :
+              java.util.List.of(
+                  "receipt",
+                  "slot",
+                  "child",
+                  "attempt",
+                  "agent",
+                  "profile",
+                  "adopted",
+                  "version",
+                  "delivery",
+                  "reserved")) child.put(name, row.getObject(name));
+          boolean local = row.getString("attempt") == null;
+          child.put(
+              "state",
+              local
+                  ? (row.getInt("adopted") == 1 ? "COMPLETE" : "UNCONFIRMED")
+                  : row.getString("outcome"));
+          child.put("observedTokenSubtotal", row.getObject(local ? "local_tokens" : "subtotal"));
+          child.put("unknownUsage", row.getLong(local ? "local_unknown" : "missing"));
+          if (local) child.put("localCalls", row.getLong("local_calls"));
+          else {
+            child.put("operations", row.getLong("operations"));
+            child.put("unconfirmedExternal", row.getLong("possible"));
+            child.put(
+                "externalTerminal",
+                row.getLong("operations") > 0 && row.getLong("possible") == 0
+                    ? "OBSERVED"
+                    : "UNCONFIRMED");
+            child.put("billingStop", "UNCONFIRMED");
+          }
+          child.put("recovery", row.getInt("version") == 1 ? "SAVED_RECEIPT" : "RECONCILE_ONLY");
+          children.add(child);
+        }
+      }
+      result.put("children", children);
+      return result;
+    });
+  }
+}

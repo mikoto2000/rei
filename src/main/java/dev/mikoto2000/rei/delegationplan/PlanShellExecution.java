@@ -621,6 +621,13 @@ public final class PlanShellExecution
     return offer(owner, resolved, profile, disclosure.save(owner, copy), prior);
   }
 
+  @Override
+  public Object activation(ReadingRun owner, String id) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    return dev.mikoto2000.rei.storage.ParentDiagnostics.show(
+        database, PlanDisclosure.scope(owner), id);
+  }
+
   private Review offer(
       ReadingRun owner,
       DelegationAdministration.External resolved,

@@ -1565,6 +1565,7 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.dispatch(parent, parentQuota, parentRun::checkActive, input))
               .isInstanceOf(IllegalArgumentException.class);
+          String activationId = null;
           try (var runScope = dev.mikoto2000.rei.core.chat.AgentRunScope.open(parent)) {
             org.assertj.core.api.Assertions.assertThatThrownBy(
                     () -> fixedPlans.grants(parent, "apply", "docs-review", null))
@@ -1613,23 +1614,42 @@ class PlanShellExecutionTest {
                     }
                   });
               assertThat(debits).isEqualTo(2);
-              return;
+              activationId = parentId;
+            } else {
+              var context =
+                  new org.springframework.ai.chat.model.ToolContext(
+                      Map.of(
+                          dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, parentRun));
+              tools.delegateTask(
+                  input.agent(),
+                  input.task(),
+                  null,
+                  "chatgpt-plan",
+                  input.account(),
+                  input.model(),
+                  input.sources(),
+                  List.of(),
+                  List.of(),
+                  input.expected(),
+                  context);
             }
-            var context =
-                new org.springframework.ai.chat.model.ToolContext(
-                    Map.of(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, parentRun));
-            tools.delegateTask(
-                input.agent(),
-                input.task(),
-                null,
-                "chatgpt-plan",
-                input.account(),
-                input.model(),
-                input.sources(),
-                List.of(),
-                List.of(),
-                input.expected(),
-                context);
+          }
+          if (durable) {
+            output.getBuffer().setLength(0);
+            assertThat(shell.execute("activation", "show", activationId, "--format", "json"))
+                .as(output.toString())
+                .isZero();
+            var diagnostic = JSON.readTree(output.toString()).path("data");
+            assertThat(diagnostic.path("state").asString()).isEqualTo("CLOSED");
+            assertThat(diagnostic.path("children").size()).isEqualTo(2);
+            var first = diagnostic.path("children").get(0);
+            assertThat(first.path("version").asInt()).isOne();
+            assertThat(first.path("unconfirmedExternal").asInt()).isZero();
+            assertThat(shell.execute("activation", "show", first.path("receipt").asString()))
+                .isZero();
+            assertThat(shell.execute("activation", "show", "missing")).isNotZero();
+            assertThat(wire).hasSize(4);
+            return;
           }
           assertThat(parentQuota.remaining()).isEqualTo(1);
           assertThat(wire).hasSize(3);
