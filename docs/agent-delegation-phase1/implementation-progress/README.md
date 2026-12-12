@@ -40,3 +40,5 @@ Windows x64 の公式 Runtime 起動と、公式 Java SDK を通す固定 Snapsh
 [Claude Code の製品経路と運用](phase-07-b-claude-code.md)・[R50 の共通化と後続への引き継ぎ](phase-07-b-backend-sharing.md)・[統合・検証・自己レビュー](phase-07-b-verification.md)
 
 [Phase 7 の最終レビュー R51〜R55](review-r51-r55.md)・[回帰と品質ゲート](review-r51-r55-verification.md)
+
+[Phase 8-0 の調査・設計記録](../../agent-delegation-phase8/design-review.md)と[分割計画案](../../agent-delegation-phase8/implementation-roadmap.md)。8-A 以降の実装実績には含めない。

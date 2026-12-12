@@ -1,6 +1,6 @@
 # Phase 8 実装依頼書 — 上位機能と隔離 Workflow
 
-れいのエージェント委譲基盤で、Phase 8 の範囲を実装してください。依頼開始時に Git を fetch し、承認済みの前段成果を基準にした専用ブランチ・Worktree を用意してください。起点 SHA と対象入口を記録してください。
+この文書は Phase 8 全体の要求を保持する。[Phase 8-0 の分割計画案](../../../agent-delegation-phase8/implementation-roadmap.md)をレビューし、承認された単位の依頼書を使って、指定された範囲だけを実装してください。依頼開始時に Git を fetch し、承認済みの前段成果を基準にした専用ブランチ・Worktree を用意してください。起点 SHA と対象入口を記録してください。
 
 | 項目 | 条件 |
 | --- | --- |
@@ -55,3 +55,5 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 [R34 の複数 Grant、R37 の追加開示と課金主体の整合性](../../implementation-progress/review-r41-r45.md#後続の担当)。
 
 上位 Run と複数 Grant を設計するときは、Grant の個別 lifetime と口座共通の消費・不明曝露を区別し、Copilot と Claude の単一支払主体・単一スコープ制限に照合する。[R55 の解除・試験条件](../../implementation-progress/review-r51-r55.md)
+
+設計レビュー案は [R34 の七判断](../../../agent-delegation-phase8/standing-grant-design-r34.md) と [R37 の実行・追加開示](../../../agent-delegation-phase8/host-tool-and-disclosure-design-r37.md) に記録した。[P8-U1=C](../../../agent-delegation-phase8/confirmed-decisions.md) は確定済み。独立評価は必須とし、異なる実効モデルの要求を評価 Policy で指定する。[R56〜R62 の設計対応](../../../agent-delegation-phase8/review-r56-r62.md)と追加試験を各依頼書で適用する。限定経路の合格と旧経路の撤去は[別判定](phase-09.md#r62-経路別の切替と撤去判定)。

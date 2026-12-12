@@ -10,8 +10,8 @@
 | 5 | L | 3、4 | 厳密／観測枠と不明照合を持つ固定 Snapshot の Plan HTTP | [依頼書](implementation-briefs/phase-05.md) |
 | 6 | M | 5 | App Server の限定 Tool、RPC 相関、停止証拠 | [依頼書](implementation-briefs/phase-06.md) |
 | 7 | L（7-A、7-B） | 5、4 | [7-A Codex CLI の製品経路](../implementation-progress/phase-07-a-codex-cli.md)・[7-B Claude Code の製品経路](../implementation-progress/phase-07-b-claude-code.md)を実装。実環境は配備ごとに判定 | [依頼書](implementation-briefs/phase-07.md) |
-| 8 | L（上位・業務を分割） | 5、6、7 は使用する経路分 | Goal/DAG/Scheduler/Dot、[R34 同一口座の複数 Grant 設計レビュー](../implementation-progress/review-r33-r36.md#r34-同一口座の恒常許可)、レビューと隔離 Workflow | [依頼書](implementation-briefs/phase-08.md) |
-| 9 | L（切替と破棄を分割） | 8、各既存経路同等性 | 新規受付の単一所有、[R33 既存領域・旧利用口座の移行と保留](../implementation-progress/review-r33-r36.md#r33-既存環境の移行)、旧経路停止、条件付き U4 撤去 | [依頼書](implementation-briefs/phase-09.md) |
+| 8 | L（上位・業務を分割） | 5、6、7 は使用する経路分 | Goal/DAG/Scheduler/Dot、[R34 同一口座の複数 Grant 設計レビュー](../implementation-progress/review-r33-r36.md#r34-同一口座の恒常許可)、レビューと隔離 Workflow | [全体要求](implementation-briefs/phase-08.md)・[8-0 と 8-A〜F の分割案](../../agent-delegation-phase8/implementation-roadmap.md)・[R56〜R62 の追加条件](../../agent-delegation-phase8/review-r56-r62.md) |
+| 9 | L（切替と破棄を分割） | 8、各既存経路同等性 | 新規受付の単一所有、[R33 既存領域・旧利用口座の移行と保留](../implementation-progress/review-r33-r36.md#r33-既存環境の移行)、旧経路停止、条件付き U4 撤去 | [依頼書](implementation-briefs/phase-09.md)・[R62 の経路別判定](implementation-briefs/phase-09.md#r62-経路別の切替と撤去判定) |
 | 10 | L（A〜F で分割） | 4・5 の共通契約と実環境 readiness。6〜9 の完了は必須でない | Copilot の管理から制限付き実行まで段階追加 | [依頼書](implementation-briefs/phase-10.md) |
 | 11 | M | 8〜10 の利用可能な範囲 | 非回帰、運用診断、リリース検証 | [依頼書](implementation-briefs/phase-11.md) |
 
