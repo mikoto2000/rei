@@ -60,6 +60,7 @@ final class ClaudeCodeAccounting {
     } else entry = (ObjectNode) messages.get(index);
     if (!expectedModel) entry.put("model_mismatch", true);
     Long tokens = counters(entry, "usage", usage);
+    iterations(entry, "iterations", usage, observedModel);
     // Leave space for terminal identity, result usage, the model breakdown and the cost.
     if (messages.toString().length() > 1050) {
       truncated();
@@ -101,7 +102,48 @@ final class ClaudeCodeAccounting {
         }
       }
     }
+    iterations(next, "result_iterations", usage, model);
     retain(next, tokens, "result_usage");
+  }
+
+  private void iterations(ObjectNode owner, String key, JsonNode usage, String model) {
+    var list = usage.path("iterations");
+    if (list.isMissingNode() || list.isNull()) return;
+    if (!list.isArray()) {
+      fault.accept("UNEXPECTED_ITERATION");
+      return;
+    }
+    if (list.isEmpty()) return;
+    var report = JsonNodeFactory.instance.objectNode().put("count", list.size());
+    var samples = report.putArray("samples");
+    if (list.size() > 1) fault.accept("UNEXPECTED_ITERATION");
+    if (list.size() > 2) report.put("truncated", true);
+    for (int i = 0; i < Math.min(2, list.size()); i++) {
+      var part = list.get(i);
+      String type = part.path("type").asText("");
+      var sample = samples.addObject();
+      sample.put(
+          "type",
+          switch (type) {
+            case "message", "fallback_message", "compaction" -> type;
+            default -> "other";
+          });
+      boolean mismatch = part.hasNonNull("model") && !model.equals(part.path("model").textValue());
+      if (mismatch) sample.put("model_mismatch", true);
+      if (mismatch || !type.equals("message")) fault.accept("UNEXPECTED_ITERATION");
+      for (String field : TOKENS) {
+        var count = part.get(field);
+        if (count == null || count.isNull()) continue;
+        if (validCount(count)) sample.put(field, count.longValue());
+        else fault.accept("INVALID_USAGE");
+      }
+    }
+    var previous = owner.get(key);
+    if (previous == null) owner.set(key, report);
+    else if (!previous.equals(report)) {
+      conflicting = true;
+      fault.accept("CONFLICTING_ACCOUNTING");
+    }
   }
 
   private void cost(ObjectNode target, String name, JsonNode value) {

@@ -129,6 +129,33 @@ class ClaudeCodeEventsTest {
     assertThat(s.events.finish(true, true).successful()).isFalse();
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"ordinary", "fallback", "multiple", "foreign-model"})
+  void iterationBreakdownIsEvidenceAndNeverAddsToTurnUsage(String mode) throws Exception {
+    var s = new Stream();
+    s.send(INIT, n -> {});
+    s.send(MESSAGE, n -> {});
+    s.send(
+        RESULT,
+        n -> {
+          var usage = (com.fasterxml.jackson.databind.node.ObjectNode) n.get("usage");
+          var it = usage.putArray("iterations");
+          it.addObject()
+              .put("type", mode.equals("fallback") ? "fallback_message" : "message")
+              .put("model", mode.equals("foreign-model") ? "other" : "pinned")
+              .put("input_tokens", 2)
+              .put("output_tokens", 3);
+          if (mode.equals("multiple"))
+            it.addObject().put("type", "fallback_message").put("input_tokens", 55);
+        });
+    assertThat(s.events.finish(true, true).successful()).isEqualTo(mode.equals("ordinary"));
+    var evidence = JSON.readTree(s.evidence);
+    assertThat(evidence.at("/result_iterations/count").asInt())
+        .isEqualTo(mode.equals("multiple") ? 2 : 1);
+    assertThat(evidence.at("/result_iterations/samples/0/input_tokens").asInt()).isEqualTo(2);
+    assertThat(s.subtotal).isEqualTo(5L);
+  }
+
   private static final class Stream {
     private Long subtotal;
     private String evidence;

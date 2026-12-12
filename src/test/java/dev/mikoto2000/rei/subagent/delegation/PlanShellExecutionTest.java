@@ -322,6 +322,7 @@ class PlanShellExecutionTest {
         "claude-cost-only",
         "claude-no-tokens",
         "claude-extra-request",
+        "claude-extra-iteration",
         "claude-collision",
         "claude-init-auth",
         "claude-init-version",
@@ -1088,6 +1089,14 @@ class PlanShellExecutionTest {
               assertThat(legacy.path("observedTokenSubtotal").asLong()).isEqualTo(7L);
               assertThat(legacy.path("unknownUsage").asLong()).isOne();
             }
+          }
+          if (appMode.equals("claude-extra-iteration")) {
+            assertThat(info).containsEntry("anomaly", "UNEXPECTED_ITERATION");
+            assertThat(
+                    JSON.readTree(info.get("usage"))
+                        .at("/result_iterations/samples/1/input_tokens")
+                        .asInt())
+                .isEqualTo(5);
           }
           if (appMode.equals("claude-tool")) {
             Path yaml = configDir.resolve("plan.yaml");

@@ -132,6 +132,19 @@ final class ClaudeCodeFixture {
       end.put("total_cost_usd", 0.002);
     }
     if (mode.equals("claude-cost-only") || mode.equals("claude-no-tokens")) end.remove("usage");
+    if (mode.equals("claude-extra-iteration")) {
+      end.put(
+          "usage",
+          Map.of(
+              "input_tokens",
+              4,
+              "output_tokens",
+              3,
+              "iterations",
+              List.of(
+                  Map.of("type", "message", "model", "allowed", "input_tokens", 2),
+                  Map.of("type", "fallback_message", "model", "other", "input_tokens", 5))));
+    }
     if (!mode.equals("claude-incomplete")) events.add(JSON.writeValueAsString(end));
     if (mode.equals("claude-duplicate")) events.add(JSON.writeValueAsString(end));
     if (mode.equals("claude-broken")) events.add("{");
