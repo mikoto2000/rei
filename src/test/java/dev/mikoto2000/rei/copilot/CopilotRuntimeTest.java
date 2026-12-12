@@ -12,6 +12,28 @@ class CopilotRuntimeTest {
   @TempDir Path root;
 
   @Test
+  @org.junit.jupiter.api.parallel.ResourceLock(
+      org.junit.jupiter.api.parallel.Resources.SYSTEM_PROPERTIES)
+  void nativeImageRejectsCopilotBeforeInstallationOrSpawn() {
+    String key = "org.graalvm.nativeimage.imagecode";
+    String previous = System.setProperty(key, "runtime");
+    try {
+      assertThatThrownBy(
+              () -> CopilotRuntime.owned(null, null, java.time.Duration.ZERO, () -> false))
+          .isInstanceOfSatisfying(
+              dev.mikoto2000.rei.toolcontract.DelegationProblem.class,
+              problem ->
+                  assertThat(problem.code())
+                      .isEqualTo(
+                          dev.mikoto2000.rei.toolcontract.DelegationProblem.Code
+                              .CAPABILITY_UNVERIFIED));
+    } finally {
+      if (previous == null) System.clearProperty(key);
+      else System.setProperty(key, previous);
+    }
+  }
+
+  @Test
   void missingRuntimeCannotFallBackToPathOrStartDefaultRuntime() {
     var installation =
         new CopilotInstallation(root.resolve("missing"), "0".repeat(64), "win32-x64", "1.0.125");
