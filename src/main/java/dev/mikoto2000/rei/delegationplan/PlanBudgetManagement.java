@@ -65,8 +65,13 @@ final class PlanBudgetManagement {
           || request.limit() != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
       var report = status(scope, target, nativeTurn);
       if (planRef.startsWith("cli-v1:") || planRef.startsWith("claude-v1:")) {
-        var subtotal = ledger.cliProcess(scope, target.id()).get("subtotal");
+        var process = ledger.cliProcess(scope, target.id());
+        var subtotal = process.get("subtotal");
         report.put("observedTokenSubtotal", subtotal == null ? null : Long.valueOf(subtotal));
+        if (planRef.startsWith("claude-v1:")) {
+          report.put("reportedCostUsd", reportedCost(process.get("usage")));
+          report.put("confirmedCostUsd", null);
+        }
       }
       return report;
     }
@@ -195,6 +200,22 @@ final class PlanBudgetManagement {
                   return null;
                 })));
     return Map.of("state", "APPLIED", "decision", decision.id());
+  }
+
+  private static java.math.BigDecimal reportedCost(String sample) {
+    if (sample == null) return null;
+    try {
+      var value =
+          StorageDatabase.JSON
+              .reader()
+              .with(
+                  com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+              .readTree(sample)
+              .path("reported_cost_usd");
+      return value.isNumber() ? value.decimalValue() : null;
+    } catch (com.fasterxml.jackson.core.JsonProcessingException invalidEvidence) {
+      throw new IllegalStateException("Unreadable Claude accounting evidence", invalidEvidence);
+    }
   }
 
   private Map<String, Object> status(

@@ -66,14 +66,13 @@ public final class ClaudeCodeJournal {
     update(
         """
         UPDATE delegation_claude_processes SET session=COALESCE(session,?),message=COALESCE(message,?),terminal=COALESCE(terminal,?),
-        subtotal=CASE WHEN ? IS NULL THEN subtotal ELSE MAX(COALESCE(subtotal,0),?) END, usage=CASE WHEN subtotal IS NULL OR ?>=subtotal THEN COALESCE(?,usage) ELSE usage END, anomaly=COALESCE(anomaly,?)
+        subtotal=CASE WHEN ? IS NULL THEN subtotal ELSE MAX(COALESCE(subtotal,0),?) END, usage=COALESCE(?,usage), anomaly=COALESCE(anomaly,?)
         """
             + OWNER
             + " AND (session IS NULL OR session=?)",
         session,
         message,
         terminal,
-        subtotal,
         subtotal,
         subtotal,
         usage,

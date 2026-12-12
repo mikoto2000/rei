@@ -89,7 +89,17 @@ final class ClaudeCodeFixture {
     if (mode.equals("claude-extra-request")) {
       var extra = new LinkedHashMap<>(message);
       extra.put("usage", Map.of("input_tokens", 1, "output_tokens", 1));
-      String event = JSON.writeValueAsString(Map.of("type","assistant","session_id",sid,"message",extra,"request_id","req_extra"));
+      String event =
+          JSON.writeValueAsString(
+              Map.of(
+                  "type",
+                  "assistant",
+                  "session_id",
+                  sid,
+                  "message",
+                  extra,
+                  "request_id",
+                  "req_extra"));
       events.add(event);
       events.add(event);
     }
