@@ -357,4 +357,226 @@ public final class GrantBook {
       new PlanRouteWitness(db.planWitnessDirectory(), scope)
           .verifyGrants(c, scope, serial(c, scope));
   }
+
+  public Selection select(
+      Candidate v, String single, String receipt, boolean create, String boot, Instant now) {
+    return db.transaction(c -> {
+      GrantSchema.ready(c, v.scope());
+      verify(db, c, v.scope());
+      boolean multi = limit(c, v.scope()) > 0;
+      var o = v.owner();
+      String lineage =
+          multi
+              ? text(
+                  c,
+                  "SELECT lineage FROM delegation_grant_aliases WHERE project=? AND session=? AND principal=? AND name=?",
+                  o.project(),
+                  o.session(),
+                  o.principal(),
+                  v.name())
+              : single;
+      if (lineage == null || multi && create && receipt == null)
+        throw new DelegationProblem(Code.APPROVAL_REQUIRED);
+      var purpose =
+          text(
+              c,
+              "SELECT purpose FROM delegation_grant_authorities WHERE lineage=? AND project=? AND session=? AND principal=? AND scope=?",
+              lineage,
+              o.project(),
+              o.session(),
+              o.principal(),
+              v.scope());
+      var rev =
+          count(c, "SELECT revision FROM delegation_grant_authorities WHERE lineage=?", lineage);
+      var current =
+          text(
+              c,
+              """
+              SELECT h.review FROM delegation_grant_authorities h JOIN delegation_grant_reviews r ON r.receipt=h.review
+              LEFT JOIN delegation_grant_applications a ON a.review=r.receipt
+              WHERE h.lineage=? AND r.fingerprint=? AND (a.boot=? OR a.boot IS NULL)
+              AND (h.state='ACTIVE' OR (h.state='PENDING' AND ?=1))
+              """,
+              lineage,
+              fingerprint(v),
+              boot,
+              create ? 1 : 0);
+      if (multi) {
+        if (!create && current == null) throw new DelegationProblem(Code.APPROVAL_REQUIRED);
+        check(
+            purpose != null
+                && current != null
+                && (!create || current.equals(receipt))
+                && !overlaps(c, v, lineage));
+      } else {
+        check(receipt == null);
+        if (current == null || purpose == null) {
+          if (!create) throw new DelegationProblem(Code.APPROVAL_REQUIRED);
+          if (purpose == null) {
+            if (text(c, "SELECT purpose FROM delegation_grant_authorities WHERE lineage=?", lineage)
+                != null) throw new IllegalStateException("Grant revision differs");
+            purpose = UUID.randomUUID().toString();
+          }
+          update(
+              c,
+              "INSERT INTO delegation_grant_books(scope,ceiling) VALUES(?,0) ON CONFLICT DO NOTHING",
+              v.scope());
+          current =
+              record(
+                  c,
+                  v,
+                  lineage,
+                  purpose,
+                  rev,
+                  "single",
+                  o.principal(),
+                  "one scope lineage",
+                  now,
+                  "{}");
+        }
+      }
+      return new Selection(
+          lineage, purpose, current, rev, hash(lineage, purpose, current, fingerprint(v), boot));
+    });
+  }
+
+  static void application(
+      Connection c, SqliteDelegationLedger.GrantRequest request, String boot, Selection selected)
+      throws SQLException {
+    check(
+        request.lineage().equals(selected.lineage()) && request.digest().equals(selected.digest()));
+    check(
+        count(
+                c,
+                "SELECT count(*) FROM delegation_grant_authorities WHERE lineage=? AND review=? AND state IN ('ACTIVE','PENDING')",
+                request.lineage(),
+                selected.receipt())
+            == 1);
+    update(
+        c,
+        "INSERT INTO delegation_grant_applications VALUES(?,?,?,?) ON CONFLICT(review) DO NOTHING",
+        selected.receipt(),
+        request.run(),
+        boot,
+        request.digest());
+    check(
+        count(
+                c,
+                "SELECT count(*) FROM delegation_grant_applications WHERE review=? AND run=? AND boot=? AND digest=?",
+                selected.receipt(),
+                request.run(),
+                boot,
+                request.digest())
+            == 1);
+  }
+
+  static void confirm(
+      StorageDatabase db,
+      Connection c,
+      SqliteDelegationLedger.StandingGrant g,
+      String run,
+      Instant now)
+      throws SQLException, IOException {
+    var scope =
+        text(
+            c,
+            """
+            SELECT h.scope FROM delegation_grant_authorities h JOIN delegation_grant_applications a USING(review)
+            JOIN delegation_grant_requests q ON q.lineage=h.lineage AND q.run=a.run AND q.digest=a.digest AND q.boot=a.boot
+            JOIN delegation_grant_reviews r ON r.receipt=a.review AND r.expected=h.revision
+            WHERE h.lineage=? AND a.digest=? AND a.run=? AND h.state='PENDING'
+            """,
+            g.lineage(),
+            g.bindingDigest(),
+            run);
+    check(scope != null && now.isBefore(g.expires()));
+    verify(db, c, scope);
+    check(limit(c, scope) == 0 || g.lifetime() <= limit(c, scope));
+    check(
+        update(
+                c,
+                """
+                INSERT INTO delegation_grant_versions SELECT lineage,revision+1,review,?,?,?,?,?
+                  FROM delegation_grant_authorities WHERE lineage=? AND state='PENDING'
+                """,
+                g.decision(),
+                g.bindingDigest(),
+                g.perActivation(),
+                g.lifetime(),
+                g.expires().toEpochMilli(),
+                g.lineage())
+            == 1);
+    check(
+        update(
+                c,
+                "UPDATE delegation_grant_authorities SET revision=revision+1,state='ACTIVE' WHERE lineage=? AND state='PENDING'",
+                g.lineage())
+            == 1);
+    append(
+        db, c, scope, g.lineage(), "approve", "local-shell", g.decision(), now, g.bindingDigest());
+  }
+
+  static void revoke(StorageDatabase db, Connection c, String lineage, Instant now)
+      throws IOException, SQLException {
+    String scope =
+        text(
+            c,
+            "SELECT scope FROM delegation_grant_authorities WHERE lineage=? AND state NOT IN ('LEGACY_UNRESOLVED','REVOKED')",
+            lineage);
+    if (scope == null) return;
+    update(c, "UPDATE delegation_grant_authorities SET state='REVOKED' WHERE lineage=?", lineage);
+    append(db, c, scope, lineage, "revoke", "local-shell", "owner cancellation", now, "{}");
+  }
+
+  static boolean active(Connection c, String lineage) throws SQLException {
+    return count(
+            c,
+            """
+            SELECT count(*) FROM delegation_grant_authorities h WHERE h.lineage=? AND
+              (h.state<>'ACTIVE' OR NOT EXISTS(SELECT 1 FROM delegation_grant_versions v JOIN delegation_grants g USING(lineage,decision)
+                WHERE v.lineage=h.lineage AND v.revision=h.revision AND v.review=h.review AND v.digest=g.binding_digest
+                AND v.lifetime=g.lifetime AND v.per_activation=g.per_activation AND v.expires=g.expires))
+            """,
+            lineage)
+        == 0;
+  }
+
+  public void pin(String attempt, String lineage, String decision, String activation) {
+    db.transaction(c -> {
+      check(
+          update(
+                  c,
+                  """
+                  INSERT INTO delegation_grant_uses SELECT t.id,h.lineage,h.revision,?
+                  FROM delegation_grant_authorities h JOIN delegation_grant_versions v USING(lineage,revision)
+                  JOIN delegation_attempts t ON t.exposure_scope=h.scope AND t.project=h.project AND t.session=h.session AND t.principal=h.principal
+                  WHERE t.id=? AND h.lineage=? AND h.state='ACTIVE' AND v.decision=? AND t.state='PREPARED'
+                  ON CONFLICT DO NOTHING
+                  """,
+                  activation,
+                  attempt,
+                  lineage,
+                  decision)
+              == 1);
+      return null;
+    });
+  }
+
+  static void pinned(Connection c, String attempt, String lineage, String activation)
+      throws SQLException {
+    if (text(c, "SELECT state FROM delegation_grant_authorities WHERE lineage=?", lineage) == null)
+      return;
+    check(
+        active(c, lineage)
+            && count(
+                    c,
+                    """
+                    SELECT count(*) FROM delegation_grant_uses u JOIN delegation_grant_authorities h USING(lineage,revision)
+                    WHERE u.attempt=? AND u.lineage=? AND u.activation=? AND h.state='ACTIVE'
+                    """,
+                    attempt,
+                    lineage,
+                    activation)
+                == 1);
+  }
 }

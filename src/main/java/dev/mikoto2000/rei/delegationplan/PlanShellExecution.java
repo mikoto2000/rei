@@ -202,7 +202,13 @@ public final class PlanShellExecution
     this.safety = new dev.mikoto2000.rei.storage.PlanSafetyControls(database);
     this.approvals = approvals;
     this.management = new PlanBudgetManagement(database, ledger, approvals, clock);
-    this.grants = new PlanStandingGrants(ledger, approvals, clock);
+    this.grants =
+        new PlanStandingGrants(
+            ledger,
+            approvals,
+            clock,
+            new dev.mikoto2000.rei.storage.GrantBook(database),
+            scope -> administration.grantEpoch() + activeBackend.get(scope).generation());
     this.permissions = permissions;
     this.clock = clock;
   }
@@ -579,7 +585,7 @@ public final class PlanShellExecution
     var grant = target.policy().grants().get(id);
     return grants.apply(
         grants.prepare(
-            owner, target, binding(target, owner), grant, true, PlanDisclosure.PRINCIPAL));
+            owner, target, binding(target, owner), grant, true, PlanDisclosure.PRINCIPAL, null));
   }
 
   @Override
@@ -732,6 +738,12 @@ public final class PlanShellExecution
         standing == null
             ? approvals.requestFixed(owner, approval(saved, plan), summary)
             : "standing-" + saved.id();
+    if (standing != null)
+      grants.book.pin(
+          saved.id(),
+          standing.lineage(),
+          standing.decision(),
+          command == null ? owner.runId() : command.rootId());
     activations.record(
         new PlanShellActivations.Activation(
             saved.id(), owner.runId(), agent, resolved.profile().id(), approval),

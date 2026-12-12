@@ -501,7 +501,11 @@ public final class SqliteDelegationLedger
       String lineage, String name, String revision, String digest, String run, Instant deadline) {}
 
   public GrantRequest grantRequest(
-      Scope scope, GrantRequest proposed, String boot, boolean humanRenewal) {
+      Scope scope,
+      GrantRequest proposed,
+      String boot,
+      boolean humanRenewal,
+      GrantBook.Selection selection) {
     return database.transaction(db -> {
       try (var legacy =
               db.prepareStatement(
@@ -546,13 +550,16 @@ public final class SqliteDelegationLedger
           var row = sql.executeQuery()) {
         if (!row.next() || !row.getString(4).equals(proposed.digest()))
           throw refused("Grant revision differs");
-        return new GrantRequest(
-            row.getString(1),
-            row.getString(2),
-            row.getString(3),
-            row.getString(4),
-            row.getString(5),
-            Instant.ofEpochMilli(row.getLong(6)));
+        var result =
+            new GrantRequest(
+                row.getString(1),
+                row.getString(2),
+                row.getString(3),
+                row.getString(4),
+                row.getString(5),
+                Instant.ofEpochMilli(row.getLong(6)));
+        GrantBook.application(db, result, boot, selection);
+        return result;
       }
     });
   }
@@ -574,46 +581,32 @@ public final class SqliteDelegationLedger
    * revocation.
    */
   public void confirmGrant(
-      StandingGrant value, String reviewedRun, java.util.function.Consumer<Runnable> fence) {
+      StandingGrant g,
+      String reviewedRun,
+      Instant now,
+      java.util.function.Consumer<Runnable> fence) {
     database.withWriterLock(() ->
-        fence.accept(() -> {
-          var prior =
-              database.read(db -> {
-                try (var check =
-                        statement(
-                            db,
-                            "SELECT 1 FROM delegation_grant_requests WHERE lineage=? AND digest=? AND run=?",
-                            value.lineage(),
-                            value.bindingDigest(),
-                            reviewedRun);
-                    var request = check.executeQuery()) {
-                  if (!request.next()) throw refused("Standing review was replaced or revoked");
-                }
-                return grant(db, value.lineage(), null);
-              });
-          if (prior.isEmpty() || prior.get().equals(value)) {
-            registerGrant(value);
-            return;
-          }
-          database.transaction(db -> {
-            recordDecision(db, value.decision(), value.lineage(), "GRANT");
-            requireChanged(
-                update(
-                    db,
-                    """
-                    UPDATE delegation_grants SET decision=?,binding_digest=?,per_activation=?,lifetime=?,expires=?,revoked=0
-                    WHERE lineage=? AND decision<>?
-                    """,
-                    value.decision(),
-                    value.bindingDigest(),
-                    value.perActivation(),
-                    value.lifetime(),
-                    value.expires().toEpochMilli(),
-                    value.lineage(),
-                    value.decision()));
-            return null;
-          });
-        }));
+        fence.accept(() ->
+            database.transaction(db -> {
+              recordDecision(db, g.decision(), g.lineage(), "GRANT");
+              requireChanged(
+                  update(
+                      db,
+                      """
+                      INSERT INTO delegation_grants(lineage,binding_digest,decision,per_activation,lifetime,expires)
+                      VALUES(?,?,?,?,?,?) ON CONFLICT(lineage) DO UPDATE SET decision=excluded.decision,
+                      binding_digest=excluded.binding_digest,per_activation=excluded.per_activation,lifetime=excluded.lifetime,
+                      expires=excluded.expires,revoked=0 WHERE decision<>excluded.decision
+                      """,
+                      g.lineage(),
+                      g.bindingDigest(),
+                      g.decision(),
+                      g.perActivation(),
+                      g.lifetime(),
+                      g.expires().toEpochMilli()));
+              GrantBook.confirm(database, db, g, reviewedRun, now);
+              return null;
+            })));
   }
 
   /**
@@ -701,6 +694,7 @@ public final class SqliteDelegationLedger
             parent.debit(db, id, lineage, scopeDigest);
           }
           var row = owned(db, scope, id);
+          GrantBook.pinned(db, id, lineage, activation);
           var g = grant(db, lineage, now).orElseThrow(() -> refused("Grant unavailable"));
           if (!row.digest().equals(digest)
               || !managed(db, id)
@@ -772,6 +766,7 @@ public final class SqliteDelegationLedger
 
   public void revokeGrant(String lineage) {
     database.transaction(db -> {
+      GrantBook.revoke(database, db, lineage, Instant.now());
       int granted = update(db, "UPDATE delegation_grants SET revoked=1 WHERE lineage=?", lineage);
       int pending =
           update(
@@ -785,8 +780,9 @@ public final class SqliteDelegationLedger
             """
             UPDATE delegation_attempts AS a SET epoch=epoch+1,worker=NULL,lease_until=NULL,
               state=CASE WHEN EXISTS(SELECT 1 FROM delegation_operations o WHERE o.attempt_id=a.id AND o.state='POSSIBLE') THEN 'UNKNOWN' ELSE 'STOPPED' END
-            WHERE grant_lineage=? AND state IN ('PREPARED','READY','ACTIVE')
+            WHERE (grant_lineage=? OR id IN (SELECT attempt FROM delegation_grant_uses WHERE lineage=?)) AND state IN ('PREPARED','READY','ACTIVE')
             """,
+            lineage,
             lineage);
       }
       return null;
@@ -1324,6 +1320,7 @@ public final class SqliteDelegationLedger
           if (!current(row, lease, now) || (row.approval() == null && row.grant() == null))
             throw refused("Lease or approval is not current");
           GrantSchema.ready(db, row.exposureScope());
+          requireStillGranted(db, row, now);
           int cap = requireAllowed(db, row.exposureScope());
           requireManagedReceipts(db, row, now);
           var allowed = payloads(row);
@@ -1721,7 +1718,9 @@ public final class SqliteDelegationLedger
         var rows = sql.executeQuery()) {
       if (!rows.next()) return Optional.empty();
       var expiry = Instant.ofEpochMilli(rows.getLong(5));
-      if (now != null && (rows.getBoolean(6) || !now.isBefore(expiry))) return Optional.empty();
+      if (now != null
+          && (!GrantBook.active(db, lineage) || rows.getBoolean(6) || !now.isBefore(expiry)))
+        return Optional.empty();
       return Optional.of(
           new StandingGrant(
               lineage,
@@ -1734,6 +1733,7 @@ public final class SqliteDelegationLedger
   }
 
   private static void requireStillGranted(Connection db, Row row, Instant now) throws SQLException {
+    if (row.grant() != null) GrantBook.pinned(db, row.id(), row.grant(), row.activation());
     if (row.grant() != null && grant(db, row.grant(), now).isEmpty())
       throw refused("Standing grant unavailable");
   }

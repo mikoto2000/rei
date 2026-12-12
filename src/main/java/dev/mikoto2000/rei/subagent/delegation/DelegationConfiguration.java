@@ -50,10 +50,18 @@ public final class DelegationConfiguration {
     }
   }
 
+  private volatile String grantEpoch = java.util.UUID.randomUUID().toString();
+
+  String grantEpoch() {
+    return grantEpoch;
+  }
+
   synchronized Report reload() {
     try {
       var candidate = loader.load();
       migrated.include(candidate.agents().keySet());
+      if (!candidate.revision().equals(effective.revision()))
+        grantEpoch = java.util.UUID.randomUUID().toString();
       effective = candidate;
       return new Report(true, candidate.revision(), candidate.revision(), null);
     } catch (DelegationConfigLoader.Diagnostic error) {

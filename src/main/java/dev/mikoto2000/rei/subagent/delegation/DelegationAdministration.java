@@ -445,6 +445,10 @@ public final class DelegationAdministration {
         .toList();
   }
 
+  public String grantEpoch() {
+    return config.grantEpoch();
+  }
+
   public External grantTarget(String id) {
     var snapshot = config.snapshot();
     var matches = new java.util.ArrayList<External>();

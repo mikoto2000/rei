@@ -1769,6 +1769,21 @@ class PlanShellExecutionTest {
                     }
                   });
               assertThat(debits).isEqualTo(2);
+              assertThat(
+                      (int)
+                          db.read(c -> {
+                            try (var q = c.createStatement();
+                                var r =
+                                    q.executeQuery(
+                                        """
+                                        SELECT count(*) FROM delegation_grant_uses u JOIN delegation_grant_versions v USING(lineage,revision)
+                                        JOIN delegation_grant_debits d ON d.attempt_id=u.attempt AND d.activation=u.activation
+                                        JOIN delegation_grants g ON g.lineage=v.lineage AND g.decision=v.decision
+                                        """)) {
+                              return r.getInt(1);
+                            }
+                          }))
+                  .isEqualTo(3);
               activationId = parentId;
             } else {
               var context =
