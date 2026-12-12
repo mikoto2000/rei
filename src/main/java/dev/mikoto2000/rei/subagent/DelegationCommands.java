@@ -151,7 +151,7 @@ public final class DelegationCommands {
     @Option(names = "--serial")
     Long serial;
 
-    @Option(names = "--version")
+    @Option(names = "--grant-revision")
     Long version;
 
     @Option(names = "--review")

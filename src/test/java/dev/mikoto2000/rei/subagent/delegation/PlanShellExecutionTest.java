@@ -1950,7 +1950,7 @@ class PlanShellExecutionTest {
                   "docs-review",
                   "--expect",
                   a.path("config").asString(),
-                  "--version",
+                  "--grant-revision",
                   "0");
               json(
                   shell,
@@ -1961,7 +1961,7 @@ class PlanShellExecutionTest {
                   "docs-review",
                   "--expect",
                   a.path("config").asString(),
-                  "--version",
+                  "--grant-revision",
                   "1");
               if (renewPurpose) {
                 var file = configDir.resolve("plan.yaml");
@@ -1995,7 +1995,7 @@ class PlanShellExecutionTest {
                         "continue",
                         "--purpose",
                         a.path("purpose").asString(),
-                        "--version",
+                        "--grant-revision",
                         "1",
                         "--reason",
                         "same-business-new-name",
