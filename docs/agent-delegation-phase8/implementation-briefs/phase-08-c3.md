@@ -1,6 +1,6 @@
 # Phase 8-C3 実装依頼　Scheduler の予定発火と再配送
 
-れいの Phase 8-C3 だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../goal-dag-scheduler-dot-integration.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[判断保留](../user-decision-points.md)を参照してください。
+れいの Phase 8-C3 だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../goal-dag-scheduler-dot-integration.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。
 
 ## 開始条件
 
@@ -15,6 +15,10 @@ A が承認済みであること。Local は先行可。外部自動化は B と
 3. 既存 /timer activate と新経路の自動権限を分離。finish、history、cancel、reconcile に子状態を対応付け、未確定なら繰返しを増やさず保留します。
 
 既存 writer の transaction と claim を用い、別 DB は同一 receipt で照合してください。S の変更には着手時点の次の migration と verify・backup 復元試験を使用してください。Project / Session / principal、現在権限との積、期限と owner epoch、承認、親・原資の予約を発行直前に照合し、停止後の採用、UNKNOWN の再発行、未報告量のゼロ化、暗黙の経路変更を禁止します。
+
+## R56・R57 の適用
+
+C の claimDue で schedule・元 due・予定世代・手順を確定後に発行。次回取消と実行中 root の停止を区別し、発火の再配送・履歴保存前の障害でも元 receipt に戻すこと。[共通の保存・停止規則](../goal-dag-scheduler-dot-integration.md#r56r57-の適用範囲)と[追加試験](../test-strategy.md#レビュー追加試験)の CX を当該 Caller で適用し、元 DB と S の片側障害、応答消失、失効済み worker でも許可と実発行の件数が増えないことを示してください。
 
 ## テストと完了条件
 
