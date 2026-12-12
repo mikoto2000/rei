@@ -82,3 +82,44 @@ WSL2 では最終コンパイル結果と依存 JAR を Ubuntu 24.04 側の一�
 Windows の製品 Shell による Claude 27件、stream-json の契約21件の計48件が成功した。判定は成功48、失敗0、エラー0、Skip 0。メインの外部推論を使わずに購読の既存経路を特性化した。新規 YAML は実装前に `BACKEND_UNSUPPORTED`、登録後は正しく解決し、Plan 登録を指定すると拒否された。元の Codex で利用者向け異常診断が変わった試験は共有処理の製品名を保持して解消した。
 
 軽量 CLI は218件、launcher は6件、計224/224で verify に成功した。Picocli は設定のひな形・validate・reload・状態・一覧を、新規一時ディレクトリで7操作確認した。Native 静的照合は main の291登録、コマンド37・フィールド69・record 15、test の16登録、コマンド7・フィールド21で成功した。実バイナリの検証は Phase 11 に残る。
+
+WSL2 Linux x64 では175/175が成功（131.158秒、失敗・エラー・Skip 0）。使用した最終コードの classes/test-classes アーカイブの SHA-256 は `aee535f1665d6e3fb710318e7de225085a5949d6a25b0942ebf76b5ab6e3fedf`、Linux Copilot 配置ツリーは `93f92741e22b56c57172fe1d63e3875011fccfe0fa97cd25c20ba4b2d372defd`。既存 Codex R47、子孫回収、Copilot、旧 Claude と新 Claude を同じ JUnit 実行に含めた。
+
+移行の追加検証では承認済み 7-A の実クラスで一時 schema 34 DB を作り、停止済みの曝露スコープを一件登録した。7-B の coordinator で schema 35 に移行後、生成されたバックアップが schema 34 と元の停止状態を保持し、新 DB だけに Claude 証拠表があることを読み取り専用接続で確認した。再オープンで再移行は発生せず、曝露の停止状態も維持された。
+
+## Windows 全体回帰と提出時の照合
+
+| 最終コード `e5c34976a` の対象 | 結果 |
+| --- | --- |
+| Windows Backend 全体 | 1,530スイート、10,119件。成功10,109、失敗0、エラー0、Skip 10。前回から49件増加（Claude E2E 27、イベント21、YAML 1） |
+| Skip | 10件すべて `config/test-expected-skips.json` の試験名・理由と一致。オプションの実 Codex 2件・Copilot Runtime 1件は実行成功 |
+| 製品 Shell | 112/112。旧来84件と Claude 製品27件、YAML 1件。単独契約21件も別スイートで成功 |
+| 既存 Backend・復旧 | App Server RPC 21、Copilot 管理5・Runtime 6、旧 Codex Executor 11、Codex CLI process 7・events 7、Plan HTTP operation 1、SubAgentRunner 38、SQLite 台帳12・dispatch 所有権6。全体回帰にはチャット、/resume、Goal・DAG・Scheduler・Dot と既存実装・レビューも含む |
+| ArchUnit とアーキテクチャ | 7/7（Guard 5、SourceReport 1、PackageArchitecture 1） |
+| Spotless・Checkstyle・SpotBugs | Spotless 3,541ファイル、要変更0。Checkstyle 0件、SpotBugs 0件・解析エラー0・欠落クラス0。CI の XML gate で別途照合 |
+| Maven | `-Pfull,quality verify` は29分24秒で BUILD SUCCESS。package / verify と軽量 CLI reactor はともに成功 |
+
+事前の Red、途中のコミットで開始した回帰、選択試験の合計を Windows 全体の結果に含めていない。根拠は最終コードの `target/7b-verify-e5c34976a.log`、`7b-terminal-e5c34976a.log`、`7b-wsl-e5c34976a.log`、`7b-proof-green.log`、`7b-admin-e5c34976a.log`、`7b-native-e5c34976a.log`、Surefire XML と `target/static-analysis-gate.md`。作業開始・主要作業後・最終検証前・提出前にリモートを確認した。提出時の `origin/main` は `da2aea3c2b2195db899f0b9cfe8c8593bddb6a6b` で追加取り込みは0件。文書コミット `4d4f00975` とこの検証記録が製品検証 SHA に続く。最終の全コミットは `git log --reverse --oneline da2aea3c2..HEAD` で再現できる。
+
+## 完了判定
+
+| 対象 | 判定 | 根拠・範囲 |
+| --- | --- | --- |
+| 作業Ⅰ・7-A と R46〜R50 の統合 | PASS | PR #690 の8ジョブ、マージ後3 workflow と承認済み tree の一致 |
+| 旧 Claude Code の特性化・新旧非回帰 | PASS | 購読用 Executor、レビュー履歴・既存実装入口を維持。新 Backend 無効で従来の契約を検査 |
+| Runtime・配布物 | PASS | 固定版の公式 x64 配布物、実体・ツリーの hash、起動直前の照合と専用 home/cwd |
+| 認証・課金・所有権 | PASS | Fixture の明示登録、認証世代・原資・witness。別名、実行時失効、非 pristine DB、認証元の不一致を検査 |
+| v1 YAML・管理 CLI | PASS | 標準 type、静的管理と無効ひな形、明示モデルの offline 診断。refresh 非対応 |
+| Claude Code 製品経路・Tool-free 固定資料 | PASS | 人間承認、予算、claim、SPI、所有プロセス、ホスト検証・採否を通した製品 E2E。実 OS の隔離実証は有効化条件 |
+| Session owner | PASS | 元 Operation・instance・発行 epoch・所有 Scope、外部 UUID の一意制約と再オープン |
+| プロセス・停止・回収 | PASS | 管理プロセスと捕捉済み子孫、R47 の未読・停止・失効・drain を2 OS で検証。ホスト強制終了後の完全回収は未検証 |
+| 使用量・終端・結果不明 | PASS | エラー・不正相関・停止では元 Operation を保全。観測小計と usage unknown、推計金額、請求確定を区別 |
+| R35・R38・R50 | PASS | 共通の SPI・採否を保持し、2 CLI の実利用箇所でプロセスと有界ストリーム処理を再利用 |
+| 全体品質 | PASS | Windows 全体回帰、WSL2 関連試験、軽量 CLI、静的解析、package / verify と Native 設定の照合 |
+| Phase 7-B / Phase 7 全体 | PASS / PASS | 手動の限定資料レビューを実装し、独立レビューに提出可能 |
+| 実環境有効化 | NOT READY | 実資格情報、課金、実効隔離、外部発行回数と異常終了後の保証は配備別の立証待ち |
+| Phase 8 | 独立レビュー承認後に着手可 | R34 と R37、上位 Run の所有者・公開範囲を手動経路とは別に検証する |
+
+今回の設計・実装に追加の利用者判断はない。Phase 7-B は専用ブランチのローカルコミットまで。Phase 8・9・10-D〜F・11 の実装は未着手。
+
+文書9件の相対リンク172件と見出し参照22件を照合し、欠落0件。`git diff --check` と製品・テスト・ビルド設定の検証 SHA との差分照合も成功した。
