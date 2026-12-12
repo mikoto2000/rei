@@ -32,6 +32,12 @@ S 内の論理名には delegation_ を付与する案。ID はホスト発行�
 
 追加表のキーは公開名・JSON の順序・nullable 値に依存させない。既存の `attempts UNIQUE(project,session,principal,admission)` は試行ごとの派生キー、`operations UNIQUE(attempt_id,ordinal)` は個別 intent を守る。上位の安定した admission と原簿の admission 文字列を区別する。保護データは owner 別、容量上限付き、通常の CLI・通知は digest と安全な状態だけ。
 
+### 受付と CAS の補足
+
+- 旧行に新しい外部 ID を捏造しない。activation の origin は予定発火のような複合値も含む固定の元キー。Local は `(admission,seq,child_run,checkpoint_ref)` の専用関連と宛先別の結果版を使い、外部 Attempt FK が必要な表には書かない。owner を特定できない揮発 Run は再開不可。
+- 親の停止は起票側で新しい slot の割当を閉じ、S の root 停止版を CAS してから子停止を配送する。途中障害では未反映の停止意図も起動時照合の対象。親状態を確定できない間は発行も採用も禁止。lease と同じく停止版を読んだだけでは競合を防げないので、子の claim と採用は root の現行版条件つきで確定する。
+- 新規の口座枠は既存 operation / debit から導出できない単位のみ。既存判定と独立した予約表の両方で同じ SPENT を足さない。複数行の読取り競合では writer 取得後に版を検査し、BUSY や CAS 不一致を残枠ありと解釈しない。再評価は同じ receipt に限り、未確定な発行を反復しない。
+
 ## 保存順序
 
 1. 元サービスが現在の親状態・世代と一緒に起票を commit。S の同一キーを検索し、未登録なら受付と適用する経路を確定。計画を固定し準備する。既存 owner への再配送は照会だけ。同一 DB 内でも別 writer を入れ子にしない。
