@@ -1,13 +1,15 @@
 # エージェント委譲基盤　Phase 8-0 詳細設計案
 
-**設計レビュー提出可。実装は未着手。** [PR #691](https://github.com/mikoto2000/rei/pull/691) に統合された六つの Backend を、既存の親 Run・業務から安全に使うための案。作業基準は `13d55ff9f1a0aa7d2c8407cbe17c10f186f8b542`。この文書群の追加クラス、テーブル、操作は提案であり、権限の付与や有効化を行わない。
+**設計レビュー提出可。実装は未着手。** [PR #691](https://github.com/mikoto2000/rei/pull/691) に統合された六つの Backend を、既存の親 Run・業務から安全に使うための案。実装を調査した main は `13d55ff9f1a0aa7d2c8407cbe17c10f186f8b542`。この文書群の追加クラス、テーブル、操作は提案であり、権限の付与や有効化を行わない。
 
 ## まず確認すること
 
 1. [現行調査と根拠](current-implementation-inventory.md)で、親 Plan HTTP、Goal 予約、三つの DB、旧実装の commit 時点を確認する。
 2. [上位実行と Activation](upper-execution-and-activation.md)で、元の発火・個別の受付・試行・外部発行を分ける。親が消えても証拠と責任を残す。
 3. [R34 七判断](standing-grant-design-r34.md)では個別の許可を分離し、原資の消費と未確定曝露は全利用者に共通の上限で検査する。[R37 四つの認可](host-tool-and-disclosure-design-r37.md)では資料取得が成功した後も、開示と追加推論を止められるようにする。
-4. [実装順と合格条件](implementation-roadmap.md)、[利用者判断](user-decision-points.md)、[設計の自己レビュー](design-review.md)を確認する。P8-U1 は F の評価条件だけに関係する。
+4. [実装順と合格条件](implementation-roadmap.md)、[確定判断 P8-U1=C](confirmed-decisions.md)、[レビュー対応と設計の正本](review-r56-r62.md)、[今回の検証・自己レビュー](review-r56-r62-verification.md)を確認する。8-A は対象設計の承認と着手依頼後に開始可能。
+
+独立レビュー対象は `b96b07d76ae71d268cc5c2b304ff3943d31cbe27`。当時の[選択肢](user-decision-points.md)と[初回の自己レビュー](design-review.md)は履歴として参照する。
 
 ## 詳細設計と依頼書
 
