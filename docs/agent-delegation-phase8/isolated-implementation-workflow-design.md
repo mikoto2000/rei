@@ -78,3 +78,22 @@ evaluation:
 5. 外部成功後に停止したら人の reconcile で同じ claim、実 ref、親・tree、実行記録を照合。期待 new と証拠が一致なら結果だけ補記。old のままでも未実行とは限らない。別 commit や ref の巻戻し、証跡不足は UNKNOWN を保持。作り直し・再 merge・強制更新を拒否。受付重複は現状態を返す。
 
 各段階の照会・停止は [CLI](cli-and-tool-contract.md)、障害注入は [F 群](test-strategy.md)。計画・提案の成立だけでは F 完了としない。隔離済み Fixture で受領後の二段階の Git 操作まで通し、実配備の能力とは分けて報告する。
+
+## R62 既存契約との比較
+
+比較対象は旧実装依頼・直接実装とそれぞれの提案者。レビュー固有機能を実装の既得能力に含めない。右列は計画であり、同等性は入口・利用者・配備ごとに確認する。
+
+| 能力 | 現行の到達点・根拠 | 8-F 限定経路と残差 |
+|---|---|---|
+| 仕様・要求 | ImplementationRequestService は仕様 hash、版、由来、許可パス、基準・recipe、認可、claim を保存。直接入口の条件は別。[ImplementationRequestServiceTest](../../src/test/java/dev/mikoto2000/rei/externalagent/ImplementationRequestServiceTest.java) | 既存要求を参照して新 revision に個別承認。自動許可・既決定を移さない |
+| 提案・編集 | [CodexExternalAgentExecutor](../../src/main/java/dev/mikoto2000/rei/externalagent/CodexExternalAgentExecutor.java) と [ClaudeCodeExternalAgentExecutor](../../src/main/java/dev/mikoto2000/rei/externalagent/ClaudeCodeExternalAgentExecutor.java) は構造化提案。ImplementationProposal.Edit の path、expectedSha256、replacement をホストが検査。[ImplementationProposalTest](../../src/test/java/dev/mikoto2000/rei/externalagent/ImplementationProposalTest.java) は全 baseline・二件目の公開失敗も検査 | Local から同じ限定置換を受け隔離適用。旧 CLI の選択・出力・予算を代替できるとは限らない |
+| 新規・削除・移動 | 既存 regular file と固定 manifest が必要。この提案形式に作成・削除・rename はない。空文字置換は削除ではなく、内部 Move は書込み処理 | いずれも拒否。旧にこれらがある前提で拡張しない |
+| テスト | IsolatedImplementationService の作業領域で管理者 recipe と SelfPatchReviewService.verify。[IsolatedImplementationServiceTest](../../src/test/java/dev/mikoto2000/rei/externalagent/IsolatedImplementationServiceTest.java) が失敗・想定外ファイル・汚れを検査 | 分離した使い捨て環境。旧 recipe ごとに依存物、再現性、出力、隔離の差を照合 |
+| 評価・受領 | 客観結果、別保存の PARENT_LLM、READY_FOR_APPROVAL と明示 merge。現行の成功を新しい受領に転用できない | P8-U1=C の独立評価と人の受領を追加。旧評価・判断・受領に相当する証拠は種別を変えない |
+| commit | 旧は技術検証後に専用作業領域で commit し receipt を保存。新方式の事前 commit 承認・claim を旧に仮定しない | 人の受領後に別承認、管理 ref 限定 CAS。生成順序・対象に差 |
+| merge | 元の clean な親で指定 hash、owner、基準、作業領域の再検証と .merge-claim、--no-ff。競合後の状態も残る | 別決定・保護検査・両 ref の期待値で管理対象のみ。一般の checkout へ統合不可 |
+| Runtime・Session | [CodexImplementationAdapterTest](../../src/test/java/dev/mikoto2000/rei/externalagent/CodexImplementationAdapterTest.java) は read-only と共有予算、[ClaudeImplementationAdapterTest](../../src/test/java/dev/mikoto2000/rei/externalagent/ClaudeImplementationAdapterTest.java) は Tool-free と永続化なし。Codex 実装は新規 ephemeral 要求で外部 Session 指定拒否。Claude 実装も新規。旧レビューの継続は別契約 | Local の新規 Run のみ。旧レビュー Session、履歴、参照・継続権は元 owner が保持 |
+| 認証・課金 | 旧 Codex は既存 CLI の環境・登録を個別確認。Claude 旧は auth status で claude.ai 購読を確認。Phase 7-B の API 専用経路とは異なる | Local 登録・利用枠を別確認。購読を API、旧環境を別原資へ暗黙移行しない |
+| 停止・復旧・保全 | 既存 request の不明・再起動時の receipt 照合、Worktree・commit・merge claim と未統合成果。旧に存在しない証跡を成功扱いしない | R56・R57 と個別 Git claim。未受領・却下・未マージ・副作用不明を元の権限で照合可能に保つ |
+
+**四判定を別欄で提出する。** 限定実装 PASS は要求から実際の分離テスト、独立評価、人間採否、両 Git 操作、障害復旧までの製品経路と非回帰を必要とする。配備の READY / NOT READY / UNVERIFIED は実効能力の証拠で決める。同等性は全契約の実証で PASS、差があれば PARTIAL、未調査は UNVERIFIED。撤去は [Phase 9 の正式ゲート](../agent-delegation-phase1/phase1-f/implementation-briefs/phase-09.md#r62-経路別の切替と撤去判定)でのみ GO。現時点は限定設計、実機未検証、比較上の差あり、撤去 HOLD。
