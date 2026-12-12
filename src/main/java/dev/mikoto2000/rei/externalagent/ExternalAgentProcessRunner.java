@@ -201,7 +201,7 @@ public class ExternalAgentProcessRunner {
 
   /** 外部エージェントへの委譲に関する後片付けを処理する。 */
   private static void cleanup(Process process, Set<ProcessHandle> known) {
-    cleanup(process, known, Long.MAX_VALUE);
+    cleanup(process, known, Long.MAX_VALUE, process::destroyForcibly);
   }
 
   /** Tracks descendants only while the owned root and its start time can be verified. */
@@ -221,16 +221,22 @@ public class ExternalAgentProcessRunner {
     @Override
     public void close() {
       try {
-        cleanup(process, children, System.nanoTime() + TimeUnit.SECONDS.toNanos(1));
+        // Process.destroyForcibly() can synchronously close a pipe held by a blocked writer.
+        cleanup(
+            process,
+            children,
+            System.nanoTime() + TimeUnit.SECONDS.toNanos(1),
+            process.toHandle()::destroyForcibly);
       } finally {
-        if (process.isAlive()) process.destroyForcibly();
+        if (process.isAlive()) process.toHandle().destroyForcibly();
       }
       if (process.isAlive() || children.stream().anyMatch(ProcessHandle::isAlive))
         throw new IllegalStateException("Owned process cleanup incomplete");
     }
   }
 
-  private static void cleanup(Process process, Set<ProcessHandle> known, long waitUntil) {
+  private static void cleanup(
+      Process process, Set<ProcessHandle> known, long waitUntil, Runnable terminateRoot) {
     rememberDescendants(process, known);
     // Kill children while their parent can still reap them; retain handles across parent exit.
     List<ProcessHandle> children = new ArrayList<>(known);
@@ -259,7 +265,7 @@ public class ExternalAgentProcessRunner {
       }
     }
     try {
-      if (process.isAlive()) process.destroyForcibly();
+      if (process.isAlive()) terminateRoot.run();
       process.waitFor(1, TimeUnit.SECONDS);
     } catch (InterruptedException failure) {
       interrupted = true;

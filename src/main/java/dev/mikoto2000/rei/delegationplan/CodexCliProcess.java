@@ -49,8 +49,8 @@ final class CodexCliProcess {
       int limit) {
     Path root = null;
     Process[] child = new Process[1];
-    var stdin = new java.util.concurrent.atomic.AtomicReference<CompletableFuture<Void>>();
-    ExternalAgentProcessRunner.OwnedTree tree = null;
+    boolean keepHome = false;
+    var haltInput = new java.util.concurrent.atomic.AtomicBoolean();
     try {
       root = Files.createTempDirectory("rei-codex-cli-").toRealPath();
       var probeHome = Files.createDirectory(root.resolve("probe"));
@@ -68,52 +68,66 @@ final class CodexCliProcess {
         journal.launchIntent();
         try {
           child[0] = builder.start();
-          var process = child[0];
-          stdin.set(
-              read(() -> {
-                try (var stream = process.getOutputStream()) {
-                  if (stopped.getAsBoolean() || !remaining.get().isPositive())
-                    throw new IOException("Codex input revoked");
-                  stream.write(input);
-                }
-              }));
         } catch (IOException unavailable) {
           throw new IllegalStateException("Codex exec could not start");
         }
       });
       Process process = child[0];
-      tree = new ExternalAgentProcessRunner.OwnedTree(process);
+      var tree = new ExternalAgentProcessRunner.OwnedTree(process);
       var events = new CodexCliEvents(limit, journal::observe);
       var stdout = read(() -> events.read(process.getInputStream()));
       var stderr = read(() -> discard(process.getErrorStream(), Math.min(65536, limit)));
+      var stdin =
+          read(() ->
+              send(
+                  process,
+                  input,
+                  () ->
+                      haltInput.get() || stopped.getAsBoolean() || !remaining.get().isPositive()));
+      var io = CompletableFuture.allOf(stdin, stdout, stderr);
       boolean active = true;
-      while (process.isAlive()) {
-        if (tree.hasDescendants()
-            || stopped.getAsBoolean()
-            || !remaining.get().isPositive()
-            || stdin.get().isCompletedExceptionally()
-            || stdout.isCompletedExceptionally()
-            || stderr.isCompletedExceptionally()) {
-          active = false;
-          break;
-        }
-        process.waitFor(25, TimeUnit.MILLISECONDS);
-      }
-      tree.close();
-      tree = null;
+      boolean reaped = false;
       boolean drained = false;
       try {
-        CompletableFuture.allOf(stdout, stderr, stdin.get()).get(2, TimeUnit.SECONDS);
-        drained = true;
-      } catch (java.util.concurrent.TimeoutException
-          | java.util.concurrent.ExecutionException incomplete) {
-        // Preserve already journaled observations; both EOFs are required for adoption.
+        while (process.isAlive()) {
+          if (tree.hasDescendants()
+              || stopped.getAsBoolean()
+              || !remaining.get().isPositive()
+              || stdin.isCompletedExceptionally()
+              || stdout.isCompletedExceptionally()
+              || stderr.isCompletedExceptionally()) {
+            active = false;
+            break;
+          }
+          process.waitFor(25, TimeUnit.MILLISECONDS);
+        }
+      } finally {
+        haltInput.set(true);
+        try {
+          tree.close();
+          reaped = true;
+        } finally {
+          try {
+            io.get(2, TimeUnit.SECONDS);
+            drained = true;
+          } catch (java.util.concurrent.TimeoutException
+              | java.util.concurrent.ExecutionException incomplete) {
+            // A failed writer does not close the receipt channel before the shared drain deadline.
+          } finally {
+            events.closeObservation();
+            keepHome = !reaped || !io.isDone();
+            String inputIssue = null;
+            if (!stdin.isDone()) inputIssue = "STDIN_UNCONFIRMED";
+            else if (stdin.isCompletedExceptionally()) inputIssue = "STDIN_INCOMPLETE";
+            journal.exited(
+                process.isAlive() ? null : process.exitValue(), drained && reaped, inputIssue);
+          }
+        }
       }
-      events.closeObservation();
-      Integer exit = process.isAlive() ? null : process.exitValue();
-      journal.exited(exit, drained);
       if (!drained) throw new IllegalStateException("Incomplete Codex stream");
-      return events.finish(Integer.valueOf(0).equals(exit), active && !stopped.getAsBoolean());
+      return events.finish(
+          process.exitValue() == 0,
+          active && !stopped.getAsBoolean() && remaining.get().isPositive());
     } catch (IOException e) {
       throw new IllegalStateException("Codex runtime I/O failed");
     } catch (InterruptedException e) {
@@ -121,8 +135,10 @@ final class CodexCliProcess {
       throw new IllegalStateException("Codex runtime interrupted");
     } finally {
       if (child[0] != null) {
-        if (tree != null) tree.close();
-        else if (child[0].isAlive()) child[0].destroyForcibly();
+        if (child[0].isAlive()) {
+          keepHome = true;
+          new ExternalAgentProcessRunner.OwnedTree(child[0]).close();
+        }
         // Close asynchronously: an inherited pipe held by an escaped child must not delay return.
         Thread.startVirtualThread(() -> {
           try {
@@ -133,7 +149,19 @@ final class CodexCliProcess {
           }
         });
       }
-      if (root != null) remove(root);
+      if (root != null && !keepHome) remove(root);
+    }
+  }
+
+  private static void send(Process process, byte[] input, BooleanSupplier revoked)
+      throws IOException {
+    try (var stream = process.getOutputStream()) {
+      for (int offset = 0; offset < input.length; ) {
+        if (revoked.getAsBoolean()) throw new IOException("Codex input revoked");
+        int count = Math.min(8192, input.length - offset);
+        stream.write(input, offset, count);
+        offset += count;
+      }
     }
   }
 

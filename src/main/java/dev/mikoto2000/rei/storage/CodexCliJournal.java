@@ -78,12 +78,19 @@ public final class CodexCliJournal {
   }
 
   public void exited(Integer code, boolean drained) {
+    exited(code, drained, null);
+  }
+
+  public void exited(Integer code, boolean drained, String inputIssue) {
     update(
-        "UPDATE delegation_cli_processes SET exit_code=?,drained=?"
+        "UPDATE delegation_cli_processes SET exit_code=?,drained=?,anomaly=CASE WHEN ? IS NULL THEN anomaly WHEN anomaly IS NULL THEN ? ELSE anomaly||'/'||? END"
             + OWNER
             + " AND drained IS NULL",
         code,
         drained ? 1 : 0,
+        inputIssue,
+        inputIssue,
+        inputIssue,
         instance,
         lease.attempt(),
         lease.epoch());

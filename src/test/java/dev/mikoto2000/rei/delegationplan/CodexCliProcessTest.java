@@ -68,7 +68,7 @@ class CodexCliProcessTest {
     assertThatThrownBy(() -> run("cli-closed-input", new byte[160 * 1024], () -> false))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("Incomplete Codex stream");
-    verify(journal).exited(anyInt(), eq(false));
+    verify(journal).exited(anyInt(), eq(false), eq("STDIN_INCOMPLETE"));
     assertThat(Files.readAllLines(root.resolve("issued"))).hasSize(1);
   }
 
@@ -95,7 +95,7 @@ class CodexCliProcessTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("Incomplete Codex stream");
     verify(journal).launchIntent();
-    verify(journal).exited(anyInt(), eq(false));
+    verify(journal).exited(anyInt(), eq(false), eq("STDIN_INCOMPLETE"));
     assertThat(checks.get()).isGreaterThanOrEqualTo(2);
   }
 
@@ -106,7 +106,7 @@ class CodexCliProcessTest {
             () -> run("cli-hash", new byte[160 * 1024], () -> Thread.currentThread() != caller))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("Incomplete Codex stream");
-    verify(journal).exited(anyInt(), eq(false));
+    verify(journal).exited(anyInt(), eq(false), eq("STDIN_INCOMPLETE"));
     if (Files.exists(root.resolve("digest"))) {
       assertThat(Files.readString(root.resolve("digest")))
           .isEqualTo(
