@@ -579,4 +579,111 @@ public final class GrantBook {
                     activation)
                 == 1);
   }
+
+  public Map<String, Object> changeLimit(
+      Candidate v,
+      long expected,
+      int value,
+      int maximum,
+      String actor,
+      String reason,
+      Instant now) {
+    if (value < 1 || value > maximum || reason == null || reason.isBlank() || reason.length() > 256)
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    return db.transaction(c -> {
+      verify(db, c, v.scope());
+      check(
+          update(
+                  c,
+                  "UPDATE delegation_grant_books SET ceiling=? WHERE scope=? AND serial=? AND ceiling>0",
+                  value,
+                  v.scope(),
+                  expected)
+              == 1);
+      append(db, c, v.scope(), null, "limit", actor, reason, now, Integer.toString(value));
+      return Map.of("ceiling", value, "serial", expected + 1);
+    });
+  }
+
+  public String cancellable(Scope owner, String name, String config, Long revision) {
+    return db.read(c -> {
+      String lineage =
+          text(
+              c,
+              """
+              SELECT h.lineage FROM delegation_grant_authorities h JOIN delegation_grant_requests r USING(lineage)
+              WHERE h.project=? AND h.session=? AND h.principal=? AND r.name=?
+                AND (? IS NULL OR r.revision=?)
+                AND (NOT EXISTS(SELECT 1 FROM delegation_grant_books b WHERE b.scope=h.scope AND b.ceiling>0)
+                     OR (? IS NOT NULL AND h.revision=?))
+              """,
+              owner.project(),
+              owner.session(),
+              owner.principal(),
+              name,
+              config,
+              config,
+              config,
+              revision);
+      check(lineage != null);
+      return lineage;
+    });
+  }
+
+  public List<Map<String, Object>> list(Scope owner, String activation, Instant now) {
+    return db.read(c -> {
+      var records =
+          rows(
+              c,
+              """
+              SELECT h.purpose,h.lineage,h.scope,h.state,h.revision,h.review,
+                coalesce(q.name,(SELECT name FROM delegation_grant_aliases x WHERE x.lineage=h.lineage ORDER BY rowid DESC LIMIT 1)) AS grantName,
+                q.revision AS config
+              FROM delegation_grant_authorities h LEFT JOIN delegation_grant_requests q USING(lineage)
+              WHERE h.project=? AND h.session=? AND h.principal=? ORDER BY h.rowid
+              """,
+              owner.project(),
+              owner.session(),
+              owner.principal());
+      for (var entry : records) {
+        String scope = (String) entry.remove("scope");
+        String lineage = (String) entry.get("lineage");
+        String name = (String) entry.remove("grantName");
+        entry.put("grant", name);
+        entry.put(
+            "aliases",
+            rows(c, "SELECT name FROM delegation_grant_aliases WHERE lineage=?", lineage));
+        var status = new SqliteDelegationLedger(db).grantStatus(lineage, now);
+        entry.put("record", status);
+        long used =
+            count(
+                c,
+                "SELECT count(*) FROM delegation_grant_debits WHERE lineage=? AND activation=?",
+                lineage,
+                activation);
+        if (activation != null) {
+          entry.put("activationConsumed", used);
+          entry.put(
+              "activationRemaining",
+              Math.max(0, (int) status.getOrDefault("perActivation", 0) - used));
+        }
+        entry.put(
+            "lifetimeRemaining",
+            Math.max(
+                0,
+                (int) status.getOrDefault("lifetime", 0)
+                    - (int) status.getOrDefault("consumed", 0)));
+        long ceiling = limit(c, scope);
+        entry.put("mode", ceiling == 0 ? "single" : "multi");
+        entry.put("ceiling", ceiling);
+        entry.put("shared", shared(c, scope));
+        entry.put(
+            "recovery",
+            "LEGACY_UNRESOLVED".equals(entry.get("state"))
+                ? "offline reconciliation"
+                : "compare / review / revoke");
+      }
+      return records;
+    });
+  }
 }

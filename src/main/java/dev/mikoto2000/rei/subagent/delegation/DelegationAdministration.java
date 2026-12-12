@@ -451,6 +451,8 @@ public final class DelegationAdministration {
 
   public External grantTarget(String id) {
     var snapshot = config.snapshot();
+    if (snapshot.policies().values().stream().filter(p -> p.grants().containsKey(id)).count() != 1)
+      throw new DelegationProblem(Code.INVALID_CONFIGURATION);
     var matches = new java.util.ArrayList<External>();
     for (var agent : snapshot.agents().values()) {
       var policy = snapshot.policies().get(agent.policy());

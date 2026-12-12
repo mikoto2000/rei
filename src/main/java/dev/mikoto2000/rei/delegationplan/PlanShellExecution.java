@@ -556,36 +556,107 @@ public final class PlanShellExecution
         : operation.get();
   }
 
+  /**
+   * Installed only by an exclusive Host with a verified all-writer deployment. No default reviewer.
+   */
+  public record GrantManager(String actor, int maximum) {}
+
+  @FunctionalInterface
+  public interface GrantReviewer {
+    GrantManager authenticate(ReadingRun selected, String billingScope);
+  }
+
+  private volatile GrantReviewer reviewer;
+
+  public synchronized void installGrantReviewer(GrantReviewer verified) {
+    if (reviewer != null || !independentWitness)
+      throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    reviewer = java.util.Objects.requireNonNull(verified);
+  }
+
   @Override
-  public Object grants(ReadingRun selected, String action, String id, String expect) {
+  public Object manageGrants(ReadingRun selected, String action, String id, GrantChange change) {
     SubAgentRunner.requireShellDelegationOwner(selected);
-    var owner = selected;
-    if ("list".equals(action))
-      return administration.configuredGrants().stream()
-          .map(name ->
-              Map.of(
-                  "grant",
-                  name,
-                  "record",
-                  ledger
-                      .reviewedGrant(PlanDisclosure.scope(owner), name, null)
-                      .map(lineage -> ledger.grantStatus(lineage, clock.instant()))
-                      .orElseGet(() -> Map.of("state", "APPROVAL_REQUIRED"))))
-          .toList();
+    var scope = PlanDisclosure.scope(selected);
+    if ("list".equals(action)) {
+      var entries = grants.book.list(scope, change.activation(), clock.instant());
+      for (String name : administration.configuredGrants()) {
+        var grant = administration.grantTarget(name).policy().grants().get(name);
+        if (grant.projects().contains(scope.project())
+            && entries.stream().noneMatch(m -> name.equals(m.get("grant"))))
+          entries.add(Map.of("grant", name, "record", Map.of("state", "APPROVAL_REQUIRED")));
+      }
+      return entries;
+    }
+    if ("split".equals(action) || "merge".equals(action))
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    if ("compare".equals(action)) return manageHeld(selected, action, id, change);
+    return administration.changeAuthority(
+        () -> database.withWriterLock(() -> manageHeld(selected, action, id, change)));
+  }
+
+  private Object manageHeld(ReadingRun owner, String action, String id, GrantChange change) {
     if ("revoke".equals(action)) {
-      administration.changeAuthority(() -> {
-        ledger.revokeReviewedGrant(PlanDisclosure.scope(owner), id, expect);
-        return null;
-      });
+      ledger.revokeGrant(
+          grants.book.cancellable(
+              PlanDisclosure.scope(owner), id, change.config(), change.version()));
       return Map.of("grant", id, "state", "REVOKED");
     }
     var target = administration.grantTarget(id);
-    if (expect != null && !expect.equals(target.snapshot().revision()))
+    String config = target.snapshot().revision();
+    if (change.config() != null && !change.config().equals(config))
       throw new DelegationProblem(Code.CONFLICT);
     var grant = target.policy().grants().get(id);
-    return grants.apply(
-        grants.prepare(
-            owner, target, binding(target, owner), grant, true, PlanDisclosure.PRINCIPAL, null));
+    var profile = binding(target, owner);
+    if ("apply".equals(action)) {
+      if (change.review() != null && change.config() == null)
+        throw new DelegationProblem(Code.CONFLICT);
+      return grants.apply(
+          grants.prepare(
+              owner, target, profile, grant, true, PlanDisclosure.PRINCIPAL, change.review()));
+    }
+    var installed = reviewer;
+    if (installed == null) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    var manager = installed.authenticate(owner, profile.billingScope());
+    if (manager == null
+        || manager.actor() == null
+        || manager.actor().isBlank()
+        || manager.actor().equals(PlanDisclosure.PRINCIPAL))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var candidate = grants.candidate(owner, target, profile, grant);
+    if ("compare".equals(action)) {
+      var result = new java.util.LinkedHashMap<>(grants.book.compare(candidate));
+      result.put("config", config);
+      result.put("maximum", manager.maximum());
+      return result;
+    }
+    if (change.serial() == null || change.config() == null)
+      throw new DelegationProblem(Code.CONFLICT);
+    if ("limit".equals(action) && change.limit() != null)
+      return grants.book.changeLimit(
+          candidate,
+          change.serial(),
+          change.limit(),
+          manager.maximum(),
+          manager.actor(),
+          change.reason(),
+          clock.instant());
+    if (!"review".equals(action)
+        || change.kind() == null
+        || change.purpose() != null && change.version() == null)
+      throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+    var prior = (Number) grants.book.compare(candidate).get("ceiling");
+    if (prior.intValue() > manager.maximum()) throw new DelegationProblem(Code.PROFILE_DENIED);
+    return grants.book.review(
+        candidate,
+        change.kind(),
+        change.purpose(),
+        change.serial(),
+        change.version() == null ? 0 : change.version(),
+        manager.actor(),
+        change.reason(),
+        prior.intValue() > 0 ? prior.intValue() : manager.maximum(),
+        clock.instant());
   }
 
   @Override
