@@ -76,7 +76,7 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
                 new Operation(
                     op.ordinal(),
                     op.terminal(),
-                    op.observedTokens(),
+                    "copilot".equals(runtime.get("backend")) ? null : op.observedTokens(),
                     op.validatedRef() != null,
                     result.state() == SqliteDelegationLedger.State.COMPLETE
                         ? summary(scope, op.validatedRef())

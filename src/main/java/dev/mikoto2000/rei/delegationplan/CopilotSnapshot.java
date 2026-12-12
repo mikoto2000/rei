@@ -135,20 +135,43 @@ final class CopilotSnapshot {
                 finalMessage);
           }
 
-          public void usage(List<CopilotTurn.Usage> samples) {
+          public void usage(List<CopilotTurn.Usage> samples, Long subtotal) {
+            update(
+                """
+                UPDATE delegation_copilot_sessions SET
+                  usage_samples=json_set(COALESCE(usage_samples,'{}'),'$.calls',json(?)),
+                  observed_tokens=COALESCE(?,observed_tokens)
+                """
+                    + OWNER
+                    + " AND stage IN ('SEND_INTENT','RECEIVED')",
+                encode(samples),
+                subtotal,
+                instance,
+                lease.attempt(),
+                lease.epoch());
+          }
+
+          public void evidence(String kind, java.util.Map<String, ?> fields) {
+            update(
+                "UPDATE delegation_copilot_sessions SET usage_samples=json_set(COALESCE(usage_samples,'{}'),?,json(?))"
+                    + OWNER,
+                "$." + kind,
+                encode(fields),
+                instance,
+                lease.attempt(),
+                lease.epoch());
+          }
+
+          private String encode(Object fields) {
             try {
-              String encoded = StorageDatabase.JSON.writeValueAsString(samples);
-              update(
-                  "UPDATE delegation_copilot_sessions SET usage_samples=?"
-                      + OWNER
-                      + " AND stage IN ('SEND_INTENT','RECEIVED')",
-                  encoded,
-                  instance,
-                  lease.attempt(),
-                  lease.epoch());
+              return StorageDatabase.JSON.writeValueAsString(fields);
             } catch (java.io.IOException invalid) {
-              throw new IllegalStateException("Unable to record usage");
+              throw new IllegalStateException("Unable to record Copilot observation", invalid);
             }
+          }
+
+          public void afterClose(String kind, String event) {
+            ledger.quarantineCopilotCallback(lease, instance, kind, event);
           }
 
           public void terminal(UUID event) {

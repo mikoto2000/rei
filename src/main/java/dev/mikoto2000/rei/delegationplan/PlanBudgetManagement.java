@@ -246,8 +246,16 @@ final class PlanBudgetManagement {
             actions));
     if (nativeTurn) {
       report.put("internalModelCalls", "UNKNOWN");
-      String partial = ledger.copilotSession(scope, attempt.id()).get("observed_tokens");
-      if (partial != null) report.put("observedTokenSubtotal", Long.parseLong(partial));
+      var copilot = ledger.copilotSession(scope, attempt.id());
+      if (!copilot.isEmpty()) {
+        String partial = copilot.get("observed_tokens");
+        report.put("observedTokenSubtotal", partial == null ? null : Long.valueOf(partial));
+        // Older Copilot rows also contain per-call observations without a finality proof.
+        report.put("observedTokens", null);
+        report.put("unknownUsage", (long) operations.size());
+        if (copilot.containsKey("observationAfterClose"))
+          report.put("unconfirmedExternal", (long) operations.size());
+      }
       ledger
           .appSession(scope, attempt.id())
           .ifPresent(session -> {

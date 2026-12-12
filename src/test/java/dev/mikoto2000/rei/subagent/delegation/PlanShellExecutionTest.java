@@ -204,6 +204,17 @@ class PlanShellExecutionTest {
         "product-success",
         "product-disconnect",
         "product-no-usage",
+        "product-late-usage",
+        "product-late-extra",
+        "product-late-model",
+        "product-late-turn",
+        "product-other-session",
+        "product-checkpoint",
+        "product-old-sample",
+        "product-shutdown",
+        "product-expiry",
+        "product-cancel-approval",
+        "product-foreign-accounting",
         "product-duplicate",
         "product-foreign",
         "product-foreign-user-turn",
@@ -220,6 +231,13 @@ class PlanShellExecutionTest {
         mode.endsWith("disconnect")
             || mode.endsWith("foreign")
             || mode.endsWith("foreign-user-turn")
+            || mode.endsWith("foreign-accounting")
+            || mode.endsWith("late-extra")
+            || mode.endsWith("late-model")
+            || mode.endsWith("late-turn")
+            || mode.endsWith("shutdown")
+            || mode.endsWith("expiry")
+            || mode.endsWith("cancel-approval")
             || mode.endsWith("fallback")
             || mode.endsWith("tool-usage")
             || mode.endsWith("permission")
@@ -614,7 +632,7 @@ class PlanShellExecutionTest {
             clock.advance(Duration.ofSeconds(window.elapsed()));
           });
         }
-        if ("denied".equals(appMode)) {
+        if ("denied".equals(appMode) || "product-cancel-approval".equals(appMode)) {
           var authoritative =
               new org.springframework.jdbc.core.JdbcTemplate(
                   new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db")));
@@ -679,20 +697,23 @@ class PlanShellExecutionTest {
         Files.writeString(source, "replacement");
         output.getBuffer().setLength(0);
         var changing = new java.util.concurrent.CompletableFuture<Void>();
-        if ("product-stop".equals(appMode) || "product-revoked".equals(appMode)) {
+        if (copilotMode
+            && Set.of(
+                    "product-stop", "product-revoked", "product-expiry", "product-cancel-approval")
+                .contains(appMode)) {
           Thread.ofVirtual()
               .start(() -> {
                 try {
                   var scope =
                       new SqliteDelegationLedger.Scope(
                           stoppingOwner.projectId(), stoppingOwner.conversationId(), "local-shell");
-                  long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-                  while (!"RECEIVED".equals(ledger.copilotSession(scope, id).get("stage"))) {
-                    if (System.nanoTime() > until)
-                      throw new AssertionError("Missing Copilot receipt");
-                    Thread.sleep(20);
-                  }
+                  org.awaitility.Awaitility.await()
+                      .atMost(Duration.ofSeconds(10))
+                      .until(
+                          () -> "RECEIVED".equals(ledger.copilotSession(scope, id).get("stage")));
                   if (appMode.endsWith("stop")) ledger.stop(scope, id);
+                  else if (appMode.endsWith("expiry")) clock.advance(Duration.ofHours(1));
+                  else if (appMode.endsWith("cancel-approval")) onReceipt.get().run();
                   else
                     Files.writeString(root.resolve("copilot-test-token"), "revoked-fixture-token");
                   changing.complete(null);
@@ -716,27 +737,118 @@ class PlanShellExecutionTest {
           var attempt = ledger.inspect(scope, id).orElseThrow();
           assertThat(attempt.operations()).hasSize(1);
           assertThat(attempt.state().name()).isEqualTo(disconnect ? "UNKNOWN" : "COMPLETE");
-          if (!disconnect && !appMode.endsWith("no-usage"))
-            assertThat(attempt.operations().getFirst().observedTokens()).isEqualTo(14L);
-          else assertThat(attempt.operations().getFirst().observedTokens()).isNull();
+          assertThat(attempt.operations().getFirst().observedTokens()).isNull();
           var journal = ledger.copilotSession(scope, id);
+          if (Set.of(
+                  "product-late-usage",
+                  "product-duplicate",
+                  "product-success",
+                  "product-permission",
+                  "product-stop",
+                  "product-revoked",
+                  "product-expiry",
+                  "product-cancel-approval",
+                  "product-tool-usage")
+              .contains(appMode))
+            assertThat(journal).containsEntry("observed_tokens", "14").containsKey("idle_event");
+          if (appMode.endsWith("late-extra"))
+            assertThat(journal).containsEntry("observed_tokens", "28").containsKey("idle_event");
+          if (appMode.endsWith("foreign-accounting")
+              || appMode.endsWith("other-session")
+              || appMode.endsWith("late-turn")
+              || appMode.endsWith("no-usage"))
+            assertThat(journal).doesNotContainKey("observed_tokens");
           assertThat(journal)
               .containsEntry("stage", appMode.endsWith("disconnect") ? "SEND_INTENT" : "RECEIVED");
           if (!disconnect) {
             assertThat(journal)
                 .containsKeys("idle_event", "turn", "final_message")
                 .containsEntry("abort_requested", "0");
-            if (!appMode.endsWith("no-usage")) assertThat(journal).containsKey("usage_samples");
+            if (!appMode.endsWith("no-usage") && !appMode.endsWith("other-session"))
+              assertThat(journal).containsKey("usage_samples");
           }
           var reopened = new SqliteDelegationLedger(new StorageDatabase(root.resolve("data")));
+          assertThat(reopened.copilotSession(scope, id)).isEqualTo(journal);
+          if (appMode.endsWith("old-sample")) {
+            var sample = JSON.readTree(journal.get("usage_samples")).path("calls").get(0);
+            assertThat(sample.path("sequence").asLong()).isEqualTo(3L);
+            assertThat(sample.path("modelMultiplier").asDouble()).isEqualTo(3.0);
+            assertThat(journal).containsEntry("observed_tokens", "14");
+          }
+          if (appMode.endsWith("checkpoint"))
+            assertThat(
+                    JSON.readTree(journal.get("usage_samples"))
+                        .path("checkpoint")
+                        .path("watermark")
+                        .asLong())
+                .isEqualTo(3L);
+          if (appMode.endsWith("shutdown"))
+            assertThat(
+                    JSON.readTree(journal.get("usage_samples"))
+                        .path("shutdown")
+                        .path("nanoAiu")
+                        .asDouble())
+                .isEqualTo(5.0);
+          if (Set.of(
+                  "product-stop",
+                  "product-permission",
+                  "product-revoked",
+                  "product-expiry",
+                  "product-cancel-approval")
+              .contains(appMode))
+            assertThat(journal)
+                .containsEntry("abort_requested", "1")
+                .containsEntry("abort_accepted", "1");
           command.configureAttempts(new PlanAttemptAdministration(reopened, clock));
           output.getBuffer().setLength(0);
           assertThat(shell.execute("attempt", "show", id, "--format", "json")).isZero();
           assertThat(output.toString())
               .contains(journal.get("operation"), journal.get("session"), attempt.state().name());
           assertThat(shell.execute("attempt", "reconcile", id)).isZero();
-          for (String view : List.of("usage", "exposure", "holds"))
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute("budget", "usage", id, "--format", "json")).isZero();
+          var accounting = JSON.readTree(output.toString()).path("data");
+          assertThat(accounting.path("unknownUsage").asInt()).isOne();
+          assertThat(accounting.path("observedTokens").isNull()).isTrue();
+          if (journal.containsKey("observed_tokens"))
+            assertThat(accounting.path("observedTokenSubtotal").asLong())
+                .isEqualTo(Long.parseLong(journal.get("observed_tokens")));
+          else assertThat(accounting.path("observedTokenSubtotal").isNull()).isTrue();
+          for (String view : List.of("exposure", "holds"))
             assertThat(shell.execute("budget", view, id)).isZero();
+          if (appMode.equals("product-late-usage")) {
+            // Use the original issue epoch. The worker has no remaining adoption authority.
+            long issuedEpoch =
+                db.read(c -> {
+                  try (var q =
+                      c.prepareStatement("SELECT epoch FROM delegation_operations WHERE id=?")) {
+                    q.setString(1, journal.get("operation"));
+                    try (var rows = q.executeQuery()) {
+                      assertThat(rows.next()).isTrue();
+                      return rows.getLong(1);
+                    }
+                  }
+                });
+            var ownerLease = new SqliteDelegationLedger.Lease(scope, id, "retired", issuedEpoch);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    reopened.quarantineCopilotCallback(
+                        ownerLease, "wrong-instance", "session.error", "late"))
+                .isInstanceOf(IllegalStateException.class);
+            reopened.quarantineCopilotCallback(
+                ownerLease, journal.get("instance"), "session.error", "late");
+            assertThat(reopened.copilotSession(scope, id))
+                .containsEntry("observationAfterClose", "true");
+            assertThat(reopened.inspect(scope, id).orElseThrow().operations())
+                .isEqualTo(attempt.operations());
+            output.getBuffer().setLength(0);
+            assertThat(shell.execute("budget", "exposure", id, "--format", "json")).isZero();
+            assertThat(
+                    JSON.readTree(output.toString())
+                        .path("data")
+                        .path("unconfirmedExternal")
+                        .asLong())
+                .isOne();
+          }
           assertThat(shell.execute("backend", "route", "suspend", "personal")).isZero();
           assertThat(shell.execute(run)).isNotZero();
           assertThat(wire).isEmpty();
