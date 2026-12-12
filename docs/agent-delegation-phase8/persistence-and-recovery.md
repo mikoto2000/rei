@@ -43,7 +43,7 @@ S 内の論理名には delegation_ を付与する案。ID はホスト発行�
 1. 元サービスが現在の親状態・世代と一緒に起票を commit。S の同一キーを検索し、未登録なら受付と適用する経路を確定。計画を固定し準備する。既存 owner への再配送は照会だけ。同一 DB 内でも別 writer を入れ子にしない。
 2. C の ToolApprovalRepository は人の決定を `DELEGATION_PREPARED` として固定用途へ隔離する。S の approveProtected / prepareGranted で owner、保護 plan、決定 / Grant 版、残期限、予約 receipt を結合。承認待ち、中間 receipt、初回発行時の approval_consumed、業務受領は異なる。承認済み行を汎用の再利用券に戻さない。
 3. S で必要 slot の予約意図を先に固定、親原資の writer で prepare / commit、S で受領して READY にする。C の Goal は prepare 時に同じ connection の reserveLlm、COMMITTED で移管。通常 Run は [PlanShellActivations](../../src/main/java/dev/mikoto2000/rei/storage/PlanShellActivations.java).reserve の reserved=0 → 2 → 1 と call_slots を維持。2 の途中で落ちたら tryReserve を繰り返さない。失敗は不足分を勝手に補わず保留。別の物理原資は正規順に確保し、どれかが未確認なら発行なし。
-4. [PlanShellExecution](../../src/main/java/dev/mikoto2000/rei/delegationplan/PlanShellExecution.java) の withExternalFence → [ToolApprovalRepository](../../src/main/java/dev/mikoto2000/rei/core/policy/ToolApprovalRepository.java).withPreparedFence（Grant は withFence）→ S handoff の順序を維持。親停止版・有効性を同じ順序で検査し、停止側は先に当該 owner の発行禁止を確定する。C 内の承認 writer と S の writer lock は開始を直列化する短区間だけ。S を保持したまま別の C writer を待たない。M 側の停止も S の先行フェンスを通らなければ発行不可。DB lock で外部完了・人の応答を待たない。
+4. [R56 の排他順](#r56-停止の確定と排他)で S の writer monitor を先に取得する。C の承認 writer を持ってから monitor を取りに行かない。
 5. S の claim 内で時刻・lease / worker / epoch、版、現在の scope 制限、他予約、個別枠、payload を検査。Grant 初回 debit、口座予約の消費化、決定消費、POSSIBLE を同じ commit に含める。既に前払いした枠を再減算しない。現行 claim は既に scope 全体の POSSIBLE を数える。U3 の既存 predecessor 調整は承認された例外に限定し、多 Grant の便宜に使わない。
 6. commit 後に現在性を再検査し、独立 witness を同期記録。起動直前の期限と epoch も再確認。外部操作は一度のみ。Application の排他が届かない別ホスト・別 writer は有効化しない。lease 切れは所有権の失効であり、未発行の証明にはならない。
 7. 同じ operation と instance の証拠を保存。terminal と validated / adopted を分離。親反映は S の投影記録から、宛先に保存した版別 receipt で重複排除する。現行 reportParentUsage は operation 一件の INSERT 後に親へ反映するため、反映不明なら単純再加算しない。後着補足は stream と checkpoint を別記し、総量と内訳を合算しない。
@@ -67,6 +67,42 @@ S 内の論理名には delegation_ を付与する案。ID はホスト発行�
 
 各着手時に番号を採番。S は coordinator の prepare、[StorageBackup](../../src/main/java/dev/mikoto2000/rei/storage/StorageBackup.java)、migration journal、登録と verify に追加。M / C は既存 Repository の初期化と互換性を検証し、該当 writer で冪等に追加、完了版を照合する。S の版だけで他 DB の更新完了を判定しない。破壊的変換を避け、既存 ID と旧 reader を保持する。
 
-ロールアウト停止下で root / installation、各 DB の世代とスキーマ、owner ごとの最終版・件数、参照 digest、承認失効、全 claim・保護ファイルを manifest にする。複数 Grant・業務発行を開く前に、独立領域へ復元判定用の世代と重要変更（失効・予約移管・受付閉鎖・Git claim）の単調な記録を追加する案。変更前に pending、成功後に対応 digest を記録し、片方だけなら閉鎖する。既存 op-* はこれらを保証しない。全領域が同時に巻き戻された場合は外部の独立証跡か管理者の検証済み復元が必要。未確認なら新規停止を継続。
+ロールアウト停止下で root / installation、各 DB の世代とスキーマ、owner ごとの最終版・件数、参照 digest、承認失効、全 claim・保護ファイルを manifest にする。8-A の上位経路を開く前に、独立領域へ復元判定用の世代と重要変更（失効・予約移管・受付閉鎖・Git claim）の単調な記録を追加する案。変更前に pending、成功後に対応 digest を記録し、片方だけなら閉鎖する。既存 op-* はこれらを保証しない。全領域が同時に巻き戻された場合は外部の独立証跡か管理者の検証済み復元が必要。未確認なら新規停止を継続。
 
 保持期限後に消去できるのは参照と hold が解決した本文だけ。未確定操作、失効、lineage、残枠、監査・証拠・重複防止キー、未受領成果、Git と checkpoint の参照を retention から保護。運用解除は会計削除と分離。切戻しは新規入口を閉じ既存 owner が照合する。旧バイナリでの書込みや U4 処分は行わない。
+
+## R56 停止の確定と排他
+
+**唯一の発行禁止・採用禁止の確定点は S の root Activation の停止 CAS の commit**。業務状態は起票元が所有する。要求受付と確定の間は許可を出せない。子の終了や請求の確定はさらに別。以下は新経路の要件。
+
+### 現行の内側と追加する外側
+
+- [PlanReviewWorkflow](../../src/main/java/dev/mikoto2000/rei/delegationplan/PlanReviewWorkflow.java) の inferManagedDelegation と [FixedSnapshotOperation](../../src/main/java/dev/mikoto2000/rei/delegationplan/FixedSnapshotOperation.java) の開始 callback は [SqliteDelegationLedger](../../src/main/java/dev/mikoto2000/rei/storage/SqliteDelegationLedger.java).handoff（または handoffFixedInference）に入る。**S の withWriterLock は JVM の synchronized(state)**。その中で現在性検査 → S transaction で claim commit → 再検査 → read 内で scope、Grant、receipt、[PlanRouteWitness](../../src/main/java/dev/mikoto2000/rei/storage/PlanRouteWitness.java).issue と lease を確認 → supplier。supplier 内の [PlanShellExecution](../../src/main/java/dev/mikoto2000/rei/delegationplan/PlanShellExecution.java) の fence は [DelegationAdministration](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationAdministration.java).withExternalFence（config）→ [ToolApprovalRepository](../../src/main/java/dev/mikoto2000/rei/core/policy/ToolApprovalRepository.java).withPreparedFence（C で prepared 行の条件付き UPDATE）または [PlanStandingGrants](../../src/main/java/dev/mikoto2000/rei/delegationplan/PlanStandingGrants.java).withFence → requireLiveLease → start。claim を承認 writer が包むとは仮定しない。appHandoff、adoptProtected、finishReview も S monitor が外側。S transaction と monitor の寿命を区別する。
+- 初回は同一 installation・正規 storage root につき **起動中の排他所有者一つ**に制限。DB の外で改変・複製から保護した所有記録、プロセス排他ロックを boot 中保持し、同一 JVM でも別 boot を許さない。別ホスト、旧 writer 混在、ロック喪失、復元・共有 FS の排他未証明は閉鎖。起動時に旧 worker を fence してから復旧。SQLite の writer や op-* 単独に依存しない。
+- その所有者内で開始と停止を共通の**短い排他区間**にする。初回は installation 単位の mutex 一つ。全受付、子登録、各 claim、各 handoff、検証の確定・採用、投影、Local 開始、owner 交代、起票元取消・正常終了・権限縮小の全入口で最外側から取得。親権限更新は同じ排他で先に発行を閉じ、新設定の公開と整合させる。既存承認取消は C fence、設定更新は config、原資停止は S の既存直列化も維持。連動する root の閉鎖を内側から呼び返さない。既存の単独拒否が先に成立すれば以後の各検査で拒否する。排他を適用できない別 writer のある Caller は対象外。
+- 順序は **外側排他 → 起票元の短い照合・更新を完了 → S monitor → claim transaction を完了 → 既存の開始 fence**。採用等は外側 → S monitor → config → C 承認 fence → 同一 monitor 内で S transaction。C の起票更新と承認更新を重ねない。S の開いた書込 transaction から C/M を待たず、C/M の writer・Run lock・イベント callback から外側や S monitor へ逆入しない。取消・失効・終了処理は上流入口で取得し、通知は解放後。競合タイムアウト・BUSY は保留。同期再入で停止を追い越さない。長い検証計算・I/O・人待ち・join・drain は区間外。
+
+### 書込条件と順序
+
+1. S activations の root 行に owner、boot、owner_epoch、stop_version、state、authority_rev、revision を置く。子から FK をたどり root を解決する。起票元の現在版、独立記録、対象 epoch を照合した外側排他内で、**S の各変更と同じ Connection / transaction の先頭**で `UPDATE activations SET revision=revision+1 WHERE id=? AND owner=? AND boot=? AND owner_epoch=? AND stop_version=? AND state='OPEN' AND authority_rev=? AND revision=?` 相当を実施。対象 1 行必須。受付 INSERT、子・枠の確保、claim、成果の有効化、採用、投影許可ごとに適用。子の状態・lease・期限・worker・固定版も同じ transaction で条件化、失敗は全体 rollback。競合後は元キーで読み直すだけ。未登録の子に開始権なし。観測・停止は OPEN 条件から分離し元所有関係で追記。
+2. 各送信の不可逆な開始は別の確定点。claim と開始が連続する現行形は外側排他を切らない。分離する場合は一旦解放し、**同じ排他を取り直し**全条件と witness、未使用の開始権を検査、S に一回限りの開始意図を条件記録してから、排他内の最終 fence で実際の非待機 handoff を開始する。再起動・遅延 callback に権利を持ち越さない。単なる queue 登録なら取り出し側がこの境界。許可だけ先渡ししない。開始前拒否でも claim 済みなら原則 POSSIBLE、debit 維持、再送なし。
+3. [ClaimedCliProcess](../../src/main/java/dev/mikoto2000/rei/delegationplan/ClaimedCliProcess.java).execute の launch と send の最大 8192 byte ごとの revoked 検査は別。R47 に従い既に渡した分と後続を分離。上位では各片の引渡しも同じ排他で停止と順序付け、開始済み一片は曝露、次片は禁止。現行 blocking write 前の boolean だけでは厳密な開始を証明できない。非待機の引渡しと残りの遮断を証明できるまで CLI 上位経路は閉じる。OS 起動・RPC も長期 blocking を writer 配下に置く必要がある構成は不可。
+4. 停止は同じ外側排他で root・元 owner・停止要求 ID を確定し独立領域に pending を同期追記 → **元 DB** で業務状態の期待版、slot 閉鎖、stop_intent（owner, root, request PK 相当、理由、元版、期待停止版）を一括 commit。ここで「要求受付」。排他を保ったまま **S** で現行 root への CAS により CLOSED、停止版と epoch を増加、stop_receipts（U(root,stop_version)、U(root,request)、元版、理由、確定時刻）を同時 commit。ここで「フェンス確定」。既に CLOSED なら元 receipt を返す。未作成 root は元起動キーに閉鎖行を作り遅延作成も拒否。Dot で同一 writer なら一括可。
+5. 元 DB に確定 receipt を CAS 反映し独立記録を完了。排他解放後、S の登録済み全子から未完了を反復走査。U(root,stop_version,child) で配送意図・受付・ローカル終了・外部終端・課金確認を別記録。ledger.stop と handle 取消、Runtime への停止は相関済み対象だけ。重複安全性のない停止 RPC は送達不明なら再送せず照合。S 閉鎖は配送完了に依存しない。
+
+### 競合と障害表
+
+| 観測した順序・切断位置 | 残す状態と次の処理 |
+|---|---|
+| 停止 intent 前 | 受付成功を返さない。pending のみなら隔離し停止側へ補完。証跡なしでも boot 変更後に旧稼働権を引き継がない |
+| 元だけ閉鎖 → S 失敗、worker 競合 | 通常時は排他で入れない。例外時は解放前に閉鎖をラッチし、各入口で pending・元状態も照合。障害後は独占回復で同じ要求から S を閉じるまで全発行・採用禁止 |
+| S 確定 → 元反映失敗 | S 優先で元 receipt・独立記録を補記。列挙途中、一部配送後も閉鎖版から全件再照合 |
+| 停止先行 / 子登録先行 | 後発 admission・子・claim・採用 CAS は 0 行で拒否。先行登録は列挙対象。古い epoch の動作も拒否 |
+| claim → 停止 → 開始 / 開始 → 停止 | 前者は未送信のまま開始拒否。後者は渡した分を撤回せず後続を遮断。送信不明でも枠を返さない |
+| 採用 → 停止 → 親配送 | 採用版は不変。親受領 CAS 直前に同じ排他で現在権限を確認、閉鎖後は業務配送を抑止。監査は可 |
+| Runtime 停止 → 記録消失、遅延観測 | 外部停止・課金は未確認、終端・使用量を元に追記。採用権を復活させない |
+| 片側復元、witness 不一致、別 boot | 起動時と排他再取得時に世代・最新 intent と receipt を照合。不一致は元 owner・最大停止版・全曝露を保全して隔離。正本を証明できた閉鎖のみ補完。OPEN へ戻さない |
+
+### Local への適用
+
+[LocalAgentBackend](../../src/main/java/dev/mikoto2000/rei/subagent/LocalAgentBackend.java) と [SubAgentRunner](../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentRunner.java) の既存 Run、親予約、[RunExecutionContext](../../src/main/java/dev/mikoto2000/rei/core/stagnation/RunExecutionContext.java).checkActive、ToolPermissionGuard と Checkpoint を維持する。子 Run 登録、次の LLM 購読開始、許可した Tool の実行開始ごとに外側排他内で root 条件と元の権限・枠を確認し、保存した step の開始境界を一度だけ通す。外部サービス Tool、内部再試行、再委譲、永続化不能・途中停止を保証できない副作用は初回対象外。長い実行は排他外で既存 cancel。停止後も Checkpoint に中断・不明・証拠を保存し、再開時に閉鎖を継承。成果は Local 関連で検証・採用 CAS、親投影は別の現在性検査。外部 Operation や実行済み証明を生成しない。
