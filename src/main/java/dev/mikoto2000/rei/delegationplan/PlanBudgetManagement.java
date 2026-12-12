@@ -52,14 +52,22 @@ final class PlanBudgetManagement {
             .inspect(scope, request.attempt())
             .orElseThrow(() -> new DelegationProblem(Code.EXECUTION_OWNER_DENIED));
     String planRef = ledger.protectedPlan(scope, target.id()).planRef();
-    boolean nativeTurn = planRef.startsWith("app-v1:") || planRef.startsWith("copilot-v1:");
+    boolean nativeTurn =
+        planRef.startsWith("cli-v1:")
+            || planRef.startsWith("app-v1:")
+            || planRef.startsWith("copilot-v1:");
     String action = request.action();
     if (Set.of("usage", "holds", "exposure").contains(action)) {
       if (request.reason() != null
           || request.until() != null
           || request.unit() != null
           || request.limit() != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
-      return status(scope, target, nativeTurn);
+      var report = status(scope, target, nativeTurn);
+      if (planRef.startsWith("cli-v1:")) {
+        var subtotal = ledger.cliProcess(scope, target.id()).get("subtotal");
+        report.put("observedTokenSubtotal", subtotal == null ? null : Long.valueOf(subtotal));
+      }
+      return report;
     }
     if (request.reason() == null
         || request.reason().isBlank()
@@ -188,7 +196,7 @@ final class PlanBudgetManagement {
     return Map.of("state", "APPLIED", "decision", decision.id());
   }
 
-  private Object status(
+  private Map<String, Object> status(
       SqliteDelegationLedger.Scope scope,
       SqliteDelegationLedger.Attempt attempt,
       boolean nativeTurn) {

@@ -52,9 +52,15 @@ class BackgroundProcessManagerTest {
     assertTrue(spawned.pid() > 0);
     assertEquals(BackgroundProcessStatus.RUNNING, spawned.status());
 
-    BackgroundProcessSnapshot actual = awaitStdout(spawned.processId(), "ready");
+    // The process writes two independent pipes. Either reader can publish its line first.
+    var actual =
+        org.awaitility.Awaitility.await()
+            .atMost(java.time.Duration.ofSeconds(5))
+            .until(
+                () -> manager.status(spawned.processId(), 100),
+                snapshot ->
+                    snapshot.stdout().contains("ready") && snapshot.stderr().contains("err-ready"));
     assertEquals(BackgroundProcessStatus.RUNNING, actual.status());
-    assertTrue(actual.stderr().contains("err-ready"));
   }
 
   /** 状態について、終了済みプロセスを伝えることを確認する。 */

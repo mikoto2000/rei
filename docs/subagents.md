@@ -211,6 +211,12 @@ Goal内のdelegateTask / delegateTasksでは、子の初回呼び出し・各Too
 
 読み取り系の一回限り承認を親から使用する設定は [親承認継承](subagent-parent-approval.md) を参照。
 
+## Codex CLI による固定資料のレビュー
+
+`codex-cli` は手動の固定資料レビュー用 Profile です。`/subagent backend models <profile> --offline` で設定モデルを確認できます。標準配布では実推論は無効で、配備の登録だけでは有効になりません。既存の `/agent codex` は従来の設定で利用できます。[設定例・人間承認・停止と照合・実環境の条件](agent-delegation-phase1/implementation-progress/phase-07-a-codex-cli.md)
+
+Codex CLI の固定資料レビューを停止した後は、`/subagent attempt show <plan> --format json` で入力の異常・終端・観測小計を、`/subagent budget exposure <plan>` で残った外部曝露を確認できます。入力の終了や課金を確認できない場合は、同じ計画を再送せず `/subagent attempt reconcile <plan>` で照合します。 [入力診断の読み方](agent-delegation-phase1/implementation-progress/review-r46-r50.md#r47)
+
 ## Copilot による固定資料のレビュー
 
 この機能は JVM 版（Spring Boot JAR）の手動委譲で利用する設計です。管理者が配布物、利用権、課金経路、隔離と異常終了時の回収を実証した構成が必要です。GraalVM Native Image 版で Copilot の起動を選ぶと、推論前に `CAPABILITY_UNVERIFIED` と診断します。[JVM 版の管理設定](agent-delegation-phase1/implementation-progress/phase-10-b-administration.md)・[対応範囲とリリース判断](agent-delegation-phase1/implementation-progress/review-r41-r45.md#r44)

@@ -67,16 +67,17 @@ class PlanShellExecutionTest {
       agents: [{id: inspect, role: inspect, policy: docs, backend: {default: personal}}]
       """;
 
-  @org.junit.jupiter.api.Test
-  void appServerProfileRequiresAnEnvironmentAndFixedSnapshot() throws Exception {
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"codex-app-server", "codex-cli"})
+  void spawnedCodexProfileRequiresAnEnvironmentAndFixedSnapshot(String type) throws Exception {
     String configured =
         YAML.replace(
-            "type: plan-http", "type: codex-app-server\n    settings: {environment-ref: fixture}");
+            "type: plan-http", "type: " + type + "\n    settings: {environment-ref: fixture}");
     Path file = root.resolve("profile.yaml");
     Files.writeString(file, configured);
     var loader =
         new DelegationConfigLoader(root, new SubAgentToolPolicy(Set.of()), ignored -> false);
-    assertThat(loader.load().profiles().get("personal").type()).isEqualTo("codex-app-server");
+    assertThat(loader.load().profiles().get("personal").type()).isEqualTo(type);
     for (String invalid :
         List.of(
             configured.replace("environment-ref: fixture", "executable: fixture"),
@@ -126,6 +127,42 @@ class PlanShellExecutionTest {
       })
   void approvedAppServerTurnUsesOnlyItsOwnedChannel(String mode) throws Exception {
     scenario(!Set.of("complete", "stop").contains(mode), false, mode.equals("stop"), mode);
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "cli-success",
+        "cli-tool",
+        "cli-nonzero",
+        "cli-duplicate",
+        "cli-incomplete",
+        "cli-no-usage",
+        "cli-extra",
+        "cli-broken",
+        "cli-limit",
+        "cli-revoke-before-input",
+        "cli-pressure-stop",
+        "cli-pressure-revoke",
+        "cli-pressure-auth",
+        "cli-pressure-expiry",
+        "cli-pressure-policy",
+        "cli-pressure-unread",
+        "cli-issue-fault",
+        "cli-expiry",
+        "cli-revoke",
+        "cli-missing",
+        "cli-stderr",
+        "cli-denied-model",
+        "cli-wrong-payer",
+        "cli-version",
+        "cli-unverified",
+        "cli-drift",
+        "cli-stop"
+      })
+  void codexCliUsesOnlyItsApprovedProcess(String mode) throws Exception {
+    scenario(
+        !Set.of("cli-success", "cli-duplicate", "cli-no-usage").contains(mode), false, false, mode);
   }
 
   /** Hold a correlated reply until the Shell returns from its independent host wait. */
@@ -331,6 +368,11 @@ class PlanShellExecutionTest {
                   : YAML.replace(
                       "type: plan-http",
                       "type: codex-app-server\n    settings: {environment-ref: fixture}"));
+      boolean cliMode = appMode != null && appMode.startsWith("cli-");
+      if (cliMode) {
+        var yaml = configDir.resolve("plan.yaml");
+        Files.writeString(yaml, Files.readString(yaml).replace("codex-app-server", "codex-cli"));
+      }
       boolean copilotMode = appMode != null && appMode.startsWith("product-");
       if (copilotMode) {
         var yaml = configDir.resolve("plan.yaml");
@@ -364,6 +406,7 @@ class PlanShellExecutionTest {
               List.of(
                   new PlanHttpDelegationBackend(),
                   new dev.mikoto2000.rei.delegationplan.CodexAppServerBackend(),
+                  new dev.mikoto2000.rei.delegationplan.CodexCliBackend(),
                   new dev.mikoto2000.rei.delegationplan.CopilotBackend()));
       var service =
           new DelegationService(
@@ -384,9 +427,11 @@ class PlanShellExecutionTest {
               client);
       var waitRace = "host-timeout".equals(appMode) ? new BlockedTurn() : null;
       if (waitRace != null) administration = waitRace.delayHost(administration, clock);
+      var approvalData = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db"));
       var approvals =
-          new ToolApprovalRepository(
-              new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db")), clock);
+          "cli-revoke-before-input".equals(appMode)
+              ? CodexCliFixture.revokeBeforeInput(approvalData, clock, root)
+              : new ToolApprovalRepository(approvalData, clock);
       var permissions =
           new ToolPermissionGuard(
               new ToolPermissionPolicy(
@@ -399,6 +444,8 @@ class PlanShellExecutionTest {
       var source =
           Files.writeString(
               project.resolve("docs/a.md"), grouped ? "original" + "a ".repeat(17000) : "original");
+      boolean pressure = cliMode && appMode.startsWith("cli-pressure-");
+      if (pressure) Files.writeString(source, "original " + "a ".repeat(72000));
       if (grouped) Files.writeString(project.resolve("docs/b.md"), "original" + "b ".repeat(17000));
       var projects =
           new ProjectService(project, new ProjectRegistry(root.resolve("projects.yaml")));
@@ -446,7 +493,19 @@ class PlanShellExecutionTest {
                     true),
                 new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
                     true, Set.of("default"), Set.of("allowed")));
-        if (copilotMode) {
+        if (cliMode) {
+          var sourceMeta = JSON.createObjectNode();
+          sourceMeta.put("path", "docs/a.md");
+          sourceMeta.put("referenceId", "source-1");
+          sourceMeta.put(
+              "sha256",
+              java.util.HexFormat.of()
+                  .formatHex(
+                      java.security.MessageDigest.getInstance("SHA-256")
+                          .digest(Files.readAllBytes(source))));
+          CodexCliFixture.install(
+              fixedPlans, root, appMode, account, JSON.writeValueAsString(review(sourceMeta)));
+        } else if (copilotMode) {
           administration.configureCopilotCatalog(copilotBackend);
         } else if (appMode != null) {
           var launcher =
@@ -512,6 +571,31 @@ class PlanShellExecutionTest {
                       "default",
                       "--refresh"))
               .isZero();
+        } else if (cliMode) {
+          assertThat(
+                  shell.execute("backend", "models", "personal", "--offline", "--format", "json"))
+              .as(output.toString())
+              .isEqualTo(4);
+          assertThat(output.toString()).contains("CONFIGURED_MODEL", "allowed");
+          assertThat(
+                  shell.execute("backend", "models", "personal", "--refresh", "--format", "json"))
+              .isZero();
+          assertThat(output.toString()).contains("PLAN_PROVIDER_");
+          if (Set.of("cli-unverified", "cli-denied-model", "cli-wrong-payer").contains(appMode)) {
+            if (!appMode.equals("cli-unverified")) {
+              var yaml = configDir.resolve("plan.yaml");
+              var value = Files.readString(yaml);
+              Files.writeString(
+                  yaml,
+                  appMode.equals("cli-denied-model")
+                      ? value.replace("id: allowed", "id: other")
+                      : value.replace("billing-route: fixture-plan", "billing-route: alias"));
+              assertThat(shell.execute("config", "reload")).isZero();
+            }
+            assertThat(shell.execute("backend", "route", "activate", "personal")).isNotZero();
+            assertThat(root.resolve("issued")).doesNotExist();
+            return;
+          }
         } else if (copilotMode) {
           assertThat(
                   shell.execute(
@@ -615,6 +699,7 @@ class PlanShellExecutionTest {
         String[] run = {"run", "--plan", id, "--format", "json"};
         assertThat(shell.execute(run)).isEqualTo(3);
         assertThat(wire).isEmpty();
+        if (cliMode) assertThat(root.resolve("issued")).doesNotExist();
         var approval = new ApprovalCommand(approvals, projects);
         approval.setShellOutput(new PrintWriter(new StringWriter()));
         assertThat(new CommandLine(approval).execute("approve", data.path("approval").asString()))
@@ -708,10 +793,58 @@ class PlanShellExecutionTest {
             return null;
           });
         }
+        if ("cli-issue-fault".equals(appMode))
+          db.transaction(c -> {
+            try (var sql = c.createStatement()) {
+              sql.execute(
+                  "CREATE TRIGGER fail_cli BEFORE INSERT ON delegation_cli_processes BEGIN SELECT RAISE(ABORT,'issue fault'); END");
+            }
+            return null;
+          });
+        if ("cli-missing".equals(appMode))
+          Files.delete(
+              root.resolve("install")
+                  .resolve(
+                      System.getProperty("os.name").startsWith("Windows") ? "codex.exe" : "codex"));
+        if ("cli-drift".equals(appMode))
+          Files.writeString(root.resolve("install/added-dependency"), "changed");
         Files.writeString(source, "replacement");
         output.getBuffer().setLength(0);
         var changing = new java.util.concurrent.CompletableFuture<Void>();
-        if (copilotMode
+        if (pressure
+            || cliMode && Set.of("cli-stop", "cli-expiry", "cli-revoke").contains(appMode)) {
+          Thread.startVirtualThread(() -> {
+            try {
+              var scope =
+                  new SqliteDelegationLedger.Scope(
+                      stoppingOwner.projectId(), "test-shell", "local-shell");
+              org.awaitility.Awaitility.await()
+                  .atMost(Duration.ofSeconds(15))
+                  .until(() -> "completed".equals(ledger.cliProcess(scope, id).get("terminal")));
+              if (appMode.endsWith("-expiry")) clock.advance(Duration.ofMinutes(8));
+              else if (appMode.equals("cli-pressure-auth")) {
+                ManagedPlanClientFixture.clearFixtureTokens(root.resolve("credentials"));
+              } else if (appMode.equals("cli-pressure-policy")) {
+                var file = configDir.resolve("plan.yaml");
+                Files.writeString(file, Files.readString(file).replace("docs/**", "private/**"));
+                config.reload();
+              } else if (appMode.endsWith("-revoke")) {
+                var jdbc =
+                    new org.springframework.jdbc.core.JdbcTemplate(
+                        new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db")));
+                assertThat(
+                        jdbc.update(
+                            "UPDATE tool_approvals SET status='DENIED' WHERE id=? AND status='DELEGATION_PREPARED'",
+                            data.path("approval").asString()))
+                    .isOne();
+              } else ledger.stop(scope, id);
+              Files.writeString(root.resolve("release"), "stop");
+              changing.complete(null);
+            } catch (Throwable problem) {
+              changing.completeExceptionally(problem);
+            }
+          });
+        } else if (copilotMode
             && Set.of(
                     "product-stop", "product-revoked", "product-expiry", "product-cancel-approval")
                 .contains(appMode)) {
@@ -743,6 +876,73 @@ class PlanShellExecutionTest {
           if (waitRace != null) waitRace.releaseResponse();
         }
         changing.get(12, java.util.concurrent.TimeUnit.SECONDS);
+        if (cliMode) {
+          if (disconnect) assertThat(exit).as(output.toString()).isNotZero();
+          else assertThat(exit).as(output.toString()).isZero();
+          var scope =
+              new SqliteDelegationLedger.Scope(
+                  stoppingOwner.projectId(), "test-shell", "local-shell");
+          var reopened = new SqliteDelegationLedger(new StorageDatabase(root.resolve("data")));
+          if (Set.of("cli-drift", "cli-version", "cli-missing", "cli-issue-fault")
+              .contains(appMode)) {
+            if (appMode.equals("cli-issue-fault")) {
+              var attempt = reopened.inspect(scope, id).orElseThrow();
+              assertThat(attempt.state().name()).isEqualTo("UNKNOWN");
+              assertThat(attempt.operations()).hasSize(1);
+              assertThat(shell.execute(run)).isNotZero();
+            }
+            assertThat(root.resolve("issued")).doesNotExist();
+          } else {
+            var attempt = reopened.inspect(scope, id).orElseThrow();
+            assertThat(attempt.operations()).hasSize(1);
+            assertThat(attempt.state().name()).isEqualTo(disconnect ? "UNKNOWN" : "COMPLETE");
+            var evidence = reopened.cliProcess(scope, id);
+            assertThat(evidence).containsEntry("backend", "codex-cli").containsKey("instance");
+            if (Set.of(
+                    "cli-success",
+                    "cli-duplicate",
+                    "cli-tool",
+                    "cli-stop",
+                    "cli-nonzero",
+                    "cli-extra")
+                .contains(appMode))
+              assertThat(evidence)
+                  .containsEntry("subtotal", "7")
+                  .containsEntry("terminal", "completed");
+            if (appMode.equals("cli-revoke-before-input")) {
+              assertThat(evidence)
+                  .containsEntry("drained", "0")
+                  .containsEntry("anomaly", "STDIN_INCOMPLETE");
+              assertThat(root.resolve("read-input")).doesNotExist();
+            }
+            if (pressure) {
+              assertThat(evidence)
+                  .containsEntry("subtotal", "7")
+                  .containsEntry("terminal", "completed")
+                  .containsEntry("drained", "0")
+                  .containsEntry("anomaly", "STDIN_INCOMPLETE");
+              // The fixture exits with 15 if it reaches its own safety timeout.
+              assertThat(evidence.get("exit_code")).isNotNull().isNotIn("0", "15");
+              assertThat(attempt.operations().getFirst().observedTokens()).isNull();
+            }
+            if (appMode.equals("cli-no-usage")) assertThat(evidence).doesNotContainKey("subtotal");
+            assertThat(shell.execute(run)).isNotZero();
+            assertThat(Files.readAllLines(root.resolve("issued"))).hasSize(1);
+            output.getBuffer().setLength(0);
+            assertThat(shell.execute("budget", "usage", id, "--format", "json")).isZero();
+            assertThat(JSON.readTree(output.toString()).path("data").path("unknownUsage").asLong())
+                .isOne();
+            for (String view : List.of("show", "reconcile", "stop"))
+              assertThat(shell.execute("attempt", view, id)).isZero();
+            assertThat(shell.execute("budget", "exposure", id)).isZero();
+            assertThat(Files.exists(Path.of(Files.readString(root.resolve("issued")).strip())))
+                .isFalse();
+          }
+          if (!appMode.equals("cli-pressure-auth"))
+            assertThat(shell.execute("backend", "route", "suspend", "personal")).isZero();
+          assertThat(wire).isEmpty();
+          return;
+        }
         assertThat(exit).as(output.toString()).isEqualTo(disconnect || stopped ? 6 : 0);
         if (copilotMode) {
           var scope =

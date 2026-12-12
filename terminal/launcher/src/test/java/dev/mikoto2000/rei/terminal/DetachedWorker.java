@@ -26,7 +26,9 @@ public final class DetachedWorker {
                 args[1]),
             Path.of(args[1]).getParent(),
             Path.of(args[1]).resolveSibling("child.log"));
-    Files.writeString(Path.of(args[2]), Long.toString(pid));
+    Path marker = Path.of(args[2]);
+    Path pending = Files.writeString(marker.resolveSibling("child.pid.tmp"), Long.toString(pid));
+    Files.move(pending, marker, StandardCopyOption.ATOMIC_MOVE);
     System.in.read();
   }
 }

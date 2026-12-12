@@ -113,7 +113,8 @@ class SqlitePlanDispatchOwnershipTest {
     try (var db = java.sql.DriverManager.getConnection(url);
         var sql = db.createStatement()) {
       sql.execute("DROP TABLE delegation_copilot_sessions");
-      sql.execute("DELETE FROM storage_migrations WHERE version=33");
+      sql.execute("DROP TABLE delegation_cli_processes");
+      sql.execute("DELETE FROM storage_migrations WHERE version>=33");
       sql.execute("PRAGMA user_version=32");
     }
     try (var migrations = new StorageMigrationCoordinator(root)) {

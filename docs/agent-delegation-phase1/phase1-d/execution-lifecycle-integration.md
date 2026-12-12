@@ -182,3 +182,5 @@ sequenceDiagram
 ```
 
 [Copilot の終了後の監査と採用フェンス](../implementation-progress/review-r41-r45.md#r41)。
+
+Codex CLI の発行後は、stdin 送信・両出力の受領・成果採用を独立して扱う。 [R47 の発行境界と有限待機](../implementation-progress/review-r46-r50.md#r47)

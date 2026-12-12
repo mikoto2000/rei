@@ -127,7 +127,9 @@ final class DelegationConfigLoader {
             throw invalid(
                 "copilot".equals(candidate.type())
                     ? "COPILOT_TOOLS_UNSUPPORTED"
-                    : "APP_SERVER_TOOLS_UNSUPPORTED",
+                    : "codex-cli".equals(candidate.type())
+                        ? "CODEX_CLI_TOOLS_UNSUPPORTED"
+                        : "APP_SERVER_TOOLS_UNSUPPORTED",
                 "agents." + value.id());
           if (candidate.spawned()
               && (policy.strictCalls()
@@ -328,7 +330,7 @@ final class DelegationConfigLoader {
             || !knownConnection.test(connection))
           throw invalid("CONNECTION_UNKNOWN", "settings.connection-ref");
       }
-      case "plan-http", "codex-app-server", "copilot" -> {
+      case "plan-http", "codex-app-server", "codex-cli", "copilot" -> {
         if (!"plan-http".equals(type)) {
           environment =
               id(

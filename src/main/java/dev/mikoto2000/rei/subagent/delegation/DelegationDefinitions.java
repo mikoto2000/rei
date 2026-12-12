@@ -57,7 +57,7 @@ public record DelegationDefinitions(
     }
 
     public boolean spawned() {
-      return "copilot".equals(type) || "codex-app-server".equals(type);
+      return "copilot".equals(type) || "codex-app-server".equals(type) || "codex-cli".equals(type);
     }
 
     public Profile(
