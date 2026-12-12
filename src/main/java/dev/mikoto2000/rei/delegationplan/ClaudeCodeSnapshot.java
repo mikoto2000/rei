@@ -1,11 +1,17 @@
 package dev.mikoto2000.rei.delegationplan;
 
-import dev.mikoto2000.rei.storage.*;
+import dev.mikoto2000.rei.storage.ClaudeCodeJournal;
+import dev.mikoto2000.rei.storage.SqliteDelegationLedger;
+import dev.mikoto2000.rei.storage.StorageDatabase;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.time.*;
-import java.util.*;
-import java.util.function.*;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 final class ClaudeCodeSnapshot {
   private ClaudeCodeSnapshot() {}
@@ -17,6 +23,9 @@ final class ClaudeCodeSnapshot {
     return List.of(
         "--bare",
         "--safe-mode",
+        "--restricted",
+        "--max-turns",
+        "1",
         "--print",
         "--verbose",
         "--output-format",
@@ -112,6 +121,7 @@ final class ClaudeCodeSnapshot {
           var observed =
               ClaimedCliProcess.execute(
                   "rei-claude-code-",
+                  "Claude Code",
                   root -> {
                     var probe = Files.createDirectory(root.resolve("probe"));
                     var binary = install.verify();

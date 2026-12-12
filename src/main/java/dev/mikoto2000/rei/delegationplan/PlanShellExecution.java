@@ -97,6 +97,8 @@ public final class PlanShellExecution
   }
 
   private ClaudeCodeInstallations.Installation claudeInstall(DelegationDefinitions.Profile yaml) {
+    if (System.getProperty("org.graalvm.nativeimage.imagecode") != null)
+      throw ClaudeCodeInstallations.unavailable();
     var install = claudeInstalls.match(yaml);
     claudeAdmission.orElseThrow(ClaudeCodeInstallations::unavailable).require(install);
     return install;

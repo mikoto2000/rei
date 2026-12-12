@@ -41,6 +41,7 @@ final class CodexCliProcess {
       int limit) {
     return ClaimedCliProcess.execute(
         "rei-codex-cli-",
+        "Codex",
         root -> {
           var probeHome = Files.createDirectory(root.resolve("probe"));
           var binary = installation.verify();

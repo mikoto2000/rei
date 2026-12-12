@@ -38,6 +38,7 @@ final class ClaimedCliProcess {
 
   static SnapshotObservation execute(
       String prefix,
+      String product,
       Setup setup,
       Runnable verify,
       byte[] input,
@@ -58,12 +59,13 @@ final class ClaimedCliProcess {
       claim.accept(() -> {
         verify.run();
         if (stopped.getAsBoolean() || !remaining.get().isPositive())
-          throw new IllegalStateException("CLI runtime unavailable");
+          throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+              dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.CAPABILITY_UNVERIFIED);
         launchIntent.run();
         try {
           child[0] = builder.start();
         } catch (IOException unavailable) {
-          throw new IllegalStateException("CLI exec could not start");
+          throw new IllegalStateException(product + " exec could not start");
         }
       });
       Process process = child[0];
@@ -117,15 +119,15 @@ final class ClaimedCliProcess {
           }
         }
       }
-      if (!drained) throw new IllegalStateException("Incomplete CLI stream");
+      if (!drained) throw new IllegalStateException("Incomplete " + product + " stream");
       return events.finish(
           process.exitValue() == 0,
           active && !stopped.getAsBoolean() && remaining.get().isPositive());
     } catch (IOException e) {
-      throw new IllegalStateException("CLI runtime I/O failed");
+      throw new IllegalStateException(product + " runtime I/O failed");
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new IllegalStateException("CLI runtime interrupted");
+      throw new IllegalStateException(product + " runtime interrupted");
     } finally {
       if (child[0] != null) {
         if (child[0].isAlive()) {
@@ -142,7 +144,7 @@ final class ClaimedCliProcess {
           }
         });
       }
-      if (root != null && !keepHome) remove(root);
+      if (root != null && !keepHome) remove(root, product);
     }
   }
 
@@ -178,7 +180,9 @@ final class ClaimedCliProcess {
 
   static void probe(ProcessBuilder builder, Duration remaining, String expectedVersion)
       throws IOException, InterruptedException {
-    if (!remaining.isPositive()) throw new IllegalStateException("CLI runtime unavailable");
+    if (!remaining.isPositive())
+      throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+          dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.CAPABILITY_UNVERIFIED);
     Process p = builder.redirectError(ProcessBuilder.Redirect.DISCARD).start();
     try (var tree = new ExternalAgentProcessRunner.OwnedTree(p)) {
       p.getOutputStream().close();
@@ -186,10 +190,13 @@ final class ClaimedCliProcess {
           System.nanoTime() + Math.min(remaining.toNanos(), TimeUnit.SECONDS.toNanos(3));
       while (p.isAlive()) {
         if (tree.hasDescendants() || System.nanoTime() >= deadline)
-          throw new IllegalStateException("CLI runtime unavailable");
+          throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+              dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.CAPABILITY_UNVERIFIED);
         p.waitFor(25, TimeUnit.MILLISECONDS);
       }
-      if (p.exitValue() != 0) throw new IllegalStateException("CLI runtime unavailable");
+      if (p.exitValue() != 0)
+        throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+            dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.CAPABILITY_UNVERIFIED);
       var output =
           CompletableFuture.supplyAsync(
               () -> {
@@ -203,10 +210,13 @@ final class ClaimedCliProcess {
       try {
         if (!new String(output.get(1, TimeUnit.SECONDS), StandardCharsets.UTF_8)
             .strip()
-            .equals(expectedVersion)) throw new IllegalStateException("CLI runtime unavailable");
+            .equals(expectedVersion))
+          throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+              dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.CAPABILITY_UNVERIFIED);
       } catch (java.util.concurrent.ExecutionException
           | java.util.concurrent.TimeoutException invalid) {
-        throw new IllegalStateException("CLI runtime unavailable");
+        throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+            dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.CAPABILITY_UNVERIFIED);
       }
     }
   }
@@ -236,7 +246,7 @@ final class ClaimedCliProcess {
     }
   }
 
-  private static void remove(Path owned) {
+  private static void remove(Path owned, String product) {
     try {
       Files.walkFileTree(
           owned,
@@ -265,7 +275,7 @@ final class ClaimedCliProcess {
             }
           });
     } catch (IOException invalid) {
-      throw new IllegalStateException("CLI runtime cleanup incomplete");
+      throw new IllegalStateException(product + " runtime cleanup incomplete");
     }
   }
 }
