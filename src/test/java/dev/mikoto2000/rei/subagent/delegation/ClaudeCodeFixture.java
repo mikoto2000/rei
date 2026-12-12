@@ -52,23 +52,21 @@ final class ClaudeCodeFixture {
     Path binary = install.resolve(windows ? "claude.exe" : "claude");
     String sid = "00000000-1234-1234-1234-123456789abc";
     var events = new ArrayList<String>();
-    events.add(
-        JSON.writeValueAsString(
-            Map.of(
-                "type",
-                "system",
-                "subtype",
-                "init",
-                "session_id",
-                sid,
-                "model",
-                "allowed",
-                "tools",
-                List.of(),
-                "mcp_servers",
-                List.of(),
-                "permissionMode",
-                "dontAsk")));
+    var init = new LinkedHashMap<String, Object>();
+    init.put("type", "system");
+    init.put("subtype", "init");
+    init.put("apiKeySource", mode.equals("claude-init-auth") ? "oauth" : "ANTHROPIC_API_KEY");
+    init.put(
+        "claude_code_version",
+        mode.equals("claude-init-version") ? "unexpected" : ClaudeCodeInstallations.VERSION);
+    init.put("session_id", sid);
+    init.put("model", "allowed");
+    init.put("tools", List.of());
+    init.put("mcp_servers", List.of());
+    init.put("skills", List.of());
+    init.put("plugins", List.of());
+    init.put("permissionMode", "dontAsk");
+    events.add(JSON.writeValueAsString(init));
     var message = new LinkedHashMap<String, Object>();
     message.put("id", "msg_fixture");
     message.put("model", mode.equals("claude-model") ? "other" : "allowed");
@@ -77,12 +75,24 @@ final class ClaudeCodeFixture {
         List.of(Map.of("type", mode.equals("claude-tool") ? "tool_use" : "text", "text", review)));
     events.add(
         JSON.writeValueAsString(
-            Map.of("type", "assistant", "session_id", sid, "message", message)));
+            Map.of(
+                "type",
+                "assistant",
+                "session_id",
+                sid,
+                "message",
+                message,
+                "request_id",
+                mode.equals("claude-keyref") ? "req_synthetic-claude-key" : "req_fixture")));
     var end = new LinkedHashMap<String, Object>();
     end.put("type", "result");
     end.put("subtype", "success");
     end.put("session_id", mode.equals("claude-foreign") ? UUID.randomUUID().toString() : sid);
-    end.put("uuid", "e6865127-8a66-489d-90dc-c6353a801fd3");
+    end.put(
+        "uuid",
+        mode.equals("claude-bad-result-id")
+            ? "synthetic-claude-key"
+            : "e6865127-8a66-489d-90dc-c6353a801fd3");
     end.put("is_error", false);
     end.put("permission_denials", List.of());
     end.put("num_turns", mode.equals("claude-extra") ? 2 : 1);

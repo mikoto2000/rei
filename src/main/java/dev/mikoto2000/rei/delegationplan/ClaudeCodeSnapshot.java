@@ -152,7 +152,7 @@ final class ClaudeCodeSnapshot {
                   stopped,
                   handoff,
                   journal::launchIntent,
-                  new ClaudeCodeEvents(install.model(), limit, journal::observe),
+                  new ClaudeCodeEvents(install.model(), limit, credential, journal::observe),
                   journal::exited,
                   limit);
           if (observed.text() != null

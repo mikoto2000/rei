@@ -320,6 +320,10 @@ class PlanShellExecutionTest {
       strings = {
         "claude-success",
         "claude-collision",
+        "claude-init-auth",
+        "claude-init-version",
+        "claude-keyref",
+        "claude-bad-result-id",
         "claude-no-usage",
         "claude-duplicate",
         "claude-tool",
@@ -334,6 +338,8 @@ class PlanShellExecutionTest {
         "claude-drift",
         "claude-before",
         "claude-unverified",
+        "claude-legacy-owner",
+        "claude-billing-alias",
         "claude-pressure-stop",
         "claude-pressure-revoke",
         "claude-pressure-auth",
@@ -642,7 +648,25 @@ class PlanShellExecutionTest {
               .isEqualTo(4);
           assertThat(output.toString()).contains("CONFIGURED_MODEL", "allowed");
           assertThat(shell.execute("backend", "models", "personal", "--refresh")).isNotZero();
-          if (appMode.equals("claude-unverified")) {
+          if (appMode.equals("claude-billing-alias")) {
+            Path yaml = configDir.resolve("plan.yaml");
+            Files.writeString(
+                yaml,
+                Files.readString(yaml)
+                    .replace("billing-route: fixture-plan", "billing-route: changed"));
+            assertThat(shell.execute("config", "reload")).isZero();
+          }
+          if (appMode.equals("claude-legacy-owner")) {
+            db.transaction(c -> {
+              try (var q = c.createStatement()) {
+                q.executeUpdate(
+                    "UPDATE delegation_rollout_origin SET pristine=0 WHERE singleton=1");
+              }
+              return null;
+            });
+          }
+          if (Set.of("claude-unverified", "claude-legacy-owner", "claude-billing-alias")
+              .contains(appMode)) {
             assertThat(shell.execute("backend", "route", "activate", "personal")).isNotZero();
             assertThat(root.resolve("issued")).doesNotExist();
             return;
@@ -970,6 +994,7 @@ class PlanShellExecutionTest {
           assertThat(attempt.state().name()).isEqualTo(disconnect ? "UNKNOWN" : "COMPLETE");
           var info = reopened.cliProcess(scope, id);
           assertThat(info).containsEntry("backend", "claude-code").containsKey("instance");
+          assertThat(info.toString()).doesNotContain("synthetic-claude-key");
           if (appMode.equals("claude-before")) {
             assertThat(root.resolve("read-input")).doesNotExist();
             assertThat(info).containsEntry("anomaly", "STDIN_INCOMPLETE");
@@ -982,12 +1007,18 @@ class PlanShellExecutionTest {
                   .containsEntry("subtotal", "7")
                   .containsEntry("terminal", "completed");
           }
-          var otherPrincipal =
-              new SqliteDelegationLedger.Scope(
-                  scope.project(), scope.session(), "different-principal");
-          org.assertj.core.api.Assertions.assertThatThrownBy(
-                  () -> reopened.cliProcess(otherPrincipal, id))
-              .hasRootCauseMessage("Attempt unavailable");
+          for (var foreign :
+              List.of(
+                  new SqliteDelegationLedger.Scope(
+                      scope.project(), scope.session(), "different-principal"),
+                  new SqliteDelegationLedger.Scope(
+                      scope.project(), "different-session", scope.principal()),
+                  new SqliteDelegationLedger.Scope(
+                      "different-project", scope.session(), scope.principal()))) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                    () -> reopened.cliProcess(foreign, id))
+                .hasRootCauseMessage("Attempt unavailable");
+          }
           if (pressure)
             assertThat(info)
                 .containsEntry("drained", "0")
@@ -999,6 +1030,24 @@ class PlanShellExecutionTest {
           assertThat(shell.execute("budget", "usage", id, "--format", "json")).isZero();
           assertThat(JSON.readTree(output.toString()).path("data").path("unknownUsage").asLong())
               .isOne();
+          if (appMode.equals("claude-tool")) {
+            Path yaml = configDir.resolve("plan.yaml");
+            Files.writeString(yaml, Files.readString(yaml).replace("personal", "alias-profile"));
+            assertThat(shell.execute("config", "reload")).isZero();
+            assertThat(shell.execute("backend", "route", "activate", "alias-profile")).isZero();
+            output.getBuffer().setLength(0);
+            assertThat(shell.execute("budget", "exposure", id, "--format", "json")).isZero();
+            assertThat(
+                    JSON.readTree(output.toString())
+                        .path("data")
+                        .path("unconfirmedExternal")
+                        .asLong())
+                .isOne();
+            assertThat(reopened.cliProcess(scope, id)).isEqualTo(info);
+            assertThat(shell.execute("backend", "route", "suspend", "alias-profile")).isZero();
+            assertThat(Files.readAllLines(root.resolve("issued"))).hasSize(1);
+            return;
+          }
           if (appMode.equals("claude-collision")) {
             Files.writeString(source, "original");
             var next =

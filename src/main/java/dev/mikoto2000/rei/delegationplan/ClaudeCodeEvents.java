@@ -21,6 +21,7 @@ final class ClaudeCodeEvents implements ClaimedCliProcess.Events {
 
   private final String model;
   private final int limit;
+  private final String credential;
   private final Receipt receipt;
   private String session;
   private String message;
@@ -36,7 +37,8 @@ final class ClaudeCodeEvents implements ClaimedCliProcess.Events {
   private final Map<String, Long> counters = new java.util.HashMap<>();
   private volatile boolean closed;
 
-  ClaudeCodeEvents(String model, int limit, Receipt receipt) {
+  ClaudeCodeEvents(String model, int limit, String credential, Receipt receipt) {
+    this.credential = credential;
     this.model = model;
     this.limit = limit;
     this.receipt = receipt;
@@ -54,109 +56,131 @@ final class ClaudeCodeEvents implements ClaimedCliProcess.Events {
     if (closed) return;
     String type = event.path("type").asText("");
     String id = event.path("session_id").asText("");
-    if (!id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+    if (!uuid(id)) {
       fault("INVALID_SESSION");
       save();
       return;
     }
     if (session == null && type.equals("system") && "init".equals(event.path("subtype").asText())) {
       session = id;
-      if (!model.equals(event.path("model").asText())
+      if (!"ANTHROPIC_API_KEY".equals(event.path("apiKeySource").asText())
+          || !ClaudeCodeInstallations.VERSION.equals(event.path("claude_code_version").asText())
+          || !model.equals(event.path("model").asText())
           || !empty(event.path("tools"))
           || !empty(event.path("mcp_servers"))
-          || java.util.List.of("agents", "skills", "plugins").stream()
-              .anyMatch(k -> event.has(k) && !empty(event.path(k)))
+          || !empty(event.path("skills"))
+          || !empty(event.path("plugins"))
+          || event.has("agents") && !empty(event.path("agents"))
           || !"dontAsk".equals(event.path("permissionMode").asText())) fault("UNVERIFIED_INIT");
     } else if (!id.equals(session)) {
       fault("FOREIGN_SESSION");
     } else if (event.hasNonNull("parent_tool_use_id") || event.hasNonNull("agent_id")) {
       fault("NESTED_EXECUTION");
     } else if ("assistant".equals(type)) {
-      if (event.path("aborted").asBoolean(false)
-          || event.hasNonNull("resume_reason")
-          || event.hasNonNull("supersedes")) fault("INTERRUPTED_OR_REPLACED");
-      if (event.hasNonNull("request_id")) {
-        String idValue = event.path("request_id").asText("");
-        if (!idValue.matches("[A-Za-z0-9_-]{1,128}")
-            || requestId != null && !requestId.equals(idValue)) fault("ADDITIONAL_REQUEST");
-        else requestId = idValue;
-      }
-      var msg = event.path("message");
-      if (msg.hasNonNull("stop_reason") && !"end_turn".equals(msg.path("stop_reason").asText()))
-        fault("UNEXPECTED_STOP_REASON");
-      String observed = msg.path("id").asText("");
-      if (!observed.matches("[A-Za-z0-9_-]{1,128}")) fault("INVALID_MESSAGE_ID");
-      else if (message != null && !message.equals(observed)) fault("ADDITIONAL_MESSAGE");
-      else {
-        message = observed;
-        if (!model.equals(msg.path("model").asText())
-            || msg.hasNonNull("error")
-            || event.hasNonNull("error")) fault("MODEL_OR_PROVIDER_ERROR");
-        var content = msg.path("content");
-        if (!content.isArray()
-            || content.size() != 1
-            || !"text".equals(content.path(0).path("type").asText())
-            || !content.path(0).path("text").isTextual()) fault("UNEXPECTED_CONTENT");
-        else {
-          String value = content.path(0).path("text").textValue();
-          if (terminal != null || candidate != null && !candidate.equals(value))
-            fault("CONFLICTING_MESSAGE");
-          candidate = value;
-        }
-        usage(msg.path("usage"), null, null);
-      }
+      assistant(event);
     } else if ("result".equals(type)) {
-      String outcome =
-          "success".equals(event.path("subtype").asText())
-                  && event.path("is_error").isBoolean()
-                  && !event.path("is_error").booleanValue()
-              ? "completed"
-              : "failed";
-      String uuid = event.path("uuid").asText("");
-      String output = event.path("result").textValue();
-      if (event.hasNonNull("deferred_tool_use")
-          || event.hasNonNull("resume_reason")
-          || event.hasNonNull("local_command")
-          || event.hasNonNull("api_error_status")
-          || event.hasNonNull("terminal_reason")
-              && !"completed".equals(event.path("terminal_reason").asText())
-          || event.hasNonNull("stop_reason")
-              && !"end_turn".equals(event.path("stop_reason").asText())
-          || event.has("result_index")
-              && (!event.path("result_index").isIntegralNumber()
-                  || !event.path("result_index").canConvertToLong()
-                  || event.path("result_index").longValue() != 0)) fault("UNEXPECTED_TERMINATION");
-      if (!uuid.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-          || event.has("queued_turn_count")
-              && (!event.path("queued_turn_count").isIntegralNumber()
-                  || !event.path("queued_turn_count").canConvertToLong()
-                  || event.path("queued_turn_count").longValue() != 0)
-          || !event.path("num_turns").isIntegralNumber()
-          || !event.path("num_turns").canConvertToInt()
-          || event.path("num_turns").intValue() != 1
-          || !empty(event.path("permission_denials"))) fault("UNVERIFIED_RESULT");
-      if (terminal != null
-          && (!Objects.equals(result, output)
-              || !terminal.equals(outcome)
-              || !Objects.equals(terminalId, uuid))) fault("CONFLICTING_RESULT");
-      if (terminal == null) {
-        terminal = outcome;
-        terminalId = uuid;
-        result = output;
-        if (message == null) fault("RESULT_BEFORE_MESSAGE");
-      }
-      String fingerprint =
-          ClaudeCodeSnapshot.digestValue(
-              List.of(
-                  event.path("usage").toString(),
-                  event.path("modelUsage").toString(),
-                  event.path("total_cost_usd").toString()));
-      if (terminalUsage != null && !terminalUsage.equals(fingerprint))
-        fault("CONFLICTING_ACCOUNTING");
-      else terminalUsage = fingerprint;
-      usage(event.path("usage"), event.get("total_cost_usd"), event.get("modelUsage"));
+      terminal(event);
     } else fault("UNEXPECTED_EVENT");
     save();
+  }
+
+  private void assistant(JsonNode event) {
+    if (event.path("aborted").asBoolean(false)
+        || event.hasNonNull("resume_reason")
+        || event.hasNonNull("supersedes")) fault("INTERRUPTED_OR_REPLACED");
+    if (event.hasNonNull("request_id")) {
+      String idValue = event.path("request_id").asText("");
+      if (!reference(idValue) || requestId != null && !requestId.equals(idValue))
+        fault("ADDITIONAL_REQUEST");
+      else requestId = idValue;
+    }
+    var msg = event.path("message");
+    if (msg.hasNonNull("stop_reason") && !"end_turn".equals(msg.path("stop_reason").asText()))
+      fault("UNEXPECTED_STOP_REASON");
+    String observed = msg.path("id").asText("");
+    if (!reference(observed)) fault("INVALID_MESSAGE_ID");
+    else if (message != null && !message.equals(observed)) fault("ADDITIONAL_MESSAGE");
+    else {
+      message = observed;
+      if (!model.equals(msg.path("model").asText())
+          || msg.hasNonNull("error")
+          || event.hasNonNull("error")) fault("MODEL_OR_PROVIDER_ERROR");
+      var content = msg.path("content");
+      if (!content.isArray()
+          || content.size() != 1
+          || !"text".equals(content.path(0).path("type").asText())
+          || !content.path(0).path("text").isTextual()) fault("UNEXPECTED_CONTENT");
+      else {
+        String value = content.path(0).path("text").textValue();
+        if (terminal != null || candidate != null && !candidate.equals(value))
+          fault("CONFLICTING_MESSAGE");
+        candidate = value;
+      }
+      usage(msg.path("usage"), null, null);
+    }
+  }
+
+  private void terminal(JsonNode event) {
+    String outcome =
+        "success".equals(event.path("subtype").asText())
+                && event.path("is_error").isBoolean()
+                && !event.path("is_error").booleanValue()
+            ? "completed"
+            : "failed";
+    String rawUuid = event.path("uuid").asText("");
+    String uuid = uuid(rawUuid) ? rawUuid : null;
+    String output = event.path("result").textValue();
+    if (event.hasNonNull("deferred_tool_use")
+        || event.hasNonNull("resume_reason")
+        || event.hasNonNull("local_command")
+        || event.hasNonNull("api_error_status")
+        || event.hasNonNull("terminal_reason")
+            && !"completed".equals(event.path("terminal_reason").asText())
+        || event.hasNonNull("stop_reason") && !"end_turn".equals(event.path("stop_reason").asText())
+        || event.has("result_index")
+            && (!event.path("result_index").isIntegralNumber()
+                || !event.path("result_index").canConvertToLong()
+                || event.path("result_index").longValue() != 0)) fault("UNEXPECTED_TERMINATION");
+    if (uuid == null
+        || event.has("queued_turn_count")
+            && (!event.path("queued_turn_count").isIntegralNumber()
+                || !event.path("queued_turn_count").canConvertToLong()
+                || event.path("queued_turn_count").longValue() != 0)
+        || !event.path("num_turns").isIntegralNumber()
+        || !event.path("num_turns").canConvertToInt()
+        || event.path("num_turns").intValue() != 1
+        || !empty(event.path("permission_denials"))) fault("UNVERIFIED_RESULT");
+    if (terminal != null
+        && (!Objects.equals(result, output)
+            || !terminal.equals(outcome)
+            || !Objects.equals(terminalId, uuid))) fault("CONFLICTING_RESULT");
+    if (terminal == null) {
+      terminal = outcome;
+      terminalId = uuid;
+      result = output;
+      if (message == null) fault("RESULT_BEFORE_MESSAGE");
+    }
+    String fingerprint =
+        ClaudeCodeSnapshot.digestValue(
+            List.of(
+                event.path("usage").toString(),
+                event.path("modelUsage").toString(),
+                event.path("total_cost_usd").toString()));
+    if (terminalUsage != null && !terminalUsage.equals(fingerprint))
+      fault("CONFLICTING_ACCOUNTING");
+    else terminalUsage = fingerprint;
+    usage(event.path("usage"), event.get("total_cost_usd"), event.get("modelUsage"));
+  }
+
+  private boolean uuid(String value) {
+    return value.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+        && !value.contains(credential);
+  }
+
+  private boolean reference(String value) {
+    return value.matches("[A-Za-z0-9_-]{1,128}")
+        && !value.contains(credential)
+        && !value.contains("sk-ant-");
   }
 
   private static boolean empty(JsonNode node) {

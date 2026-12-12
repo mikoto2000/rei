@@ -11,7 +11,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class ClaudeCodeEventsTest {
   private static final String SESSION = "c20c8b7b-2ffa-489a-a450-d28656ae8a06";
   private static final String INIT =
-      "{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[],\"mcp_servers\":[],\"model\":\"pinned\",\"permissionMode\":\"dontAsk\"}";
+      "{\"type\":\"system\",\"subtype\":\"init\",\"apiKeySource\":\"ANTHROPIC_API_KEY\",\"claude_code_version\":\"2.1.341\",\"skills\":[],\"plugins\":[],\"tools\":[],\"mcp_servers\":[],\"model\":\"pinned\",\"permissionMode\":\"dontAsk\"}";
   private static final String MESSAGE =
       "{\"type\":\"assistant\",\"message\":{\"model\":\"pinned\",\"id\":\"msg_1\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"result\"}]}}";
   private static final String RESULT =
@@ -86,7 +86,9 @@ class ClaudeCodeEventsTest {
     if (mode.equals("late_result")) events.add(end.replace("700a4f9b", "800a4f9b"));
     if (mode.equals("reordered")) events.add(msg);
     var latest = new java.util.concurrent.atomic.AtomicReference<Long>();
-    var parsed = new ClaudeCodeEvents("pinned", 65536, (s, m, t, n, u, a) -> latest.set(n));
+    var parsed =
+        new ClaudeCodeEvents(
+            "pinned", 65536, "synthetic-claude-key", (s, m, t, n, u, a) -> latest.set(n));
     for (String line : events) {
       String id =
           mode.equals("foreign") && line == end ? "db01a399-7195-428c-b0f3-c48167dcca48" : SESSION;
