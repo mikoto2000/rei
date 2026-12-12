@@ -19,11 +19,43 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /** Only for an administrator-provisioned private local installation without legacy writers. */
-public final class ParentBoot implements AutoCloseable {
+public final class ParentBoot
+    implements AutoCloseable, dev.mikoto2000.rei.toolcontract.ParentCommands.Authority {
   final StorageDatabase db;
   final ParentOrigin origin;
   final String id = UUID.randomUUID().toString();
   private final Object mutex = new Object();
+
+  private boolean changing;
+  private final java.util.Set<Key> live = new java.util.HashSet<>();
+
+  @Override
+  public boolean installed() {
+    return db.parentBoot().get() == this;
+  }
+
+  /**
+   * Freeze admissions before taking any config, approval or storage writer. Never hold the start
+   * mutex over cancellation callbacks, configuration I/O or publication.
+   */
+  @Override
+  public <T> T change(java.util.function.Supplier<T> update) {
+    require(!inside());
+    java.util.List<Key> roots;
+    synchronized (mutex) {
+      require(installed() && !changing);
+      changing = true;
+      roots = java.util.List.copyOf(live);
+    }
+    try {
+      for (var root : roots) stop(root);
+      return update.get();
+    } finally {
+      synchronized (mutex) {
+        changing = false;
+      }
+    }
+  }
 
   boolean inside() {
     return Thread.holdsLock(mutex);
@@ -32,6 +64,7 @@ public final class ParentBoot implements AutoCloseable {
   <T> T guard(Key key, Runnable authority, java.util.function.Supplier<T> work) {
     if (inside()) return work.get();
     synchronized (mutex) {
+      require(!changing);
       active(key);
       authority.run();
       return work.get();
@@ -44,6 +77,7 @@ public final class ParentBoot implements AutoCloseable {
   private final Path owner;
   private final FileChannel channel;
   private final FileLock lock;
+  private final Path identity;
   private final String installation;
   private volatile boolean failed;
   private final Consumer<String> probe;
@@ -66,6 +100,7 @@ public final class ParentBoot implements AutoCloseable {
             && !storage.startsWith(directory));
     installation = ParentActivation.digest(storage.toString());
     owner = storage.resolveSibling(".parent-owner");
+    identity = storage.resolveSibling(".parent-owner.identity");
     require(OWNERS.add(owner));
     try {
       channel =
@@ -82,14 +117,28 @@ public final class ParentBoot implements AutoCloseable {
     try {
       lock = channel.tryLock();
       require(lock != null);
+
       String place = ParentActivation.digest(directory.toString());
       if (channel.size() == 0) {
+        // A missing lock file must not turn a restored or damaged installation into a fresh one.
+        require(Files.notExists(directory.resolve("installation"), LinkOption.NOFOLLOW_LINKS));
+        require(
+            db.read(c -> {
+              try (var s = c.createStatement();
+                  var rs = s.executeQuery("SELECT count(*) FROM delegation_parent_roots")) {
+                return rs.next() && rs.getLong(1) == 0;
+              }
+            }));
+        // Require local hard-link identity even on file systems without a public fileKey.
+        // Never open/close a second channel to the locked inode on POSIX.
+        Files.createLink(identity, owner);
         write(channel, place);
         record("installation", installation);
       }
       require(readOwner().equals(place));
       verify();
       recover();
+      require(db.parentBoot().compareAndSet(null, this));
     } catch (IOException | RuntimeException e) {
       channel.close();
       OWNERS.remove(owner);
@@ -134,6 +183,10 @@ public final class ParentBoot implements AutoCloseable {
       require(
           !failed
               && lock.isValid()
+              && Files.isRegularFile(identity, LinkOption.NOFOLLOW_LINKS)
+              && Files.isRegularFile(owner, LinkOption.NOFOLLOW_LINKS)
+              && Files.isSameFile(identity, owner)
+              && Files.isRegularFile(directory.resolve("installation"), LinkOption.NOFOLLOW_LINKS)
               && Files.readString(directory.resolve("installation")).equals(installation)
               && readOwner().equals(ParentActivation.digest(directory.toString())));
     } catch (IOException | RuntimeException e) {
@@ -161,6 +214,22 @@ public final class ParentBoot implements AutoCloseable {
       throw new IllegalStateException("Parent ownership unknown", e);
     }
     origin.current(k);
+  }
+
+  // Read-only diagnostics. A pending record is not proof of an S commit.
+  String acceptance(String root) {
+    var pending = directory.resolve("root-" + ParentActivation.digest(root) + ".pending");
+    try {
+      if (Files.isRegularFile(pending, LinkOption.NOFOLLOW_LINKS)
+          && Files.readString(pending)
+              .equals(ParentActivation.digest(java.util.List.of("stop/v1", root))))
+        return "REQUESTED";
+      if (!failed && lock.isValid() && Files.notExists(pending, LinkOption.NOFOLLOW_LINKS))
+        return "NOT_REQUESTED";
+    } catch (IOException ignored) {
+      return "UNCONFIRMED";
+    }
+    return "UNCONFIRMED";
   }
 
   boolean unissued(String receipt) {
@@ -191,6 +260,7 @@ public final class ParentBoot implements AutoCloseable {
     var k = new Key(root, project, session, "local-shell", parent, task, authority);
     synchronized (mutex) {
       verify();
+      require(!changing && installed());
       current.run();
       require(Files.notExists(directory.resolve(name(k))));
       record(name(k), ParentActivation.digest(k));
@@ -215,6 +285,7 @@ public final class ParentBoot implements AutoCloseable {
                   == 1);
           return null;
         });
+        live.add(k);
         return new ParentActivation(this, k, current);
       } catch (RuntimeException e) {
         failed = true;
@@ -347,6 +418,7 @@ public final class ParentBoot implements AutoCloseable {
         origin.confirm(k, request);
         require(origin.closed(k.root(), request));
         record(name(k) + ".done", request);
+        live.remove(k);
       } catch (RuntimeException | Error error) {
         failed = true;
         throw error;
@@ -403,7 +475,7 @@ public final class ParentBoot implements AutoCloseable {
   public void close() throws IOException {
     synchronized (mutex) {
       failed = true;
-      if (channel.isOpen()) {
+      if (db.parentBoot().compareAndSet(this, null)) {
         channel.close();
         OWNERS.remove(owner);
       }

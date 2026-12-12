@@ -295,6 +295,11 @@ public final class ParentActivation implements ParentCommands {
       this.slot = slot;
     }
 
+    @Override
+    public ParentCommands.Authority authority() {
+      return boot;
+    }
+
     public String child() {
       return child;
     }
@@ -402,12 +407,15 @@ public final class ParentActivation implements ParentCommands {
     }
 
     public void local(String agent, String profile, String plan) {
-      intent();
-      write(c -> {
-        bind(c, agent, profile, plan, null, null, null);
+      guard(() -> {
+        intent();
+        write(c -> {
+          bind(c, agent, profile, plan, null, null, null);
+          return null;
+        });
+        bound();
         return null;
       });
-      bound();
     }
 
     public void startLocal(Runnable subscribe) {

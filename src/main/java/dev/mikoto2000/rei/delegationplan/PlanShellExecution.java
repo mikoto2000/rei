@@ -463,6 +463,10 @@ public final class PlanShellExecution
   @Override
   public Object route(ReadingRun selected, String action, String id) {
     SubAgentRunner.requireShellDelegationOwner(selected);
+    return administration.changeAuthority(() -> changeRoute(action, id));
+  }
+
+  private Object changeRoute(String action, String id) {
     var yaml = administration.planProfile(id);
     if (claude(yaml) && !"activate".equals(action)) {
       database.withWriterLock(() -> {
@@ -533,12 +537,17 @@ public final class PlanShellExecution
     SubAgentRunner.requireShellDelegationOwner(owner);
     if ("project".equals(scope) && !owner.projectId().equals(id))
       throw new DelegationProblem(Code.EXECUTION_OWNER_DENIED);
-    return safety.manage(
-        action,
-        scope,
-        id,
-        expectedRevision,
-        () -> administration.safetyRevision("enable".equals(action)));
+    java.util.function.Supplier<Object> operation =
+        () ->
+            safety.manage(
+                action,
+                scope,
+                id,
+                expectedRevision,
+                () -> administration.safetyRevision("enable".equals(action)));
+    return "disable".equals(action) || "enable".equals(action)
+        ? administration.changeAuthority(operation)
+        : operation.get();
   }
 
   @Override
@@ -558,7 +567,10 @@ public final class PlanShellExecution
                       .orElseGet(() -> Map.of("state", "APPROVAL_REQUIRED"))))
           .toList();
     if ("revoke".equals(action)) {
-      ledger.revokeReviewedGrant(PlanDisclosure.scope(owner), id, expect);
+      administration.changeAuthority(() -> {
+        ledger.revokeReviewedGrant(PlanDisclosure.scope(owner), id, expect);
+        return null;
+      });
       return Map.of("grant", id, "state", "REVOKED");
     }
     var target = administration.grantTarget(id);
@@ -881,6 +893,11 @@ public final class PlanShellExecution
       Runnable active,
       dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.Input input) {
     SubAgentRunner.requireStandingParent(parent);
+    var command = dev.mikoto2000.rei.storage.ParentActivation.current();
+    if (command != null) {
+      command.verify(parent.runId(), parent.projectId(), parent.conversationId());
+      administration.registerParentAuthority(command.authority());
+    }
     automatic.check(input.account(), input.model());
     if (reservation == null || reservation.tokenLimitEnabled() || input.expected() == null)
       throw new DelegationProblem(Code.PROFILE_DENIED);
@@ -889,9 +906,6 @@ public final class PlanShellExecution
     if (!target.profile().account().equals(input.account())
         || !target.profile().model().equals(input.model()))
       throw new DelegationProblem(Code.PROFILE_DENIED);
-    var command = dev.mikoto2000.rei.storage.ParentActivation.current();
-    if (command != null)
-      command.verify(parent.runId(), parent.projectId(), parent.conversationId());
     var selected = command == null ? parent : SubAgentRunner.standingChild(parent, command.child());
     var review =
         prepare(

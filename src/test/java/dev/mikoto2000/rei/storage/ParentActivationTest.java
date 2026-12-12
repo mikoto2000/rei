@@ -167,6 +167,19 @@ class ParentActivationTest {
                   }))
           .hasMessage("worker lost");
       assertThatThrownBy(run::stop).hasMessage("injected");
+      var report =
+          ParentDiagnostics.show(
+              db,
+              new SqliteDelegationLedger.Scope("project", "session", "local-shell"),
+              run.root());
+      assertThat(report).containsEntry("stopAcceptance", "REQUESTED");
+      assertThat(report)
+          .containsEntry(
+              "stopFence",
+              java.util.Set.of("pending", "intent").contains(failure)
+                  ? "NOT_CONFIRMED"
+                  : "COMMITTED");
+      assertThat(report.get("commands").toString()).contains("CLAIMED");
       assertThatThrownBy(run::beforeModel).isInstanceOf(IllegalStateException.class);
     }
     try (var recovered = new ParentBoot(db, origin, independent)) {
@@ -449,6 +462,162 @@ class ParentActivationTest {
                   java.util.List.of()))
           .isInstanceOf(IllegalStateException.class);
       run.stop();
+    }
+  }
+
+  @Test
+  void aMissingOwnershipFileCannotBeReinitializedOverAnInstallation() throws Exception {
+    var independent = java.nio.file.Files.createDirectory(base.resolve("independent"));
+    try (var boot = new ParentBoot(db, origin, independent)) {
+      boot.verify();
+    }
+    java.nio.file.Files.move(base.resolve("data/.parent-owner"), base.resolve("old"));
+    assertThatThrownBy(
+            () -> {
+              try (var boot = new ParentBoot(db, origin, independent)) {
+                boot.verify();
+              }
+            })
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void replacementOfLockedOwnerClosesTheOriginalWriter() throws Exception {
+    var independent = java.nio.file.Files.createDirectory(base.resolve("independent"));
+    try (var boot = new ParentBoot(db, origin, independent)) {
+      var run = boot.open("project", "session", "parent", "task", "policy", () -> {});
+      var owner = base.resolve("data/.parent-owner");
+      try {
+        java.nio.file.Files.move(owner, base.resolve("retired"));
+      } catch (java.nio.file.FileSystemException denied) {
+        // The filesystem may itself prevent replacement while locked.
+        boot.verify();
+        return;
+      }
+      java.nio.file.Files.createFile(owner);
+      assertThatThrownBy(run::beforeModel).isInstanceOf(IllegalStateException.class);
+    }
+  }
+
+  @Test
+  void anotherJvmCannotAcquireTheBootLock() throws Exception {
+    var independent = java.nio.file.Files.createDirectory(base.resolve("independent"));
+    try (var boot = new ParentBoot(db, origin, independent)) {
+      var javaHome = Path.of(System.getProperty("java.home"));
+      var probe =
+          new ProcessBuilder(
+                  javaHome
+                      .resolve("bin")
+                      .resolve(
+                          System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java")
+                      .toString(),
+                  "-cp",
+                  Path.of(
+                          LockPeer.class
+                              .getProtectionDomain()
+                              .getCodeSource()
+                              .getLocation()
+                              .toURI())
+                      .toString(),
+                  LockPeer.class.getName(),
+                  base.resolve("data/.parent-owner").toString())
+              .inheritIO()
+              .start();
+      try {
+        assertThat(probe.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(probe.exitValue()).isZero();
+      } finally {
+        if (probe.isAlive()) probe.destroyForcibly();
+      }
+      boot.verify();
+    }
+  }
+
+  public static class LockPeer {
+    public static void main(String[] args) throws Exception {
+      try (var file =
+              java.nio.channels.FileChannel.open(
+                  Path.of(args[0]), java.nio.file.StandardOpenOption.WRITE);
+          var held = file.tryLock()) {
+        if (held != null) throw new IllegalStateException("Conflicting JVM acquired parent lock");
+      }
+    }
+  }
+
+  @Test
+  void authorityChangeFencesRegisteredChildrenBeforePublishingAndPreventsNewRoots()
+      throws Exception {
+    var independent = java.nio.file.Files.createDirectory(base.resolve("independent"));
+    try (var boot = new ParentBoot(db, origin, independent)) {
+      var run = boot.open("project", "session", "parent", "task", "policy", () -> {});
+      run.beforeModel();
+      run.accept("protected", java.util.List.of(local("a")), java.util.List.of());
+      var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+      var published = new java.util.concurrent.atomic.AtomicBoolean();
+      assertThatThrownBy(() ->
+              run.invoke(
+                  0,
+                  () -> {
+                    var command = ParentActivation.current();
+                    command.local("inspect", "default", "fixed");
+                    command.cancelWith(() -> cancelled.set(true));
+                    command
+                        .authority()
+                        .change(() -> {
+                          var report =
+                              ParentDiagnostics.show(
+                                  db,
+                                  new SqliteDelegationLedger.Scope(
+                                      "project", "session", "local-shell"),
+                                  run.root());
+                          assertThat(report).containsEntry("stopFence", "COMMITTED");
+                          assertThat(cancelled).isTrue();
+                          assertThatThrownBy(() ->
+                                  boot.open(
+                                      "project", "session", "another", "next", "changed", () -> {}))
+                              .isInstanceOf(IllegalStateException.class);
+                          published.set(true);
+                          return null;
+                        });
+                    command.reserveLocal(() -> {
+                      throw new AssertionError("Charged after policy update");
+                    });
+                    return "unexpected";
+                  }))
+          .isInstanceOf(IllegalStateException.class);
+      assertThat(published).isTrue();
+    }
+  }
+
+  @Test
+  void faultAfterChildRegistrationIsNeverASecondCallbackOrReservation() throws Exception {
+    var independent = java.nio.file.Files.createDirectory(base.resolve("independent"));
+    try (var boot = new ParentBoot(db, origin, independent)) {
+      var run = boot.open("project", "session", "parent", "task", "policy", () -> {});
+      run.beforeModel();
+      run.accept("ref", java.util.List.of(local("a")), java.util.List.of());
+      var calls = new java.util.concurrent.atomic.AtomicInteger();
+      java.util.function.Supplier<String> callback =
+          () -> {
+            var child = ParentActivation.current();
+            calls.incrementAndGet();
+            child.local("inspect", "default", "fixed");
+            child.reserveLocal(() -> {
+              throw new IllegalStateException("lost counter");
+            });
+            return "never";
+          };
+      assertThatThrownBy(() -> run.invoke(0, callback)).hasMessage("lost counter");
+      assertThatThrownBy(() -> run.invoke(0, callback)).isInstanceOf(IllegalStateException.class);
+      assertThat(calls).hasValue(1);
+      assertThat(
+              ParentDiagnostics.show(
+                      db,
+                      new SqliteDelegationLedger.Scope("project", "session", "local-shell"),
+                      run.root())
+                  .get("children")
+                  .toString())
+          .contains("reserved=2", "localCalls=0", "RECONCILE_ONLY");
     }
   }
 }

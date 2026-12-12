@@ -30,7 +30,15 @@ public interface ParentCommands {
 
   Child childCommand();
 
+  interface Authority {
+    <T> T change(Supplier<T> update);
+
+    boolean installed();
+  }
+
   interface Child {
+    Authority authority();
+
     String child();
 
     void verify(String parentId, String project, String session);

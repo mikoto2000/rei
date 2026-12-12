@@ -121,8 +121,30 @@ public final class DelegationAdministration {
     }
   }
 
+  private final Object registration = new Object();
+  private dev.mikoto2000.rei.toolcontract.ParentCommands.Authority parents;
+
+  public void registerParentAuthority(
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Authority authority) {
+    synchronized (registration) {
+      if (!authority.installed()
+          || (parents != null && parents != authority && parents.installed()))
+        throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+      parents = authority;
+    }
+  }
+
+  public <T> T changeAuthority(java.util.function.Supplier<T> update) {
+    dev.mikoto2000.rei.toolcontract.ParentCommands.Authority bound;
+    synchronized (registration) {
+      bound = parents;
+      if (bound == null || !bound.installed()) return update.get();
+    }
+    return bound.change(update);
+  }
+
   public DelegationConfiguration.Report reload() {
-    return config.reload();
+    return changeAuthority(config::reload);
   }
 
   public boolean owns(String id) {
@@ -375,7 +397,10 @@ public final class DelegationAdministration {
   }
 
   public void denyProfile(String profileId, boolean deny) {
-    config.setDenied(profileId, deny);
+    changeAuthority(() -> {
+      config.setDenied(profileId, deny);
+      return null;
+    });
     catalogs.clear();
   }
 
@@ -502,6 +527,7 @@ public final class DelegationAdministration {
       dev.mikoto2000.rei.toolcontract.ParentCommands.Child child) {
     SubAgentRunner.requireStandingParent(parent);
     child.verify(parent.runId(), parent.projectId(), parent.conversationId());
+    registerParentAuthority(child.authority());
     active.run();
     var snapshot = config.snapshot();
     var plan = prepare(snapshot, id, task, null, null);
