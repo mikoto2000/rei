@@ -115,16 +115,21 @@ public final class CodexCliFixture {
           using System;
           using System.IO;
           class Peer {
+            static bool WaitForMarker(string root, string name, int timeout) {
+              var ready=new System.Threading.Tasks.TaskCompletionSource<bool>();
+              using(var watcher=new FileSystemWatcher(root,name)) {
+                watcher.Created += (sender,eventArgs) => ready.TrySetResult(true);
+                watcher.EnableRaisingEvents=true;
+                return File.Exists(Path.Combine(root,name)) || ready.Task.Wait(timeout);
+              }
+            }
             static int Main(string[] argv) {
               if (String.Join(" ",argv)=="--version") {if(File.Exists("approved-input") || Environment.GetEnvironmentVariable("REI_PLAN_ACCESS_TOKEN")!=null) return 11; Console.WriteLine("codex-cli VERSION");return 0;}
               string install=AppDomain.CurrentDomain.BaseDirectory;
               string root=Path.GetDirectoryName(install.TrimEnd(Path.DirectorySeparatorChar));
               if ("MODE"=="cli-inherited" && argv.Length==1 && argv[0]=="hold") {
                 File.WriteAllText(Path.Combine(root,"holder"),"ready");
-                using(var watcher=new FileSystemWatcher(root,"release")) {
-                  watcher.EnableRaisingEvents=true;
-                  if(!File.Exists(Path.Combine(root,"release"))) watcher.WaitForChanged(WatcherChangeTypes.Created,15000);
-                }
+                if(!WaitForMarker(root,"release",15000)) return 16;
                 File.WriteAllText(Path.Combine(root,"finished"),"done"); return 0;
               }
               string home=Environment.GetEnvironmentVariable("CODEX_HOME");
@@ -137,10 +142,7 @@ public final class CodexCliFixture {
               if ("MODE"=="cli-inherited") {
                 if(Console.OpenStandardInput().ReadByte()<0) return 14;
                 File.WriteAllText(Path.Combine(root,"root-pid"),System.Diagnostics.Process.GetCurrentProcess().Id.ToString());
-                using(var watcher=new FileSystemWatcher(root,"fork")) {
-                  watcher.EnableRaisingEvents=true;
-                  if(!File.Exists(Path.Combine(root,"fork"))) watcher.WaitForChanged(WatcherChangeTypes.Created,10000);
-                }
+                if(!WaitForMarker(root,"fork",10000)) return 16;
                 var info=new System.Diagnostics.ProcessStartInfo(Path.Combine(install,"codex.exe"),"hold");
                 info.UseShellExecute=false;
                 using(var holder=System.Diagnostics.Process.Start(info)) { }
@@ -165,10 +167,7 @@ public final class CodexCliFixture {
                   || Environment.GetEnvironmentVariable("OPENAI_API_KEY")!=null) return 13;
               if ("MODE"=="cli-stderr") Console.Error.Write(new String('x',300000));
               Console.Write(File.ReadAllText(Path.Combine(install,"events"))); Console.Out.Flush();
-              if ("MODE"=="cli-stop" || "MODE"=="cli-revoke" || "MODE"=="cli-expiry") {using(var watcher=new FileSystemWatcher(root,"release")) {
-                watcher.EnableRaisingEvents=true;
-                if(!File.Exists(Path.Combine(root,"release")))watcher.WaitForChanged(WatcherChangeTypes.Created,10000);
-              }}
+              if ("MODE"=="cli-stop" || "MODE"=="cli-revoke" || "MODE"=="cli-expiry") WaitForMarker(root,"release",10000);
               return "MODE"=="cli-nonzero"?9:0;
             }
           }
@@ -209,6 +208,7 @@ public final class CodexCliFixture {
               (install.parent/'holder').touch()
               until=time.monotonic()+15
               while not (install.parent/'release').exists() and time.monotonic()<until: select.select([],[],[],0.02)
+              if not (install.parent/'release').exists(): sys.exit(16)
               (install.parent/'finished').touch(); sys.exit(0)
           home=os.environ['CODEX_HOME']
           with (install.parent/'issued').open('a') as out: print(home,file=out)
@@ -223,6 +223,7 @@ public final class CodexCliFixture {
               (install.parent/'root-pid').write_text(str(os.getpid()))
               until=time.monotonic()+10
               while not (install.parent/'fork').exists() and time.monotonic()<until: select.select([],[],[],0.02)
+              if not (install.parent/'fork').exists(): sys.exit(16)
               subprocess.Popen([sys.executable,'-I',__file__,'hold'],stdin=sys.stdin,stdout=sys.stdout,stderr=sys.stderr)
               sys.exit(0)
           if 'MODE'=='cli-hash':

@@ -921,6 +921,8 @@ class PlanShellExecutionTest {
                   .containsEntry("terminal", "completed")
                   .containsEntry("drained", "0")
                   .containsEntry("anomaly", "STDIN_INCOMPLETE");
+              // The fixture exits with 15 if it reaches its own safety timeout.
+              assertThat(evidence.get("exit_code")).isNotNull().isNotIn("0", "15");
               assertThat(attempt.operations().getFirst().observedTokens()).isNull();
             }
             if (appMode.equals("cli-no-usage")) assertThat(evidence).doesNotContainKey("subtotal");
