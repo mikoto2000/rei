@@ -125,9 +125,56 @@ public final class SqliteDelegationLedger
     this(new StorageDatabase(registry.root()));
   }
 
+  private final ParentActivation.Command parent;
+
   public SqliteDelegationLedger(StorageDatabase database) {
-    this.database = database;
+    this(database, null);
   }
+
+  private SqliteDelegationLedger(StorageDatabase database, ParentActivation.Command parent) {
+    this.database = database;
+    this.parent = parent;
+  }
+
+  public SqliteDelegationLedger forParent(ParentActivation.Command command) {
+    return new SqliteDelegationLedger(database, java.util.Objects.requireNonNull(command));
+  }
+
+  private <T> T startFence(java.util.function.Supplier<T> work) {
+    return parent == null
+        ? database.withWriterLock(work)
+        : parent.fenced(() -> database.withWriterLock(work));
+  }
+
+  private <T> T writeAttempt(String id, StorageDatabase.Work<T> work) {
+    if (parent != null && !parent.inside()) return parent.fenced(() -> writeAttempt(id, work));
+    return database.transaction(c -> {
+      if (parent != null) parent.check(c, id);
+      else
+        try (var s =
+                statement(c, "SELECT 1 FROM delegation_parent_admissions WHERE attempt=?", id);
+            var r = s.executeQuery()) {
+          if (r.next()) throw refused("Original parent authority required");
+        }
+      return work.run(c);
+    });
+  }
+
+  public Attempt prepareParent(
+      Scope scope, Plan plan, String agent, String profile, String lineage, String grant) {
+    if (parent == null
+        || !plan.admissionKey().equals(parent.child())
+        || lineage == null
+        || grant == null) throw refused("Missing parent or standing grant");
+    return parent.fenced(() -> {
+      parent.intent();
+      var saved = prepare(scope, plan, true, new ParentBinding(agent, profile, lineage, grant));
+      parent.bound();
+      return saved;
+    });
+  }
+
+  private record ParentBinding(String agent, String profile, String lineage, String grant) {}
 
   public ProtectedDelegationSnapshots protectedContents() {
     return new ProtectedDelegationSnapshots(database);
@@ -168,10 +215,17 @@ public final class SqliteDelegationLedger
   }
 
   private Attempt prepare(Scope scope, Plan plan, boolean protectedSnapshot) {
+    if (parent != null) throw refused("Parent requires fixed binding");
+    return prepare(scope, plan, protectedSnapshot, null);
+  }
+
+  private Attempt prepare(
+      Scope scope, Plan plan, boolean protectedSnapshot, ParentBinding binding) {
     var payloads = String.join("\",\"", plan.payloadDigests());
     var payloadJson = "[\"" + payloads + "\"]";
     var digest = digest(scope, plan);
     return database.transaction(db -> {
+      if (parent != null) parent.opening(db);
       var id = UUID.randomUUID().toString();
       update(
           db,
@@ -224,6 +278,11 @@ public final class SqliteDelegationLedger
         }
       } else if (managed(db, row.id())) {
         throw refused("Protected delegation requires the managed execution path");
+      }
+      if (parent != null) {
+        if (!id.equals(row.id())) throw refused("Parent attempt exists");
+        parent.bind(
+            db, binding.agent(), binding.profile(), digest, id, binding.lineage(), binding.grant());
       }
       return view(db, row);
     });
@@ -624,50 +683,58 @@ public final class SqliteDelegationLedger
       String digest,
       String lineage,
       String scopeDigest,
-      String activation,
+      String validationRun,
       String budget,
       Instant now) {
-    database.transaction(db -> {
-      var row = owned(db, scope, id);
-      var g = grant(db, lineage, now).orElseThrow(() -> refused("Grant unavailable"));
-      if (!row.digest().equals(digest)
-          || !managed(db, id)
-          || !g.bindingDigest().equals(scopeDigest)
-          || row.deadline() <= now.toEpochMilli())
-        throw refused("Grant differs from frozen authority");
-      if (row.state() == State.READY
-          && lineage.equals(row.grant())
-          && activation.equals(row.activation())) return null;
-      if (row.state() != State.PREPARED) throw refused("Attempt already decided");
-      int prepared =
-          update(
-              db,
-              """
-              INSERT INTO delegation_preparations(attempt_id,approval_receipt,budget_receipt,snapshot_id,valid_until)
-              SELECT p.attempt_id,?,?,p.snapshot_id,? FROM delegation_protected_attempts p
-              JOIN delegation_shell_activations a ON a.attempt=p.attempt_id
-              JOIN delegation_grant_requests r ON r.lineage=? AND r.project=? AND r.session=? AND r.principal=?
-              WHERE p.attempt_id=? AND a.run=? AND a.reserved=1 AND a.predecessor IS NULL
-              """,
-              "grant-use-" + id,
-              budget,
-              Math.min(g.expires().toEpochMilli(), row.deadline()),
-              lineage,
-              scope.project(),
-              scope.session(),
-              scope.principal(),
-              id,
-              activation);
-      requireChanged(prepared);
-      requireChanged(
-          update(
-              db,
-              "UPDATE delegation_attempts SET grant_lineage=?,activation=?,state='READY' WHERE id=? AND state='PREPARED'",
-              lineage,
-              activation,
-              id));
-      return null;
-    });
+    writeAttempt(
+        id,
+        db -> {
+          String activation = parent == null ? validationRun : parent.rootId();
+          if (parent != null) {
+            if (!validationRun.equals(parent.child()) || !budget.equals(validationRun))
+              throw refused("Parent reservation mismatch");
+            parent.debit(db, id, lineage, scopeDigest);
+          }
+          var row = owned(db, scope, id);
+          var g = grant(db, lineage, now).orElseThrow(() -> refused("Grant unavailable"));
+          if (!row.digest().equals(digest)
+              || !managed(db, id)
+              || !g.bindingDigest().equals(scopeDigest)
+              || row.deadline() <= now.toEpochMilli())
+            throw refused("Grant differs from frozen authority");
+          if (row.state() == State.READY
+              && lineage.equals(row.grant())
+              && activation.equals(row.activation())) return null;
+          if (row.state() != State.PREPARED) throw refused("Attempt already decided");
+          int prepared =
+              update(
+                  db,
+                  """
+                  INSERT INTO delegation_preparations(attempt_id,approval_receipt,budget_receipt,snapshot_id,valid_until)
+                  SELECT p.attempt_id,?,?,p.snapshot_id,? FROM delegation_protected_attempts p
+                  JOIN delegation_shell_activations a ON a.attempt=p.attempt_id
+                  JOIN delegation_grant_requests r ON r.lineage=? AND r.project=? AND r.session=? AND r.principal=?
+                  WHERE p.attempt_id=? AND a.run=? AND a.reserved=1 AND a.predecessor IS NULL
+                  """,
+                  "grant-use-" + id,
+                  budget,
+                  Math.min(g.expires().toEpochMilli(), row.deadline()),
+                  lineage,
+                  scope.project(),
+                  scope.session(),
+                  scope.principal(),
+                  id,
+                  validationRun);
+          requireChanged(prepared);
+          requireChanged(
+              update(
+                  db,
+                  "UPDATE delegation_attempts SET grant_lineage=?,activation=?,state='READY' WHERE id=? AND state='PREPARED'",
+                  lineage,
+                  activation,
+                  id));
+          return null;
+        });
   }
 
   /** Binds one prepared attempt to a standing authority and an existing host activation. */
@@ -725,51 +792,55 @@ public final class SqliteDelegationLedger
     requireReference(worker);
     if (duration.isZero() || duration.isNegative() || duration.compareTo(Duration.ofMinutes(5)) > 0)
       throw new IllegalArgumentException("Invalid lease duration");
-    return database.transaction(db -> {
-      var row = owned(db, scope, id);
-      requireAllowed(db, row.exposureScope());
-      long until = Math.min(now.plus(duration).toEpochMilli(), row.deadline());
-      requireStillGranted(db, row, now);
-      if (row.state() != State.READY || until <= now.toEpochMilli())
-        throw refused("Attempt is not available");
-      requireChanged(
-          update(
-              db,
-              """
-              UPDATE delegation_attempts SET state='ACTIVE',epoch=epoch+1,worker=?,lease_until=?
-              WHERE id=? AND state='READY' AND epoch=?
-              """,
-              worker,
-              until,
-              id,
-              row.epoch()));
-      return new Lease(scope, id, worker, row.epoch() + 1);
-    });
+    return writeAttempt(
+        id,
+        db -> {
+          var row = owned(db, scope, id);
+          requireAllowed(db, row.exposureScope());
+          long until = Math.min(now.plus(duration).toEpochMilli(), row.deadline());
+          requireStillGranted(db, row, now);
+          if (row.state() != State.READY || until <= now.toEpochMilli())
+            throw refused("Attempt is not available");
+          requireChanged(
+              update(
+                  db,
+                  """
+                  UPDATE delegation_attempts SET state='ACTIVE',epoch=epoch+1,worker=?,lease_until=?
+                  WHERE id=? AND state='READY' AND epoch=?
+                  """,
+                  worker,
+                  until,
+                  id,
+                  row.epoch()));
+          return new Lease(scope, id, worker, row.epoch() + 1);
+        });
   }
 
   /** Renews a current lease without letting a fenced worker regain ownership. */
   public void renew(Lease lease, Instant now, Duration duration) {
     if (duration.isZero() || duration.isNegative() || duration.compareTo(Duration.ofMinutes(5)) > 0)
       throw new IllegalArgumentException("Invalid lease duration");
-    database.transaction(db -> {
-      var row = owned(db, lease.scope(), lease.attempt());
-      requireAllowed(db, row.exposureScope());
-      if (!current(row, lease, now)) throw refused("Lease is not current");
-      requireStillGranted(db, row, now);
-      long until = Math.min(now.plus(duration).toEpochMilli(), row.deadline());
-      requireChanged(
-          update(
-              db,
-              """
-              UPDATE delegation_attempts SET lease_until=max(lease_until,?)
-              WHERE id=? AND epoch=? AND worker=? AND state='ACTIVE'
-              """,
-              until,
-              row.id(),
-              lease.epoch(),
-              lease.worker()));
-      return null;
-    });
+    writeAttempt(
+        lease.attempt(),
+        db -> {
+          var row = owned(db, lease.scope(), lease.attempt());
+          requireAllowed(db, row.exposureScope());
+          if (!current(row, lease, now)) throw refused("Lease is not current");
+          requireStillGranted(db, row, now);
+          long until = Math.min(now.plus(duration).toEpochMilli(), row.deadline());
+          requireChanged(
+              update(
+                  db,
+                  """
+                  UPDATE delegation_attempts SET lease_until=max(lease_until,?)
+                  WHERE id=? AND epoch=? AND worker=? AND state='ACTIVE'
+                  """,
+                  until,
+                  row.id(),
+                  lease.epoch(),
+                  lease.worker()));
+          return null;
+        });
   }
 
   /**
@@ -783,7 +854,7 @@ public final class SqliteDelegationLedger
       java.time.Clock clock,
       Runnable checkCurrentPolicy,
       java.util.function.Supplier<T> startTransport) {
-    return database.withWriterLock(() -> {
+    return startFence(() -> {
       checkCurrentPolicy.run();
       var operation = claim(lease, ordinal, payloadDigest, clock.instant());
       // The SQLite commit may have crossed the deadline. Preserve its intent without sending.
@@ -1106,39 +1177,41 @@ public final class SqliteDelegationLedger
       ProtectedDelegationSnapshots.Ref material,
       Instant now) {
     requireDigest(payload);
-    database.transaction(db -> {
-      var row = owned(db, lease.scope(), lease.attempt());
-      var slots = payloads(row);
-      var history = operations(db, row.id());
-      if (!managed(db, row.id())
-          || !current(row, lease, now)
-          || ordinal != history.size() + 1
-          || ordinal > slots.size()
-          || !slots.get(ordinal - 1).equals(slot))
-        throw refused("Review step is outside its approved slots");
-      requireManagedReceipts(db, row, now);
-      requireChanged(
-          update(
-              db,
-              """
-              INSERT INTO delegation_review_steps(attempt,ordinal,cohort,kind,digest,source)
-              SELECT ?,?,?,?,?,s.id FROM delegation_snapshots s
-              JOIN delegation_shell_activations a ON a.attempt=? AND a.reserved=1
-              WHERE s.id=? AND s.digest=? AND s.project=? AND s.session=? AND s.principal=?
-              """,
-              row.id(),
-              ordinal,
-              group,
-              repair ? "REPAIR" : "REVIEW",
-              payload,
-              row.id(),
-              material.id(),
-              material.sha256(),
-              lease.scope().project(),
-              lease.scope().session(),
-              lease.scope().principal()));
-      return null;
-    });
+    writeAttempt(
+        lease.attempt(),
+        db -> {
+          var row = owned(db, lease.scope(), lease.attempt());
+          var slots = payloads(row);
+          var history = operations(db, row.id());
+          if (!managed(db, row.id())
+              || !current(row, lease, now)
+              || ordinal != history.size() + 1
+              || ordinal > slots.size()
+              || !slots.get(ordinal - 1).equals(slot))
+            throw refused("Review step is outside its approved slots");
+          requireManagedReceipts(db, row, now);
+          requireChanged(
+              update(
+                  db,
+                  """
+                  INSERT INTO delegation_review_steps(attempt,ordinal,cohort,kind,digest,source)
+                  SELECT ?,?,?,?,?,s.id FROM delegation_snapshots s
+                  JOIN delegation_shell_activations a ON a.attempt=? AND a.reserved=1
+                  WHERE s.id=? AND s.digest=? AND s.project=? AND s.session=? AND s.principal=?
+                  """,
+                  row.id(),
+                  ordinal,
+                  group,
+                  repair ? "REPAIR" : "REVIEW",
+                  payload,
+                  row.id(),
+                  material.id(),
+                  material.sha256(),
+                  lease.scope().project(),
+                  lease.scope().session(),
+                  lease.scope().principal()));
+          return null;
+        });
   }
 
   public void rejectReview(Lease lease, String operation, Instant now) {
@@ -1163,39 +1236,41 @@ public final class SqliteDelegationLedger
 
   public void finishReview(
       Lease lease, int groups, java.time.Clock clock, java.util.function.Consumer<Runnable> fence) {
-    database.withWriterLock(() -> {
+    startFence(() -> {
       fence.accept(() -> finishReview(lease, groups, clock.instant()));
       return null;
     });
   }
 
   private void finishReview(Lease lease, int groups, Instant now) {
-    database.transaction(db -> {
-      var row = owned(db, lease.scope(), lease.attempt());
-      if (!current(row, lease, now)) throw refused("Fenced review");
-      requireAllowed(db, row.exposureScope());
-      requireStillGranted(db, row, now);
-      requireManagedReceipts(db, row, now);
-      try (var sql =
-              statement(
-                  db,
-                  """
-                  SELECT COUNT(DISTINCT s.cohort),MAX(s.cohort),COUNT(*)
-                  FROM delegation_review_steps s JOIN delegation_operations o
-                  ON o.attempt_id=s.attempt AND o.ordinal=s.ordinal
-                  WHERE s.attempt=? AND o.validated_ref IS NOT NULL
-                  """,
-                  row.id());
-          var result = sql.executeQuery()) {
-        if (groups < 1
-            || !result.next()
-            || result.getInt(1) != groups
-            || result.getInt(2) != groups
-            || result.getInt(3) != groups) throw refused("Missing validated review group");
-      }
-      fence(db, row, State.COMPLETE);
-      return null;
-    });
+    writeAttempt(
+        lease.attempt(),
+        db -> {
+          var row = owned(db, lease.scope(), lease.attempt());
+          if (!current(row, lease, now)) throw refused("Fenced review");
+          requireAllowed(db, row.exposureScope());
+          requireStillGranted(db, row, now);
+          requireManagedReceipts(db, row, now);
+          try (var sql =
+                  statement(
+                      db,
+                      """
+                      SELECT COUNT(DISTINCT s.cohort),MAX(s.cohort),COUNT(*)
+                      FROM delegation_review_steps s JOIN delegation_operations o
+                      ON o.attempt_id=s.attempt AND o.ordinal=s.ordinal
+                      WHERE s.attempt=? AND o.validated_ref IS NOT NULL
+                      """,
+                      row.id());
+              var result = sql.executeQuery()) {
+            if (groups < 1
+                || !result.next()
+                || result.getInt(1) != groups
+                || result.getInt(2) != groups
+                || result.getInt(3) != groups) throw refused("Missing validated review group");
+          }
+          fence(db, row, State.COMPLETE);
+          return null;
+        });
   }
 
   private static boolean staged(Connection db, String attempt) throws SQLException {
@@ -1231,101 +1306,105 @@ public final class SqliteDelegationLedger
   /** Records possible transmission, approval consumption and exposure in the same commit. */
   public Operation claim(Lease lease, int ordinal, String payloadDigest, Instant now) {
     requireDigest(payloadDigest);
-    return database.transaction(db -> {
-      var row = owned(db, lease.scope(), lease.attempt());
-      if (!current(row, lease, now) || (row.approval() == null && row.grant() == null))
-        throw refused("Lease or approval is not current");
-      int cap = requireAllowed(db, row.exposureScope());
-      requireManagedReceipts(db, row, now);
-      var allowed = payloads(row);
-      var operations = operations(db, row.id());
-      if (ordinal <= 0
-          || ordinal > allowed.size()
-          || ordinal != operations.size() + 1
-          || (staged(db, row.id())
-              ? !matchesStep(db, row.id(), ordinal, payloadDigest)
-              : !payloadDigest.equals(allowed.get(ordinal - 1))
-                  || operations.stream().anyMatch(previous -> previous.validatedRef() == null)))
-        throw refused("Operation is out of sequence or differs from the fixed plan");
-      try (var sql =
-              statement(
+    return writeAttempt(
+        lease.attempt(),
+        db -> {
+          var row = owned(db, lease.scope(), lease.attempt());
+          if (!current(row, lease, now) || (row.approval() == null && row.grant() == null))
+            throw refused("Lease or approval is not current");
+          int cap = requireAllowed(db, row.exposureScope());
+          requireManagedReceipts(db, row, now);
+          var allowed = payloads(row);
+          var operations = operations(db, row.id());
+          if (ordinal <= 0
+              || ordinal > allowed.size()
+              || ordinal != operations.size() + 1
+              || (staged(db, row.id())
+                  ? !matchesStep(db, row.id(), ordinal, payloadDigest)
+                  : !payloadDigest.equals(allowed.get(ordinal - 1))
+                      || operations.stream().anyMatch(previous -> previous.validatedRef() == null)))
+            throw refused("Operation is out of sequence or differs from the fixed plan");
+          try (var sql =
+                  statement(
+                      db,
+                      """
+                      SELECT count(*) - CASE WHEN EXISTS (
+                        SELECT 1 FROM delegation_shell_activations s
+                        JOIN delegation_attempts old ON old.id=s.predecessor
+                        JOIN delegation_operations p ON p.attempt_id=old.id
+                        WHERE s.attempt=? AND s.reserved=1 AND old.project=? AND old.session=?
+                        AND old.principal=? AND old.exposure_scope=? AND old.state='UNKNOWN' AND p.state='POSSIBLE'
+                      ) THEN 1 ELSE 0 END
+                      FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
+                      WHERE a.exposure_scope=? AND o.state='POSSIBLE'
+                      """,
+                      row.id(),
+                      lease.scope().project(),
+                      lease.scope().session(),
+                      lease.scope().principal(),
+                      row.exposureScope(),
+                      row.exposureScope());
+              var result = sql.executeQuery()) {
+            if (!result.next() || result.getInt(1) >= cap)
+              throw refused("External exposure exhausted");
+          }
+          try (var actions =
+                  statement(
+                      db,
+                      """
+                      SELECT d.id,d.kind,d.amount,d.until_ms,d.child FROM delegation_shell_activations s
+                      JOIN delegation_budget_actions d ON d.attempt=s.predecessor
+                      WHERE s.attempt=? AND d.kind IN ('add-budget','add-parallel') AND d.applied=1
+                      """,
+                      row.id());
+              var extras = actions.executeQuery()) {
+            while (extras.next()) {
+              if (extras.getLong(4) <= now.toEpochMilli()
+                  || extras.getString(5) != null && !row.id().equals(extras.getString(5))
+                  || "add-budget".equals(extras.getString(2)) && ordinal > extras.getInt(3))
+                throw refused("Independent allowance expired or exhausted");
+              if (extras.getString(5) == null)
+                requireChanged(
+                    update(
+                        db,
+                        "UPDATE delegation_budget_actions SET child=? WHERE id=? AND child IS NULL",
+                        row.id(),
+                        extras.getString(1)));
+            }
+          }
+          if (row.grant() != null) {
+            var grant =
+                grant(db, row.grant(), now)
+                    .orElseThrow(() -> refused("Standing grant unavailable"));
+            if (operations.isEmpty()) debitGrant(db, row, grant);
+          }
+          var id = UUID.randomUUID().toString();
+          requireChanged(
+              update(
                   db,
                   """
-                  SELECT count(*) - CASE WHEN EXISTS (
-                    SELECT 1 FROM delegation_shell_activations s
-                    JOIN delegation_attempts old ON old.id=s.predecessor
-                    JOIN delegation_operations p ON p.attempt_id=old.id
-                    WHERE s.attempt=? AND s.reserved=1 AND old.project=? AND old.session=?
-                    AND old.principal=? AND old.exposure_scope=? AND old.state='UNKNOWN' AND p.state='POSSIBLE'
-                  ) THEN 1 ELSE 0 END
-                  FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
-                  WHERE a.exposure_scope=? AND o.state='POSSIBLE'
+                  INSERT INTO delegation_operations(id,attempt_id,ordinal,epoch,payload_digest,intent_at,state)
+                  VALUES(?,?,?,?,?,?,'POSSIBLE')
+                  """,
+                  id,
+                  row.id(),
+                  ordinal,
+                  lease.epoch(),
+                  payloadDigest,
+                  now.toEpochMilli()));
+          requireChanged(
+              update(
+                  db,
+                  """
+                  UPDATE delegation_attempts SET approval_consumed=1
+                  WHERE id=? AND epoch=? AND worker=? AND lease_until>? AND state='ACTIVE'
                   """,
                   row.id(),
-                  lease.scope().project(),
-                  lease.scope().session(),
-                  lease.scope().principal(),
-                  row.exposureScope(),
-                  row.exposureScope());
-          var result = sql.executeQuery()) {
-        if (!result.next() || result.getInt(1) >= cap) throw refused("External exposure exhausted");
-      }
-      try (var actions =
-              statement(
-                  db,
-                  """
-                  SELECT d.id,d.kind,d.amount,d.until_ms,d.child FROM delegation_shell_activations s
-                  JOIN delegation_budget_actions d ON d.attempt=s.predecessor
-                  WHERE s.attempt=? AND d.kind IN ('add-budget','add-parallel') AND d.applied=1
-                  """,
-                  row.id());
-          var extras = actions.executeQuery()) {
-        while (extras.next()) {
-          if (extras.getLong(4) <= now.toEpochMilli()
-              || extras.getString(5) != null && !row.id().equals(extras.getString(5))
-              || "add-budget".equals(extras.getString(2)) && ordinal > extras.getInt(3))
-            throw refused("Independent allowance expired or exhausted");
-          if (extras.getString(5) == null)
-            requireChanged(
-                update(
-                    db,
-                    "UPDATE delegation_budget_actions SET child=? WHERE id=? AND child IS NULL",
-                    row.id(),
-                    extras.getString(1)));
-        }
-      }
-      if (row.grant() != null) {
-        var grant =
-            grant(db, row.grant(), now).orElseThrow(() -> refused("Standing grant unavailable"));
-        if (operations.isEmpty()) debitGrant(db, row, grant);
-      }
-      var id = UUID.randomUUID().toString();
-      requireChanged(
-          update(
-              db,
-              """
-              INSERT INTO delegation_operations(id,attempt_id,ordinal,epoch,payload_digest,intent_at,state)
-              VALUES(?,?,?,?,?,?,'POSSIBLE')
-              """,
-              id,
-              row.id(),
-              ordinal,
-              lease.epoch(),
-              payloadDigest,
-              now.toEpochMilli()));
-      requireChanged(
-          update(
-              db,
-              """
-              UPDATE delegation_attempts SET approval_consumed=1
-              WHERE id=? AND epoch=? AND worker=? AND lease_until>? AND state='ACTIVE'
-              """,
-              row.id(),
-              lease.epoch(),
-              lease.worker(),
-              now.toEpochMilli()));
-      return new Operation(id, ordinal, false, null, null, null);
-    });
+                  lease.epoch(),
+                  lease.worker(),
+                  now.toEpochMilli()));
+          return new Operation(id, ordinal, false, null, null, null);
+        });
   }
 
   /**
@@ -1401,7 +1480,7 @@ public final class SqliteDelegationLedger
       String validationRef,
       java.time.Clock clock,
       java.util.function.Consumer<Runnable> approvalFence) {
-    database.withWriterLock(() -> {
+    startFence(() -> {
       approvalFence.accept(
           () -> adoptValidated(lease, operation, validationRef, clock.instant(), true));
       return null;
@@ -1416,29 +1495,31 @@ public final class SqliteDelegationLedger
   private void adoptValidated(
       Lease lease, String operation, String validationRef, Instant now, boolean protectedPath) {
     requireReference(validationRef);
-    database.transaction(db -> {
-      var row = owned(db, lease.scope(), lease.attempt());
-      requireAllowed(db, row.exposureScope());
-      if (managed(db, row.id()) != protectedPath) throw refused("Wrong result adoption path");
-      if (!current(row, lease, now)) throw refused("Attempt is fenced");
-      requireStillGranted(db, row, now);
-      requireManagedReceipts(db, row, now);
-      requireChanged(
-          update(
-              db,
-              """
-              UPDATE delegation_operations SET validated_ref=?
-              WHERE id=? AND attempt_id=? AND epoch=? AND state='TERMINAL' AND validated_ref IS NULL
-              """,
-              validationRef,
-              operation,
-              row.id(),
-              lease.epoch()));
-      var history = operations(db, row.id());
-      if (history.size() == payloads(row).size() && !staged(db, row.id()))
-        fence(db, row, State.COMPLETE);
-      return null;
-    });
+    writeAttempt(
+        lease.attempt(),
+        db -> {
+          var row = owned(db, lease.scope(), lease.attempt());
+          requireAllowed(db, row.exposureScope());
+          if (managed(db, row.id()) != protectedPath) throw refused("Wrong result adoption path");
+          if (!current(row, lease, now)) throw refused("Attempt is fenced");
+          requireStillGranted(db, row, now);
+          requireManagedReceipts(db, row, now);
+          requireChanged(
+              update(
+                  db,
+                  """
+                  UPDATE delegation_operations SET validated_ref=?
+                  WHERE id=? AND attempt_id=? AND epoch=? AND state='TERMINAL' AND validated_ref IS NULL
+                  """,
+                  validationRef,
+                  operation,
+                  row.id(),
+                  lease.epoch()));
+          var history = operations(db, row.id());
+          if (history.size() == payloads(row).size() && !staged(db, row.id()))
+            fence(db, row, State.COMPLETE);
+          return null;
+        });
   }
 
   /** Permanently fences an owned protected attempt before proving that no request was claimed. */

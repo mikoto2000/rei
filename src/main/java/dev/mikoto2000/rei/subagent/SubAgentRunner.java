@@ -577,6 +577,22 @@ public final class SubAgentRunner {
         run.toolScope());
   }
 
+  public static dev.mikoto2000.rei.tooldelivery.ReadingRun standingChild(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun selected, String child) {
+    requireStandingParent(selected);
+    var run = (AgentRunContext) selected;
+    return new AgentRunContext(
+        child,
+        run.conversationId(),
+        run.projectRoot(),
+        run.projectId(),
+        run.requestSource(),
+        run.mode(),
+        run.voiceInput(),
+        run.responseStyle(),
+        run.toolScope());
+  }
+
   public static void requireStandingParent(dev.mikoto2000.rei.tooldelivery.ReadingRun selected) {
     if (!(selected instanceof AgentRunContext owner)
         || AgentRunScope.current() != owner

@@ -354,6 +354,10 @@ public final class ParentActivation implements ParentCommands {
       boot.issue(key, slot.receipt());
     }
 
+    boolean inside() {
+      return Thread.holdsLock(boot.mutex);
+    }
+
     void opening(Connection c) throws SQLException {
       touch(c);
     }

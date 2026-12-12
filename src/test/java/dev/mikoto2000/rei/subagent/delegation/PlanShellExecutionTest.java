@@ -373,6 +373,22 @@ class PlanShellExecutionTest {
   private void scenario(
       boolean disconnect, boolean grouped, boolean stopped, String appMode, Window window)
       throws Exception {
+    scenario(disconnect, grouped, stopped, appMode, window, false);
+  }
+
+  @org.junit.jupiter.api.Test
+  void durableParentUsesOriginalOrdinalsAndSingleGrant() throws Exception {
+    scenario(false, false, false, null, null, true);
+  }
+
+  private void scenario(
+      boolean disconnect,
+      boolean grouped,
+      boolean stopped,
+      String appMode,
+      Window window,
+      boolean durable)
+      throws Exception {
     var onReceipt = new java.util.concurrent.atomic.AtomicReference<Runnable>(() -> {});
     var wire = new CopyOnWriteArrayList<String>();
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -1501,6 +1517,11 @@ class PlanShellExecutionTest {
                       agents: [{id: inspect\
                       """
                           .formatted(projectId, clock.instant().plusSeconds(600)));
+          if (durable)
+            standing =
+                standing.replace(
+                    "per-activation-attempts: 1, lifetime-attempts: 2",
+                    "per-activation-attempts: 2, lifetime-attempts: 3");
           Files.writeString(
               configDir.resolve("plan.yaml"),
               standing.replace(
@@ -1553,6 +1574,47 @@ class PlanShellExecutionTest {
             var tools = new dev.mikoto2000.rei.subagent.SubAgentTools(null, null);
             tools.standingPlanDispatch(
                 beans.getBeanProvider(dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.class));
+            if (durable) {
+              var args =
+                  JSON.writeValueAsString(
+                      Map.of(
+                          "agent",
+                          "inspect",
+                          "task",
+                          "review",
+                          "backendId",
+                          "chatgpt-plan",
+                          "sourceRefs",
+                          input.sources(),
+                          "accountRef",
+                          "default",
+                          "modelId",
+                          "allowed",
+                          "expectedOutput",
+                          input.expected()));
+              String parentId = ParentFixture.dispatch(root, db, tools, parentRun, args);
+              assertThat(parentQuota.remaining()).isZero();
+              assertThat(wire).hasSize(4);
+              int debits =
+                  db.read(c -> {
+                    try (var st =
+                        c.prepareStatement(
+                            """
+                            SELECT count(DISTINCT child) FROM delegation_parent_admissions p JOIN delegation_grant_debits d ON p.attempt=d.attempt_id
+                            JOIN delegation_shell_activations a ON a.run=p.child AND a.attempt=p.attempt
+                            JOIN delegation_operations o ON o.attempt_id=p.attempt
+                            WHERE p.root=? AND d.activation=p.root AND a.reserved=1 AND p.version=1 AND o.validated_ref IS NOT NULL
+                            """)) {
+                      st.setString(1, parentId);
+                      try (var row = st.executeQuery()) {
+                        row.next();
+                        return row.getInt(1);
+                      }
+                    }
+                  });
+              assertThat(debits).isEqualTo(2);
+              return;
+            }
             var context =
                 new org.springframework.ai.chat.model.ToolContext(
                     Map.of(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, parentRun));
