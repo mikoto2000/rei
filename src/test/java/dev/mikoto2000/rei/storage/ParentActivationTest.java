@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.mikoto2000.rei.toolcontract.ParentOrigin;
 import java.nio.file.Path;
+import java.nio.file.Files;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -481,55 +483,90 @@ class ParentActivationTest {
         .isInstanceOf(IllegalStateException.class);
   }
 
-  @Test
-  void replacementOfLockedOwnerClosesTheOriginalWriter() throws Exception {
-    var independent = java.nio.file.Files.createDirectory(base.resolve("independent"));
-    try (var boot = new ParentBoot(db, origin, independent)) {
-      var run = boot.open("project", "session", "parent", "task", "policy", () -> {});
-      var owner = base.resolve("data/.parent-owner");
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"owner","identity","owner-copy","identity-copy","both"})
+  void replacingOwnershipNamesDoesNotTransferTheLiveLock(String variant) throws Exception {
+    var independent=Files.createDirectory(base.resolve("independent"));
+    var owner=base.resolve("data/.parent-owner");
+    var identity=base.resolve("data/.parent-owner.identity");
+    var saved=base.resolve("saved");
+    try(var boot=new ParentBoot(db,origin,independent)) {boot.verify();}
+    Files.copy(owner,saved);
+    try(var boot=new ParentBoot(db,origin,independent)) {
+      var run=boot.open("project","session","parent","task","policy",()->{});
+      run.beforeModel();
+      run.accept("protected",List.of(local("one")),List.of());
+      var first=variant.startsWith("identity")?identity:owner;
       try {
-        java.nio.file.Files.move(owner, base.resolve("retired"));
-      } catch (java.nio.file.FileSystemException denied) {
-        // The filesystem may itself prevent replacement while locked.
+        Files.move(first,base.resolve("retired"));
+      }catch(java.nio.file.FileSystemException refused){
+        assertThat(java.io.File.separatorChar).isEqualTo('\\');
+        System.out.println("R63 denied by Windows: "+variant+" "+refused.getClass().getSimpleName());
         boot.verify();
+        peer(LockPeer.class,owner);
         return;
       }
-      java.nio.file.Files.createFile(owner);
-      assertThatThrownBy(run::beforeModel).isInstanceOf(IllegalStateException.class);
+      if(variant.endsWith("-copy")||variant.equals("both")) Files.copy(saved,first);
+      if(variant.equals("both")){
+        Files.move(identity,base.resolve("retired-identity"));
+        Files.createLink(identity,owner);
+        assertThat(Files.isSameFile(owner,identity)).isTrue();
+        peer(BootPeer.class,base);
+      }
+      System.out.println("R63 changed while open: "+variant);
+      assertThatThrownBy(()->run.invoke(0,()->{throw new AssertionError("issued");})).isInstanceOf(IllegalStateException.class);
+      assertThatThrownBy(boot::verify).isInstanceOf(IllegalStateException.class);
     }
   }
 
   @Test
+  void evenWithMatchingBytesANewPairIsNotTheInstalledOwner() throws Exception {
+    var independent=Files.createDirectory(base.resolve("independent"));
+    try(var boot=new ParentBoot(db,origin,independent)){boot.verify();}
+    var owner=base.resolve("data/.parent-owner");
+    var identity=base.resolve("data/.parent-owner.identity");
+    Files.move(owner,base.resolve("retired"));
+    Files.move(identity,base.resolve("retired-identity"));
+    Files.copy(base.resolve("retired"),owner);
+    Files.createLink(identity,owner);
+    assertThatThrownBy(()->{try(var boot=new ParentBoot(db,origin,independent)){boot.verify();}}).isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
   void anotherJvmCannotAcquireTheBootLock() throws Exception {
-    var independent = java.nio.file.Files.createDirectory(base.resolve("independent"));
-    try (var boot = new ParentBoot(db, origin, independent)) {
-      var javaHome = Path.of(System.getProperty("java.home"));
-      var probe =
-          new ProcessBuilder(
-                  javaHome
-                      .resolve("bin")
-                      .resolve(
-                          System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java")
-                      .toString(),
-                  "-cp",
-                  Path.of(
-                          LockPeer.class
-                              .getProtectionDomain()
-                              .getCodeSource()
-                              .getLocation()
-                              .toURI())
-                      .toString(),
-                  LockPeer.class.getName(),
-                  base.resolve("data/.parent-owner").toString())
-              .inheritIO()
-              .start();
-      try {
-        assertThat(probe.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-        assertThat(probe.exitValue()).isZero();
-      } finally {
-        if (probe.isAlive()) probe.destroyForcibly();
-      }
+    var independent=Files.createDirectory(base.resolve("independent"));
+    try(var boot=new ParentBoot(db,origin,independent)){
+      for(int i=0;i<5;i++)boot.verify();
+      peer(LockPeer.class,base.resolve("data/.parent-owner"));
+      peer(BootPeer.class,base);
       boot.verify();
+    }
+  }
+
+  private void peer(Class<?> type,Path argument) throws Exception {
+    var file=base.resolve("peer.args");
+    String cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
+    Files.writeString(file,"-cp \""+cp.replace('\\','/')+"\"");
+    var probe=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin",java.io.File.separatorChar=='\\'?"java.exe":"java").toString(),
+      "--enable-native-access=ALL-UNNAMED","@"+file,type.getName(),argument.toString()).inheritIO().start();
+    try {
+      assertThat(probe.waitFor(20,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      assertThat(probe.exitValue()).isZero();
+    }finally{if(probe.isAlive())probe.destroyForcibly();}
+  }
+
+  public static class BootPeer {
+    public static void main(String[] args) throws Exception {
+      var root=Path.of(args[0]);
+      var storage=new StorageDatabase(root.resolve("data"));
+      var data=new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:sqlite:"+root.resolve("memory.db"));
+      var repo=new dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository(data,new dev.mikoto2000.rei.checkpoint.CheckpointProperties());
+      try(var boot=new ParentBoot(storage,repo.parentOrigin(),root.resolve("independent"))){
+        throw new AssertionError("Foreign boot installed "+boot.installed());
+      }catch(IllegalStateException denied){
+        if (!denied.getMessage().startsWith("Parent ")) throw denied;
+      }
     }
   }
 
