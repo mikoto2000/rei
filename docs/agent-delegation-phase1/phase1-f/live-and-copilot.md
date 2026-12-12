@@ -28,3 +28,5 @@
 実配布物・launcher・依存物・起動プロセス・登録・請求を一組の証跡に束縛し、差し替え時には再検証する。 [判断と検証条件](../implementation-progress/review-r37-r40.md#r40)。
 
 [実環境の crash 回収、支払主体 lineage、運用証拠の追加条件](../implementation-progress/review-r41-r45.md)。
+
+Codex CLI の標準配布は **NOT READY**。配備ごとに、許可・claim と実際の OS 隔離、停止中の stdin、子孫回収、モデルと発行回数の証拠を照合する。 [7-A レビューの有効化条件](../implementation-progress/review-r46-r50.md)
