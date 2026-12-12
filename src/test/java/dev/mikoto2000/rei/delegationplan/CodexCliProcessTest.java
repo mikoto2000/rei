@@ -65,11 +65,54 @@ class CodexCliProcessTest {
   void closedStdinRejectsAnOtherwiseSuccessfulChild() throws Exception {
     // Larger than the anonymous pipe on both supported test platforms. The peer exits without
     // reading any bytes, after writing a complete successful JSONL result to its own stdout.
-    assertThatThrownBy(() -> run("cli-closed-input", new byte[2 * 1024 * 1024], () -> false))
+    assertThatThrownBy(() -> run("cli-closed-input", new byte[160 * 1024], () -> false))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("Incomplete Codex stream");
     verify(journal).exited(anyInt(), eq(false));
     assertThat(Files.readAllLines(root.resolve("issued"))).hasSize(1);
+  }
+
+  @Test
+  void sendsTheExactFixedBytes() throws Exception {
+    byte[] input = new byte[160 * 1024];
+    new java.util.Random(47).nextBytes(input);
+    assertThat(run("cli-hash", input, () -> false).successful()).isTrue();
+    assertThat(Files.readString(root.resolve("digest")))
+        .isEqualTo(
+            java.util.HexFormat.of()
+                .formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(input)));
+  }
+
+  @Test
+  void writerRechecksRevocationDuringTheSameSubmission() throws Exception {
+    var caller = Thread.currentThread();
+    var checks = new java.util.concurrent.atomic.AtomicInteger();
+    assertThatThrownBy(() ->
+            run(
+                "cli-hash",
+                new byte[160 * 1024],
+                () -> Thread.currentThread() != caller && checks.incrementAndGet() > 1))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Incomplete Codex stream");
+    verify(journal).launchIntent();
+    verify(journal).exited(anyInt(), eq(false));
+    assertThat(checks.get()).isGreaterThanOrEqualTo(2);
+  }
+
+  @Test
+  void writerRefusesBeforeTheFirstByte() throws Exception {
+    var caller = Thread.currentThread();
+    assertThatThrownBy(
+            () -> run("cli-hash", new byte[160 * 1024], () -> Thread.currentThread() != caller))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Incomplete Codex stream");
+    verify(journal).exited(anyInt(), eq(false));
+    if (Files.exists(root.resolve("digest"))) {
+      assertThat(Files.readString(root.resolve("digest")))
+          .isEqualTo(
+              java.util.HexFormat.of()
+                  .formatHex(java.security.MessageDigest.getInstance("SHA-256").digest()));
+    }
   }
 
   @Test

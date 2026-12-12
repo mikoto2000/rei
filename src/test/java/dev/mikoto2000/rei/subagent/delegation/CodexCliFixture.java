@@ -98,6 +98,18 @@ public final class CodexCliFixture {
               string home=Environment.GetEnvironmentVariable("CODEX_HOME");
               File.AppendAllText(Path.Combine(root,"issued"),home+Environment.NewLine);
               if ("MODE"=="cli-closed-input") {Console.Write(File.ReadAllText(Path.Combine(install,"events"))); return 0;}
+              if ("MODE"=="cli-hash") {
+                using(var hash=System.Security.Cryptography.SHA256.Create())
+                  File.WriteAllText(Path.Combine(root,"digest"),BitConverter.ToString(hash.ComputeHash(Console.OpenStandardInput())).Replace("-","").ToLowerInvariant());
+                Console.Write(File.ReadAllText(Path.Combine(install,"events"))); return 0;
+              }
+              if ("MODE".StartsWith("cli-pressure-")) {
+                if ("MODE"!="cli-pressure-unread" && Console.OpenStandardInput().ReadByte()<0) return 14;
+                Console.Write(File.ReadAllText(Path.Combine(install,"events"))); Console.Out.Flush();
+                // Keep the input pipe open without consuming more. The owner must stop this process.
+                new System.Threading.ManualResetEvent(false).WaitOne(15000);
+                return 15;
+              }
               string input=Console.In.ReadToEnd();
               if (String.Join(" ",argv)!="ARGS" || !input.Contains("original") || input.Contains("replacement")
                   || !input.Contains("Review sources") || Path.GetDirectoryName(Environment.CurrentDirectory)!=home
@@ -145,6 +157,14 @@ public final class CodexCliFixture {
           with (install.parent/'issued').open('a') as out: print(home,file=out)
           if 'MODE'=='cli-closed-input':
               sys.stdout.buffer.write((install/'events').read_bytes()); sys.exit(0)
+          if 'MODE'=='cli-hash':
+              import hashlib
+              (install.parent/'digest').write_text(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())
+              sys.stdout.buffer.write((install/'events').read_bytes()); sys.exit(0)
+          if 'MODE'.startswith('cli-pressure-'):
+              if 'MODE'!='cli-pressure-unread' and not os.read(0,1): sys.exit(14)
+              sys.stdout.buffer.write((install/'events').read_bytes()); sys.stdout.flush()
+              select.select([],[],[],15); sys.exit(15)
           data=sys.stdin.read()
           if (' '.join(sys.argv[1:])!='ARGS' or 'original' not in data or 'replacement' in data
               or 'Review sources' not in data or pathlib.Path.cwd().parent!=pathlib.Path(home)
