@@ -14,7 +14,25 @@ public final class ParentDiagnostics {
   public static Map<String, Object> show(
       StorageDatabase db, SqliteDelegationLedger.Scope scope, String id) {
     try {
-      return read(db, scope, id);
+      var result = read(db, scope, id);
+      String root = (String) result.get("activation");
+      var boot = db.parentBoot().get();
+      String request =
+          result.get("stopRequest") != null
+              ? "REQUESTED"
+              : boot == null ? "UNCONFIRMED" : boot.acceptance(root);
+      result.put("stopAcceptance", request);
+      if ("REQUESTED".equals(request) && result.get("stopRequest") == null) {
+        result.put("recovery", "PENDING_STOP_RECONCILE_ONLY");
+      }
+      if (boot != null) {
+        try {
+          result.put("commands", boot.origin.commands(root));
+        } catch (RuntimeException unavailable) {
+          result.put("checkpoint", "UNCONFIRMED");
+        }
+      } else result.put("checkpoint", "UNCONFIRMED");
+      return result;
     } catch (IllegalStateException error) {
       var problem = DelegationProblem.find(error);
       if (problem != null) throw problem;

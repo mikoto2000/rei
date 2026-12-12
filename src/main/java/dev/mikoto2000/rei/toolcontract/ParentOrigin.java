@@ -43,5 +43,7 @@ public interface ParentOrigin {
 
   void confirm(Key key, String request);
 
+  java.util.Map<String, String> commands(String root);
+
   boolean closed(String root, String request);
 }

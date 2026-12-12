@@ -322,6 +322,18 @@ final class CheckpointParentOrigin implements ParentOrigin {
   }
 
   @Override
+  public java.util.Map<String, String> commands(String root) {
+    var result = new java.util.LinkedHashMap<String, String>();
+    db.sql(
+            "SELECT receipt,state FROM checkpoint_parent_commands WHERE root=? ORDER BY step,ordinal")
+        .param(root)
+        .query((rs, index) -> java.util.Map.entry(rs.getString(1), rs.getString(2)))
+        .list()
+        .forEach(entry -> result.put(entry.getKey(), entry.getValue()));
+    return result;
+  }
+
+  @Override
   public boolean closed(String root, String request) {
     return db.sql(
                 "SELECT count(*) FROM checkpoint_parent_origins WHERE root=? AND intent=? AND confirmed=?")

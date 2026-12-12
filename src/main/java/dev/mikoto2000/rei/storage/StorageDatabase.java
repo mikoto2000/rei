@@ -34,6 +34,8 @@ public final class StorageDatabase {
     Connection retained;
 
     volatile Path planWitnessDirectory;
+    final java.util.concurrent.atomic.AtomicReference<ParentBoot> parentBoot =
+        new java.util.concurrent.atomic.AtomicReference<>();
 
     /** アプリケーションが接続を保持しているか。 */
     volatile boolean keepOpen;
@@ -94,6 +96,10 @@ public final class StorageDatabase {
       state.planWitnessDirectory = directory;
       return true;
     });
+  }
+
+  java.util.concurrent.atomic.AtomicReference<ParentBoot> parentBoot() {
+    return state.parentBoot;
   }
 
   Path storageFile() {
