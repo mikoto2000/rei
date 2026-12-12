@@ -56,8 +56,42 @@ final class PlanRouteWitness {
       throws IOException, SQLException {
     if (recorded("legacy") || recorded("retired") || recorded("managed") != existing)
       throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    if (scope.startsWith("copilot-")) bindCopilotPayer(db, scope);
     mark("managed", installation);
     checkHistory(db, scope);
+  }
+
+  /** Until a verified payer migration exists, a renamed payer cannot open a fresh exposure pool. */
+  private void bindCopilotPayer(Connection db, String scope) throws IOException, SQLException {
+    try (var sql =
+        db.prepareStatement(
+            "SELECT 1 FROM delegation_dispatch_routes WHERE scope LIKE 'copilot-%' AND scope<>? LIMIT 1")) {
+      sql.setString(1, scope);
+      try (var row = sql.executeQuery()) {
+        if (row.next()) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+      }
+    }
+    Path root = java.util.Objects.requireNonNull(directory.getParent());
+    Files.createDirectories(root);
+    // Account for managed scopes recorded by schema-33 installations before this binding existed.
+    try (var entries = Files.newDirectoryStream(root, "copilot-*")) {
+      for (var entry : entries)
+        if (!entry.equals(directory)) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    }
+    Path binding = root.resolve("verified-copilot-payer");
+    StorageBackup.requireSafePath(binding);
+    try {
+      Files.writeString(
+          binding,
+          scope,
+          StandardOpenOption.CREATE_NEW,
+          StandardOpenOption.WRITE,
+          StandardOpenOption.SYNC);
+    } catch (java.nio.file.FileAlreadyExistsException bound) {
+      if (!Files.isRegularFile(binding, LinkOption.NOFOLLOW_LINKS)
+          || !Files.readString(binding).equals(scope))
+        throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    }
   }
 
   void issue(String installation, String operation) throws IOException {

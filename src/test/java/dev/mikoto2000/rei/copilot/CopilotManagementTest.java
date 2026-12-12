@@ -39,6 +39,34 @@ class CopilotManagementTest {
   }
 
   @Test
+  void payerScopeIsIndependentOfAccountProfileGenerationAndBillingRoute() throws Exception {
+    var original = CopilotFixture.provider(root, Clock.systemUTC(), "product-success");
+    var settings = original.settings();
+    var a = settings.accounts().getFirst();
+    var rotated =
+        new CopilotSettings.Account(
+            "second",
+            a.credentialFile(),
+            "c".repeat(64),
+            "next-generation",
+            "another-login",
+            a.billingOwner().toUpperCase(java.util.Locale.ROOT));
+    var profile =
+        new CopilotSettings.Environment(
+            "other", "local", "second", "other-route", false, java.util.Set.of(), null, null);
+    var updated =
+        new CopilotSettings(
+            true,
+            settings.allowedRoles(),
+            settings.witnessDirectory(),
+            settings.installations(),
+            java.util.List.of(rotated),
+            java.util.List.of(profile));
+    assertThat(new CopilotDelegation(updated, Clock.systemUTC()).scope("other", "second"))
+        .isEqualTo(original.scope("fixture", "default"));
+  }
+
+  @Test
   void explicitRefreshRequiresTheRegisteredPrincipal() throws Exception {
     var provider = CopilotFixture.provider(root, Clock.systemUTC(), "no-auth");
     assertThatThrownBy(() -> provider.models("fixture", "default", true, false))

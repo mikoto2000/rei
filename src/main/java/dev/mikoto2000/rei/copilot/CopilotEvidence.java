@@ -56,7 +56,9 @@ final class CopilotEvidence {
           "copilot-entitlement",
           "model-entitlement",
           "billing-owner",
-          "network-isolation");
+          "network-isolation",
+          "runtime-crash-recovery",
+          "billing-lineage");
 
   static void require(
       CopilotSettings.Environment environment,

@@ -83,6 +83,27 @@ class SqlitePlanDispatchOwnershipTest {
   }
 
   @Test
+  void aRenamedCopilotPayerCannotEscapeTheIndependentWitnessAfterRestore() throws Exception {
+    try (var migration = new StorageMigrationCoordinator(root)) {
+      migration.prepare();
+    }
+    var original = root.resolve("storage.db");
+    var before = java.nio.file.Files.copy(original, root.resolve("before-copilot.db"));
+    var routes = new PlanShellActivations(new StorageDatabase(root));
+    String payer = "copilot-" + "a".repeat(64);
+    String alias = "copilot-" + "b".repeat(64);
+    routes.activateCopilot(payer, "first-generation", "route");
+    routes.suspend(payer, false);
+    routes.activateCopilot(payer, "second-generation", "route-2");
+    assertThatThrownBy(() -> routes.activateCopilot(alias, "second-generation", "route-2"))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    java.nio.file.Files.copy(before, original, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    var restored = new PlanShellActivations(new StorageDatabase(root));
+    assertThatThrownBy(() -> restored.activateCopilot(alias, "third-generation", "route-3"))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+  }
+
+  @Test
   void version32UpgradePreservesOwnershipAndRequiresAnIntactCopilotJournal() throws Exception {
     try (var migrations = new StorageMigrationCoordinator(root)) {
       migrations.prepare();
