@@ -79,7 +79,7 @@ final class CodexCliEvents {
     }
   }
 
-  private void accept(JsonNode event) {
+  private synchronized void accept(JsonNode event) {
     if (closed || !correlated) return;
     String type = event.path("type").asText("");
     if (event.has("turn_id")
@@ -201,7 +201,7 @@ final class CodexCliEvents {
     }
   }
 
-  SnapshotObservation finish(boolean clean, boolean active) {
+  synchronized SnapshotObservation finish(boolean clean, boolean active) {
     boolean confirmed = clean && correlated && active && anomaly == null && terminal != null;
     boolean success = confirmed && "completed".equals(terminal) && text != null;
     return new SnapshotObservation(

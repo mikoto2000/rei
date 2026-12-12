@@ -8,9 +8,9 @@ import java.util.UUID;
 
 /** Audit authority belongs to the issued operation and instance, even after its lease expires. */
 public final class CodexCliJournal {
-  private static final String SCHEMA =
+  private static final String TABLE_DEFINITION =
       """
-      CREATE TABLE delegation_cli_processes(
+      delegation_cli_processes(
         operation TEXT PRIMARY KEY NOT NULL REFERENCES delegation_operations(id),
         instance TEXT NOT NULL UNIQUE, thread TEXT, terminal TEXT CHECK(terminal IN ('completed','failed')),
         subtotal INTEGER CHECK(subtotal>0), usage TEXT CHECK(length(usage)<=512), anomaly TEXT, exit_code INTEGER, drained INTEGER CHECK(drained IN (0,1))
@@ -27,7 +27,7 @@ public final class CodexCliJournal {
 
   static void migrate(Connection c) throws SQLException {
     try (var sql = c.createStatement()) {
-      sql.execute(SCHEMA.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS "));
+      sql.execute("CREATE TABLE IF NOT EXISTS " + TABLE_DEFINITION);
     }
     verify(c);
   }
@@ -37,7 +37,8 @@ public final class CodexCliJournal {
         var row =
             sql.executeQuery(
                 "SELECT sql FROM sqlite_schema WHERE type='table' AND name='delegation_cli_processes'")) {
-      if (!row.next() || !SCHEMA.strip().equals(row.getString(1).strip()))
+      if (!row.next()
+          || !("CREATE TABLE " + TABLE_DEFINITION.strip()).equals(row.getString(1).strip()))
         throw new SQLException("Unexpected Codex CLI journal schema");
     }
   }
