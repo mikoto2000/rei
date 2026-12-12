@@ -1,5 +1,7 @@
 # Phase 8-0　照合と自己レビュー
 
+> この下は b96b07d76 時点の履歴。現行の [確定判断](confirmed-decisions.md)と[R56〜R62 対応](review-r56-r62.md)を参照。
+
 ## 基準と方法
 
 開始時に `git fetch origin --prune` を実施。origin/main は `13d55ff9f1a0aa7d2c8407cbe17c10f186f8b542`。PR #691 の第二親は承認済み `13edde71d06a01f7fcef3b3247378cda19d1e7ec`。Phase 7-B の `66b75a584625e2d505b706b65b7ce0d860f7e20a` も祖先。承認先端との git diff は空、tree は `c88ee1887c62664442744a30fc74c79e708f7481`。追加変更も二重適用もない。専用ブランチ `codex/agent-delegation-phase8-design` をこの main から作成した。
