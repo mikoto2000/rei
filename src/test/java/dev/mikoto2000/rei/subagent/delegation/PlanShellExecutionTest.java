@@ -378,6 +378,79 @@ class PlanShellExecutionTest {
 
   private boolean useParentModel;
   private boolean cancelAfterSend;
+  private String lostAt;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"PREPARED", "ACTIVE", "POSSIBLE", "TERMINAL", "COMPLETE", "SAVED"})
+  void expiredParentRetainsExactlyTheCommittedPrefix(String point) throws Exception {
+    lostAt = point;
+    scenario(false, false, false, null, null, true);
+  }
+
+  private static String persistedStage(StorageDatabase database) {
+    return database.read(c -> {
+      try (var s = c.createStatement();
+          var r =
+              s.executeQuery(
+                  """
+                  SELECT CASE WHEN a.version=1 THEN 'SAVED' WHEN t.state='COMPLETE' THEN t.state
+                  ELSE coalesce(o.state,t.state) END
+                  FROM delegation_parent_admissions a JOIN delegation_attempts t ON a.attempt=t.id
+                  LEFT JOIN delegation_operations o ON o.attempt_id=t.id
+                  """)) {
+        return r.next() ? r.getString(1) : "NONE";
+      }
+    });
+  }
+
+  private void recoverStopped(Path root, StorageDatabase db) throws Exception {
+    var data = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("parent.db"));
+    var repo =
+        new dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository(
+            data, new dev.mikoto2000.rei.checkpoint.CheckpointProperties());
+    try (var boot =
+        new dev.mikoto2000.rei.storage.ParentBoot(
+            db, repo.parentOrigin(), root.resolve("independent"))) {
+      assertThat(boot.installed()).isTrue();
+      int issued = java.util.Set.of("PREPARED", "ACTIVE").contains(lostAt) ? 0 : 1;
+      db.read(c -> {
+        try (var s = c.createStatement();
+            var r =
+                s.executeQuery(
+                    """
+                    SELECT r.state,t.state,a.version,o.state,o.validated_ref,o.observed_tokens,d.activation=a.root
+                    FROM delegation_parent_roots r JOIN delegation_parent_admissions a USING(root)
+                    JOIN delegation_attempts t ON t.id=a.attempt LEFT JOIN delegation_operations o ON o.attempt_id=t.id
+                    LEFT JOIN delegation_grant_debits d ON d.attempt_id=t.id
+                    """)) {
+          assertThat(r.next()).isTrue();
+          assertThat(r.getString(1)).isEqualTo("CLOSED");
+          assertThat(r.getInt(3)).isEqualTo("SAVED".equals(lostAt) ? 1 : 0);
+          assertThat(r.getInt(7)).isEqualTo(issued);
+          if (issued == 0) {
+            assertThat(r.getString(4)).isNull();
+          } else if ("POSSIBLE".equals(lostAt)) {
+            assertThat(r.getString(2)).isEqualTo("UNKNOWN");
+            assertThat(r.getString(4)).isEqualTo("POSSIBLE");
+            assertThat(r.getObject(6)).isNull();
+          } else {
+            assertThat(r.getString(4)).isEqualTo("TERMINAL");
+            assertThat(r.getLong(6)).isPositive();
+            assertThat(r.getString(5) != null).isEqualTo(!"TERMINAL".equals(lostAt));
+          }
+          assertThat(r.next()).isFalse();
+          return null;
+        }
+      });
+      assertThat(
+              org.springframework.jdbc.core.simple.JdbcClient.create(data)
+                  .sql("SELECT count(*) FROM checkpoint_parent_commands WHERE state='ACK'")
+                  .query(Integer.class)
+                  .single())
+          .isZero();
+    }
+  }
 
   @org.junit.jupiter.api.Test
   void parentModelCommitsOrderedCommandsBeforePlanTransport() throws Exception {
@@ -1560,13 +1633,24 @@ class PlanShellExecutionTest {
           var parent =
               new dev.mikoto2000.rei.core.chat.AgentRunContext(
                   "parent", "test-shell", project, projectId);
+          var expired = new java.util.concurrent.atomic.AtomicBoolean();
           var parentRun =
               new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
                   "parent",
                   new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, useParentModel ? 4 : 2),
                   new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(project),
                   new AgentEventFactory(clock),
-                  event -> {});
+                  event -> {}) {
+                @Override
+                public void checkActive() {
+                  super.checkActive();
+                  // Read only committed stages. Never wait for a stop inside the handoff lock.
+                  if (lostAt != null && (expired.get() || lostAt.equals(persistedStage(db)))) {
+                    expired.set(true);
+                    throw new java.util.concurrent.CancellationException("parent expired");
+                  }
+                }
+              };
           parentRun.setRunContext(parent);
           var parentQuota = parentRun.sharedLlmReservation();
           var input =
@@ -1608,6 +1692,17 @@ class PlanShellExecutionTest {
                           "allowed",
                           "expectedOutput",
                           input.expected()));
+              if (lostAt != null) {
+                org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> ParentFixture.dispatch(root, db, tools, parentRun, args))
+                    .isInstanceOf(RuntimeException.class);
+                assertThat(expired).isTrue();
+                recoverStopped(root, db);
+                assertThat(wire)
+                    .hasSize(
+                        java.util.Set.of("TERMINAL", "COMPLETE", "SAVED").contains(lostAt) ? 3 : 2);
+                return;
+              }
               if (cancelAfterSend) {
                 onReceipt.set(parentRun::cancel);
                 org.assertj.core.api.Assertions.assertThatThrownBy(
