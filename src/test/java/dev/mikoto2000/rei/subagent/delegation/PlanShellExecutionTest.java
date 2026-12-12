@@ -1736,14 +1736,34 @@ class PlanShellExecutionTest {
                     try (var st =
                         c.prepareStatement(
                             """
-                            SELECT count(DISTINCT child) FROM delegation_parent_admissions p JOIN delegation_grant_debits d ON p.attempt=d.attempt_id
+                            SELECT count(DISTINCT child),count(*),count(DISTINCT p.attempt),sum(o.observed_tokens),
+                              sum(o.state='POSSIBLE'), sum(p.adopted),count(DISTINCT o.id),group_concat(o.id)
+                            FROM delegation_parent_admissions p JOIN delegation_grant_debits d ON p.attempt=d.attempt_id
                             JOIN delegation_shell_activations a ON a.run=p.child AND a.attempt=p.attempt
                             JOIN delegation_operations o ON o.attempt_id=p.attempt
                             WHERE p.root=? AND d.activation=p.root AND a.reserved=1 AND p.version=1 AND o.validated_ref IS NOT NULL
                             """)) {
                       st.setString(1, parentId);
                       try (var row = st.executeQuery()) {
-                        row.next();
+                        assertThat(row.next()).isTrue();
+                        assertThat(row.getInt(2)).isEqualTo(2);
+                        assertThat(row.getInt(3)).isEqualTo(2);
+                        assertThat(row.getInt(4)).isEqualTo(68);
+                        assertThat(row.getInt(5)).isZero();
+                        assertThat(row.getInt(6)).isEqualTo(2);
+                        assertThat(row.getInt(7)).isEqualTo(2);
+                        try (var paths =
+                            Files.walk(root.resolve("credentials/delegation-witnesses"))) {
+                          var names =
+                              paths
+                                  .filter(Files::isRegularFile)
+                                  .map(path -> path.getFileName().toString())
+                                  .toList();
+                          for (var operation : row.getString(8).split(","))
+                            assertThat(names).contains("op-" + operation);
+                        } catch (java.io.IOException failed) {
+                          throw new java.io.UncheckedIOException(failed);
+                        }
                         return row.getInt(1);
                       }
                     }

@@ -850,4 +850,248 @@ class ParentActivationTest {
           .isZero();
     }
   }
+
+  private ParentActivation twoChildren(ParentBoot boot) {
+    var run = boot.open("project", "session", "parent", "task", "policy", () -> {});
+    run.beforeModel();
+    run.accept("ref", List.of(local("one"), local("two")), List.of());
+    return run;
+  }
+
+  private ParentActivation.Command registered(ParentActivation run, int ordinal) {
+    var current = new java.util.concurrent.atomic.AtomicReference<ParentActivation.Command>();
+    assertThatThrownBy(() ->
+            run.invoke(
+                ordinal,
+                () -> {
+                  var command = ParentActivation.current();
+                  command.local("inspect", "local", "pin");
+                  current.set(command);
+                  throw new IllegalStateException("lost before handle");
+                }))
+        .hasMessage("lost before handle");
+    return current.get();
+  }
+
+  private int number(String query) {
+    return db.read(c -> {
+      try (var st = c.createStatement();
+          var r = st.executeQuery(query)) {
+        r.next();
+        return r.getInt(1);
+      }
+    });
+  }
+
+  private void ddl(String query) {
+    db.transaction(c -> {
+      try (var st = c.createStatement()) {
+        st.execute(query);
+        return null;
+      }
+    });
+  }
+
+  private static void blocked(ParentActivation.Command command) {
+    assertThatThrownBy(() ->
+            command.reserveLocal(() -> {
+              throw new AssertionError("reserved");
+            }))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() ->
+            command.startLocal(() -> {
+              throw new AssertionError("launched");
+            }))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(command::adopt).isInstanceOf(IllegalStateException.class);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"enumerating", "delivered"})
+  void recoveryUsesTheSameFenceAndOnlyPendingChildren(String failure) throws Exception {
+    var dir = Files.createDirectory(base.resolve("independent"));
+    boolean enumerate = failure.equals("enumerating");
+    var request = new java.util.concurrent.atomic.AtomicReference<String>();
+    try (var boot =
+        new ParentBoot(
+            db,
+            origin,
+            dir,
+            point -> {
+              if (point.equals(failure)) throw new IllegalStateException("after first delivery");
+            })) {
+      var run = twoChildren(boot);
+      request.set(ParentActivation.digest(List.of("stop/v1", run.root())));
+      var first = registered(run, 0);
+      var second = registered(run, 1);
+      if (enumerate)
+        ddl(
+            """
+            CREATE TRIGGER fail_child BEFORE INSERT ON delegation_parent_delivery
+            WHEN (SELECT count(*) FROM delegation_parent_delivery)=1
+            BEGIN SELECT RAISE(ABORT,'fail second');END
+            """);
+      assertThatThrownBy(run::stop).isInstanceOf(RuntimeException.class);
+      blocked(first);
+      blocked(second);
+      assertThat(number("SELECT count(*) FROM delegation_parent_stops WHERE version=1")).isOne();
+      if (enumerate) {
+        assertThat(number("SELECT count(*) FROM delegation_parent_delivery")).isZero();
+        ddl("DROP TRIGGER fail_child");
+      } else {
+        assertThat(number("SELECT count(*) FROM delegation_parent_delivery WHERE state='PENDING'"))
+            .isOne();
+        assertThat(number("SELECT count(*) FROM delegation_parent_delivery WHERE state='FENCED'"))
+            .isOne();
+      }
+    }
+    var delivered = new java.util.concurrent.atomic.AtomicInteger();
+    try (var boot =
+        new ParentBoot(
+            db,
+            origin,
+            dir,
+            point -> {
+              if ("delivered".equals(point)) delivered.incrementAndGet();
+            })) {
+      assertThat(boot.installed()).isTrue();
+      assertThat(delivered).hasValue(enumerate ? 2 : 1);
+      assertThat(number("SELECT count(*) FROM delegation_parent_stops")).isOne();
+      assertThat(
+              number(
+                  """
+                  SELECT count(*) FROM delegation_parent_delivery JOIN delegation_parent_stops s USING(request)
+                  JOIN delegation_parent_admissions a USING(receipt)
+                  WHERE s.version=1 AND state='FENCED' AND a.local_calls=0 AND a.local_reserved=0 AND a.adopted=0
+                  AND request='\
+                  """
+                      + request.get()
+                      + "'"))
+          .isEqualTo(2);
+      assertThat(number("SELECT count(*) FROM delegation_operations")).isZero();
+    }
+  }
+
+  @Test
+  void replayRepairsOnlyCheckpointAfterSavedResponse() throws Exception {
+    var dir = Files.createDirectory(base.resolve("independent"));
+    try (var boot = new ParentBoot(db, origin, dir)) {
+      var run = twoChildren(boot);
+      sql.sql(
+              """
+              CREATE TRIGGER refuse_save BEFORE UPDATE OF response ON checkpoint_parent_commands
+              BEGIN SELECT RAISE(ABORT,'response not written');END
+              """)
+          .update();
+      var launched = new java.util.concurrent.atomic.AtomicInteger();
+      var reserved = new java.util.concurrent.atomic.AtomicInteger();
+      var current = new java.util.concurrent.atomic.AtomicBoolean(true);
+      assertThatThrownBy(() ->
+              run.invoke(
+                  0,
+                  () -> {
+                    var child = ParentActivation.current();
+                    child.local("inspect", "local", "pin");
+                    child.requireProjection(() -> {
+                      if (!current.get()) throw new IllegalStateException("revoked");
+                    });
+                    assertThat(child.reserveLocal(() -> reserved.incrementAndGet() == 1)).isTrue();
+                    child.startLocal(launched::incrementAndGet);
+                    child.usage(7);
+                    child.adopt();
+                    return "saved";
+                  }))
+          .isInstanceOf(RuntimeException.class);
+      assertThat(
+              number(
+                  "SELECT count(*) FROM delegation_parent_admissions WHERE version=1 AND adopted=1"))
+          .isOne();
+      assertThat(
+              sql.sql("SELECT count(*) FROM checkpoint_parent_commands WHERE response IS NOT NULL")
+                  .query(Integer.class)
+                  .single())
+          .isZero();
+      sql.sql("DROP TRIGGER refuse_save").update();
+      run.accept("ref", List.of(local("one"), local("two")), List.of());
+      java.util.function.Supplier<String> unexpected =
+          () -> {
+            throw new AssertionError("reissued");
+          };
+      assertThat(run.invoke(0, unexpected)).isEqualTo("saved");
+      assertThat(
+              sql.sql("SELECT count(*) FROM checkpoint_parent_commands WHERE state='SAVED'")
+                  .query(Integer.class)
+                  .single())
+          .isOne();
+      assertThatThrownBy(
+              () -> run.accept("ref", List.of(local("regenerated"), local("two")), List.of()))
+          .isInstanceOf(IllegalStateException.class);
+      assertThatThrownBy(
+              () -> run.accept("ref", List.of(local("one"), local("two")), List.of("different")))
+          .isInstanceOf(IllegalStateException.class);
+      current.set(false);
+      assertThatThrownBy(() -> run.invoke(0, unexpected)).hasMessage("revoked");
+      assertThat(launched).hasValue(1);
+      assertThat(reserved).hasValue(1);
+      assertThat(
+              number(
+                  "SELECT count(*) FROM delegation_parent_admissions WHERE local_tokens=7 AND version=1"))
+          .isOne();
+      assertThat(number("SELECT count(*) FROM delegation_operations")).isZero();
+      assertThat(number("SELECT count(*) FROM delegation_grant_debits")).isZero();
+    }
+  }
+
+  @Test
+  void lateHandleIsCancelledExactlyOnceWithoutSubscription() throws Exception {
+    var dir = Files.createDirectory(base.resolve("independent"));
+    try (var boot = new ParentBoot(db, origin, dir)) {
+      var run = twoChildren(boot);
+      var child = registered(run, 0);
+      run.stop();
+      var cancelled = new java.util.concurrent.atomic.AtomicInteger();
+      assertThatThrownBy(() -> child.cancelWith(cancelled::incrementAndGet))
+          .isInstanceOf(IllegalStateException.class);
+      blocked(child);
+      run.stop();
+      assertThat(cancelled).hasValue(1);
+      assertThat(
+              number(
+                  "SELECT count(*) FROM delegation_parent_admissions WHERE local_calls=0 AND adopted=0"))
+          .isOne();
+    }
+  }
+
+  @Test
+  void missingPendingWriteCannotMintAReceiptOrReopen() throws Exception {
+    var dir = Files.createDirectory(base.resolve("independent"));
+    Path pending;
+    try (var boot = new ParentBoot(db, origin, dir)) {
+      var run = twoChildren(boot);
+      var child = registered(run, 0);
+      pending =
+          Files.createDirectory(
+              dir.resolve("root-" + ParentActivation.digest(run.root()) + ".pending"));
+      assertThatThrownBy(run::stop).isInstanceOf(RuntimeException.class);
+      assertThat(number("SELECT count(*) FROM delegation_parent_stops")).isZero();
+      blocked(child);
+      assertThatThrownBy(() ->
+              run.invoke(
+                  1,
+                  () -> {
+                    throw new AssertionError("reissued");
+                  }))
+          .isInstanceOf(IllegalStateException.class);
+      assertThat(number("SELECT count(*) FROM delegation_parent_admissions WHERE adopted=0"))
+          .isOne();
+    }
+    Files.delete(pending);
+    try (var recovered = new ParentBoot(db, origin, dir)) {
+      assertThatThrownBy(() -> twoChildren(recovered)).isInstanceOf(IllegalStateException.class);
+      assertThat(
+              number(
+                  "SELECT count(*) FROM delegation_parent_roots WHERE stop_version=1 AND state='CLOSED'"))
+          .isOne();
+    }
+  }
 }
