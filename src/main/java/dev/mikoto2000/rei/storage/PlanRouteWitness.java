@@ -16,7 +16,7 @@ final class PlanRouteWitness {
   private final Path directory;
 
   PlanRouteWitness(Path directory, String scope) throws IOException {
-    if (!scope.matches("(?:plan|copilot)-[a-f0-9]{64}"))
+    if (!"anthropic-api-shared".equals(scope) && !scope.matches("(?:plan|copilot)-[a-f0-9]{64}"))
       throw new IllegalArgumentException("Invalid provider account");
     this.directory = directory.resolve(scope);
     StorageBackup.requireSafePath(this.directory);

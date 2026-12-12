@@ -1969,6 +1969,24 @@
     "allDeclaredMethods" : true
   },
   {
+    "name" : "dev.mikoto2000.rei.delegationplan.ClaudeCodeInstallations",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.delegationplan.ClaudeCodeInstallations$Installation",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
+    "name" : "dev.mikoto2000.rei.delegationplan.ClaudeCodeSnapshot$Input",
+    "allDeclaredConstructors" : true,
+    "allDeclaredFields" : true,
+    "allDeclaredMethods" : true
+  },
+  {
     "name" : "dev.mikoto2000.rei.delegationplan.PlanDisclosure$Document",
     "allDeclaredConstructors" : true,
     "allDeclaredFields" : true,

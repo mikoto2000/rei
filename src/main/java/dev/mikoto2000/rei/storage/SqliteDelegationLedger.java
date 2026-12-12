@@ -844,7 +844,11 @@ public final class SqliteDelegationLedger
   }
 
   public java.util.Map<String, String> cliProcess(Scope scope, String attempt) {
-    return database.read(db -> CodexCliJournal.read(db, owned(db, scope, attempt).id()));
+    return database.read(db -> {
+      var id = owned(db, scope, attempt).id();
+      var codex = CodexCliJournal.read(db, id);
+      return codex.isEmpty() ? ClaudeCodeJournal.read(db, id) : codex;
+    });
   }
 
   public java.util.Map<String, String> copilotSession(Scope scope, String attempt) {

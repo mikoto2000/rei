@@ -85,7 +85,8 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
             .toList(),
         "copilot".equals(runtime.get("backend"))
             ? "BEST_EFFORT_WHILE_CONNECTED"
-            : "codex-cli".equals(runtime.get("backend"))
+            : ("codex-cli".equals(runtime.get("backend"))
+                    || "claude-code".equals(runtime.get("backend")))
                 ? "LOCAL_PROCESS_ONLY"
                 : runtime.isEmpty() ? "UNSUPPORTED" : "LIVE_INTERRUPT_BEST_EFFORT",
         "UNSUPPORTED",

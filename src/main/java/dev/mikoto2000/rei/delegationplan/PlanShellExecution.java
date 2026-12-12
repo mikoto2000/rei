@@ -30,13 +30,14 @@ import org.springframework.stereotype.Service;
 @org.springframework.boot.context.properties.EnableConfigurationProperties({
   VerifiedPlanRoutes.class,
   CodexCliInstallations.class,
+  ClaudeCodeInstallations.class,
   VerifiedAppServerEnvironments.class,
   dev.mikoto2000.rei.chatgpt.PlanProperties.class,
   dev.mikoto2000.rei.chatgpt.PlanExecutionProperties.class,
   dev.mikoto2000.rei.chatgpt.PlanDelegationProperties.class
 })
 @org.springframework.boot.autoconfigure.condition.ConditionalOnExpression(
-    "${rei.chatgpt-plan.enabled:false} or ${rei.delegation.copilot.enabled:false}")
+    "${rei.chatgpt-plan.enabled:false} or ${rei.delegation.copilot.enabled:false} or ${rei.delegation.claude-code.enabled:false}")
 public final class PlanShellExecution
     implements FixedPlanShell, dev.mikoto2000.rei.toolcontract.StandingPlanDispatch {
   private VerifiedAppServerEnvironments environments = new VerifiedAppServerEnvironments(List.of());
@@ -77,6 +78,32 @@ public final class PlanShellExecution
     return "codex-cli".equals(profile.type());
   }
 
+  private ClaudeCodeInstallations claudeInstalls =
+      new ClaudeCodeInstallations(false, null, java.util.Set.of(), List.of());
+  private java.util.Optional<ClaudeCodeAdmission> claudeAdmission = java.util.Optional.empty();
+  private boolean claudeWitness;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public void configureClaudeCode(
+      ClaudeCodeInstallations installs, java.util.Optional<ClaudeCodeAdmission> admission) {
+    claudeInstalls = installs;
+    claudeAdmission = admission;
+    claudeWitness =
+        installs.enabled() && database.usePlanCredentialDirectory(installs.witnessDirectory());
+  }
+
+  private static boolean claude(DelegationDefinitions.Profile p) {
+    return "claude-code".equals(p.type());
+  }
+
+  private ClaudeCodeInstallations.Installation claudeInstall(DelegationDefinitions.Profile yaml) {
+    if (System.getProperty("org.graalvm.nativeimage.imagecode") != null)
+      throw ClaudeCodeInstallations.unavailable();
+    var install = claudeInstalls.match(yaml);
+    claudeAdmission.orElseThrow(ClaudeCodeInstallations::unavailable).require(install);
+    return install;
+  }
+
   private final CopilotDelegation copilot;
 
   private CopilotDelegation.Binding copilotBinding(DelegationDefinitions.Profile profile) {
@@ -90,6 +117,11 @@ public final class PlanShellExecution
   }
 
   private PlanClient.AccountBinding account(DelegationDefinitions.Profile profile) {
+    if (claude(profile)) {
+      var install = claudeInstall(profile);
+      install.credential();
+      return new PlanClient.AccountBinding(install.registration(), ClaudeCodeInstallations.SCOPE);
+    }
     if (isCopilot(profile)) {
       var bound = copilotBinding(profile);
       return new PlanClient.AccountBinding(bound.registration(), bound.scope());
@@ -104,6 +136,7 @@ public final class PlanShellExecution
   }
 
   private static String tool(DelegationAdministration.External resolved) {
+    if (claude(resolved.profile())) return "requestClaudeCodeSubAgent";
     if (cli(resolved.profile())) return "requestCodexCliSubAgent";
     if (isCopilot(resolved.profile())) return "requestCopilotSubAgent";
     return app(resolved) ? "requestCodexAppServerSubAgent" : "requestChatGptPlanSubAgent";
@@ -318,6 +351,33 @@ public final class PlanShellExecution
   @Override
   public Object status(Map<String, Object> profile) {
     var result = new java.util.LinkedHashMap<>(profile);
+    if ("claude-code".equals(profile.get("backend"))) {
+      result.put("expectedVersion", ClaudeCodeInstallations.VERSION);
+      result.put("activation", "NOT_READY");
+      result.put("catalog", "CONFIGURED_MODEL");
+      result.put("remoteStop", "LOCAL_PROCESS_ONLY");
+      result.put("lookup", "UNSUPPORTED");
+      if (claudeInstalls.enabled() && Boolean.TRUE.equals(profile.get("enabled"))) {
+        var yaml = administration.planProfile((String) profile.get("profile"));
+        try {
+          var install = claudeInstalls.match(yaml);
+          result.put("authentication", "REGISTERED");
+          var active = activeBackend.get(ClaudeCodeInstallations.SCOPE);
+          if (claudeAdmission.isPresent()
+              && active != null
+              && active
+                  .identity()
+                  .equals("claude-code/" + ClaudeCodeSnapshot.digestValue(install))) {
+            activations.requireVerified(
+                ClaudeCodeInstallations.SCOPE, install.registration(), yaml.billingRoute());
+            result.put("dispatch", "MANAGED");
+          }
+        } catch (DelegationProblem unavailable) {
+          result.put("dispatch", "DISABLED");
+        }
+      }
+      return result;
+    }
     if ("codex-cli".equals(profile.get("backend"))) {
       result.put("runtimeAvailability", "UNVERIFIED");
       result.put("expectedVersion", CodexCliInstallations.VERSION);
@@ -404,6 +464,13 @@ public final class PlanShellExecution
   public Object route(ReadingRun selected, String action, String id) {
     SubAgentRunner.requireShellDelegationOwner(selected);
     var yaml = administration.planProfile(id);
+    if (claude(yaml) && !"activate".equals(action)) {
+      database.withWriterLock(() -> {
+        activeBackend.remove(ClaudeCodeInstallations.SCOPE);
+        activations.suspend(ClaudeCodeInstallations.SCOPE, false);
+      });
+      return Map.of("profile", id, "action", action);
+    }
     if (isCopilot(yaml) && !"activate".equals(action)) {
       if (copilot == null) throw new DelegationProblem(Code.DISABLED);
       var scope = copilot.scope(yaml.environment(), yaml.account());
@@ -416,8 +483,10 @@ public final class PlanShellExecution
     var account = account(yaml);
     database.withWriterLock(() -> {
       if ("activate".equals(action)) {
-        if (!independentWitness) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+        if (!(claude(yaml) ? claudeWitness : independentWitness))
+          throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
         String identity = evidence(yaml, account);
+        if (claude(yaml)) claudeInstall(yaml).verify();
         if (cli(yaml)) cliInstall(yaml, account.registration(), account.billingScope()).verify();
         if (isCopilot(yaml))
           activations.activateCopilot(
@@ -573,9 +642,11 @@ public final class PlanShellExecution
         new SqliteDelegationLedger.Plan(
             owner.runId(),
             nativeTurn
-                ? (cli(resolved.profile())
-                        ? "cli-v1:"
-                        : isCopilot(resolved.profile()) ? "copilot-v1:" : "app-v1:")
+                ? (claude(resolved.profile())
+                        ? "claude-v1:"
+                        : cli(resolved.profile())
+                            ? "cli-v1:"
+                            : isCopilot(resolved.profile()) ? "copilot-v1:" : "app-v1:")
                     + ref.id()
                 : workflow ? "review-v1:" + ref.id() : ref.id(),
             ref.sha256(),
@@ -653,6 +724,17 @@ public final class PlanShellExecution
           || resolved.policy().strictConcurrency()
           || !resolved.policy().grants().isEmpty())
         throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+      if (claude(resolved.profile())) {
+        String digest =
+            ClaudeCodeSnapshot.digest(
+                doc, claudeInstall(resolved.profile()), execution.maxInputBytes());
+        return new PlanReviewWorkflow.Rules(
+            List.of(doc),
+            List.of(digest),
+            0,
+            execution.maxInputBytes(),
+            execution.maxOutputBytes());
+      }
       if (cli(resolved.profile())) {
         var install =
             cliInstall(
@@ -705,6 +787,7 @@ public final class PlanShellExecution
   private String evidence(
       dev.mikoto2000.rei.subagent.delegation.DelegationDefinitions.Profile yaml,
       PlanClient.AccountBinding account) {
+    if (claude(yaml)) return "claude-code/" + ClaudeCodeSnapshot.digestValue(claudeInstall(yaml));
     if (cli(yaml))
       return CodexCliSnapshot.identity(
           cliInstall(yaml, account.registration(), account.billingScope()));
@@ -728,12 +811,15 @@ public final class PlanShellExecution
   private PlanDisclosure.Profile binding(
       DelegationAdministration.External resolved, ReadingRun owner) {
     boolean allowed =
-        isCopilot(resolved.profile())
-            ? copilot != null
-                && copilot.settings().enabled()
-                && copilot.settings().allowedRoles().contains(resolved.role().definition().id())
-            : settings.enabled()
-                && settings.allowedRoles().contains(resolved.role().definition().id());
+        claude(resolved.profile())
+            ? claudeInstalls.enabled()
+                && claudeInstalls.allowedRoles().contains(resolved.role().definition().id())
+            : isCopilot(resolved.profile())
+                ? copilot != null
+                    && copilot.settings().enabled()
+                    && copilot.settings().allowedRoles().contains(resolved.role().definition().id())
+                : settings.enabled()
+                    && settings.allowedRoles().contains(resolved.role().definition().id());
     if (!allowed) throw new DelegationProblem(Code.PROFILE_DENIED);
     var yaml = resolved.profile();
     var account = account(yaml);
@@ -823,7 +909,8 @@ public final class PlanShellExecution
     var rules = rules(resolved, frozen);
     boolean workflow = plan.planRef().startsWith("review-v1:");
     boolean nativeTurn = resolved.profile().spawned();
-    if (cli(resolved.profile()) != plan.planRef().startsWith("cli-v1:")
+    if (claude(resolved.profile()) != plan.planRef().startsWith("claude-v1:")
+        || cli(resolved.profile()) != plan.planRef().startsWith("cli-v1:")
         || app(resolved) != plan.planRef().startsWith("app-v1:")
         || isCopilot(resolved.profile()) != plan.planRef().startsWith("copilot-v1:"))
       throw new DelegationProblem(Code.PROFILE_REVOKED);
@@ -938,13 +1025,9 @@ public final class PlanShellExecution
           approvals.requirePrepared(owner, decision, activation.approval());
         };
     FixedSnapshotBackend.Operation operation =
-        cli(resolved.profile())
-            ? CodexCliSnapshot.operation(
-                client,
-                cliInstall(
-                    resolved.profile(),
-                    frozen.profile().registration(),
-                    frozen.profile().billingScope()),
+        claude(resolved.profile())
+            ? ClaudeCodeSnapshot.operation(
+                claudeInstall(resolved.profile()),
                 frozen,
                 expectedSlots.getFirst(),
                 database,
@@ -957,25 +1040,30 @@ public final class PlanShellExecution
                     execution.maxOutputBytes(), ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
                 fence,
                 currentPolicy)
-            : isCopilot(resolved.profile())
-                ? CopilotSnapshot.operation(
-                    copilot,
-                    copilotBinding(resolved.profile()),
+            : cli(resolved.profile())
+                ? CodexCliSnapshot.operation(
+                    client,
+                    cliInstall(
+                        resolved.profile(),
+                        frozen.profile().registration(),
+                        frozen.profile().billingScope()),
+                    frozen,
+                    expectedSlots.getFirst(),
                     database,
                     ledger,
                     lease,
-                    frozen,
-                    expectedSlots.getFirst(),
                     outcomes,
                     clock,
                     remaining,
-                    execution.maxOutputBytes(),
+                    Math.min(
+                        execution.maxOutputBytes(), ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
                     fence,
                     currentPolicy)
-                : nativeTurn
-                    ? AppServerSnapshot.operation(
-                        client,
-                        runtime.orElseThrow(),
+                : isCopilot(resolved.profile())
+                    ? CopilotSnapshot.operation(
+                        copilot,
+                        copilotBinding(resolved.profile()),
+                        database,
                         ledger,
                         lease,
                         frozen,
@@ -983,35 +1071,49 @@ public final class PlanShellExecution
                         outcomes,
                         clock,
                         remaining,
-                        Math.min(
-                            execution.maxOutputBytes(),
-                            ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
+                        execution.maxOutputBytes(),
                         fence,
                         currentPolicy)
-                    : workflow
-                        ? new PlanReviewWorkflow(
+                    : nativeTurn
+                        ? AppServerSnapshot.operation(
                             client,
-                            ledger,
-                            snapshots,
-                            lease,
-                            owner,
-                            resolved.role().definition(),
-                            rules,
-                            clock,
-                            timeout,
-                            fence)
-                        : new PlanHttpOperation(
-                            client,
-                            request,
+                            runtime.orElseThrow(),
                             ledger,
                             lease,
+                            frozen,
+                            expectedSlots.getFirst(),
                             outcomes,
                             clock,
-                            timeout,
+                            remaining,
                             Math.min(
                                 execution.maxOutputBytes(),
                                 ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
-                            fence);
+                            fence,
+                            currentPolicy)
+                        : workflow
+                            ? new PlanReviewWorkflow(
+                                client,
+                                ledger,
+                                snapshots,
+                                lease,
+                                owner,
+                                resolved.role().definition(),
+                                rules,
+                                clock,
+                                timeout,
+                                fence)
+                            : new PlanHttpOperation(
+                                client,
+                                request,
+                                ledger,
+                                lease,
+                                outcomes,
+                                clock,
+                                timeout,
+                                Math.min(
+                                    execution.maxOutputBytes(),
+                                    ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
+                                fence);
     var bound =
         new FixedSnapshotBackend.Binding(
             plan.model(),

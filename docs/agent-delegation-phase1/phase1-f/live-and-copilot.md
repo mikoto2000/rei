@@ -30,3 +30,5 @@
 [実環境の crash 回収、支払主体 lineage、運用証拠の追加条件](../implementation-progress/review-r41-r45.md)。
 
 Codex CLI の標準配布は **NOT READY**。配備ごとに、許可・claim と実際の OS 隔離、停止中の stdin、子孫回収、モデルと発行回数の証拠を照合する。 [7-A レビューの有効化条件](../implementation-progress/review-r46-r50.md)
+
+Claude Code の標準配布は NOT READY。固定版・OS 隔離、実認証・支払者・利用権、旧経路との排他、Provider 発行回数・停止・実請求と crash 後の回収には配備別の証拠を要する。[Phase 7 の運用](../implementation-progress/phase-07-b-claude-code.md)・[会計と移行](../implementation-progress/review-r51-r55.md)
