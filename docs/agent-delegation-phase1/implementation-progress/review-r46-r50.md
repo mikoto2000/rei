@@ -1,6 +1,6 @@
 # Phase 7-A 独立レビュー R46〜R50
 
-対象は Codex CLI 0.162.1 を使う手動・人間承認付きの固定資料レビュー。標準配布の実環境判定は **NOT READY**。既存経路の利用方法と承認済み基準は [7-A の実装記録](phase-07-a-codex-cli.md) にある。
+対象は Codex CLI 0.162.1 を使う手動・人間承認付きの固定資料レビュー。標準配布の実環境判定は **NOT READY**。既存経路の利用方法と承認済み基準は [7-A の実装記録](phase-07-a-codex-cli.md) にある。今回のコミット、再現手順、試験結果は [レビュー検証記録](review-r46-r50-verification.md) にまとめた。
 
 ## R46
 
@@ -29,7 +29,7 @@
 | write 完了、stdin close 後 | writer の完了はホスト側の配送結果。CLI の全量読取、Provider での推論開始・完了・請求は独立した事実。途中で正常 JSONL や exit 0 が届いても、送信失敗または回収未確認なら採用しない。 |
 | 受領・採用 | 元のプロセスからの thread、終端、既知使用量、異常、終了コードを既存の instance・operation・epoch に結び付ける。stdout/stderr の間に全順序を仮定しない。保護保存、ホスト検証、現在権限での採用を通す。停止後の証拠で成果採用を再開しない。 |
 
-**バックプレッシャーと待機。** 匿名 pipe は有限で、Windows では満杯の同期 write が空きか失敗を待つ。Linux の blocking write も読取側の空きを待ち、すべての読取端が閉じると書込みエラーになる。子孫が持つ端点はルートの終了後も生き得る。Java の Future cancel や virtual thread の interrupt だけで OS write や別スレッドによる stream close が終了する保証はない。 [Windows の匿名 pipe](https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipe-operations)・[Linux pipe(7)](https://man7.org/linux/man-pages/man7/pipe.7.html)・[JDK 25 CompletableFuture](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/CompletableFuture.html)
+**バックプレッシャーと待機。** 匿名 pipe は有限で、Windows では満杯の同期 write が空きか失敗を待つ。Linux の blocking write も読取側の空きを待ち、すべての読取端が閉じると書込みエラーになる。子孫が持つ端点はルートの終了後も生き得る。Java の Future cancel や virtual thread の interrupt だけで OS write や別スレッドによる stream close が終了する保証はない。 [Windows の匿名 pipe](https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipe-operations)・[Linux pipe(7)](https://www.man7.org/linux/man-pages/man7/pipe.7.html)・[JDK 25 CompletableFuture](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/CompletableFuture.html)
 
 writer は claim の処理が戻った後に動く。DB・承認のフェンスは短い確認と起動に使い、pipe 書込み待ち中には保持しない。監視側が所有ルートを停止する際は `ProcessHandle` 経由でシグナルを送る。JDK の `Process.destroyForcibly()` が Unix 側で行うストリーム close を監視スレッド上で待つ経路を避け、stdin の close は writer に任せる。捕捉済み子孫の待機には計 1 秒、ルートの終了待ちには最大 1 秒を用いる。回収処理後に writer と stdout/stderr の読取り完了を合わせて最大 2 秒待つ。これらは停止・観測猶予であり、新たな発行を認める期限には加算しない。 [OpenJDK 25 Unix ProcessImpl](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/java.base/unix/classes/java/lang/ProcessImpl.java)
 
@@ -66,6 +66,8 @@ writer は claim の処理が戻った後に動く。DB・承認のフェンス�
 | 終端・利用量・課金 | JSONL は単一 thread/turn、最終メッセージ・エラー・報告された Tool、turn 終端と直近の thread 累積 tokens を表す。サンプル欠損時には上流がデフォルトの数値を生成する。Rei は正の小計のみを記録し、同じ値を加算しない。Provider の call ID ごとの送信数、実際の推論回数、利用権や課金確定を表す証拠はない。 [イベント型](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/exec/src/exec_events.rs)・[累積使用量の変換](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L118-L140) |
 
 **配布物での照合。** Windows x64 と WSL2 Linux x64 の公式配布物の hash を再照合した。空の専用 home と限定環境で `features list` を実行し、該当キーだけを省いた場合は `stable true`、製品と同じ設定では `stable false` を両 OS で確認した。推論・ログイン・認証状態の探索は不要だった。既存設定でこの特定の retry は閉じている。 [固定版の feature 既定値](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/features/src/lib.rs#L1345-L1350)
+
+最終ビルドの `CodexCliEvents` に、固定版の reroute に対応する error item とトップレベル error を個別に入力した。それぞれ `UNEXPECTED_ITEM`、`UNEXPECTED_EVENT` が記録され、後続の `turn.completed` と小計 7 は同じ thread に残った。いずれも成果と外部終端の確定を拒否した。
 
 **有効化前の証拠。** 同じ配備・明示モデル・認証主体・課金経路で、送信されたモデル、実効モデル、reroute、再認証、切断、内部の再送、Tool loop・追加 turn、外部発行回数、停止・請求を照合する。照合できるまで Provider のモデル呼び出し回数は Strict に含めない。7-B でも採用版と配備に固有のイベントと課金契約から調べる。
 

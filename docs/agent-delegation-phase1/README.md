@@ -71,10 +71,10 @@ R37〜R40 の判断、期限、後続フェーズの有効化条件を参照す�
 
 [Codex CLI の固定資料レビュー](implementation-progress/phase-07-a-codex-cli.md)・[Backend 間の再利用](implementation-progress/phase-07-a-backend-sharing.md)・[検証結果](implementation-progress/phase-07-a-verification.md)
 
+Phase 7-A の独立レビューでは R47 の入力停止を修正し、R46・R48〜R50 の有効化条件と 7-B の作業順序を確定した。 [R46〜R50 の判断](implementation-progress/review-r46-r50.md)・[今回の検証](implementation-progress/review-r46-r50-verification.md)
+
 ## Phase 10-A〜C の実装
 
 [SDK と配備](implementation-progress/phase-10-a-sdk-and-runtime.md) · [登録・モデル・v1 YAML](implementation-progress/phase-10-b-administration.md) · [固定資料の実行と切り戻し](implementation-progress/phase-10-c-fixed-snapshot.md) · [3 Backend の比較](implementation-progress/phase-10-backend-sharing.md) · [検証と判定](implementation-progress/phase-10-a-c-verification.md)
 
 [独立レビューの判断と現行の有効化条件](implementation-progress/review-r41-r45.md)。 [最終検証と個別判定](implementation-progress/review-r41-r45-verification.md)。
-
-Phase 7-A の独立レビューでは R47 の入力停止を修正し、R46・R48〜R50 の有効化条件と 7-B の作業順序を確定した。 [R46〜R50 の判断](implementation-progress/review-r46-r50.md)
