@@ -538,6 +538,8 @@ public final class ToolLoopSupport {
       RunContinuation.PendingTools pending,
       dev.mikoto2000.rei.core.stagnation.RunExecutionContext context,
       boolean replay) {
+    if (replay && pending.schemaVersion() == 2 && context.parentCommands() == null)
+      throw new IllegalStateException("Original parent admission required for continuation");
     if (replay && exchange(prompt) != null) {
       var boundary = exchange(prompt);
       prompt =
@@ -631,6 +633,8 @@ public final class ToolLoopSupport {
       if (!completed.get(i).id().equals(pending.calls().get(i).id())
           || !completed.get(i).name().equals(pending.calls().get(i).name()))
         throw new IllegalArgumentException("Saved Tool prefix mismatch");
+    if (replay && pending.schemaVersion() != 2 && context.parentCommands() != null)
+      throw new IllegalStateException("Legacy requests lack parent command receipts");
     var calls = new java.util.ArrayList<>(pending.calls().subList(0, completed.size()));
     calls.addAll(
         FileReadContinuation.inherit(
@@ -728,6 +732,7 @@ public final class ToolLoopSupport {
           if (cause instanceof dev.mikoto2000.rei.core.policy.ToolPermissionException permission
               && permission.approvalId() != null) {
             // 必要な承認が得られるまで、成功済みの結果と未実行の操作を保存して中断する。
+            if (commands != null) commands.waitForApproval(i);
             if (context.suspendForApproval(
                 permission.approvalId(),
                 prompt.getInstructions(),
@@ -736,7 +741,9 @@ public final class ToolLoopSupport {
                     pending.calls(),
                     java.util.List.copyOf(completed),
                     argumentCorrections,
+                    commands != null ? 2 : pending.schemaVersion(),
                     pending.assistantReference(),
+                    completed.size(),
                     preserveApprovalPrefix(
                         prompt, pending, completed, argumentCorrections, savedPrefix))))
               throw new RunWaitingException();

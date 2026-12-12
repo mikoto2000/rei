@@ -146,8 +146,8 @@ public final class SqliteDelegationLedger
         : parent.fenced(() -> database.withWriterLock(work));
   }
 
-  private <T> T writeAttempt(String id, StorageDatabase.Work<T> work) {
-    if (parent != null && !parent.inside()) return parent.fenced(() -> writeAttempt(id, work));
+  private <T> T fencedAttempt(String id, StorageDatabase.Work<T> work) {
+    if (parent != null && !parent.inside()) return parent.fenced(() -> fencedAttempt(id, work));
     return database.transaction(c -> {
       if (parent != null) parent.check(c, id);
       else
@@ -686,7 +686,7 @@ public final class SqliteDelegationLedger
       String validationRun,
       String budget,
       Instant now) {
-    writeAttempt(
+    fencedAttempt(
         id,
         db -> {
           String activation = parent == null ? validationRun : parent.rootId();
@@ -792,7 +792,7 @@ public final class SqliteDelegationLedger
     requireReference(worker);
     if (duration.isZero() || duration.isNegative() || duration.compareTo(Duration.ofMinutes(5)) > 0)
       throw new IllegalArgumentException("Invalid lease duration");
-    return writeAttempt(
+    return fencedAttempt(
         id,
         db -> {
           var row = owned(db, scope, id);
@@ -820,7 +820,7 @@ public final class SqliteDelegationLedger
   public void renew(Lease lease, Instant now, Duration duration) {
     if (duration.isZero() || duration.isNegative() || duration.compareTo(Duration.ofMinutes(5)) > 0)
       throw new IllegalArgumentException("Invalid lease duration");
-    writeAttempt(
+    fencedAttempt(
         lease.attempt(),
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
@@ -1177,7 +1177,7 @@ public final class SqliteDelegationLedger
       ProtectedDelegationSnapshots.Ref material,
       Instant now) {
     requireDigest(payload);
-    writeAttempt(
+    fencedAttempt(
         lease.attempt(),
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
@@ -1243,7 +1243,7 @@ public final class SqliteDelegationLedger
   }
 
   private void finishReview(Lease lease, int groups, Instant now) {
-    writeAttempt(
+    fencedAttempt(
         lease.attempt(),
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
@@ -1306,7 +1306,7 @@ public final class SqliteDelegationLedger
   /** Records possible transmission, approval consumption and exposure in the same commit. */
   public Operation claim(Lease lease, int ordinal, String payloadDigest, Instant now) {
     requireDigest(payloadDigest);
-    return writeAttempt(
+    return fencedAttempt(
         lease.attempt(),
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
@@ -1495,7 +1495,7 @@ public final class SqliteDelegationLedger
   private void adoptValidated(
       Lease lease, String operation, String validationRef, Instant now, boolean protectedPath) {
     requireReference(validationRef);
-    writeAttempt(
+    fencedAttempt(
         lease.attempt(),
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());

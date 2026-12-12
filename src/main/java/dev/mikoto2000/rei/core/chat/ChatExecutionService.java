@@ -730,7 +730,7 @@ public class ChatExecutionService implements ChatRunAdmission {
               execution.bindParent(commands);
             } catch (RuntimeException error) {
               commands.stop();
-              throw error;
+              throw new IllegalStateException("Cannot attach parent authority", error);
             }
           }
         }

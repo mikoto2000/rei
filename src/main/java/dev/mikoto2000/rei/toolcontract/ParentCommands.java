@@ -22,6 +22,8 @@ public interface ParentCommands {
 
   void checkpoint(List<String> responses, Runnable save);
 
+  void waitForApproval(int ordinal);
+
   void stop();
 
   String parent();

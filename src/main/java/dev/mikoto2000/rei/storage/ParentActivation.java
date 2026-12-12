@@ -67,7 +67,7 @@ public final class ParentActivation implements ParentCommands {
   }
 
   private void touch(Connection db) throws SQLException {
-    require(Thread.holdsLock(boot.mutex));
+    require(boot.inside());
     require(
         update(
                 db,
@@ -87,12 +87,7 @@ public final class ParentActivation implements ParentCommands {
   }
 
   private <T> T guard(Supplier<T> work) {
-    if (Thread.holdsLock(boot.mutex)) return work.get();
-    synchronized (boot.mutex) {
-      boot.active(key);
-      authority.run();
-      return work.get();
-    }
+    return boot.guard(key, authority, work);
   }
 
   private <T> T write(StorageDatabase.Work<T> work) {
@@ -222,6 +217,16 @@ public final class ParentActivation implements ParentCommands {
   }
 
   @Override
+  public void waitForApproval(int ordinal) {
+    guard(() -> {
+      var slot = slots.get(ordinal);
+      require(boot.unissued(slot.receipt()));
+      boot.origin.waitForApproval(key, slot);
+      return null;
+    });
+  }
+
+  @Override
   public String invoke(int ordinal, Supplier<String> callback) {
     var slot = slots.get(ordinal);
     if (!guard(() -> boot.origin.claim(key, slot))) return replay(slot);
@@ -317,7 +322,7 @@ public final class ParentActivation implements ParentCommands {
         });
       } catch (RuntimeException e) {
         cancel.run();
-        throw e;
+        throw new IllegalStateException("Parent closed before handle registration", e);
       }
     }
 
@@ -385,7 +390,7 @@ public final class ParentActivation implements ParentCommands {
     }
 
     boolean inside() {
-      return Thread.holdsLock(boot.mutex);
+      return boot.inside();
     }
 
     void opening(Connection c) throws SQLException {

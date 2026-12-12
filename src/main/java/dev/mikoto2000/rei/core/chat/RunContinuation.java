@@ -21,7 +21,7 @@ public interface RunContinuation {
    * @param calls 呼び出し回数
    * @param completed 完了
    * @param argumentCorrections 引数補正一覧
-   * @param schemaVersion 継続形式のバージョン（旧形式は0）
+   * @param schemaVersion 継続形式のバージョン（旧形式は0、保護参照は1、元の親受付を必須とする場合は2）
    * @param assistantReference 元のモデル応答への参照
    * @param completedCount 成功済み prefix の件数
    * @param completedReference 配信属性付き prefix 結果への参照
@@ -38,8 +38,8 @@ public interface RunContinuation {
     /** 受け取った情報からPendingToolsを作成する。 */
     public PendingTools {
       if (schemaVersion < 0
-          || schemaVersion > 1
-          || (schemaVersion == 1) != (assistantReference != null))
+          || schemaVersion > 2
+          || (schemaVersion >= 1) != (assistantReference != null))
         throw new IllegalArgumentException("Invalid pending model message reference");
       calls = List.copyOf(calls);
       completed = List.copyOf(completed);

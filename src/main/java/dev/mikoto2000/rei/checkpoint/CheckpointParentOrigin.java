@@ -214,6 +214,16 @@ final class CheckpointParentOrigin implements ParentOrigin {
   }
 
   @Override
+  public void waitForApproval(Key k, Slot s) {
+    require(
+        db.sql(
+                    "UPDATE checkpoint_parent_commands SET state='READY' WHERE receipt=? AND root=? AND input=? AND state='CLAIMED' AND admission IS NULL")
+                .params(s.receipt(), k.root(), s.input())
+                .update()
+            == 1);
+  }
+
+  @Override
   public void bind(Key k, Slot s) {
     require(
         db.sql(

@@ -15,7 +15,11 @@ public interface ParentOrigin {
 
   record Slot(String key, String receipt, String input, String call) {}
 
-  record Ack(String root, long step, List<String> digests) {}
+  record Ack(String root, long step, List<String> digests) {
+    public Ack {
+      digests = List.copyOf(digests);
+    }
+  }
 
   ScopedValue<Ack> ACK = ScopedValue.newInstance();
 
@@ -28,6 +32,8 @@ public interface ParentOrigin {
   void accept(Key key, long step, String ref, String batch, List<Slot> slots);
 
   boolean claim(Key key, Slot slot);
+
+  void waitForApproval(Key key, Slot slot);
 
   void bind(Key key, Slot slot);
 

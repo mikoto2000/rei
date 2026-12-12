@@ -23,7 +23,21 @@ public final class ParentBoot implements AutoCloseable {
   final StorageDatabase db;
   final ParentOrigin origin;
   final String id = UUID.randomUUID().toString();
-  final Object mutex = new Object();
+  private final Object mutex = new Object();
+
+  boolean inside() {
+    return Thread.holdsLock(mutex);
+  }
+
+  <T> T guard(Key key, Runnable authority, java.util.function.Supplier<T> work) {
+    if (inside()) return work.get();
+    synchronized (mutex) {
+      active(key);
+      authority.run();
+      return work.get();
+    }
+  }
+
   final ConcurrentHashMap<String, Runnable> children = new ConcurrentHashMap<>();
   private final Path directory;
   private static final java.util.Set<Path> OWNERS = ConcurrentHashMap.newKeySet();
@@ -31,7 +45,7 @@ public final class ParentBoot implements AutoCloseable {
   private final FileChannel channel;
   private final FileLock lock;
   private final String installation;
-  private boolean failed;
+  private volatile boolean failed;
   private final Consumer<String> probe;
 
   public ParentBoot(StorageDatabase db, ParentOrigin origin, Path independent) throws IOException {
@@ -149,6 +163,10 @@ public final class ParentBoot implements AutoCloseable {
     origin.current(k);
   }
 
+  boolean unissued(String receipt) {
+    return Files.notExists(directory.resolve("child-" + receipt));
+  }
+
   void issue(Key k, String receipt) {
     record("child-" + receipt, ParentActivation.digest(k));
   }
@@ -200,7 +218,7 @@ public final class ParentBoot implements AutoCloseable {
         return new ParentActivation(this, k, current);
       } catch (RuntimeException e) {
         failed = true;
-        throw e;
+        throw new IllegalStateException("Cannot create parent root", e);
       }
     }
   }
@@ -259,7 +277,7 @@ public final class ParentBoot implements AutoCloseable {
     }
     try (var files = Files.list(directory)) {
       files
-          .map(p -> p.getFileName().toString())
+          .map(p -> java.util.Objects.requireNonNull(p.getFileName()).toString())
           .filter(f -> f.startsWith("child-") || f.startsWith("root-"))
           .forEach(f -> require(expected.contains(f.split("[.]")[0])));
     }
