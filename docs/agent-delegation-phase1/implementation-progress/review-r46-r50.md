@@ -50,3 +50,21 @@ writer は claim の処理が戻った後に動く。DB・承認のフェンス�
 **通常回収と異常終了。** 所有を確認できた子孫について停止を要求できる。全子孫の発見、停止要求の成功、ホスト異常終了後の回収、Provider の停止、課金停止には、それぞれ別の証拠が要る。継承 pipe の試験では、ルートの生存中の列挙と次の列挙の間に子を作り、ルートを終了させた。元の pipe が開いたままでも監視は有限で戻り、writer の終了は未確認と報告する。自分のテスト用子プロセスは明示の release で終了させる。第三者プロセスの誤終了を再現したという結果ではない。
 
 **有効化前の検証。** 短命な中間親の終了、再親化、グループ離脱、pipe 継承、PID 再利用、所有確認と終了要求の競合を対象とする。Windows では Job Object 等への起動時からの所属と離脱制限、Linux では process group の限界、cgroup や安定した OS handle による所有・停止を検証する。さらに親強制終了、JVM crash、WSL インスタンス停止、電断・再起動で、実際の子孫、残った資格情報、一時 home/cwd の所有者と instance を照合する。所有者を特定できない対象は保全し、元の不明曝露・予算・witness を維持する。Phase 7-B の launcher も独立に立証する。
+
+## R49
+
+対象は採用済みの Codex CLI **0.162.1**。要求・CLI の解決・Provider 側の実行を以下の根拠で区別する。 [固定リリース](https://github.com/openai/codex/releases/tag/rust-v0.162.1)・[公式の非対話実行](https://developers.openai.com/codex/noninteractive/)
+
+| 項目 | 固定版と Rei で確認できる範囲 |
+| --- | --- |
+| 要求モデル | `--model <id>` を固定 argv・計画 digest に含める。明示モデルと管理配備のモデルが一致することを確認する。 |
+| CLI の解決と送信 | exec は config のモデルと Provider ID を thread に渡し、その turn は新たなモデル指定を省略する。Responses リクエストの model は解決済み `model_info.slug`。ソース上の組立てまでは追えるが、個別の外部要求・実行モデルの署名付き受領書は JSONL にない。 [exec の thread/turn 作成](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/exec/src/lib.rs#L1100-L1258)・[Responses 本文](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/core/src/client.rs#L970-L1010) |
+| 実際のモデルとエラー | CLI は `ModelRerouted` を `item.completed` の `type=error` に変換する。`ModelVerification` は JSONL へ転送しない。サーバーの Error 通知は `type=error` となる。Rei は error item と想定外イベントをそれぞれ異常として記録し、以後の正規の終端・使用量を受けても成果を採用しない。通知がないことから Provider 内のフォールバック不在は証明できない。 [固定版のイベント変換](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L439-L535) |
+| ホストの発行 | 一回限りの承認・予算・claim と launch intent で推論可能なプロセスの発行を制限する。資格情報を持たない版確認は別プロセス。 |
+| CLI 内部の発行 | `request_max_retries=0` は HTTP retry policy の追加試行数、`stream_max_retries=0` は通常の stream 再試行の予算を制限する。`supports_websockets=false` でこの固定 Provider に WebSocket transport を選ばない。接続失敗の無制限 retry には別の feature があり、Rei は `unbounded_connection_retries=false` も明示している。 [設定からの変換](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/model-provider-info/src/lib.rs#L448-L515)・[HTTP の試行](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/codex-client/src/retry.rs)・[stream 再接続の分岐](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/core/src/responses_retry.rs#L88-L161) |
+| 認証・turn の内側 | 固定設定の `env_key` は管理登録に由来し、`requires_openai_auth=false`。上流の recoverable auth error には独立した回復分岐があり、turn 内にも Tool や追加入力に伴う follow-up がある。実際の回復条件と発行回数は Provider と配備に依存する。一般的な retry 値だけで網羅できない。 [認証回復の分岐](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/core/src/client.rs#L1470-L1550)・[同一 turn の継続条件](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/core/src/session/turn.rs#L540-L660) |
+| 終端・利用量・課金 | JSONL は単一 thread/turn、最終メッセージ・エラー・報告された Tool、turn 終端と直近の thread 累積 tokens を表す。サンプル欠損時には上流がデフォルトの数値を生成する。Rei は正の小計のみを記録し、同じ値を加算しない。Provider の call ID ごとの送信数、実際の推論回数、利用権や課金確定を表す証拠はない。 [イベント型](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/exec/src/exec_events.rs)・[累積使用量の変換](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L118-L140) |
+
+**配布物での照合。** Windows x64 と WSL2 Linux x64 の公式配布物の hash を再照合した。空の専用 home と限定環境で `features list` を実行し、該当キーだけを省いた場合は `stable true`、製品と同じ設定では `stable false` を両 OS で確認した。推論・ログイン・認証状態の探索は不要だった。既存設定でこの特定の retry は閉じている。 [固定版の feature 既定値](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/features/src/lib.rs#L1345-L1350)
+
+**有効化前の証拠。** 同じ配備・明示モデル・認証主体・課金経路で、送信されたモデル、実効モデル、reroute、再認証、切断、内部の再送、Tool loop・追加 turn、外部発行回数、停止・請求を照合する。照合できるまで Provider のモデル呼び出し回数は Strict に含めない。7-B でも採用版と配備に固有のイベントと課金契約から調べる。
