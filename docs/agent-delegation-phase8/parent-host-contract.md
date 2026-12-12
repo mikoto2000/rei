@@ -1,0 +1,48 @@
+# 親 Run を選択する Host の接続契約（R67）
+
+**通常配布では無効。実環境は NOT READY。** 8-A の検証範囲は、制御した親からの単一 Standing Grant の Plan HTTP と Tool のない v1 Rei Local。[製品経路の検証](implementation-progress/review-r63-r67-verification.md)は、汎用 Host、実資格、実課金の検証を含まない。後続の Caller はこの文書を接続条件の正本とし、[確定判断](confirmed-decisions.md)と [R56〜R62](review-r56-r62.md) を引き継ぐ。
+
+## 誰がどの Run を選ぶか
+
+- 配備・認可を管理する信頼済みのアプリケーション構成層だけが [Host](../../src/main/java/dev/mikoto2000/rei/toolcontract/ParentCommands.java) を所有する。YAML、LLM、Tool 引数、クライアントの自己申告を登録根拠にしない。現在の本体には Host を生成する Bean がない。
+- [ChatExecutionService](../../src/main/java/dev/mikoto2000/rei/core/chat/ChatExecutionService.java) は任意注入された場合に限り、Checkpoint 開始後、初回モデル前に候補を渡す。新規、非構造化、EXCLUSIVE、MCP 以外、project あり、子 session 以外、activeParentTask ありを全て要求する。この条件だけで許可しない。通常チャットの未選択 Run と通常の `/resume` は従来どおり。
+- Host が元の Run、所有する project・session、人間の principal、永続 task、Checkpoint の開始世代と現在の lease を正規の保管元で照合する。8-A の principal は `local-shell` に限定する。サービス主体や任意のプロジェクトをこの値で代用しない。未選択なら null。選択済みの照合失敗は拒否し、他の Backend や旧経路へ自動移行しない。
+- [RunExecutionContext](../../src/main/java/dev/mikoto2000/rei/core/stagnation/RunExecutionContext.java) の元の runId へ一度だけ bind する。失敗時は発行前に stop。登録前の停止には同じ元キーで stopBeforeOpen を使う。実行中は active callback に加え、owner、権限の縮小・失効、設定版、期限、現在の接続・モデル・利用条件を短時間で検査できることを要求する。callback は再入、停止完了待ち、外部 I/O を行わない。
+- モデル前の step、応答の保護参照、元 ordinal と入力 digest を C（Checkpoint）の ParentOrigin に確定してから callback を許可する。S（storage.db）の root、admission、Attempt、操作は元 receipt で結び、採用済み応答版からのみ再投影・ACK する。人間承認と現在権限は独立して検査する。親の既存共有予約、Grant の累計、同一原資の曝露を別の枠で代替しない。
+
+## installation の寿命
+
+1. Host の構成層が migration 完了後の同じ StorageDatabase、対応する永続 Checkpoint の ParentOrigin、管理された独立領域から [ParentBoot](../../src/main/java/dev/mikoto2000/rei/storage/ParentBoot.java) を一つ生成する。両領域は相互に包含せず、一般ユーザー・子 Runtime の書換対象にしない。Tool 要求、Run、接続ごとの生成は禁止する。
+2. [所有実体と照合条件](implementation-progress/review-r63-r67.md#r63)が成立し、起動時照合が完了してから利用する。Host は配備する管理サービスに同じ authority を登録し、設定変更との競合を防ぐ。旧 boot が登録中の交代を拒否する。S だけ、C だけ、独立領域だけの復元、所有記録の欠損、旧形式からの無証拠の更新は発行停止。手動で空の証跡を作らない。
+3. 実行中は [権限と排他](implementation-progress/review-r63-r67.md#r64)を開始、予約、claim、採用、投影に適用する。設定 reload、無効化、route 変更、Grant 取消などは共通の変更入口で起票を凍結し、既存 root を閉じてから公開する。失敗しても旧 root の発行権を復活させない。
+4. 正常終了、取消、期限、失効では親の共通停止を完了する。独立 pending、C の intent、S の停止 CAS と receipt、C の確認、done、子の配送状態を区別する。受付不能時に成功を返さない。Host 終了時は新規受付を止め、未完の root を閉じ、排他外で配送を確認してから close。close 自体は停止完了を証明しない。
+5. crash 後は元の三領域と所有実体を検証して新 boot を開始し、旧 root を同じ停止版で照合する。既存配送のうち pending のみを処理し、旧 worker に開始権を戻さない。外部停止・課金停止が不明な操作は UNKNOWN、未確認曝露、既知使用量、元の予約・debit を残す。再接続、再発行、別の Run への付替えを行わない。
+6. 所有者限定の[診断](cli-and-tool-contract.md)で root・受付・停止版・子配送・採否・usage を照合する。未選択、所有権不明、失効、能力未実証、証跡不整合、停止未確認を運用上区別する。所有権不明なら発行を閉じ、元の信頼領域で証跡を保全し管理者が照合する。診断権を再発行権へ変換しない。
+
+## Local の能力証明
+
+`parent-single-subscription` は、信頼済みの接続実装が指紋と版を固定し、以下を試験した組合せだけに付与できる。一般の Local 接続には付与していない。管理者の任意文字列やモデルの返答は証拠にならない。
+
+- 実際の transport、scheduler、interceptor まで追跡し、購読開始は非待機、元の親予約で一購読、停止後に遅延開始なし、再購読・retry・暗黙の再送・別接続への切替なしを確認する。subscribe 呼出数だけから Provider の発行数を推定しない。応答待ちは排他外。開始時にブロックする接続は対象外。
+- `rei-local` の Tool なし、直接の未承認送信・ファイル変更・再委譲なし。Tool 応答を検出したら採用を拒否する。事後検出を事前制限の代用にしない。
+- [使用量の契約](implementation-progress/review-r63-r67.md#r65)を接続単位で別に実証する。一購読の証拠は累積方式・最後の報告の完全性・厳格な token 上限を証明しない。partial、欠損、取消、エラー時の観測を元 child へ残し、停止後の成果を採用しない。
+- [ParentFixture](../../src/test/java/dev/mikoto2000/rei/subagent/delegation/ParentFixture.java) は永続起票と明示 bind を行う試験用構成。実際の Host 選択、実接続や Provider の一回性を証明しない。
+
+## 後続 Caller の着手と受け入れ
+
+8-A の最終独立レビューと main 統合後、[ロードマップ](implementation-roadmap.md)の各前提を満たす順に扱う。着手前に正規の owner・永続起票・選択条件・失効通知・予算・能力証拠の提供元を特定する。受け入れでは正常な一回の起票と、再配送、別 owner、権限喪失、未確認能力、停止との競合を実入口で試す。拒否時の発行・採用・消費増分ゼロを台帳で確認する。個別の ParentBoot や第二の実行台帳を作らない。
+
+| 対象 | 各入口で追加確認すること |
+|---|---|
+| 8-B | 同じ root の二つの受付、親予約と Grant ごとの debit、口座共通枠・曝露の排他、別名による迂回拒否 |
+| 8-C1 | Goal の正規起票・開始世代、元の親予算、停止後の旧 worker 拒否 |
+| 8-C2 | 元 graph・node と安定受付、並列の残枠競合、別 node の成果流用拒否 |
+| 8-C3 | 予定発火とサービス主体の対応、同じ発火 receipt の再配送で追加消費ゼロ |
+| 8-C4 | Dot / Job の依頼者と固定 member、再配送と親停止の伝播 |
+| 8-D | 追加送信ごとの開示・承認、開始と停止の直列化、親子の外部曝露 |
+| 8-E | 業務 revision と受付、現在版への結果投影、旧版の拒否 |
+| 8-F | 隔離実装、独立評価者と受領権、P8-U1=C、Git 操作の別の承認 |
+
+## 実配備前に残る検証
+
+管理 Host の製品配線、実 OS・FS と保護設定、強制終了・電断からの回収、実資格・利用権・課金経路、実際の Provider の発行と停止、Local の非待機開始・内部 retry・使用量が未確認。共有 FS、別ホスト、複製配備は対象外。Native バイナリ、ARM64、DGX Spark は未検証。確認できない構成は閉じる。実環境の有効化には別の判断を要する。

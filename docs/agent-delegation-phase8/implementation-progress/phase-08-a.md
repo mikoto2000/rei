@@ -1,5 +1,7 @@
 # Phase 8-A　親 Run の委譲受付と停止
 
+**レビュー後の補足**　所有実体、再入、Local の部分使用量と再現手順は [R63〜R67](review-r63-r67.md) が優先する。新規接続には[親 Host 契約](../parent-host-contract.md)を適用する。以下は初回実装時の記録。
+
 [実装依頼書](../implementation-briefs/phase-08-a.md)に対する実装記録。[検証・自己レビュー](phase-08-a-verification.md)と併せて読む。判断は [P8-U1=C](../confirmed-decisions.md)、[R56〜R62](../review-r56-r62.md) と Phase 1 の U1〜U4、R1〜R55 を引き継ぐ。対象は永続 Checkpoint を持つ、明示的に選ばれた親からの単一 Standing Grant の Plan HTTP と、Tool なしの v1 Local。
 
 ## 利用者から見えること
