@@ -120,6 +120,7 @@ public final class ProtectedDelegationSnapshots {
                 AND NOT EXISTS(SELECT 1 FROM delegation_attempts a WHERE a.snapshot_ref=s.id OR a.plan_ref=s.id)
                 AND NOT EXISTS(SELECT 1 FROM delegation_protected_attempts p WHERE p.snapshot_id=s.id)
                 AND NOT EXISTS(SELECT 1 FROM delegation_review_steps r WHERE r.source=s.id)
+                AND NOT EXISTS(SELECT 1 FROM delegation_parent_admissions p WHERE p.response=s.id)
                 AND NOT EXISTS(SELECT 1 FROM delegation_operations o
                     WHERE o.result_ref=s.id||':'||s.digest OR o.validated_ref=s.id||':'||s.digest)
                 LIMIT 128)
