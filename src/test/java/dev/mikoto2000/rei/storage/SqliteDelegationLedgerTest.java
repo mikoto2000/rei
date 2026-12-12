@@ -86,6 +86,50 @@ class SqliteDelegationLedgerTest {
   }
 
   @Test
+  void interruptedReservationCannotChargeTheParentAgain() {
+    var db = new StorageDatabase(root);
+    var activationStore = new PlanShellActivations(db);
+    var snapshot = new ProtectedDelegationSnapshots(db).save(OWNER, new byte[] {42});
+    var saved =
+        ledger.prepareProtected(
+            OWNER,
+            new SqliteDelegationLedger.Plan(
+                "parent-admission",
+                snapshot.id(),
+                snapshot.sha256(),
+                snapshot.id(),
+                "profile",
+                "account",
+                "billing-registration",
+                "model",
+                NOW.plusSeconds(90),
+                java.util.List.of(PAYLOAD)));
+    var activation =
+        new PlanShellActivations.Activation(saved.id(), "parent", "review", "profile", "approval");
+    activationStore.record(activation, null);
+    var parent =
+        new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
+            "parent",
+            new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 2),
+            new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(root),
+            new dev.mikoto2000.rei.event.AgentEventFactory(java.time.Clock.systemUTC()),
+            event -> {});
+    var budget = parent.sharedLlmReservation();
+    db.transaction(connection -> {
+      try (var statement = connection.prepareStatement(
+          "UPDATE delegation_shell_activations SET reserved=2,call_slots=1 WHERE attempt=?")) {
+        statement.setString(1, saved.id());
+        assertThat(statement.executeUpdate()).isOne();
+      }
+      return null;
+    });
+    assertThatThrownBy(() -> activationStore.reserve(activation, 1, budget))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(budget.remaining()).isEqualTo(2);
+    assertThat(reopen().inspect(OWNER, saved.id()).orElseThrow().operations()).isEmpty();
+  }
+
+  @Test
   void hostActivationReservesActualParentRunExactlyOnceAndKeepsAnUncertainDebit() throws Exception {
     var db = new StorageDatabase(root);
     var activationStore = new PlanShellActivations(db);

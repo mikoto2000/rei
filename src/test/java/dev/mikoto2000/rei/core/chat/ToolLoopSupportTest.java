@@ -233,6 +233,7 @@ class ToolLoopSupportTest {
             result.conversationHistory().getLast();
     assertThat(feedback.getResponses()).hasSize(2);
     assertThat(feedback.getResponses().getFirst()).isEqualTo(saved);
+    assertThat(feedback.getResponses().getLast().id()).isEqualTo("retry");
     assertThat(Boolean.TRUE.equals(feedback.getMetadata().get("rei.fileBudgetRecovery")))
         .isEqualTo(recovery);
     assertThat(result.returnDirect()).isFalse();
