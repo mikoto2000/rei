@@ -4,7 +4,7 @@
 
 ## 選定根拠
 
-- [Phase 6 の版](../agent-delegation-phase1/implementation-progress/phase-06.md)は Codex 0.162.1。[固定版 thread/start](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L140-L149) は dynamicTools、[要求定義](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server-protocol/src/protocol/common.rs#L1741-L1744) は `item/tool/call`。[ServerRequest](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server-protocol/schema/json/ServerRequest.json#L463-L491) で必須は threadId、turnId、callId、tool、arguments。namespace は任意。[応答](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json#L2987-L3004)は success と contentItems。RPC id は応答の宛先であり、永続的な業務 ID にはできない。
+- [Phase 6 の版](../agent-delegation-phase1/implementation-progress/phase-06.md)は Codex 0.162.1。[固定版 thread/start](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L140-L149) は experimental の dynamicTools、[要求定義](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server-protocol/src/protocol/common.rs#L1741-L1744) は `item/tool/call`。[ServerRequest](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server-protocol/schema/json/ServerRequest.json#L463-L491) で必須は threadId、turnId、callId、tool、arguments。namespace は任意。[応答](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json#L2987-L3004)は success と contentItems。RPC id は応答の宛先であり、永続的な業務 ID にはできない。
 - [PlanAppServerRpc](../../src/main/java/dev/mikoto2000/rei/chatgpt/PlanAppServerRpc.java).execute と [PlanAppServerRpcTest](../../src/test/java/dev/mikoto2000/rei/chatgpt/PlanAppServerRpcTest.java).onlyBoundedGuardedSnapshotToolIsServed は従来の `rei_read_source(path)`、readCount、thread / turn と応答、割込みを扱う。[ManagedAppServerTurn](../../src/main/java/dev/mikoto2000/rei/chatgpt/ManagedAppServerTurn.java) は reader 拒否・maxReads=0、[AppServerSnapshot](../../src/main/java/dev/mikoto2000/rei/delegationplan/AppServerSnapshot.java) は no-tools。この差を保つ。旧 reader を有効にするだけでは callId の再配送、追加開示、失効と会計を満たさない。拒否応答も再推論の入力になり得るため旧 pendingRefusal の送信を無条件で継承しない。
 - 型からは承認待ち時間、再配送順序、モデル発行回数、課金停止、再接続後の安全な応答を証明できない。管理された実体・モデルごとに宣言した関数しか呼べないこと、直接 I/O・MCP・組込み Tool の実効禁止、承認待ちと取消、同一 turn 内の再推論、追加 turn、累積 usage と停止後の配送を別試験にする。
 - Plan HTTP の固定 SSE、各 CLI の一回 stdin は相互応答の製品契約がない。Local の callback は送信境界が違い、R37 の外部検証の代用にできない。Copilot は 10-D の SDK 別検証。App Server が相関を満たせなければ共通サービス＋同じ SPI の Fixture までを部分合格とし、実機能を広告しない。
@@ -73,6 +73,12 @@
 ホストが強制する上五行と曝露の**許可枠**だけを個別の Strict とする。S writer で既存 POSSIBLE ＋未使用予約＋新規必要量を全経路で検査。事前に上限 1 と分かれば P 前に拒否、既発行後の縮小・競合なら D の発行ゼロ。D のみ、既存逐次 claim と別の限定分岐で、同じ owner / epoch・lease と原資、未終端 P、元 instance / thread / turn、唯一の K と結果、四つの認可、固定 frame、残期限を照合。D 予約の一回消費、決定使用、子 ordinal、POSSIBLE を一括 commit。R56 の開始検査・独立 witness を経て元 RPC へ。P 終端が先なら D を閉鎖し、D 先行なら両方を照合する。親子併存は他の並列発行に使用不可。
 
 送信済み、RPC 受領、追加推論、turn 完了、Provider 終端、課金停止を別記録にする。両方を閉じるには、D の受領より後で、同じ turn の終端がその送信と派生処理をすべて含み継続が残らないという実証済み契約・相関証拠が必要。P だけ確認なら D、D だけなら P の曝露を保持。両方不明なら 2。停止や使用量報告だけでは減らさない。usage は instance・turn・stream・単位別に一つの累積系列を持ち、更新順と単調性を照合。例 40 → 70 → 70、内訳 D=30 なら親への増分は 40 と 30 の一回ずつ、総量 70。重複・古い値は増減ゼロ。独立差分は一意な証拠と非重複性を確認した場合のみ加算。矛盾・欠落なら小計と不明を残し照合。
+
+### 親子がある場合だけ変更する判定
+
+- 既存 observeTerminal は対象行を POSSIBLE から TERMINAL に変える。adoptValidated は validated_ref 設定後に操作件数と payload 数等から COMPLETE に進む。この二つを P/D の未確認のまま呼び通さない。RPC の観測を先に追記し、R59 の効果まで確認できた操作だけ TERMINAL にする。D は送信効果の証明を持ち、成果候補は P だけ。採用 CAS は要求権を閉じ、全 K 解決、各 D の未発行確定または効果終端、必要な開示の成功、P の終端・検証と R56 を同じ writer で検査する。拒否・中断経路は不採用。
+- 現行 PlanBudgetManagement の status は operations.size を runtimeOperationsClaimed 等に使い、操作別 tokens の総和と null 件数を計算し、App Session の値で小計を上書きし得る。新しい親子形式だけは発行数 2、usage は turn 系列 1 と分ける。内訳 D に総量を複写せず、「総量に包含」を未報告と別表示する。旧形式の集計は維持する。
+- [PlanShellActivations](../../src/main/java/dev/mikoto2000/rei/storage/PlanShellActivations.java).reportParentUsage は operation ごとに一回 INSERT 後 recordTotalTokens を呼ぶ。初回 per-run に上位の親予算がなければ親への転記は不要。上位で使う前に turn 単位の差分 receipt を既存親台帳と照合してから転記し、D 別の加算を禁止。受領不明時は再加算せず保留。親側で冪等性を証明できなければ、途中値は表示・監査専用として、完結時一度の総量または不明だけを反映する。
 
 ## R60 追加承認と生きている応答先
 
