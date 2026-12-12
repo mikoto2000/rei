@@ -208,7 +208,7 @@ public final class DelegationAdministration {
               "enabled",
               profile.enabled(),
               "authentication",
-              "copilot".equals(profile.type())
+              "claude-code".equals(profile.type()) ? "UNVERIFIED" : "copilot".equals(profile.type())
                   ? (copilotCatalog == null
                       ? "DISABLED"
                       : copilotCatalog.authentication(profile.environment(), profile.account()))
@@ -279,7 +279,8 @@ public final class DelegationAdministration {
       var profile = require(config.snapshot().profiles(), profileId, Code.PROFILE_UNKNOWN);
       if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
       config.requireProfileAllowed(profileId);
-      if ("codex-cli".equals(profile.type()) && !refresh)
+      if ("claude-code".equals(profile.type()) && refresh) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+      if (java.util.Set.of("codex-cli", "claude-code").contains(profile.type()) && !refresh)
         return new Catalog(
             "UNVERIFIED",
             "CONFIGURED_MODEL",

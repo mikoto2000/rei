@@ -297,7 +297,7 @@ public final class DelegationCommands {
     @Override
     public Integer call() {
       return group.root.delegationOutput(() -> {
-        if (java.util.Set.of("copilot", "codex-app-server", "codex-cli").contains(type)
+        if (java.util.Set.of("copilot", "codex-app-server", "codex-cli", "claude-code").contains(type)
             && "profile".equals(kind)
             && connection == null)
           return group
@@ -309,7 +309,7 @@ public final class DelegationCommands {
                   "type: " + type + "\n    settings: {environment-ref: replace-environment}")
               .replace(
                   "method: plan-registration",
-                  "copilot".equals(type) ? "method: credential-ref" : "method: plan-registration");
+                  java.util.Set.of("copilot", "claude-code").contains(type) ? "method: credential-ref" : "method: plan-registration");
         if ("plan-http".equals(type) && "profile".equals(kind) && connection == null)
           return group.root.administration().planProfileTemplate(id, account);
         if (account != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);

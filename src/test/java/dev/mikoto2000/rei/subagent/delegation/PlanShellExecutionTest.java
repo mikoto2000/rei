@@ -67,6 +67,20 @@ class PlanShellExecutionTest {
       agents: [{id: inspect, role: inspect, policy: docs, backend: {default: personal}}]
       """;
 
+  @org.junit.jupiter.api.Test
+  void claudeProfileBindsCredentialAndRefusesPlanRegistration() throws Exception {
+    String configured = YAML.replace("type: plan-http",
+        "type: claude-code\n    settings: {environment-ref: fixture}")
+        .replace("plan-registration", "credential-ref");
+    var file = root.resolve("claude.yaml");
+    Files.writeString(file, configured);
+    var loader = new DelegationConfigLoader(root, new SubAgentToolPolicy(Set.of()), ignored -> false);
+    assertThat(loader.load().profiles().get("personal").spawned()).isTrue();
+    Files.writeString(file, configured.replace("credential-ref", "plan-registration"));
+    org.assertj.core.api.Assertions.assertThatThrownBy(loader::load)
+        .isInstanceOf(DelegationConfigLoader.Diagnostic.class);
+  }
+
   @ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings = {"codex-app-server", "codex-cli"})
   void spawnedCodexProfileRequiresAnEnvironmentAndFixedSnapshot(String type) throws Exception {
