@@ -151,13 +151,16 @@ public final class PlanShellActivations {
 
   public void record(Activation activation, String predecessor) {
     var command = ParentActivation.current();
-    if (command != null && !command.inside()) {
+    if (command == null) recordHeld(activation, predecessor, null);
+    else
       command.fenced(() -> {
-        record(activation, predecessor);
+        recordHeld(activation, predecessor, command);
         return null;
       });
-      return;
-    }
+  }
+
+  private void recordHeld(
+      Activation activation, String predecessor, ParentActivation.Command command) {
     db.transaction(connection -> {
       if (command != null) command.check(connection, activation.attempt());
       try (var insert =
@@ -275,8 +278,16 @@ public final class PlanShellActivations {
     if (calls < 1 || parent == null || parent.tokenLimitEnabled())
       throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     var command = ParentActivation.current();
-    if (command != null && !command.inside())
-      return command.fenced(() -> reserve(activation, calls, parent));
+    return command == null
+        ? reserveHeld(activation, calls, parent, null)
+        : command.fenced(() -> reserveHeld(activation, calls, parent, command));
+  }
+
+  private String reserveHeld(
+      Activation activation,
+      int calls,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation parent,
+      ParentActivation.Command command) {
     return db.withWriterLock(() -> {
       int held =
           db.transaction(connection -> {

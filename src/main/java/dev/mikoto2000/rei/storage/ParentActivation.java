@@ -67,7 +67,7 @@ public final class ParentActivation implements ParentCommands {
   }
 
   private void touch(Connection db) throws SQLException {
-    require(boot.inside());
+    boot.requireScope(key, authority);
     require(
         update(
                 db,
@@ -91,11 +91,15 @@ public final class ParentActivation implements ParentCommands {
   }
 
   private <T> T write(StorageDatabase.Work<T> work) {
-    return guard(() ->
-        boot.db.transaction(c -> {
-          touch(c);
-          return work.run(c);
-        }));
+    return guard(() -> writeHeld(work));
+  }
+
+  private <T> T writeHeld(StorageDatabase.Work<T> work) {
+    boot.requireScope(key, authority);
+    return boot.db.transaction(c -> {
+      touch(c);
+      return work.run(c);
+    });
   }
 
   @Override
@@ -176,10 +180,10 @@ public final class ParentActivation implements ParentCommands {
     guard(() -> {
       boot.origin.accept(key, step, reference, digest(batch), batch);
       slots = List.copyOf(batch);
-      for (int i = 0; i < completed.size(); i++)
-        require(replay(slots.get(i)).equals(completed.get(i)));
       return null;
     });
+    for (int i = 0; i < completed.size(); i++)
+      require(replay(batch.get(i)).equals(completed.get(i)));
   }
 
   private record Saved(String id, String sha) {}
@@ -315,7 +319,7 @@ public final class ParentActivation implements ParentCommands {
               && key.session().equals(session));
     }
 
-    public <T> T fenced(Supplier<T> start) {
+    <T> T fenced(Supplier<T> start) {
       return guard(start);
     }
 
@@ -394,8 +398,8 @@ public final class ParentActivation implements ParentCommands {
       boot.issue(key, slot.receipt());
     }
 
-    boolean inside() {
-      return boot.inside();
+    void requireScope() {
+      boot.requireScope(key, authority);
     }
 
     void opening(Connection c) throws SQLException {
@@ -409,7 +413,7 @@ public final class ParentActivation implements ParentCommands {
     public void local(String agent, String profile, String plan) {
       guard(() -> {
         intent();
-        write(c -> {
+        writeHeld(c -> {
           bind(c, agent, profile, plan, null, null, null);
           return null;
         });
@@ -481,7 +485,25 @@ public final class ParentActivation implements ParentCommands {
     }
 
     public void adopt() {
-      write(c -> {
+      guard(() -> {
+        adoptHeld();
+        return null;
+      });
+    }
+
+    @Override
+    public void adoptLocal(Object configuration, Runnable check) {
+      guard(() -> {
+        synchronized (configuration) {
+          check.run();
+          adoptHeld();
+        }
+        return null;
+      });
+    }
+
+    private void adoptHeld() {
+      writeHeld(c -> {
         require(
             update(
                     c,

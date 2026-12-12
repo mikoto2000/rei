@@ -598,13 +598,7 @@ public final class DelegationAdministration {
         if (!"COMPLETED".equals(result.status().name())
             || !child.child().equals(result.subAgentRunId()))
           throw new DelegationProblem(Code.LOCAL_EXECUTION_FAILED);
-        child.fenced(() -> {
-          synchronized (config) {
-            guard.check(List.of(), 1);
-            child.adopt();
-          }
-          return null;
-        });
+        child.adoptLocal(config, () -> guard.check(List.of(), 1));
         return new Result(
             summary,
             result.subAgentRunId(),

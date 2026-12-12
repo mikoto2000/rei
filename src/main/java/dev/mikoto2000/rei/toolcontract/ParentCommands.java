@@ -59,6 +59,6 @@ public interface ParentCommands {
 
     boolean reserveLocal(java.util.function.BooleanSupplier reserve);
 
-    <T> T fenced(Supplier<T> action);
+    void adoptLocal(Object configuration, Runnable check);
   }
 }

@@ -43,6 +43,7 @@ public final class ParentBoot
     java.util.List<Key> roots;
     synchronized (mutex) {
       require(installed() && !changing);
+      verify();
       changing = true;
       roots = java.util.List.copyOf(live);
     }
@@ -56,17 +57,33 @@ public final class ParentBoot
     }
   }
 
-  boolean inside() {
+  // Only private continuations may reuse a checked scope. No callback can enter guard twice.
+  private Key checked;
+  private Runnable checkedAuthority;
+
+  void requireScope(Key key, Runnable authority) {
+    require(inside() && checked == key && checkedAuthority == authority && !changing && !failed);
+  }
+
+  private boolean inside() {
     return Thread.holdsLock(mutex);
   }
 
   <T> T guard(Key key, Runnable authority, java.util.function.Supplier<T> work) {
-    if (inside()) return work.get();
+    require(!inside());
     synchronized (mutex) {
-      require(!changing);
+      require(installed() && !changing && live.contains(key));
       active(key);
       authority.run();
-      return work.get();
+      verify();
+      checked = key;
+      checkedAuthority = authority;
+      try {
+        return work.get();
+      } finally {
+        checked = null;
+        checkedAuthority = null;
+      }
     }
   }
 
@@ -252,6 +269,7 @@ public final class ParentBoot
     var root =
         ParentActivation.digest(java.util.List.of("parent/v1", project, session, task, parent));
     var k = new Key(root, project, session, "local-shell", parent, task, authority);
+    require(!inside());
     synchronized (mutex) {
       verify();
       require(!changing && installed());
@@ -467,7 +485,9 @@ public final class ParentBoot
 
   @Override
   public void close() throws IOException {
+    require(!inside());
     synchronized (mutex) {
+      require(!changing);
       failed = true;
       if (db.parentBoot().compareAndSet(this, null)) {
         held.close();

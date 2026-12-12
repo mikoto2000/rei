@@ -769,4 +769,82 @@ class ParentActivationTest {
       assertThat(rows).isOne();
     }
   }
+
+  @Test
+  void callbacksCannotBorrowAnotherRootOrReplaceTheAuthority() throws Exception {
+    var path = Files.createDirectory(base.resolve("independent"));
+    var calls = new java.util.concurrent.atomic.AtomicInteger();
+    try (var boot = new ParentBoot(db, origin, path)) {
+      var run =
+          boot.open(
+              "project",
+              "session",
+              "parent",
+              "task",
+              "policy",
+              () -> {
+                assertThatThrownBy(() -> boot.guard(key, () -> {}, calls::incrementAndGet))
+                    .isInstanceOf(IllegalStateException.class);
+              });
+      var original =
+          new ParentOrigin.Key(
+              run.root(), "project", "session", "local-shell", "parent", "task", "policy");
+      run.beforeModel();
+      run.accept("protected", List.of(local("x")), List.of());
+      assertThatThrownBy(() ->
+              run.invoke(
+                  0,
+                  () -> {
+                    var cmd = ParentActivation.current();
+                    cmd.local("inspect", "local", "pin");
+                    assertThat(cmd.reserveLocal(() -> true)).isTrue();
+                    cmd.startLocal(() -> {
+                      assertThatThrownBy(
+                              () -> boot.guard(original, () -> {}, calls::incrementAndGet))
+                          .isInstanceOf(IllegalStateException.class);
+                      assertThatThrownBy(() -> boot.guard(key, () -> {}, calls::incrementAndGet))
+                          .isInstanceOf(IllegalStateException.class);
+                      assertThatThrownBy(cmd::adopt).isInstanceOf(IllegalStateException.class);
+                      assertThatThrownBy(run::stop).isInstanceOf(IllegalStateException.class);
+                    });
+                    throw new IllegalStateException("checked");
+                  }))
+          .hasMessage("checked");
+      assertThat(calls).hasValue(0);
+      run.stop();
+    }
+  }
+
+  @Test
+  void stopProbeAndFailedAuthorityUpdateCannotDispatchOrRevive() throws Exception {
+    var path = Files.createDirectory(base.resolve("independent"));
+    var active = new java.util.concurrent.atomic.AtomicReference<ParentActivation>();
+    var checked = new java.util.concurrent.atomic.AtomicInteger();
+    try (var boot =
+        new ParentBoot(
+            db,
+            origin,
+            path,
+            stage -> {
+              if ("pending".equals(stage)) {
+                assertThatThrownBy(active.get()::beforeModel)
+                    .isInstanceOf(IllegalStateException.class);
+                checked.incrementAndGet();
+              }
+            })) {
+      var run = boot.open("project", "session", "parent", "task", "policy", () -> {});
+      active.set(run);
+      assertThatThrownBy(() ->
+              boot.change(() -> {
+                assertThatThrownBy(run::beforeModel).isInstanceOf(IllegalStateException.class);
+                throw new IllegalArgumentException("update failed");
+              }))
+          .hasMessage("update failed");
+      assertThat(checked).hasValue(1);
+      assertThatThrownBy(run::beforeModel).isInstanceOf(IllegalStateException.class);
+      assertThat(
+              sql.sql("SELECT count(*) FROM checkpoint_parent_steps").query(Integer.class).single())
+          .isZero();
+    }
+  }
 }

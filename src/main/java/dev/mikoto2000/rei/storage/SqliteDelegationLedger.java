@@ -147,7 +147,11 @@ public final class SqliteDelegationLedger
   }
 
   private <T> T fencedAttempt(String id, StorageDatabase.Work<T> work) {
-    if (parent != null && !parent.inside()) return parent.fenced(() -> fencedAttempt(id, work));
+    return parent == null ? attemptHeld(id, work) : parent.fenced(() -> attemptHeld(id, work));
+  }
+
+  private <T> T attemptHeld(String id, StorageDatabase.Work<T> work) {
+    if (parent != null) parent.requireScope();
     return database.transaction(c -> {
       if (parent != null) parent.check(c, id);
       else
@@ -856,7 +860,7 @@ public final class SqliteDelegationLedger
       java.util.function.Supplier<T> startTransport) {
     return startFence(() -> {
       checkCurrentPolicy.run();
-      var operation = claim(lease, ordinal, payloadDigest, clock.instant());
+      var operation = claimHeld(lease, ordinal, payloadDigest, clock.instant());
       // The SQLite commit may have crossed the deadline. Preserve its intent without sending.
       checkCurrentPolicy.run();
       database.read(db -> {
@@ -1243,7 +1247,7 @@ public final class SqliteDelegationLedger
   }
 
   private void finishReview(Lease lease, int groups, Instant now) {
-    fencedAttempt(
+    attemptHeld(
         lease.attempt(),
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
@@ -1305,8 +1309,14 @@ public final class SqliteDelegationLedger
 
   /** Records possible transmission, approval consumption and exposure in the same commit. */
   public Operation claim(Lease lease, int ordinal, String payloadDigest, Instant now) {
+    return parent == null
+        ? claimHeld(lease, ordinal, payloadDigest, now)
+        : parent.fenced(() -> claimHeld(lease, ordinal, payloadDigest, now));
+  }
+
+  private Operation claimHeld(Lease lease, int ordinal, String payloadDigest, Instant now) {
     requireDigest(payloadDigest);
-    return fencedAttempt(
+    return attemptHeld(
         lease.attempt(),
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
@@ -1495,7 +1505,7 @@ public final class SqliteDelegationLedger
   private void adoptValidated(
       Lease lease, String operation, String validationRef, Instant now, boolean protectedPath) {
     requireReference(validationRef);
-    fencedAttempt(
+    attemptHeld(
         lease.attempt(),
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
