@@ -39,3 +39,75 @@
 設計提出 **PASS**。外部の第三者レビューや利用者の承認は未実施。A は設計上の阻害なし。A 対象の設計承認と次の依頼後に開始できる。B の複数系列は移行・全 writer の強制が合格条件。D は宣言可能な schema まで確認、実際の待機・回数・隔離を未立証。F の評価者条件は [P8-U1](user-decision-points.md) を保留。全実環境の有効化を承認していない。
 
 後続で必要な動作試験は[受け入れ表](test-strategy.md)を参照。8-0 で Java 回帰・実 Runtime・本番 DB 操作は実施しない。指摘の修正は設計への反映に限る。
+
+## 提出前の検査
+
+再 fetch 後の origin/main も `13d55ff9f1a0aa7d2c8407cbe17c10f186f8b542`。設計本体の検査対象は `2034f5455387c4993eed5818d1450ba8eaaa3fb4`。ここからは本記録の追記だけ。以下の検査は専用 Worktree 上で実施した。
+
+- 変更した Markdown 31 件の相対リンク 568 件と見出し参照 17 件、表の列数、設計索引から各詳細と 9 依頼書への到達を検査。未解決 0。参照する Java ファイルは重複除外で 146 件、リンク直後のメンバー名 81 箇所をソース文字列と照合し、言及したテスト名 50 種のファイルが存在した。コンパイルやテストの成功を意味しない。
+- 9 依頼書を A、B、C1〜C4、D、E、F の順に読み、開始条件と試験表、先行できる部分、保留と完了を照合した。全体を直列必須とする依存はなし。P8-U1 保留中に F 完了と判定しない。
+- `git diff --check 13d55ff9f1a0aa7d2c8407cbe17c10f186f8b542 HEAD` 成功。設計以外の差分なし。作業基準と承認済みツリーの再確認には `git diff --exit-code 13edde71d06a01f7fcef3b3247378cda19d1e7ec origin/main` を使用できる。
+
+### 設計本体のローカルコミット
+
+```text
+41a6ef314　Phase 8 の上位入口と既存台帳・業務の再利用境界を調査
+b8c1426f6　親 Run と Activation・受付・試行の識別と停止順序を設計
+43ea1ff30　R34 の七判断と口座共有・Grant 移行条件を定義
+37cee3507　Goal・DAG・Scheduler・Dot の既存所有者と再配送条件を分割
+fd20a0274　R37 の Tool 実行と追加開示・再推論の認可を分離
+a31446de8　レビューの同等性と指摘・再評価・受領の境界を設計
+67dc6a8e0　隔離実装の独立評価・人間受領と Git 操作の復旧を分離
+eb0772e3f　三つの SQLite と独立証跡の保存順序・障害時照合を設計
+02de7fac7　六 Backend の能力と旧経路・実環境の切替条件を比較
+ba60fc2f3　R23 の操作ごとに主体・副作用・受領・診断を対応付け
+47f828efb　Phase 8 の依存関係と製品・競合・復旧の合格条件を策定
+71c63eb8d　独立評価者の未決事項と保留中の実装範囲を明記
+13e4c1ecc　8-A と 8-B の実装依頼を受付・原資別に具体化
+9c151ceff　8-C の四つの起票元に独立した実装・受け入れ手順を用意
+9d8447c55　8-D〜F の実装依頼に開示・受領・Git の独立ゲートを追加
+61f78c0d8　自己レビューで設定解決と未終端 turn の発行条件を補強
+03fc878ae　per-run と評価者の選定・既存チャネルの互換条件を補足
+fb609f007　親停止の確定点と Local の保存・二重計上防止を明記
+964ef9b70　Phase 1 の索引と全体要求から Phase 8 の個別設計へ接続
+2034f5455　Phase 8-0 の設計索引と U1〜R55 の照合・自己レビューを記録
+```
+
+### 変更一覧
+
+更新した `docs/agent-delegation-phase1/` 配下の文書は次の 6 件。既存の結果は維持した。
+
+- `README.md`
+- `implementation-progress/README.md`
+- `phase1-f/README.md`
+- `phase1-f/implementation-briefs/phase-08.md`
+- `phase1-f/implementation-roadmap.md`
+- `phase1-f/upper-layer-integration.md`
+
+新規の `docs/agent-delegation-phase8/` 配下は次の 25 件。ファイルごとの目的と読む順序は README に示した。
+
+- `README.md`
+- `backend-capability-matrix.md`
+- `cli-and-tool-contract.md`
+- `current-implementation-inventory.md`
+- `design-review.md`
+- `goal-dag-scheduler-dot-integration.md`
+- `host-tool-and-disclosure-design-r37.md`
+- `implementation-briefs/phase-08-a.md`
+- `implementation-briefs/phase-08-b.md`
+- `implementation-briefs/phase-08-c1.md`
+- `implementation-briefs/phase-08-c2.md`
+- `implementation-briefs/phase-08-c3.md`
+- `implementation-briefs/phase-08-c4.md`
+- `implementation-briefs/phase-08-d.md`
+- `implementation-briefs/phase-08-e.md`
+- `implementation-briefs/phase-08-f.md`
+- `implementation-roadmap.md`
+- `isolated-implementation-workflow-design.md`
+- `persistence-and-recovery.md`
+- `phase-boundaries.md`
+- `review-workflow-design.md`
+- `standing-grant-design-r34.md`
+- `test-strategy.md`
+- `upper-execution-and-activation.md`
+- `user-decision-points.md`
