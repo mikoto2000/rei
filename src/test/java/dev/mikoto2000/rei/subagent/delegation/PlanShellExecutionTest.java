@@ -69,12 +69,14 @@ class PlanShellExecutionTest {
 
   @org.junit.jupiter.api.Test
   void claudeProfileBindsCredentialAndRefusesPlanRegistration() throws Exception {
-    String configured = YAML.replace("type: plan-http",
-        "type: claude-code\n    settings: {environment-ref: fixture}")
-        .replace("plan-registration", "credential-ref");
+    String configured =
+        YAML.replace(
+                "type: plan-http", "type: claude-code\n    settings: {environment-ref: fixture}")
+            .replace("plan-registration", "credential-ref");
     var file = root.resolve("claude.yaml");
     Files.writeString(file, configured);
-    var loader = new DelegationConfigLoader(root, new SubAgentToolPolicy(Set.of()), ignored -> false);
+    var loader =
+        new DelegationConfigLoader(root, new SubAgentToolPolicy(Set.of()), ignored -> false);
     assertThat(loader.load().profiles().get("personal").spawned()).isTrue();
     Files.writeString(file, configured.replace("credential-ref", "plan-registration"));
     org.assertj.core.api.Assertions.assertThatThrownBy(loader::load)
@@ -313,6 +315,12 @@ class PlanShellExecutionTest {
     scenario(true, false, false, "product-tail-eof");
   }
 
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"claude-success","claude-no-usage","claude-duplicate","claude-tool","claude-extra","claude-foreign","claude-model","claude-broken","claude-incomplete","claude-nonzero","claude-stderr","claude-version","claude-drift","claude-before","claude-unverified","claude-pressure-stop","claude-pressure-revoke","claude-pressure-auth","claude-pressure-expiry"})
+  void claudeCodeUsesApprovedSessionAndRetainsUncertainUsage(String mode) throws Exception {
+    scenario(!Set.of("claude-success","claude-no-usage","claude-duplicate").contains(mode),false,false,mode);
+  }
+
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
       throws Exception {
     scenario(disconnect, grouped, stopped, appMode, null);
@@ -383,6 +391,11 @@ class PlanShellExecutionTest {
                       "type: plan-http",
                       "type: codex-app-server\n    settings: {environment-ref: fixture}"));
       boolean cliMode = appMode != null && appMode.startsWith("cli-");
+      boolean claudeMode=appMode!=null && appMode.startsWith("claude-");
+      if (claudeMode) {
+        var yaml=configDir.resolve("plan.yaml");
+        Files.writeString(yaml,Files.readString(yaml).replace("codex-app-server","claude-code").replace("plan-registration","credential-ref"));
+      }
       if (cliMode) {
         var yaml = configDir.resolve("plan.yaml");
         Files.writeString(yaml, Files.readString(yaml).replace("codex-app-server", "codex-cli"));
@@ -421,6 +434,7 @@ class PlanShellExecutionTest {
                   new PlanHttpDelegationBackend(),
                   new dev.mikoto2000.rei.delegationplan.CodexAppServerBackend(),
                   new dev.mikoto2000.rei.delegationplan.CodexCliBackend(),
+                  new dev.mikoto2000.rei.delegationplan.ClaudeCodeBackend(),
                   new dev.mikoto2000.rei.delegationplan.CopilotBackend()));
       var service =
           new DelegationService(
@@ -443,7 +457,7 @@ class PlanShellExecutionTest {
       if (waitRace != null) administration = waitRace.delayHost(administration, clock);
       var approvalData = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db"));
       var approvals =
-          "cli-revoke-before-input".equals(appMode)
+          ("cli-revoke-before-input".equals(appMode) || "claude-before".equals(appMode))
               ? CodexCliFixture.revokeBeforeInput(approvalData, clock, root)
               : new ToolApprovalRepository(approvalData, clock);
       var permissions =
@@ -458,7 +472,7 @@ class PlanShellExecutionTest {
       var source =
           Files.writeString(
               project.resolve("docs/a.md"), grouped ? "original" + "a ".repeat(17000) : "original");
-      boolean pressure = cliMode && appMode.startsWith("cli-pressure-");
+      boolean pressure = cliMode && appMode.startsWith("cli-pressure-") || claudeMode && appMode.startsWith("claude-pressure-");
       if (pressure) Files.writeString(source, "original " + "a ".repeat(72000));
       if (grouped) Files.writeString(project.resolve("docs/b.md"), "original" + "b ".repeat(17000));
       var projects =
@@ -476,7 +490,7 @@ class PlanShellExecutionTest {
         var fixedPlans =
             new PlanShellExecution(
                 administration,
-                copilotMode ? null : client,
+                copilotMode || claudeMode ? null : client,
                 java.util.Optional.ofNullable(copilotBackend),
                 ledger,
                 new StorageObjectRegistry(root.resolve("data")),
@@ -485,7 +499,7 @@ class PlanShellExecutionTest {
                 clock,
                 new dev.mikoto2000.rei.subagent.SubAgentProperties(),
                 new dev.mikoto2000.rei.chatgpt.PlanProperties(
-                    !copilotMode, root.resolve("credentials"), Set.of("inspect")),
+                    !copilotMode && !claudeMode, root.resolve("credentials"), Set.of("inspect")),
                 new VerifiedPlanRoutes(
                     List.of(
                         new VerifiedPlanRoutes.Route(
@@ -507,7 +521,7 @@ class PlanShellExecutionTest {
                     true),
                 new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
                     true, Set.of("default"), Set.of("allowed")));
-        if (cliMode) {
+        if (cliMode || claudeMode) {
           var sourceMeta = JSON.createObjectNode();
           sourceMeta.put("path", "docs/a.md");
           sourceMeta.put("referenceId", "source-1");
@@ -517,7 +531,8 @@ class PlanShellExecutionTest {
                   .formatHex(
                       java.security.MessageDigest.getInstance("SHA-256")
                           .digest(Files.readAllBytes(source))));
-          CodexCliFixture.install(
+          if (claudeMode) ClaudeCodeFixture.install(fixedPlans,root,appMode,JSON.writeValueAsString(review(sourceMeta)));
+          else CodexCliFixture.install(
               fixedPlans, root, appMode, account, JSON.writeValueAsString(review(sourceMeta)));
         } else if (copilotMode) {
           administration.configureCopilotCatalog(copilotBackend);
@@ -585,6 +600,15 @@ class PlanShellExecutionTest {
                       "default",
                       "--refresh"))
               .isZero();
+        } else if (claudeMode) {
+          assertThat(shell.execute("backend","models","personal","--offline","--format","json")).isEqualTo(4);
+          assertThat(output.toString()).contains("CONFIGURED_MODEL","allowed");
+          assertThat(shell.execute("backend","models","personal","--refresh")).isNotZero();
+          if (appMode.equals("claude-unverified")) {
+            assertThat(shell.execute("backend","route","activate","personal")).isNotZero();
+            assertThat(root.resolve("issued")).doesNotExist();
+            return;
+          }
         } else if (cliMode) {
           assertThat(
                   shell.execute("backend", "models", "personal", "--offline", "--format", "json"))
@@ -713,7 +737,7 @@ class PlanShellExecutionTest {
         String[] run = {"run", "--plan", id, "--format", "json"};
         assertThat(shell.execute(run)).isEqualTo(3);
         assertThat(wire).isEmpty();
-        if (cliMode) assertThat(root.resolve("issued")).doesNotExist();
+        if (cliMode || claudeMode) assertThat(root.resolve("issued")).doesNotExist();
         var approval = new ApprovalCommand(approvals, projects);
         approval.setShellOutput(new PrintWriter(new StringWriter()));
         assertThat(new CommandLine(approval).execute("approve", data.path("approval").asString()))
@@ -820,7 +844,7 @@ class PlanShellExecutionTest {
               root.resolve("install")
                   .resolve(
                       System.getProperty("os.name").startsWith("Windows") ? "codex.exe" : "codex"));
-        if ("cli-drift".equals(appMode))
+        if ("cli-drift".equals(appMode) || "claude-drift".equals(appMode))
           Files.writeString(root.resolve("install/added-dependency"), "changed");
         Files.writeString(source, "replacement");
         output.getBuffer().setLength(0);
@@ -836,6 +860,7 @@ class PlanShellExecutionTest {
                   .atMost(Duration.ofSeconds(15))
                   .until(() -> "completed".equals(ledger.cliProcess(scope, id).get("terminal")));
               if (appMode.endsWith("-expiry")) clock.advance(Duration.ofMinutes(8));
+              else if (appMode.equals("claude-pressure-auth")) { Files.writeString(root.resolve("claude-test-key"),"expired-fixture-key"); }
               else if (appMode.equals("cli-pressure-auth")) {
                 ManagedPlanClientFixture.clearFixtureTokens(root.resolve("credentials"));
               } else if (appMode.equals("cli-pressure-policy")) {
@@ -890,6 +915,40 @@ class PlanShellExecutionTest {
           if (waitRace != null) waitRace.releaseResponse();
         }
         changing.get(12, java.util.concurrent.TimeUnit.SECONDS);
+        if (claudeMode) {
+          var scope = new SqliteDelegationLedger.Scope(stoppingOwner.projectId(),"test-shell","local-shell");
+          var reopened = new SqliteDelegationLedger(new StorageDatabase(root.resolve("data")));
+          if(disconnect) assertThat(exit).as(output.toString()).isNotZero(); else assertThat(exit).as(output.toString()).isZero();
+          if(Set.of("claude-version","claude-drift").contains(appMode)) {
+            assertThat(root.resolve("issued")).doesNotExist();
+            return;
+          }
+          var attempt=reopened.inspect(scope,id).orElseThrow();
+          assertThat(attempt.operations()).hasSize(1);
+          assertThat(attempt.state().name()).isEqualTo(disconnect?"UNKNOWN":"COMPLETE");
+          var info=reopened.cliProcess(scope,id);
+          assertThat(info).containsEntry("backend","claude-code").containsKey("instance");
+          if (appMode.equals("claude-before")) {
+            assertThat(root.resolve("read-input")).doesNotExist();
+            assertThat(info).containsEntry("anomaly","STDIN_INCOMPLETE");
+          } else if (!appMode.equals("claude-stderr")) {
+            assertThat(info).containsKeys("session","message");
+            if(Set.of("claude-foreign","claude-no-usage","claude-incomplete").contains(appMode)) assertThat(info).doesNotContainKey("subtotal");
+            else assertThat(info).containsEntry("subtotal","7").containsEntry("terminal","completed");
+          }
+          if(pressure) assertThat(info).containsEntry("drained","0").containsEntry("anomaly","STDIN_INCOMPLETE");
+          assertThat(attempt.operations().getFirst().observedTokens()).isNull();
+          assertThat(shell.execute(run)).isNotZero();
+          assertThat(Files.readAllLines(root.resolve("issued"))).hasSize(1);
+          output.getBuffer().setLength(0);
+          assertThat(shell.execute("budget","usage",id,"--format","json")).isZero();
+          assertThat(JSON.readTree(output.toString()).path("data").path("unknownUsage").asLong()).isOne();
+          for(String action:List.of("show","reconcile","stop")) assertThat(shell.execute("attempt",action,id)).isZero();
+          assertThat(shell.execute("budget","exposure",id)).isZero();
+          assertThat(shell.execute("backend","route","suspend","personal")).isZero();
+          assertThat(wire).isEmpty();
+          return;
+        }
         if (cliMode) {
           if (disconnect) assertThat(exit).as(output.toString()).isNotZero();
           else assertThat(exit).as(output.toString()).isZero();
