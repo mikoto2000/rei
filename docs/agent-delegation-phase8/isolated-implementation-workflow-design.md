@@ -37,7 +37,7 @@ F1 は既存の [ImplementationRequestService](../../src/main/java/dev/mikoto200
 
 ## 独立評価
 
-[AcceptanceEvaluation](../../src/main/java/dev/mikoto2000/rei/externalagent/AcceptanceEvaluation.java)、既存 C.implementation_acceptance_evaluations の criterion と根拠を利用する。機械テスト、親コメント、独立評価、人の判断には別の provenance を持たせる。管理者の評価用 Role / Profile allowlist から、実装者と別の登録評価主体、別の Run・会話・モデルコンテキスト、変更できない Policy の評価者をホストが選定。別名 Profile や自己選任を拒否する。独立性の証明が取れなければ保留。[評価者の選択肢](user-decision-points.md)を適用する。
+[AcceptanceEvaluation](../../src/main/java/dev/mikoto2000/rei/externalagent/AcceptanceEvaluation.java)、既存 C.implementation_acceptance_evaluations の criterion と根拠を利用する。機械テスト、親コメント、独立評価、人の判断には別の provenance を持たせる。現行 [DelegationDefinitions](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationDefinitions.java).Role は成果・必須能力、Profile は type・接続・model・account・route、Policy は許可範囲を与えるが、異なる ID だけでは評価者の独立性を証明できない。管理側に実装担当と評価担当の実効主体・モデル・共有環境の関係を登録し、基準を満たす版を承認対象に追加する。管理者の評価用 Role / Profile allowlist から、実装者と別の登録評価主体、別の Run・会話・モデルコンテキスト、変更できない Policy の評価者をホストが選定。別名 Profile や自己選任を拒否する。独立性の証明が取れなければ保留。[評価者の選択肢](user-decision-points.md)を適用する。
 
 評価者には仕様・基準・固定差分・テスト結果の read-only コピーだけを許可。公開範囲や課金が変わる評価は独立の認可・承認・予約と Attempt が必要。各基準の verdict / 根拠 / 欠落、評価者、成果 digest を保存。再評価は旧版を残し、新決定を発行。失敗を除外する評価者の自動差替えは不可。矛盾・不足は人に保留を提示し、単なる受領入力で PASS にしない。
 

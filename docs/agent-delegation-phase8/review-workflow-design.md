@@ -17,7 +17,7 @@
 ## 業務 revision の所有
 
 1. `ReviewService.request` 案は C の既存 Repository に業務ヘッダと immutable revision を足す。owner、対象、基準、種別、起票元、親 request と previousReview、入力 digest を保存。受理は DRAFT。旧 external_reviews は project/root/session/run、target、previous、agent、結果を持つ**実行履歴**として残す。旧型でない結果を偽の provider で挿入しない。
-2. plan は Role、成果 schema、モデルと公開範囲を検証し、保護 Snapshot・計画 ID に結ぶ。PLANNED → WAITING_APPROVAL。人の正規決定と予約後だけ RUNNING。対象や基準の変更は旧受付の発行を閉じ新 revision へ。承認流用不可。初回は単発専用を明示し、同名の既存 Grant を自動適用しない。
+2. plan は Role、成果 schema、モデルと公開範囲を検証し、保護 Snapshot・計画 ID に結ぶ。PLANNED → WAITING_APPROVAL。人の正規決定と予約後だけ RUNNING。対象や基準の変更は旧受付の発行を閉じ新 revision へ。承認流用不可。初回は単発専用を明示し、同名の既存 Grant を自動適用しない。現行 PlanShellExecution.offer は grants があれば matching に入るため、E1 は grants を持たない per-run Policy を要求し、選び直しを拒否する。
 3. 結果は S の Attempt と operation ごとに protected outcome、根拠の参照と採否を持つ。採用済みだけを C に投影して REVIEWABLE。未確定は HELD、取消は CANCELLED、検証失敗は FAILED。旧版への遅延結果は旧版の監査に限る。投影の一意キーは revision・用途・Attempt・結果版。承認待ちと送信不明を混同しない。
 4. 指摘はホスト採番の finding ID と source ID / 位置・引用 digest、分類・severity・根拠、結果版。再レビューで既存 ID を参照して解消判定を追記する。新しい指摘は別 ID。外部が返す番号だけでは対応させない。資料横断の意味検証未成立（R36）は対象グループと未確認を表示する。
 5. 追加の評価を要求する場合は別 Run・独立 Role の評価証拠を結果 digest に束縛。評価済みでも未受領。accept は人が提示済み revision と結果 digest を指定し CAS、ACCEPTED。既受領の結果は不変。承認停止後や結果差替えで受領しない。通知は結果版ごとに重複排除する。

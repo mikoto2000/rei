@@ -53,3 +53,7 @@
 | F reconcile | 人、id・claim | 証拠と ref の照合・結果補記だけ | 確定または保留 / 6 |
 
 親 callback は A の認可済み delegateTask、C の起票・参照、E/F の request・権限内 status / 結果参照・提案依頼に限定。外部 Runtime は D の専用関数以外に触れない。管理、本人の開示、承認、業務採否、Git、U3 は登録時と実行直前の両方で拒否する。旧 `/agent`、`/material-review`、通常チャットの会話選択・Checkpoint 再開に新構文を重ねない。
+
+## 既存チャネルとの接続
+
+R14 の `prepareImplementation` は F request の作成と仕様・実行条件 preview、`getImplementationStatus` は F status の read-only 表示に対応させる案。既存の prepareCodexImplementation / requestCodexImplementation の意味を変更しない。新しい親 Tool に実行権を付けない。review 作成・参照でも同じ制約を適用する。Web は認証した principal、expected revision、idempotency key を共通 Application に渡し、Native は状態確認と人の承認画面を優先。機能未提供の画面を代理決定で補わない。`/resume` には [ResumeConversationCommand](../../src/main/java/dev/mikoto2000/rei/ui/shell/ResumeConversationCommand.java) の会話選択 alias と [ResumeCommand](../../src/main/java/dev/mikoto2000/rei/checkpoint/ResumeCommand.java) の既存タスク操作がある。いずれも変更しない。
