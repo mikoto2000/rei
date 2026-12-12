@@ -14,7 +14,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 @Tag("integration")
 class GrantBookTest {
-  @TempDir Path root;
+  @TempDir Path base;
+  private Path root;
   private StorageDatabase db;
   private PlanShellActivations routes;
   private SqliteDelegationLedger ledger;
@@ -26,6 +27,7 @@ class GrantBookTest {
 
   @BeforeEach
   void open() throws Exception {
+    root = base.resolve("data");
     try (var m = new StorageMigrationCoordinator(root)) {
       m.prepare();
     }
@@ -142,20 +144,31 @@ class GrantBookTest {
   private Pending pending(String key, Bound grant) {
     var owner = grant == null ? A : grant.owner();
     var snapshot = new ProtectedDelegationSnapshots(db).save(owner, new byte[] {1, 2, 3});
+    var plan =
+        new SqliteDelegationLedger.Plan(
+            key,
+            snapshot.id(),
+            snapshot.sha256(),
+            snapshot.id(),
+            "revision",
+            "registration",
+            PAYER,
+            "model",
+            NOW.plusSeconds(100),
+            java.util.List.of(PAYLOAD));
+    var cmd = ParentActivation.current();
     var t =
-        ledger.prepareProtected(
-            owner,
-            new SqliteDelegationLedger.Plan(
-                key,
-                snapshot.id(),
-                snapshot.sha256(),
-                snapshot.id(),
-                "revision",
-                "registration",
-                PAYER,
-                "model",
-                NOW.plusSeconds(100),
-                java.util.List.of(PAYLOAD)));
+        cmd == null
+            ? ledger.prepareProtected(owner, plan)
+            : ledger
+                .forParent(cmd)
+                .prepareParent(
+                    owner,
+                    plan,
+                    "agent",
+                    "profile",
+                    grant.selection().lineage(),
+                    grant.selection().digest());
     var store = routes;
     var activation =
         new PlanShellActivations.Activation(
@@ -165,17 +178,28 @@ class GrantBookTest {
             "profile",
             grant == null ? "manual-" + key : "standing-" + t.id());
     if (grant != null)
-      new GrantBook(db).pin(t.id(), grant.selection().lineage(), grant.decision(), key);
+      new GrantBook(db)
+          .pin(
+              t.id(),
+              grant.selection().lineage(),
+              grant.decision(),
+              cmd == null ? key : cmd.rootId());
     store.record(activation, null);
     return new Pending(store, activation, t, grant);
   }
 
   private SqliteDelegationLedger.Lease reserve(Pending p) {
     var budget = dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(1, 1, 0);
+    return reserve(p, budget);
+  }
+
+  private SqliteDelegationLedger.Lease reserve(
+      Pending p, dev.mikoto2000.rei.modeloptions.ModelCallReservation budget) {
     var run = p.store().reserve(p.activation(), 1, budget);
     var t = p.attempt();
     var g = p.bound();
     var writer = new SqliteDelegationLedger(new StorageDatabase(root));
+    if (ParentActivation.current() != null) writer = writer.forParent(ParentActivation.current());
     if (g != null)
       writer.prepareGranted(
           g.owner(),
@@ -260,8 +284,12 @@ class GrantBookTest {
               .timeout(Duration.ofSeconds(10))
               .POST(java.net.http.HttpRequest.BodyPublishers.ofString(PAYLOAD))
               .build();
+      var writer =
+          ParentActivation.current() == null
+              ? ledger
+              : ledger.forParent(ParentActivation.current());
       var dispatched =
-          ledger.handoff(
+          writer.handoff(
               winner,
               1,
               PAYLOAD,
@@ -384,6 +412,89 @@ class GrantBookTest {
     }
     assertThat(scalar("SELECT count(*) FROM delegation_grant_versions")).isEqualTo("1");
     assertThat(scalar("SELECT sum(reserved) FROM delegation_shell_activations")).isEqualTo("0");
+  }
+
+  @Test
+  void twoStepSlotsRaceOneGrantActivationBeforeDebitingTheSharedParent() throws Exception {
+    var grant = activate(A, "first", 5, 4);
+    var data =
+        new org.springframework.jdbc.datasource.DriverManagerDataSource(
+            "jdbc:sqlite:" + base.resolve("memory.db"));
+    var repo =
+        new dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository(
+            data, new dev.mikoto2000.rei.checkpoint.CheckpointProperties());
+    var sql = org.springframework.jdbc.core.simple.JdbcClient.create(data);
+    sql.sql("INSERT INTO checkpoint_heads(project,task,revision) VALUES('a','task',1)").update();
+    sql.sql(
+            "INSERT INTO checkpoint_revisions(project,task,revision,event,snapshot,created) VALUES('a','task',1,'start',?,'now')")
+        .param(
+            """
+            {"sessionId":"s","runId":"parent","originalRunId":"parent","status":"RUNNING"}
+            """)
+        .update();
+    assertThat(repo.acquire("a", "task", "parent")).isTrue();
+    try (var boot =
+            new ParentBoot(
+                db,
+                repo.parentOrigin(),
+                java.nio.file.Files.createDirectory(base.resolve("lock")));
+        var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var run = boot.open("a", "s", "parent", "task", "policy", () -> {});
+      run.beforeModel();
+      run.accept(
+          "ref",
+          java.util.List.of("1", "2").stream()
+              .map(id ->
+                  new dev.mikoto2000.rei.toolcontract.ParentCommands.Call(
+                      id,
+                      "delegateTask",
+                      """
+                      {"backendId":"chatgpt-plan","agent":"agent","task":"first","accountRef":"default","modelId":"model","sourceRefs":["a"],"expectedOutput":"ok"}
+                      """))
+              .toList(),
+          java.util.List.of());
+      var start = new java.util.concurrent.CyclicBarrier(2);
+      var parent = dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(2, 2, 0);
+      var sent = new java.util.concurrent.atomic.AtomicInteger();
+      var tasks =
+          java.util.List.of(0, 1).stream()
+              .map(i ->
+                  pool.submit(() -> {
+                    try {
+                      run.invoke(
+                          i,
+                          () -> {
+                            var child = ParentActivation.current();
+                            var attempt = pending(child.child(), grant);
+                            try {
+                              start.await(15, java.util.concurrent.TimeUnit.SECONDS);
+                            } catch (Exception failure) {
+                              throw new AssertionError(failure);
+                            }
+                            var lease = reserve(attempt, parent);
+                            try {
+                              sendOnce(lease);
+                            } catch (Exception error) {
+                              throw new AssertionError(error);
+                            }
+                            sent.incrementAndGet();
+                            throw new java.util.concurrent.CancellationException(
+                                "cut after delivery");
+                          });
+                    } catch (java.util.concurrent.CancellationException
+                        | dev.mikoto2000.rei.toolcontract.DelegationProblem expected) {
+                      return;
+                    }
+                  }))
+              .toList();
+      for (var task : tasks) task.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      assertThat(sent).hasValue(1);
+      assertThat(parent.remaining()).isEqualTo(1);
+      assertThat(scalar("SELECT count(*) FROM delegation_parent_admissions")).isEqualTo("2");
+      assertThat(scalar("SELECT sum(reserved) FROM delegation_shell_activations")).isEqualTo("1");
+      assertThat(scalar("SELECT activation FROM delegation_grant_debits")).isEqualTo(run.root());
+      assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("1");
+    }
   }
 
   private String scalar(String sql) {

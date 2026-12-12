@@ -11,6 +11,9 @@ public class DelegationLinux {
         .filters(EngineFilter.includeEngines("junit-jupiter"));
     for (String test : java.util.List.of(
         "storage.ParentActivationTest",
+        "storage.GrantBookTest",
+        "subagent.delegation.PlanShellExecutionTest#twoReviewedPurposesShareManualAndParentCapacity",
+        "subagent.delegation.PlanShellExecutionTest#changingProfileAndRecreatingGrantRetainsConsumption",
         "subagent.delegation.LocalStreamUsageTest",
         "subagent.delegation.DelegationAdministrationTest",
         "core.chat.ToolLoopSupportTest",
