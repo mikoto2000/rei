@@ -101,6 +101,22 @@ class LocalStreamUsageTest {
   }
 
   @Test
+  void failedConfirmationLeavesTheParentUnknownAndDoesNotRepeatTheTransfer() {
+    var usage = new LocalStreamUsage(Set.of("parent-usage-final"), child, parent);
+    var failure = new IllegalStateException("storage");
+    doThrow(failure).when(child).confirmUsage(17);
+    usage.begin();
+    usage.observe("id", sample(17));
+    assertThatThrownBy(() -> usage.end(true))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCause(failure);
+    usage.end(true);
+    verify(parent).recordLocalTokens(17);
+    verify(parent).recordLocalTokens(null);
+    verify(child).confirmUsage(17);
+  }
+
+  @Test
   void ambiguousParentWriteIsNotRetried() {
     var usage = new LocalStreamUsage(Set.of("parent-usage-cumulative"), child, parent);
     doThrow(new IllegalStateException("lost receipt")).when(parent).recordLocalTokens(5);

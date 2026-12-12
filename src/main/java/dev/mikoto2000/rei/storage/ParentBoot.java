@@ -72,7 +72,8 @@ public final class ParentBoot
   <T> T guard(Key key, Runnable authority, java.util.function.Supplier<T> work) {
     require(!inside());
     synchronized (mutex) {
-      require(installed() && !changing && authority != null && live.get(key) == authority);
+      java.util.Objects.requireNonNull(authority, "Parent authority");
+      require(installed() && !changing && live.get(key) == authority);
       active(key);
       authority.run();
       verify();

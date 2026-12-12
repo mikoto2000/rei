@@ -101,7 +101,7 @@ final class LocalStreamUsage {
         return;
       } catch (RuntimeException failed) {
         parent.recordLocalTokens(null);
-        throw failed;
+        throw new IllegalStateException("Cannot confirm Local usage", failed);
       }
     }
     parent.recordLocalTokens(null);
