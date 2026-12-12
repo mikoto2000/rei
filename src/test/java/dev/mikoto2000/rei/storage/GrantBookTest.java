@@ -33,6 +33,64 @@ class GrantBookTest {
     ledger.registerExposureLimit(PAYER, 1);
   }
 
+  private GrantBook.Candidate candidate(
+      SqliteDelegationLedger.Scope owner, String name, String task) {
+    return new GrantBook.Candidate(
+        owner, PAYER, name, "config", "{\"purposes\":[\"" + task + "\"]}", 2);
+  }
+
+  @Test
+  void oneIndependentReviewWinsTheSameHistoryAndRetainsPriorNames() throws Exception {
+    var first = candidate(A, "first", "read");
+    var second = candidate(A, "second", "check");
+    var barrier = new java.util.concurrent.CyclicBarrier(2);
+    try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+      var races =
+          java.util.stream.Stream.of(first, second)
+              .map(candidate ->
+                  pool.submit(() -> {
+                    var book = new GrantBook(new StorageDatabase(root));
+                    barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    try {
+                      book.review(
+                          candidate, "independent", null, 0, 0, "operator", "case-01", 4, NOW);
+                      return 1;
+                    } catch (dev.mikoto2000.rei.toolcontract.DelegationProblem conflict) {
+                      return 0;
+                    }
+                  }))
+              .toList();
+      assertThat(races.getFirst().get() + races.getLast().get()).isOne();
+    }
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_authorities")).isEqualTo("1");
+    assertThat(scalar("SELECT count(*) FROM delegation_grants")).isEqualTo("0");
+    var book = new GrantBook(db);
+    var name = scalar("SELECT name FROM delegation_grant_aliases");
+    var original = first.name().equals(name) ? first : second;
+    var old = scalar("SELECT purpose FROM delegation_grant_authorities");
+    var renamed = candidate(A, "renamed", "slight change");
+    assertThatThrownBy(
+            () -> book.review(original, "independent", null, 1, 0, "operator", "case-02", 4, NOW))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    book.review(renamed, "continue", old, 1, 0, "operator", "case-03", 4, NOW);
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_aliases")).isEqualTo("2");
+    assertThat(scalar("SELECT purpose FROM delegation_grant_authorities")).isEqualTo(old);
+    assertThatThrownBy(() ->
+            book.review(
+                candidate(
+                    new SqliteDelegationLedger.Scope("a", "other", "p"), "third", "slight change"),
+                "independent",
+                null,
+                2,
+                0,
+                "operator",
+                "case-04",
+                4,
+                NOW))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("0");
+  }
+
   private String scalar(String sql) {
     return db.read(c -> {
       try (var st = c.createStatement();

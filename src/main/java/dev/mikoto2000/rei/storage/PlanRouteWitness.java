@@ -94,6 +94,32 @@ final class PlanRouteWitness {
     }
   }
 
+  void grant(long serial, String receipt) throws IOException {
+    mark("grant-" + serial, receipt);
+  }
+
+  void verifyGrants(Connection c, String scope, long serial) throws SQLException, IOException {
+    if (serial == 0 && !recorded("grant-1")) return;
+    long seen = 0;
+    try (var q =
+            SqliteDelegationLedger.statement(
+                c,
+                "SELECT serial,receipt FROM delegation_grant_history WHERE scope=? ORDER BY serial",
+                scope);
+        var r = q.executeQuery()) {
+      while (r.next()) {
+        String name = "grant-" + (++seen);
+        if (r.getLong(1) != seen
+            || !recorded(name)
+            || !Files.readString(directory.resolve(name)).equals(r.getString(2)))
+          throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+      }
+    }
+    if (seen != serial || recorded("grant-" + (seen + 1)))
+      throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    checkHistory(c, scope);
+  }
+
   void issue(String installation, String operation) throws IOException {
     if (!recorded("managed")
         || !Files.readString(directory.resolve("managed")).equals(installation)

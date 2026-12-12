@@ -1,0 +1,360 @@
+package dev.mikoto2000.rei.storage;
+
+import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.statement;
+import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.update;
+
+import dev.mikoto2000.rei.storage.SqliteDelegationLedger.Scope;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
+import java.io.IOException;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/** Purpose review and immutable decisions. Balances always come from the operation ledger. */
+public final class GrantBook {
+  private final StorageDatabase db;
+
+  public GrantBook(StorageDatabase db) {
+    this.db = db;
+  }
+
+  public record Candidate(
+      Scope owner, String scope, String name, String revision, String content, int lifetime) {}
+
+  public record Selection(
+      String lineage, String purpose, String receipt, long revision, String digest) {}
+
+  static void check(boolean valid) {
+    if (!valid) throw new DelegationProblem(Code.CONFLICT);
+  }
+
+  static List<Map<String, Object>> rows(Connection c, String query, Object... args)
+      throws SQLException {
+    var values = new ArrayList<Map<String, Object>>();
+    try (var st = statement(c, query, args);
+        var r = st.executeQuery()) {
+      var meta = r.getMetaData();
+      while (r.next()) {
+        var entry = new LinkedHashMap<String, Object>();
+        for (int i = 1; i <= meta.getColumnCount(); i++)
+          entry.put(meta.getColumnLabel(i), r.getObject(i));
+        values.add(entry);
+      }
+    }
+    return values;
+  }
+
+  static long count(Connection c, String query, Object... args) throws SQLException {
+    try (var st = statement(c, query, args);
+        var r = st.executeQuery()) {
+      return r.next() ? r.getLong(1) : 0;
+    }
+  }
+
+  static String text(Connection c, String query, Object... args) throws SQLException {
+    try (var st = statement(c, query, args);
+        var r = st.executeQuery()) {
+      return r.next() ? r.getString(1) : null;
+    }
+  }
+
+  static long limit(Connection c, String scope) throws SQLException {
+    return count(c, "SELECT ceiling FROM delegation_grant_books WHERE scope=?", scope);
+  }
+
+  private static String hash(String... values) {
+    try {
+      return java.util.HexFormat.of()
+          .formatHex(
+              java.security.MessageDigest.getInstance("SHA-256")
+                  .digest(
+                      String.join("\u0000", values)
+                          .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (java.security.NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException(impossible);
+    }
+  }
+
+  private static String fingerprint(Candidate v) {
+    return hash(
+        v.owner().project(),
+        v.owner().session(),
+        v.owner().principal(),
+        v.scope(),
+        v.name(),
+        v.revision(),
+        v.content());
+  }
+
+  private static long serial(Connection c, String scope) throws SQLException {
+    return count(c, "SELECT serial FROM delegation_grant_books WHERE scope=?", scope);
+  }
+
+  public Map<String, Object> compare(Candidate v) {
+    return db.read(c ->
+        Map.of(
+            "serial",
+            serial(c, v.scope()),
+            "candidate",
+            v.content(),
+            "prior",
+            comparison(c, v.scope()),
+            "ceiling",
+            limit(c, v.scope())));
+  }
+
+  private static Map<String, Object> comparison(Connection c, String scope) throws SQLException {
+    return Map.of(
+        "authorities",
+        rows(
+            c,
+            """
+            SELECT h.*,a.name,(SELECT count(*) FROM delegation_grant_debits d WHERE d.lineage=h.lineage) consumed
+            FROM delegation_grant_authorities h LEFT JOIN delegation_grant_aliases a USING(lineage)
+            WHERE h.scope IN (?,'*') ORDER BY h.lineage,a.name
+            """,
+            scope),
+        "history",
+        rows(
+            c,
+            """
+            SELECT e.serial,e.action,e.actor,e.at_ms,e.reason,e.receipt,e.lineage,r.candidate,v.revision,v.decision
+            FROM delegation_grant_history e LEFT JOIN delegation_grant_reviews r USING(receipt)
+            LEFT JOIN delegation_grant_versions v ON v.review=e.receipt WHERE e.scope=? ORDER BY e.serial
+            """,
+            scope),
+        "shared",
+        shared(c, scope));
+  }
+
+  static Map<String, Object> shared(Connection c, String scope) throws SQLException {
+    return rows(
+            c,
+            """
+            SELECT count(DISTINCT a.id) spent,count(o.id) operations,
+              count(*) FILTER (WHERE o.state='POSSIBLE') possible,
+              count(*) FILTER (WHERE o.observed_tokens IS NULL) unknownUsage,
+              sum(o.observed_tokens) observedTokens,
+              (SELECT count(*) FROM delegation_shell_activations s JOIN delegation_attempts t ON s.attempt=t.id
+                WHERE t.exposure_scope=? AND s.reserved<>0 AND t.state IN ('PREPARED','READY','ACTIVE')
+                AND NOT EXISTS(SELECT 1 FROM delegation_operations x WHERE x.attempt_id=t.id)) reserved
+            FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id WHERE a.exposure_scope=?
+            """,
+            scope,
+            scope)
+        .getFirst();
+  }
+
+  static String append(
+      StorageDatabase db,
+      Connection c,
+      String scope,
+      String lineage,
+      String action,
+      String actor,
+      String reason,
+      Instant now,
+      String evidence)
+      throws SQLException, IOException {
+    long prior = serial(c, scope);
+    var id = UUID.randomUUID().toString();
+    check(
+        update(
+                c,
+                "UPDATE delegation_grant_books SET serial=serial+1 WHERE scope=? AND serial=?",
+                scope,
+                prior)
+            == 1);
+    update(
+        c,
+        "INSERT INTO delegation_grant_history VALUES(?,?,?,?,?,?,?,?,?)",
+        scope,
+        prior + 1,
+        id,
+        lineage,
+        action,
+        actor,
+        reason,
+        now.toEpochMilli(),
+        evidence);
+    new PlanRouteWitness(db.planWitnessDirectory(), scope).grant(prior + 1, id);
+    return id;
+  }
+
+  public Map<String, Object> review(
+      Candidate v,
+      String kind,
+      String purpose,
+      long expectedSerial,
+      long expectedRevision,
+      String manager,
+      String reason,
+      int ceiling,
+      Instant now) {
+    if (!List.of("independent", "continue", "unresolved").contains(kind))
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    if (reason == null
+        || reason.isBlank()
+        || reason.length() > 256
+        || manager == null
+        || manager.isBlank()
+        || !v.scope().matches("plan-[0-9a-f]{64}")
+        || ceiling <= 0) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+    return db.transaction(c -> {
+      GrantSchema.ready(c, v.scope());
+      verify(db, c, v.scope());
+      check(serial(c, v.scope()) == expectedSerial);
+      check(v.lifetime() <= ceiling);
+      var evidence = StorageDatabase.JSON.writeValueAsString(comparison(c, v.scope()));
+      update(
+          c,
+          "INSERT INTO delegation_grant_books(scope,ceiling) VALUES(?,?) ON CONFLICT DO NOTHING",
+          v.scope(),
+          ceiling);
+      check(limit(c, v.scope()) == ceiling || limit(c, v.scope()) == 0);
+      if (limit(c, v.scope()) == 0) {
+        check("continue".equals(kind));
+        update(c, "UPDATE delegation_grant_books SET ceiling=? WHERE scope=?", ceiling, v.scope());
+      }
+      boolean renewal = purpose != null;
+      check(kind.equals("unresolved") || renewal == kind.equals("continue"));
+      String lineage =
+          renewal
+              ? text(c, "SELECT lineage FROM delegation_grant_authorities WHERE purpose=?", purpose)
+              : "purpose-line-" + UUID.randomUUID();
+      check(lineage != null);
+      if (!kind.equals("unresolved")) check(!overlaps(c, v, lineage));
+      String receipt =
+          record(
+              c,
+              v,
+              lineage,
+              renewal ? purpose : UUID.randomUUID().toString(),
+              expectedRevision,
+              kind,
+              manager,
+              reason,
+              now,
+              evidence);
+      return Map.of(
+          "receipt",
+          receipt,
+          "state",
+          kind.equals("unresolved") ? "HELD" : "REVIEWED",
+          "serial",
+          expectedSerial + 1,
+          "purpose",
+          text(c, "SELECT purpose FROM delegation_grant_authorities WHERE lineage=?", lineage),
+          "lineage",
+          lineage);
+    });
+  }
+
+  // An exact purpose collision is a veto, never proof of business identity. Include tombstones.
+  private static boolean overlaps(Connection c, Candidate v, String lineage) throws SQLException {
+    return count(
+            c,
+            """
+            SELECT count(*) FROM delegation_grant_history e JOIN delegation_grant_reviews r USING(receipt),
+              json_each(r.candidate,'$.purposes') original,json_each(?,'$.purposes') proposed
+            WHERE e.scope=? AND e.lineage<>? AND original.value=proposed.value
+            """,
+            v.content(),
+            v.scope(),
+            lineage)
+        > 0;
+  }
+
+  private String record(
+      Connection c,
+      Candidate v,
+      String lineage,
+      String purpose,
+      long revision,
+      String kind,
+      String actor,
+      String reason,
+      Instant now,
+      String evidence)
+      throws SQLException, IOException {
+    var o = v.owner();
+    check(
+        count(
+                c,
+                "SELECT count(*) FROM delegation_grant_aliases WHERE project=? AND session=? AND principal=? AND name=? AND lineage<>?",
+                o.project(),
+                o.session(),
+                o.principal(),
+                v.name(),
+                lineage)
+            == 0);
+    update(
+        c,
+        "INSERT INTO delegation_grant_authorities(lineage,purpose,scope,project,session,principal,state) VALUES(?,?,?,?,?,?,'PENDING') ON CONFLICT(lineage) DO NOTHING",
+        lineage,
+        purpose,
+        v.scope(),
+        o.project(),
+        o.session(),
+        o.principal());
+    check(
+        count(
+                c,
+                "SELECT count(*) FROM delegation_grant_authorities WHERE lineage=? AND purpose=? AND scope=? AND project=? AND session=? AND principal=? AND revision=? AND state<>'LEGACY_UNRESOLVED'",
+                lineage,
+                purpose,
+                v.scope(),
+                o.project(),
+                o.session(),
+                o.principal(),
+                revision)
+            == 1);
+    String receipt = append(db, c, v.scope(), lineage, kind, actor, reason, now, evidence);
+    check(
+        update(
+                c,
+                """
+                UPDATE delegation_grant_authorities SET review=?,state=? WHERE lineage=? AND purpose=? AND scope=?
+                AND project=? AND session=? AND principal=? AND revision=? AND state<>'LEGACY_UNRESOLVED'
+                """,
+                receipt,
+                kind.equals("unresolved") ? "HELD" : "PENDING",
+                lineage,
+                purpose,
+                v.scope(),
+                o.project(),
+                o.session(),
+                o.principal(),
+                revision)
+            == 1);
+    update(
+        c,
+        "INSERT INTO delegation_grant_aliases VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+        o.project(),
+        o.session(),
+        o.principal(),
+        v.name(),
+        lineage);
+    update(
+        c,
+        "INSERT INTO delegation_grant_reviews VALUES(?,?,?,?)",
+        receipt,
+        v.content(),
+        revision,
+        fingerprint(v));
+    return receipt;
+  }
+
+  static void verify(StorageDatabase db, Connection c, String scope)
+      throws IOException, SQLException {
+    if (scope.matches("plan-[0-9a-f]{64}"))
+      new PlanRouteWitness(db.planWitnessDirectory(), scope)
+          .verifyGrants(c, scope, serial(c, scope));
+  }
+}
