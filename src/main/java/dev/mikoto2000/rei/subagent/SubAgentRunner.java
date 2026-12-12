@@ -658,7 +658,7 @@ public final class SubAgentRunner {
             : durable.claim(parent, checkpoint.id(), checkpoint.revision(), runId);
     var effectiveReservation =
         admitted != null
-            ? dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.fenced(
+            ? dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.localStream(
                 reservation, pinned.request()::reserve)
             : claimed == null
                 ? (reservation == null && parent == null

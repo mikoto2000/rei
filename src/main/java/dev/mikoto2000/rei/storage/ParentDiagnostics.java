@@ -80,7 +80,9 @@ public final class ParentDiagnostics {
                   c,
                   """
                   SELECT a.receipt,a.slot,a.child,a.attempt,a.agent,a.profile,a.adopted,a.version,d.state AS delivery,
-                    t.state AS outcome,a.local_calls,a.local_tokens,a.local_unknown,coalesce(shell.reserved,a.local_reserved) AS reserved,
+                    t.state AS outcome,a.local_calls,a.local_tokens,
+                    CASE WHEN a.local_calls=1 AND a.plan NOT GLOB 'usage-v2/*' THEN 1 ELSE a.local_unknown END AS local_unknown,
+                    coalesce(shell.reserved,a.local_reserved) AS reserved,
                     count(o.id) AS operations,sum(o.observed_tokens) AS subtotal,count(o.id)-count(o.observed_tokens) AS missing,
                     count(CASE WHEN o.state='POSSIBLE' THEN 1 END) AS possible
                   FROM delegation_parent_admissions a LEFT JOIN delegation_parent_delivery d USING(receipt)

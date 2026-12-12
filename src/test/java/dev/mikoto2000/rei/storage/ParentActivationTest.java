@@ -299,6 +299,9 @@ class ParentActivationTest {
                     assertThat(c.reserveLocal(() -> true)).isTrue();
                     c.startLocal(() -> {});
                     run.stop();
+                    c.usage(5);
+                    c.usage(17);
+                    c.usage(5);
                     c.usage(17);
                     c.adopt();
                     return "denied";
@@ -309,7 +312,7 @@ class ParentActivationTest {
             try (var q = c.createStatement();
                 var row =
                     q.executeQuery(
-                        "SELECT local_tokens FROM delegation_parent_admissions WHERE adopted=0 AND version=0")) {
+                        "SELECT local_tokens FROM delegation_parent_admissions WHERE adopted=0 AND version=0 AND local_unknown=1")) {
               row.next();
               return row.getInt(1);
             }

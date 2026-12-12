@@ -442,13 +442,43 @@ public final class ParentActivation implements ParentCommands {
 
     public void usage(Integer tokens) {
       if (tokens != null && tokens >= 0)
-        boot.db.transaction(c ->
+        boot.db.transaction(c -> {
+          require(
+              update(
+                      c,
+                      """
+                      UPDATE delegation_parent_admissions SET
+                        local_tokens=MAX(coalesce(local_tokens,0),?),
+                        local_unknown=CASE WHEN local_tokens=? THEN local_unknown ELSE 1 END
+                      WHERE root=? AND receipt=? AND child=? AND attempt IS NULL AND local_calls=1
+                      """,
+                      tokens,
+                      tokens,
+                      root(),
+                      slot.receipt(),
+                      child)
+                  == 1);
+          return null;
+        });
+    }
+
+    public void confirmUsage(int total) {
+      boot.db.transaction(c -> {
+        require(
             update(
-                c,
-                "UPDATE delegation_parent_admissions SET local_tokens=?,local_unknown=0 WHERE receipt=? AND child=? AND attempt IS NULL AND local_calls=1 AND local_tokens IS NULL",
-                tokens,
-                slot.receipt(),
-                child));
+                    c,
+                    """
+                    UPDATE delegation_parent_admissions SET local_unknown=0
+                    WHERE root=? AND receipt=? AND child=? AND attempt IS NULL AND local_calls=1
+                      AND plan GLOB 'usage-v2/*' AND local_tokens=? AND local_unknown=1
+                    """,
+                    root(),
+                    slot.receipt(),
+                    child,
+                    total)
+                == 1);
+        return null;
+      });
     }
 
     public void requireProjection(Runnable check) {

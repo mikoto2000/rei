@@ -193,7 +193,9 @@ public final class DelegationService {
       throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     }
 
-    default void usage(Integer tokens) {}
+    default void usage(String series, dev.mikoto2000.rei.modelmessage.ModelTokenUsage sample) {}
+
+    default void endUsage(boolean completed) {}
 
     default boolean reserve(java.util.function.BooleanSupplier reserve) {
       return reserve.getAsBoolean();

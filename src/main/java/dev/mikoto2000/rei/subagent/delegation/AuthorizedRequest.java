@@ -72,8 +72,12 @@ public final class AuthorizedRequest<P extends AgentBackend.BackendConfig> {
     checkActive.subscribe(start);
   }
 
-  public void usage(Integer tokens) {
-    checkActive.usage(tokens);
+  public void usage(String series, dev.mikoto2000.rei.modelmessage.ModelTokenUsage sample) {
+    checkActive.usage(series, sample);
+  }
+
+  public void endUsage(boolean completed) {
+    checkActive.endUsage(completed);
   }
 
   public void checkActive() {

@@ -2230,6 +2230,14 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
         return remainingSharedLlmCalls();
       }
 
+      @Override
+      public void recordLocalTokens(Integer increment) {
+        budget.recordLocalTokens(increment);
+        if (budget.tokenLimitEnabled() && budget.usageUnknown())
+          throw new ExecutionStoppedException(TOKEN_USAGE_UNKNOWN);
+        if (budget.tokenExceeded()) throw new ExecutionStoppedException(TOKEN_BUDGET_EXCEEDED);
+      }
+
       /** トークン数による実行予算の制限が有効かどうかを返す。 */
       public boolean tokenLimitEnabled() {
         return budget.tokenLimitEnabled();
@@ -2275,7 +2283,8 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
   public synchronized void recordTotalTokens(Integer tokens) {
     checkActive();
     budget.recordTotalTokens(tokens);
-    if (budget.usageUnknown()) throw new ExecutionStoppedException(TOKEN_USAGE_UNKNOWN);
+    if (budget.tokenLimitEnabled() && budget.usageUnknown())
+      throw new ExecutionStoppedException(TOKEN_USAGE_UNKNOWN);
     if (budget.tokenExceeded()) throw new ExecutionStoppedException(TOKEN_BUDGET_EXCEEDED);
   }
 

@@ -143,8 +143,8 @@ public final class OutputLimitRunBudget {
       };
     }
 
-    /** Serialize the actual debit at the host boundary, retaining the original token owner. */
-    static LlmCallReservation fenced(
+    /** The admitted Local stream owns usage. BoundedToolLoop must not also debit its aggregate. */
+    static LlmCallReservation localStream(
         LlmCallReservation delegate,
         java.util.function.Function<java.util.function.BooleanSupplier, Boolean> fence) {
       return new LlmCallReservation() {
@@ -168,9 +168,7 @@ public final class OutputLimitRunBudget {
           return delegate.usageUnknown();
         }
 
-        public void recordTotalTokens(Integer tokens) {
-          delegate.recordTotalTokens(tokens);
-        }
+        // Deliberately inherit the no-op aggregate sink.
       };
     }
 
@@ -378,6 +376,11 @@ public final class OutputLimitRunBudget {
   /** 使用したトークン数を実行予算へ記録する。 */
   public synchronized void recordTotalTokens(Integer tokens) {
     if (!tokenLimitEnabled()) return;
+    recordLocalTokens(tokens);
+  }
+
+  /** A Local child reports evidence even without a configured ceiling or after parent stop. */
+  public synchronized void recordLocalTokens(Integer tokens) {
     if (tokens == null || tokens <= 0) usageUnknown = true;
     else
       totalTokens = totalTokens > Long.MAX_VALUE - tokens ? Long.MAX_VALUE : totalTokens + tokens;

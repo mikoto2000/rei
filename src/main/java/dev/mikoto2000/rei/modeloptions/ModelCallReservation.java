@@ -8,6 +8,11 @@ public interface ModelCallReservation {
 
   default void recordTotalTokens(Integer tokens) {}
 
+  /** Observed increment on the original Local subscription. Null marks an incomplete series. */
+  default void recordLocalTokens(Integer increment) {
+    recordTotalTokens(increment);
+  }
+
   default boolean tokenLimitEnabled() {
     return false;
   }

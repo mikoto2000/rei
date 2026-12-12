@@ -53,6 +53,8 @@ public interface ParentCommands {
 
     void usage(Integer tokens);
 
+    void confirmUsage(int total);
+
     void adopt();
 
     void requireProjection(Runnable check);

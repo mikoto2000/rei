@@ -150,6 +150,23 @@ class DelegationShellIntegrationTest {
                 assertThat(request.getOptions().getModel()).isEqualTo("fixture-model");
                 var next = delayed.getAndSet(null);
                 if (next != null) return Flux.defer(() -> Flux.just(next.get()));
+                if (parentCase)
+                  return Flux.just(0, 5, 40, 40, 80)
+                      .index()
+                      .map(chunk ->
+                          new ChatResponse(
+                              List.of(
+                                  new Generation(
+                                      new AssistantMessage(
+                                          chunk.getT1() == 4L
+                                              ? "{\"status\":\"SUCCESS\",\"summary\":\"done\",\"result\":{},\"warnings\":[]}"
+                                              : ""))),
+                              org.springframework.ai.chat.metadata.ChatResponseMetadata.builder()
+                                  .id("series")
+                                  .usage(
+                                      new org.springframework.ai.chat.metadata.DefaultUsage(
+                                          0, chunk.getT2()))
+                                  .build()));
                 return Flux.just(
                     new ChatResponse(
                         List.of(
@@ -167,7 +184,12 @@ class DelegationShellIntegrationTest {
               "loopback",
               base.selectedModel(),
               "fixture",
-              Set.of("local-only", "structured-result", "cancel", "parent-single-subscription"),
+              Set.of(
+                  "local-only",
+                  "structured-result",
+                  "cancel",
+                  "parent-single-subscription",
+                  "parent-usage-cumulative"),
               base.model(),
               base.options(),
               base.metadata());
@@ -208,10 +230,11 @@ class DelegationShellIntegrationTest {
       var owner =
           new dev.mikoto2000.rei.core.chat.AgentRunContext(
               "parent", "session", root, projectService.currentContext().id());
+      var shared = new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, modelLoop ? 4 : 2);
       var execution =
           new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
               "parent",
-              new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, modelLoop ? 4 : 2),
+              shared,
               new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(root),
               new AgentEventFactory(clock),
               event -> {});
@@ -234,6 +257,7 @@ class DelegationShellIntegrationTest {
                     q.executeQuery(
                         """
                         SELECT count(DISTINCT child) FROM delegation_parent_admissions WHERE local_calls=1 AND attempt IS NULL AND version=1
+                        AND local_reserved=1 AND adopted=1 AND local_tokens=80 AND local_unknown=0
                         AND NOT EXISTS (SELECT 1 FROM delegation_operations)
                         """)) {
               row.next();
@@ -241,6 +265,8 @@ class DelegationShellIntegrationTest {
             }
           });
       assertThat(children).isEqualTo(2);
+      assertThat(shared.totalTokens()).isEqualTo(160);
+      assertThat(shared.usageUnknown()).isFalse();
       return;
     }
     assertThat(shell.execute("plan", "review", "--task", "Inspect"))

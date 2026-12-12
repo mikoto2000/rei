@@ -540,6 +540,7 @@ public final class DelegationAdministration {
         || budget == null
         || budget.remaining() < 1) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     long started = System.nanoTime();
+    var usage = new LocalStreamUsage(local.capabilities(), child, budget);
     var guard =
         new DelegationService.OperationGuard() {
           @Override
@@ -563,6 +564,7 @@ public final class DelegationAdministration {
             child.startLocal(() -> {
               synchronized (config) {
                 check(List.of(), 1);
+                usage.begin();
                 start.run();
               }
             });
@@ -577,8 +579,13 @@ public final class DelegationAdministration {
           }
 
           @Override
-          public void usage(Integer tokens) {
-            child.usage(tokens);
+          public void usage(String series, dev.mikoto2000.rei.modelmessage.ModelTokenUsage sample) {
+            usage.observe(series, sample);
+          }
+
+          @Override
+          public void endUsage(boolean completed) {
+            usage.end(completed);
           }
         };
     String policy = snapshot.agents().get(id).policy();
@@ -586,7 +593,9 @@ public final class DelegationAdministration {
     try {
       child.requireProjection(() -> guard.check(List.of(), 1));
       child.local(
-          id, summary.profile(), summary.revision() + "/" + local.connection().fingerprint());
+          id,
+          summary.profile(),
+          "usage-v2/" + summary.revision() + "/" + local.connection().fingerprint());
       var running =
           executor
               .startGuarded(plan, null, parent, budget, guard, ignored -> {})
@@ -614,8 +623,12 @@ public final class DelegationAdministration {
         throw new DelegationProblem(Code.LOCAL_EXECUTION_FAILED);
       }
     } finally {
-      child.finished();
-      runningPolicies.remove(policy);
+      try {
+        usage.end(false);
+      } finally {
+        child.finished();
+        runningPolicies.remove(policy);
+      }
     }
   }
 
