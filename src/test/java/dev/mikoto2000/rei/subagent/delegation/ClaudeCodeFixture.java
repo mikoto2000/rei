@@ -73,6 +73,8 @@ final class ClaudeCodeFixture {
     message.put(
         "content",
         List.of(Map.of("type", mode.equals("claude-tool") ? "tool_use" : "text", "text", review)));
+    if (mode.equals("claude-cost-only") || mode.equals("claude-extra-request"))
+      message.put("usage", Map.of("input_tokens", 4, "output_tokens", 3));
     events.add(
         JSON.writeValueAsString(
             Map.of(
@@ -84,6 +86,13 @@ final class ClaudeCodeFixture {
                 message,
                 "request_id",
                 mode.equals("claude-keyref") ? "req_synthetic-claude-key" : "req_fixture")));
+    if (mode.equals("claude-extra-request")) {
+      var extra = new LinkedHashMap<>(message);
+      extra.put("usage", Map.of("input_tokens", 1, "output_tokens", 1));
+      String event = JSON.writeValueAsString(Map.of("type","assistant","session_id",sid,"message",extra,"request_id","req_extra"));
+      events.add(event);
+      events.add(event);
+    }
     var end = new LinkedHashMap<String, Object>();
     end.put("type", "result");
     end.put("subtype", mode.equals("claude-error-result") ? "error_during_execution" : "success");
@@ -112,6 +121,7 @@ final class ClaudeCodeFixture {
       end.put("modelUsage", Map.of("allowed", Map.of("inputTokens", 2, "outputTokens", 3)));
       end.put("total_cost_usd", 0.002);
     }
+    if (mode.equals("claude-cost-only") || mode.equals("claude-no-tokens")) end.remove("usage");
     if (!mode.equals("claude-incomplete")) events.add(JSON.writeValueAsString(end));
     if (mode.equals("claude-duplicate")) events.add(JSON.writeValueAsString(end));
     if (mode.equals("claude-broken")) events.add("{");

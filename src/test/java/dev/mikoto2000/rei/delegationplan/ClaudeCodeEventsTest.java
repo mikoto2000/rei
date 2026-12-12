@@ -17,6 +17,85 @@ class ClaudeCodeEventsTest {
   private static final String RESULT =
       "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"uuid\":\"700a4f9b-7587-4900-b483-38aa6f3aa68f\",\"num_turns\":1,\"permission_denials\":[],\"result\":\"result\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3},\"total_cost_usd\":0.01,\"modelUsage\":{\"pinned\":{\"inputTokens\":2,\"outputTokens\":3}}}";
 
+
+  private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+      new com.fasterxml.jackson.databind.ObjectMapper();
+
+  private static final class Stream {
+    private Long subtotal;
+    private String evidence;
+    private String anomaly;
+    private final ClaudeCodeEvents events = new ClaudeCodeEvents("pinned", 65536, "synthetic-claude-key",
+        (s, m, t, n, u, a) -> { subtotal = n; evidence = u; anomaly = a; });
+
+    void send(String template, java.util.function.Consumer<com.fasterxml.jackson.databind.node.ObjectNode> edit)
+        throws Exception {
+      var node = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(template);
+      node.put("session_id", SESSION);
+      edit.accept(node);
+      events.read(new ByteArrayInputStream((node + "\n").getBytes(StandardCharsets.UTF_8)));
+    }
+
+    void message(String message, String request, String usage) throws Exception {
+      var counts = JSON.readTree(usage);
+      send(MESSAGE, node -> {
+        node.put("request_id", request);
+        var body = (com.fasterxml.jackson.databind.node.ObjectNode) node.get("message");
+        body.put("id", message);
+        body.set("usage", counts);
+      });
+    }
+  }
+
+  @org.junit.jupiter.api.Test
+  void retainsKnownCacheAndSeparatesMessageFromMainLoopTotal() throws Exception {
+    var s = new Stream();
+    s.send(INIT, n -> {});
+    s.message("msg_one","req_one","{\"input_tokens\":100,\"output_tokens\":20,\"cache_read_input_tokens\":50}");
+    s.message("msg_one","req_one","{\"input_tokens\":100,\"output_tokens\":20,\"cache_read_input_tokens\":null}");
+    s.send(RESULT, n -> {});
+    assertThat(s.events.finish(true,true).successful()).isTrue();
+    var evidence = JSON.readTree(s.evidence);
+    assertThat(evidence.at("/messages/0/usage/cache_read_input_tokens").asInt()).isEqualTo(50);
+    assertThat(evidence.at("/result_usage/input_tokens").asInt()).isEqualTo(2);
+    assertThat(s.subtotal).isEqualTo(170L);
+  }
+
+  @org.junit.jupiter.api.Test
+  void addsCostModelAndTerminalIdentityWithoutTokenUpdate() throws Exception {
+    var s = new Stream();
+    s.send(INIT, n -> {});
+    s.message("msg_one","req_one","{\"input_tokens\":100,\"output_tokens\":20}");
+    s.send(RESULT, n -> { n.remove("usage"); n.remove("total_cost_usd"); });
+    s.send(RESULT, n -> n.remove("usage"));
+    s.send(RESULT, n -> n.remove("usage"));
+    assertThat(s.events.finish(true,true).successful()).isTrue();
+    var evidence = JSON.readTree(s.evidence);
+    assertThat(evidence.path("result_uuid").asText()).startsWith("700a4f9b");
+    assertThat(evidence.path("reported_cost_usd").asDouble()).isEqualTo(0.01);
+    assertThat(evidence.at("/model_usage/inputTokens").asLong()).isEqualTo(2);
+    assertThat(s.subtotal).isEqualTo(120L);
+    s.send(RESULT, n -> { n.remove("usage"); n.put("total_cost_usd", 0.02); });
+    assertThat(s.events.finish(true,true).successful()).isFalse();
+    assertThat(JSON.readTree(s.evidence).path("reported_cost_usd").asDouble()).isEqualTo(0.01);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings={"msg_one","msg_two"})
+  void retainsSeparateAdditionalExecutionWithoutSummingOrReopeningAdoption(String other) throws Exception {
+    var s = new Stream();
+    s.send(INIT, n -> {});
+    s.message("msg_one","req_one","{\"input_tokens\":100,\"output_tokens\":20}");
+    for(int i=0;i<2;i++) s.message(other,"req_two","{\"input_tokens\":3,\"output_tokens\":4}");
+    s.send(RESULT, n -> {});
+    assertThat(s.events.finish(true,true).successful()).isFalse();
+    var ev = JSON.readTree(s.evidence);
+    assertThat(ev.path("messages").size()).isEqualTo(2);
+    assertThat(ev.at("/messages/1/request_id").asText()).isEqualTo("req_two");
+    assertThat(ev.at("/messages/1/usage/input_tokens").asLong()).isEqualTo(3);
+    assertThat(s.subtotal).isEqualTo(120L);
+  }
+
   @ParameterizedTest
   @ValueSource(
       strings = {

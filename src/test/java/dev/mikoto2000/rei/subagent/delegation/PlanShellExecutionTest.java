@@ -319,6 +319,9 @@ class PlanShellExecutionTest {
   @org.junit.jupiter.params.provider.ValueSource(
       strings = {
         "claude-success",
+        "claude-cost-only",
+        "claude-no-tokens",
+        "claude-extra-request",
         "claude-collision",
         "claude-init-auth",
         "claude-init-version",
@@ -348,7 +351,7 @@ class PlanShellExecutionTest {
       })
   void claudeCodeUsesApprovedSessionAndRetainsUncertainUsage(String mode) throws Exception {
     scenario(
-        !Set.of("claude-success", "claude-collision", "claude-no-usage", "claude-duplicate")
+        !Set.of("claude-success", "claude-cost-only", "claude-no-tokens", "claude-collision", "claude-no-usage", "claude-duplicate")
             .contains(mode),
         false,
         false,
@@ -1001,7 +1004,7 @@ class PlanShellExecutionTest {
             assertThat(info).containsEntry("anomaly", "STDIN_INCOMPLETE");
           } else if (!appMode.equals("claude-stderr")) {
             assertThat(info).containsKeys("session", "message");
-            if (Set.of("claude-foreign", "claude-no-usage", "claude-incomplete").contains(appMode))
+            if (Set.of("claude-foreign", "claude-no-usage", "claude-no-tokens", "claude-incomplete").contains(appMode))
               assertThat(info).doesNotContainKey("subtotal");
             else
               assertThat(info)
@@ -1032,6 +1035,24 @@ class PlanShellExecutionTest {
           assertThat(shell.execute("budget", "usage", id, "--format", "json")).isZero();
           assertThat(JSON.readTree(output.toString()).path("data").path("unknownUsage").asLong())
               .isOne();
+          if (Set.of("claude-cost-only", "claude-no-tokens", "claude-extra-request").contains(appMode)) {
+            var evidence = JSON.readTree(info.get("usage"));
+            assertThat(evidence.path("reported_cost_usd").asDouble()).isEqualTo(0.002);
+            assertThat(evidence.path("result_uuid").asString()).startsWith("e6865127");
+            assertThat(evidence.at("/messages/0/request_id").asString()).isEqualTo("req_fixture");
+            assertThat(evidence.at("/model_usage/inputTokens").asLong()).isEqualTo(2);
+            if (appMode.equals("claude-extra-request")) {
+              assertThat(evidence.path("messages").size()).isEqualTo(2);
+              assertThat(evidence.at("/messages/1/usage/output_tokens").asLong()).isOne();
+              assertThat(info).containsEntry("anomaly","ADDITIONAL_REQUEST");
+            }
+            var budget = JSON.readTree(output.toString()).path("data");
+            assertThat(budget.path("reportedCostUsd").asDouble()).isEqualTo(0.002);
+            assertThat(budget.path("confirmedCostUsd").isNull()).isTrue();
+            output.getBuffer().setLength(0);
+            assertThat(shell.execute("attempt", "show", id, "--format","json")).isZero();
+            assertThat(output.toString()).contains("reported_cost_usd", "req_fixture");
+          }
           if (appMode.equals("claude-tool")) {
             Path yaml = configDir.resolve("plan.yaml");
             Files.writeString(yaml, Files.readString(yaml).replace("personal", "alias-profile"));
