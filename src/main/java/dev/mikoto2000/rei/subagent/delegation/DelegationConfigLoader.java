@@ -127,7 +127,9 @@ final class DelegationConfigLoader {
             throw invalid(
                 "copilot".equals(candidate.type())
                     ? "COPILOT_TOOLS_UNSUPPORTED"
-                    : "codex-cli".equals(candidate.type()) ? "CODEX_CLI_TOOLS_UNSUPPORTED" : "APP_SERVER_TOOLS_UNSUPPORTED",
+                    : "codex-cli".equals(candidate.type())
+                        ? "CODEX_CLI_TOOLS_UNSUPPORTED"
+                        : "APP_SERVER_TOOLS_UNSUPPORTED",
                 "agents." + value.id());
           if (candidate.spawned()
               && (policy.strictCalls()

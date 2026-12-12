@@ -279,12 +279,17 @@ public final class DelegationAdministration {
       var profile = require(config.snapshot().profiles(), profileId, Code.PROFILE_UNKNOWN);
       if (!profile.enabled()) throw new DelegationProblem(Code.PROFILE_DISABLED);
       config.requireProfileAllowed(profileId);
-      if ("codex-cli".equals(profile.type()))
-        return new Catalog("UNVERIFIED", "CONFIGURED_MODEL", profile.environment(), null, false,
+      if ("codex-cli".equals(profile.type()) && !refresh)
+        return new Catalog(
+            "UNVERIFIED",
+            "CONFIGURED_MODEL",
+            profile.environment(),
+            null,
+            false,
             List.of(profile.model()));
       if ("copilot".equals(profile.type()))
         return copilotModels(profile.environment(), profile.account(), refresh, offline);
-      if ("codex-app-server".equals(profile.type())) {
+      if ("codex-app-server".equals(profile.type()) || "codex-cli".equals(profile.type())) {
         var provider = planModels(profile.account(), refresh, offline);
         return new Catalog(
             provider.state(),

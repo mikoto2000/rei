@@ -193,7 +193,7 @@ public final class WslPlanAppServerLauncher implements PlanAppServerClient.Launc
   }
 
   /** ChatGPTとの連携で用いる機能の構成を返す。 */
-  static String configuration() {
+  public static String configuration() {
     return """
     model_provider = "rei_plan"
     default_permissions = "rei-read"

@@ -517,7 +517,9 @@ public class ToolPermissionPolicy implements dev.mikoto2000.rei.secretary.Secret
       return Set.of(ActionCapability.READ);
     if (READ.contains(tool)) return Set.of(ActionCapability.READ);
     if (NETWORK_READ.contains(tool)) return Set.of(ActionCapability.NETWORK_READ);
-    if ("requestCodexCliSubAgent".equals(tool) || "requestCodexAppServerSubAgent".equals(tool) || "requestCopilotSubAgent".equals(tool))
+    if ("requestCodexCliSubAgent".equals(tool)
+        || "requestCodexAppServerSubAgent".equals(tool)
+        || "requestCopilotSubAgent".equals(tool))
       return Set.of(
           ActionCapability.EXECUTE,
           ActionCapability.NETWORK_WRITE,

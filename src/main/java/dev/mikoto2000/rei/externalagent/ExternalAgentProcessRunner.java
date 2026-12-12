@@ -200,7 +200,7 @@ public class ExternalAgentProcessRunner {
   }
 
   /** 外部エージェントへの委譲に関する後片付けを処理する。 */
-  private static void cleanup(Process process, Set<ProcessHandle> known) {
+  public static void cleanup(Process process, Set<ProcessHandle> known) {
     rememberDescendants(process, known);
     // Kill children while their parent can still reap them; retain handles across parent exit.
     List<ProcessHandle> children = new ArrayList<>(known);
@@ -282,7 +282,7 @@ public class ExternalAgentProcessRunner {
   }
 
   /** 外部エージェントへの委譲に関するrememberDescendantsを処理する。 */
-  private static void rememberDescendants(Process process, Set<ProcessHandle> known) {
+  public static void rememberDescendants(Process process, Set<ProcessHandle> known) {
     // Windows can retain a stale parent PID after exit. Never infer ownership from
     // an exited root, an older process, or a snapshot taken across root exit.
     if (!process.isAlive()) return;

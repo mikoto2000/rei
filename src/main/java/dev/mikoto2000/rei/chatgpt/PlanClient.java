@@ -201,7 +201,8 @@ public final class PlanClient
       throw ChatGptException.of(MODEL_UNAVAILABLE);
   }
 
-  Lease managedAppLease(String account, String registration, String model, String billingScope) {
+  public Lease managedAppLease(
+      String account, String registration, String model, String billingScope) {
     requireVisibleDelegationModel(account, registration, model);
     var binding = delegationBinding(account);
     if (!new AccountBinding(registration, billingScope).equals(binding))
