@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -28,6 +29,25 @@ final class CliJsonLines {
 
   static void read(InputStream pipe, int limit, java.util.function.Consumer<JsonNode> receive)
       throws IOException {
+    read(pipe, limit, receive, JSON.reader());
+  }
+
+  static void readExactDecimals(
+      InputStream pipe, int limit, java.util.function.Consumer<JsonNode> receive)
+      throws IOException {
+    read(
+        pipe,
+        limit,
+        receive,
+        JSON.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS));
+  }
+
+  private static void read(
+      InputStream pipe,
+      int limit,
+      java.util.function.Consumer<JsonNode> receive,
+      ObjectReader reader)
+      throws IOException {
     try (var input = new BufferedInputStream(pipe)) {
       var line = new ByteArrayOutputStream();
       int total = 0;
@@ -47,7 +67,7 @@ final class CliJsonLines {
                 .decode(ByteBuffer.wrap(line.toByteArray()))
                 .toString();
         line.reset();
-        JsonNode event = JSON.readTree(decoded);
+        JsonNode event = reader.readTree(decoded);
         if (event == null || !event.isObject()) throw new IOException("Invalid CLI event");
         receive.accept(event);
       }
