@@ -324,6 +324,22 @@ public final class PlanShellActivations {
               begin.setString(2, activation.attempt());
               if (begin.executeUpdate() != 1) throw new DelegationProblem(Code.CONFLICT);
             }
+            String payer =
+                GrantBook.text(
+                    connection,
+                    "SELECT exposure_scope FROM delegation_attempts WHERE id=?",
+                    activation.attempt());
+            if (GrantBook.limit(connection, payer) > 0)
+              GrantBook.append(
+                  db,
+                  connection,
+                  payer,
+                  null,
+                  "reserve",
+                  "writer",
+                  activation.attempt(),
+                  java.time.Instant.now(),
+                  Integer.toString(calls));
             return 0;
           });
       if (held == 0) {

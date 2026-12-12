@@ -1389,6 +1389,17 @@ public final class SqliteDelegationLedger
             if (operations.isEmpty()) debitGrant(db, row, grant);
           }
           var id = UUID.randomUUID().toString();
+          if (GrantBook.limit(db, row.exposureScope()) > 0)
+            GrantBook.append(
+                database,
+                db,
+                row.exposureScope(),
+                row.grant(),
+                "claim",
+                "writer",
+                id,
+                now,
+                row.id());
           requireChanged(
               update(
                   db,

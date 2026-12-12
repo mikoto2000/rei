@@ -96,6 +96,17 @@ final class GrantSchema {
                 + " BEGIN SELECT RAISE(ABORT,'immutable grant record'); END");
       }
     }
+    // An earlier writer cannot supply the operation-specific, independently witnessed intent.
+    ddl.add(
+        """
+        CREATE TRIGGER require_grant_intent BEFORE INSERT ON delegation_operations
+        WHEN EXISTS(SELECT 1 FROM delegation_attempts a JOIN delegation_grant_books b ON b.scope=a.exposure_scope
+          WHERE a.id=NEW.attempt_id AND b.ceiling>0 AND NOT EXISTS(
+            SELECT 1 FROM delegation_grant_history e WHERE e.scope=b.scope AND e.action='claim'
+            AND e.reason=NEW.id AND e.evidence=a.id AND e.serial=b.serial))
+        BEGIN SELECT RAISE(ABORT,'missing managed issue intent'); END
+        """
+            .strip());
     return ddl;
   }
 

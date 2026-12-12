@@ -16,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 class GrantBookTest {
   @TempDir Path root;
   private StorageDatabase db;
+  private PlanShellActivations routes;
   private SqliteDelegationLedger ledger;
   private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
   private static final String PAYER = "plan-" + "b".repeat(64);
@@ -31,6 +32,8 @@ class GrantBookTest {
     db = new StorageDatabase(root);
     ledger = new SqliteDelegationLedger(db);
     ledger.registerExposureLimit(PAYER, 1);
+    routes = new PlanShellActivations(db);
+    routes.activate(PAYER, "registration", "verified");
   }
 
   private GrantBook.Candidate candidate(
@@ -153,7 +156,7 @@ class GrantBookTest {
                 "model",
                 NOW.plusSeconds(100),
                 java.util.List.of(PAYLOAD)));
-    var store = new PlanShellActivations(new StorageDatabase(root));
+    var store = routes;
     var activation =
         new PlanShellActivations.Activation(
             t.id(),
@@ -228,13 +231,159 @@ class GrantBookTest {
       assertThat(scalar("SELECT count(*) FROM delegation_shell_activations WHERE reserved<>0"))
           .isEqualTo("2");
       var winner = winners.getFirst();
-      ledger.claim(winner, 1, PAYLOAD, NOW);
+      sendOnce(winner);
       assertThatThrownBy(() -> ledger.claim(winner, 1, PAYLOAD, NOW))
           .isInstanceOf(RuntimeException.class);
       assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("2");
       if (!race.equals("manual"))
         assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("1");
     }
+  }
+
+  private void sendOnce(SqliteDelegationLedger.Lease winner) throws Exception {
+    var received = new java.util.concurrent.atomic.AtomicInteger();
+    var server =
+        com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/",
+        exchange -> {
+          try (exchange) {
+            received.incrementAndGet();
+            exchange.sendResponseHeaders(204, -1);
+          }
+        });
+    server.start();
+    try (var client = java.net.http.HttpClient.newHttpClient()) {
+      var request =
+          java.net.http.HttpRequest.newBuilder(
+                  java.net.URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"))
+              .timeout(Duration.ofSeconds(10))
+              .POST(java.net.http.HttpRequest.BodyPublishers.ofString(PAYLOAD))
+              .build();
+      var dispatched =
+          ledger.handoff(
+              winner,
+              1,
+              PAYLOAD,
+              java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC),
+              () -> {},
+              () ->
+                  client.sendAsync(request, java.net.http.HttpResponse.BodyHandlers.discarding()));
+      assertThat(dispatched.started().get(15, java.util.concurrent.TimeUnit.SECONDS).statusCode())
+          .isEqualTo(204);
+      assertThat(received).hasValue(1);
+      assertThat(
+              db.planWitnessDirectory().resolve(PAYER).resolve("op-" + dispatched.operation().id()))
+          .isRegularFile();
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
+  void staleSnapshotBeforeClaimCannotIssueAgainstTheNewerIndependentJournal() throws Exception {
+    var first = activate(A, "first", 3, 2);
+    var lease = reserve(pending("prior", first));
+    Path backup = root.resolve("backup.db");
+    try (var c = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+        var statement = c.prepareStatement("VACUUM INTO ?")) {
+      statement.setString(1, backup.toString());
+      statement.execute();
+    }
+    ledger.claim(lease, 1, PAYLOAD, NOW);
+    java.nio.file.Files.copy(
+        backup, root.resolve("storage.db"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    try (var c = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+        var st = c.createStatement()) {
+      assertThatThrownBy(() ->
+              st.executeUpdate(
+                  """
+                  INSERT INTO delegation_operations(id,attempt_id,ordinal,epoch,payload_digest,intent_at,state)
+                  SELECT 'old-writer',id,1,epoch,digest,1,'POSSIBLE' FROM delegation_attempts
+                  """))
+          .isInstanceOf(java.sql.SQLException.class)
+          .hasMessageContaining("missing managed issue intent");
+    }
+    var restored = new SqliteDelegationLedger(new StorageDatabase(root));
+    assertThatThrownBy(() -> restored.claim(lease, 1, PAYLOAD, NOW))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("0");
+  }
+
+  @Test
+  void revokeInThePostCommitFencePreventsHandoffAndKeepsTheOtherGrantBlocked() {
+    var first = activate(A, "first", 5, 2);
+    var other = activate(new SqliteDelegationLedger.Scope("b", "other", "owner"), "second", 5, 2);
+    var l = reserve(pending("prior", first));
+    var seen = new java.util.concurrent.atomic.AtomicInteger();
+    assertThatThrownBy(() ->
+            ledger.handoff(
+                l,
+                1,
+                PAYLOAD,
+                java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC),
+                () -> {
+                  if (seen.incrementAndGet() == 2) ledger.revokeGrant(first.selection().lineage());
+                },
+                () -> {
+                  throw new AssertionError("transport must remain closed");
+                }))
+        .isInstanceOf(RuntimeException.class);
+    assertThat(seen).hasValue(2);
+    assertThat(scalar("SELECT state FROM delegation_attempts")).isEqualTo("UNKNOWN");
+    assertThatThrownBy(() -> reserve(pending("second", other)))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    assertThatThrownBy(() -> reserve(pending("manual", null)))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    assertThat(scalar("SELECT sum(reserved) FROM delegation_shell_activations")).isEqualTo("1");
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("1");
+    var op = scalar("SELECT id FROM delegation_operations");
+    ledger.observeTerminal(l, op, "late", 11L, NOW);
+    assertThat(scalar("SELECT observed_tokens FROM delegation_operations")).isEqualTo("11");
+    assertThatThrownBy(() -> ledger.requireLiveLease(l, NOW)).isInstanceOf(RuntimeException.class);
+    assertThat(ledger.grantActive(other.selection().lineage(), other.selection().digest(), NOW))
+        .isTrue();
+  }
+
+  @Test
+  void staleLimitCasAndRevocationAfterReservationCannotBeSpent() {
+    var book = new GrantBook(db);
+    var grant = activate(A, "first", 5, 2);
+    var manual = reserve(pending("manual", null));
+    var leased = reserve(pending("first", grant));
+    var candidate = candidate(A, "first", "first");
+    long serial = ((Number) book.compare(candidate).get("serial")).longValue();
+    book.changeLimit(candidate, serial, 1, 5, "admin", "restrict", NOW);
+    assertThatThrownBy(() -> book.changeLimit(candidate, serial, 5, 5, "admin", "stale", NOW))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(() -> ledger.claim(leased, 1, PAYLOAD, NOW))
+        .isInstanceOf(RuntimeException.class);
+    ledger.revokeGrant(grant.selection().lineage());
+    assertThatThrownBy(() -> ledger.claim(leased, 1, PAYLOAD, NOW))
+        .isInstanceOf(RuntimeException.class);
+    ledger.claim(manual, 1, PAYLOAD, NOW);
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("0");
+  }
+
+  @Test
+  void unresolvedIdentityAndOldApprovalCannotReactivateOrSplit() {
+    var book = new GrantBook(db);
+    var grant = activate(A, "first", 4, 2);
+    var prior = pending("old", grant);
+    String purpose = grant.selection().purpose();
+    var v = candidate(A, "first", "first");
+    var held = book.review(v, "unresolved", purpose, 2, 1, "reviewer", "check-again", 4, NOW);
+    assertThat(held).containsEntry("state", "HELD");
+    assertThatThrownBy(() -> reserve(prior)).isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(
+            () -> book.select(v, "single", grant.selection().receipt(), true, "boot", NOW))
+        .isInstanceOf(RuntimeException.class);
+    for (String action : java.util.List.of("split", "merge")) {
+      assertThatThrownBy(() -> book.review(v, action, purpose, 3, 1, "reviewer", "no", 4, NOW))
+          .isInstanceOf(RuntimeException.class);
+    }
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_versions")).isEqualTo("1");
+    assertThat(scalar("SELECT sum(reserved) FROM delegation_shell_activations")).isEqualTo("0");
   }
 
   private String scalar(String sql) {
