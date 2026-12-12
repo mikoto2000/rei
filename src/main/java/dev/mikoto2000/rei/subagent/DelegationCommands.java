@@ -297,7 +297,7 @@ public final class DelegationCommands {
     @Override
     public Integer call() {
       return group.root.delegationOutput(() -> {
-        if (("copilot".equals(type) || "codex-app-server".equals(type))
+        if (java.util.Set.of("copilot", "codex-app-server", "codex-cli").contains(type)
             && "profile".equals(kind)
             && connection == null)
           return group

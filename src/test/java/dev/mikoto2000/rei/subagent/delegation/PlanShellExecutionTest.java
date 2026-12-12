@@ -67,16 +67,17 @@ class PlanShellExecutionTest {
       agents: [{id: inspect, role: inspect, policy: docs, backend: {default: personal}}]
       """;
 
-  @org.junit.jupiter.api.Test
-  void appServerProfileRequiresAnEnvironmentAndFixedSnapshot() throws Exception {
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"codex-app-server", "codex-cli"})
+  void spawnedCodexProfileRequiresAnEnvironmentAndFixedSnapshot(String type) throws Exception {
     String configured =
         YAML.replace(
-            "type: plan-http", "type: codex-app-server\n    settings: {environment-ref: fixture}");
+            "type: plan-http", "type: " + type + "\n    settings: {environment-ref: fixture}");
     Path file = root.resolve("profile.yaml");
     Files.writeString(file, configured);
     var loader =
         new DelegationConfigLoader(root, new SubAgentToolPolicy(Set.of()), ignored -> false);
-    assertThat(loader.load().profiles().get("personal").type()).isEqualTo("codex-app-server");
+    assertThat(loader.load().profiles().get("personal").type()).isEqualTo(type);
     for (String invalid :
         List.of(
             configured.replace("environment-ref: fixture", "executable: fixture"),

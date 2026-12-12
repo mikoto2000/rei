@@ -64,7 +64,7 @@ abstract class FixedSnapshotBackend implements AgentBackend<FixedSnapshotBackend
     var plan = request.pinned();
     ReadingRun owner = request.parent() == null ? request.manualOwner() : request.parent();
     if (!type.equals(plan.backend())
-        || ("copilot".equals(type) && request.parent() != null)
+        || (Set.of("copilot", "codex-cli").contains(type) && request.parent() != null)
         || owner == null
         || (request.parent() != null) != (request.reservation() != null)
         || (request.parent() != null && request.manualOwner() != null)

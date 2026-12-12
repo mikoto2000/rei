@@ -295,6 +295,11 @@ public final class PlanShellExecution
   @Override
   public Object status(Map<String, Object> profile) {
     var result = new java.util.LinkedHashMap<>(profile);
+    if ("codex-cli".equals(profile.get("backend"))) {
+      result.put("runtimeAvailability", "UNVERIFIED");
+      result.put("activation", "NOT_READY");
+      return result;
+    }
     if ("copilot".equals(profile.get("backend"))) {
       result.put("sdkVersion", dev.mikoto2000.rei.copilot.CopilotInstallation.SDK_VERSION);
       result.put(
@@ -645,6 +650,7 @@ public final class PlanShellExecution
   private String evidence(
       dev.mikoto2000.rei.subagent.delegation.DelegationDefinitions.Profile yaml,
       PlanClient.AccountBinding account) {
+    if ("codex-cli".equals(yaml.type())) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     if (isCopilot(yaml)) return copilotBinding(yaml).identity();
     if ("codex-app-server".equals(yaml.type())) {
       var environment =
