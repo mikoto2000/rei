@@ -8,7 +8,6 @@ import dev.mikoto2000.rei.toolcontract.ParentOrigin.Key;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -73,10 +72,9 @@ public final class ParentBoot
 
   final ConcurrentHashMap<String, Runnable> children = new ConcurrentHashMap<>();
   private final Path directory;
-  private static final java.util.Set<Path> OWNERS = ConcurrentHashMap.newKeySet();
   private final Path owner;
-  private final FileChannel channel;
-  private final FileLock lock;
+  private final ParentOwnerLock held;
+  private final String binding;
   private final Path identity;
   private final String installation;
   private volatile boolean failed;
@@ -101,25 +99,20 @@ public final class ParentBoot
     installation = ParentActivation.digest(storage.toString());
     owner = storage.resolveSibling(".parent-owner");
     identity = storage.resolveSibling(".parent-owner.identity");
-    require(OWNERS.add(owner));
-    try {
-      channel =
-          FileChannel.open(
-              owner,
-              StandardOpenOption.CREATE,
-              StandardOpenOption.READ,
-              StandardOpenOption.WRITE,
-              LinkOption.NOFOLLOW_LINKS);
-    } catch (IOException | RuntimeException e) {
-      OWNERS.remove(owner);
-      throw e;
+    boolean fresh = Files.notExists(owner, LinkOption.NOFOLLOW_LINKS);
+    if (fresh) {
+      require(
+          Files.notExists(identity, LinkOption.NOFOLLOW_LINKS)
+              && Files.notExists(directory.resolve("installation"), LinkOption.NOFOLLOW_LINKS)
+              && Files.notExists(directory.resolve("ownership-v1"), LinkOption.NOFOLLOW_LINKS));
+      Files.createFile(owner);
     }
+    require(Files.isRegularFile(owner, LinkOption.NOFOLLOW_LINKS));
+    held = new ParentOwnerLock(owner);
     try {
-      lock = channel.tryLock();
-      require(lock != null);
-
       String place = ParentActivation.digest(directory.toString());
-      if (channel.size() == 0) {
+      if (fresh) {
+        require(held.size() == 0);
         // A missing lock file must not turn a restored or damaged installation into a fresh one.
         require(Files.notExists(directory.resolve("installation"), LinkOption.NOFOLLOW_LINKS));
         require(
@@ -132,28 +125,22 @@ public final class ParentBoot
         // Require local hard-link identity even on file systems without a public fileKey.
         // Never open/close a second channel to the locked inode on POSIX.
         Files.createLink(identity, owner);
-        write(channel, place);
+        held.initialize(place);
         record("installation", installation);
       }
-      require(readOwner().equals(place));
+      binding = held.binding(storage, directory);
+      if (fresh) record("ownership-v1", binding);
+      require(held.readOwner().equals(place));
       verify();
       recover();
       require(db.parentBoot().compareAndSet(null, this));
-    } catch (IOException | RuntimeException e) {
-      channel.close();
-      OWNERS.remove(owner);
+    } catch (IOException | RuntimeException | Error e) {
+      held.close();
       throw e;
     }
   }
 
-  private String readOwner() throws IOException {
-    var b = ByteBuffer.allocate(64);
-    while (b.hasRemaining())
-      if (channel.read(b, b.position()) <= 0) throw new IOException("Missing installation owner");
-    return new String(b.array(), java.nio.charset.StandardCharsets.US_ASCII);
-  }
-
-  private static void write(FileChannel out, String value) throws IOException {
+  static void write(FileChannel out, String value) throws IOException {
     var b = ByteBuffer.wrap(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     while (b.hasRemaining()) out.write(b);
     out.force(true);
@@ -180,15 +167,22 @@ public final class ParentBoot
 
   void verify() {
     try {
+      require(!failed);
+      held.verify();
+      if (java.io.File.separatorChar == '/')
+        require(
+            Integer.valueOf(2)
+                .equals(Files.getAttribute(owner, "unix:nlink", LinkOption.NOFOLLOW_LINKS)));
       require(
-          !failed
-              && lock.isValid()
+          binding.equals(held.binding(db.storageFile(), directory))
+              && Files.isRegularFile(directory.resolve("ownership-v1"), LinkOption.NOFOLLOW_LINKS)
+              && Files.readString(directory.resolve("ownership-v1")).equals(binding)
               && Files.isRegularFile(identity, LinkOption.NOFOLLOW_LINKS)
               && Files.isRegularFile(owner, LinkOption.NOFOLLOW_LINKS)
               && Files.isSameFile(identity, owner)
               && Files.isRegularFile(directory.resolve("installation"), LinkOption.NOFOLLOW_LINKS)
               && Files.readString(directory.resolve("installation")).equals(installation)
-              && readOwner().equals(ParentActivation.digest(directory.toString())));
+              && held.readOwner().equals(ParentActivation.digest(directory.toString())));
     } catch (IOException | RuntimeException e) {
       failed = true;
       throw new IllegalStateException("Parent installation unavailable", e);
@@ -224,7 +218,7 @@ public final class ParentBoot
           && Files.readString(pending)
               .equals(ParentActivation.digest(java.util.List.of("stop/v1", root))))
         return "REQUESTED";
-      if (!failed && lock.isValid() && Files.notExists(pending, LinkOption.NOFOLLOW_LINKS))
+      if (!failed && installed() && Files.notExists(pending, LinkOption.NOFOLLOW_LINKS))
         return "NOT_REQUESTED";
     } catch (IOException ignored) {
       return "UNCONFIRMED";
@@ -476,8 +470,7 @@ public final class ParentBoot
     synchronized (mutex) {
       failed = true;
       if (db.parentBoot().compareAndSet(this, null)) {
-        channel.close();
-        OWNERS.remove(owner);
+        held.close();
       }
     }
   }
