@@ -28,3 +28,5 @@ Phase 6 の `FixedSnapshotOperation.Transport` は `PlanSseAssembler.Result` を
 共通 SPI に Microsoft SDK の Session/Event、HTTP 接続、Codex RPC 型を追加していない。時点ごとの receipt、callback、停止通知、quota の単位は各 transport に残した。`PlanShellExecution` の共通のシェル所有権と、既存の Plan 限定の業務（親 Run・恒常許可・修復）を確認し、今回必要な入口だけを共用した。
 
 **Phase 7** は人間承認、固定資料、claim、終端の保護保存、採否フェンスを利用できる。CLI 固有の終了コードとプロセス終了が外部終端を証明する条件、内部の再発行、Tool・ファイル能力、旧経路の所有者、回復可能な外部参照は CLI ごとに検証する。今回、Phase 7 のアダプターは実装していない。[Phase 6 の引き継ぎ](phase-06-backend-sharing.md)・[R37〜R40 の承認済み判断](review-r37-r40.md)
+
+[R38 の適用結果と Copilot 固有の後着観測](review-r41-r45.md#r41)。

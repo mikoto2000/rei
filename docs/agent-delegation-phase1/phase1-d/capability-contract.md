@@ -38,3 +38,5 @@ U1 の監査は `StandingGrant(id, revision)` と `OneTimeApproval(id, revision)
 ## 外部 Runtime のホスト Tool
 
 Phase 6 の Tool-free 能力は暫定である。ホスト Tool 実行と追加開示の能力は個別に立証する。 [判断と検証条件](../implementation-progress/review-r37-r40.md#r37)。
+
+[SDK の観測・停止・請求の保証範囲](../implementation-progress/review-r41-r45.md#r41)。

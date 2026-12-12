@@ -52,3 +52,5 @@ Session は作業ツリーや実 home を見せない設定で作成し、`enabl
 - **10-D** は R37/R22 に従って、Tool の実行主体、追加開示、個別承認、Tool 会計と Permission callback を設計・検証してから有効化する。
 - **10-E** は Session 継続・resume・敵対する再送と課金の重複、再認証、cursor と再接続の保証を要する。現行は単一 Session・単一送信・手動承認。
 - **10-F** は OS 隔離、管理された実装作業領域と取り込み・評価を要する。今回の一時 home は隔離 Workflow の実装ではない。
+
+[idle・停止後の 500 ms 観測、使用量小計、採否の現行契約](review-r41-r45.md#r41)。

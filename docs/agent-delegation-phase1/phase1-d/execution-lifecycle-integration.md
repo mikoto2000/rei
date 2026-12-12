@@ -180,3 +180,5 @@ sequenceDiagram
     R->>J: 独立した認可・送信承認・追加枠と claim を確認
     R->>B: 新操作を発行
 ```
+
+[Copilot の終了後の監査と採用フェンス](../implementation-progress/review-r41-r45.md#r41)。

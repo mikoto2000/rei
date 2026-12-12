@@ -66,3 +66,5 @@ Phase 9 では旧実装由来の fixture と停止・照会能力を切り替え
 ## App Server の期限・停止
 
 仮想時計で起動・RPC・turn の残時間、最短上限、失効・停止後の lease、UNKNOWN と後着証拠の非採用を検証する。別 DB の人間承認の取消、登録と設定変更、HTTP・Local の回帰を含む。 [判断と検証条件](../implementation-progress/review-r37-r40.md#r39)。
+
+[実 SDK と stdio Fixture による順不同・重複・停止・失効と再オープンの試験](../implementation-progress/review-r41-r45.md#r41)。

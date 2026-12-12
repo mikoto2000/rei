@@ -1,0 +1,35 @@
+# Copilot SDK 固定 Snapshot 委譲の独立レビュー R41〜R45
+
+対象は JVM 上の手動・一回・Tool-free の固定 Snapshot 委譲。実環境は **NOT READY**。本書を運用条件と後続計画の正本とする。元の [A〜C 検証](phase-10-a-c-verification.md) は当時の履歴である。
+
+## R41
+
+### 固定版で確認できる配送契約
+
+Java SDK 2.0.12、Runtime 1.0.125、stdio protocol 4 を維持した。タグのコミットは `04645ce13c6ccc80738c7db89706bacc9c04ae30`。配布ソース JAR の SHA-256 は `0485ff6d8a3676689490c357c50154420ee5248e7c6f1cf85d803569b2187fec`。以下は Java 実装と同版の生成 schema から確認できる範囲である。任意の実 Provider の配送率や課金停止時刻は別途実証を要する。[固定リリース](https://github.com/microsoft/copilot-sdk/releases/tag/v2.0.12)・[配布ソース](https://repo.maven.apache.org/maven2/com/microsoft/copilot-sdk/2.0.12/copilot-sdk-2.0.12-sources.jar)
+
+| 対象 | 固定版の意味と製品側の扱い |
+| --- | --- |
+| `session.send`、`user.message` | 一度送ったメッセージの受付応答とイベントは別配送。Runtime、Session、clientTurn、送信内容、受付 messageId を照合する。再発行しない。 |
+| `assistant.turn_start/message/turn_end` | user turn、assistant turn、interaction、明示モデルと候補を照合する。turn_end は当該 turn の境界。以降に usage が到着しないという保証はない。異なる turn が現れた後は turn ID のない使用量を帰属させない。候補と会計で与えられた apiCallId の矛盾、Fusion、model.call の再開始・失敗、集計内の追加 Provider 呼び出しも拒否する。 |
+| `assistant.usage` | event UUID は配送の重複、apiCallId は呼び出し単位。任意の accounting は sourceSessionId・sequence・usageId を持つ。usage に turn ID はない。モデル、呼び出し数、retry/attempt、Tool の実績を検査する。 |
+| `session.idle` | エージェントループの idle。abort 状態と mode は任意。Provider の請求確定や callback の drain を示すフィールドはない。 |
+| Permission、Tool、abort | Permission callback は常に拒否する。通常イベントの配送を待たずに RPC 応答が進む。Tool・モデル変更・追加呼び出しは成果拒否。abort の future が表すのは要求の受付で、以降に終端や使用量が到着し得る。 |
+| shutdown、使用量 checkpoint | shutdown は routine/error と任意の Session 集計を持つ。checkpoint は Session 単位の再構成用で、任意の source watermark を持つ。いずれも turn の確定請求ではない。製品は ID、対応する watermark、nano-AIU、premium requests の限定投影を保存する。shutdown が届いた経路の成果は保守的に拒否する。 |
+| callback、切断、終了 | reader は内部要求を取り扱い、通常イベントを Session ごとの executor 上で受信順に直列配送する。handler の例外は SDK のエラーポリシーに従って処理され、例外完了は配送終了を意味しない。`Session.close()` は detach 後のキュー消尽を待たずに戻り得る。`Client.forceStop()` は即座に callback を retire し、すでに handler を取得した callback の完了までは待たない。強制終了・通信断では未配送分が失われ得る。 |
+
+イベント ID と会計 watermark を、未配送のイベント一覧や外部の確定通知として使う根拠はない。この経路は SDK 履歴取得、replay、cursor、再接続、再起動に依存しない。[Session の send・enqueueEvent・abort・close](https://github.com/microsoft/copilot-sdk/blob/04645ce13c6ccc80738c7db89706bacc9c04ae30/java/sdk/src/main/java/com/microsoft/copilot/CopilotSession.java)・[Client の forceStop](https://github.com/microsoft/copilot-sdk/blob/04645ce13c6ccc80738c7db89706bacc9c04ae30/java/sdk/src/main/java/com/microsoft/copilot/CopilotClient.java)・[session-events.schema.json から生成された型一式](https://github.com/microsoft/copilot-sdk/tree/04645ce13c6ccc80738c7db89706bacc9c04ae30/java/sdk/src/generated/java/com/microsoft/copilot/generated)
+
+### 待機・観測・採用
+
+従来は idle または異常で future が完了すると、その後の callback を直ちに捨てた。現在は候補の通知、取り消せない拒否、観測終了を分離する。ホストの通常待機には既存の単調時計・承認・権限・lease の期限を適用する。エラーまたは停止で待機を抜けたとき、同じ Session の abort 受付を最大 250 ms 待つ。その後、正常時を含めて **一度だけ 500 ms**、元の接続を受動観測する。イベントによる延長はない。割り込みで待機を打ち切って成果を拒否する。以後は Runtime を後始末する。SDK の終了処理と SQLite の書き込み時間は別枠である。
+
+正常経路では相関した turn_end、idle、候補、受付 ID を確認し、後着したモデル・Tool・追加推論の矛盾があれば採用を止める。窓内の使用量欠損は UNKNOWN。検証済み候補だけが既存の保護保存・再認可・採用フェンスを通る。停止・拒否・権限失効・期限切れは後着イベントで取り消せない。abortAccepted・ローカル exit を外部の停止確認に使わない。SDK が境界をまたいですでに取得していた関連 callback を実際に届けた場合は、該当 operation の監査欄、共有曝露スコープの発行禁止、実行中なら UNKNOWN への遷移を同一 SQLite トランザクションで記録する。採用済みの参照は保持し、照合対象の曝露を CLI に示す。SDK が破棄したイベントの内容はホストから復元できない。
+
+### 会計と記録
+
+schema 33 の操作行と `delegation_copilot_sessions` を再利用する。instance と attempt の元の発行 epoch を照合し、終了後の監査追記を元操作に限定する。追記に新しい発行権限、予算予約、承認消費は伴わない。`usage_samples` は新規操作で calls、turnEnd、host/anomaly、任意の shutdown/checkpoint 等を持つ JSON。既存の配列形式の行はそのまま照会できる。固定 Snapshot の本文・正常候補は従来の保護保存経路に置き、監査欄には入力・生成本文・Permission の引数・資格情報を書かない。
+
+同一 event UUID を再加算せず、同一 API call の補完は小計を再計算する。古い accounting sequence を請求状態の更新に使わず、累積 quota は最大観測値として保持する。provider call の矛盾や再試行を検出した場合は拒否し、相関できる既知分を残す。event ID だけの資料は固有の API call 数に換算しない。SDK の input/output のうち既知の項目だけが `observed_tokens` の小計になる。quota、model multiplier、AI credit status、nano-AIU は通貨額・最終 token に変換しない。上限は event ID 2,048、異なる使用量キー 8、quota 16 件。上限を越えた観測の完全性は保証できず、成果を拒否する。
+
+`attempt show/reconcile` は所有者に紐づく元の台帳を開く。`budget usage/exposure` は証拠が無ければ小計 null、既知なら小計を表示し、確定使用量は null、unknownUsage は残す。古い行の per-call 値も確定請求として表示しない。Strict は従来の一発行予約のまま。Ledger・承認 DB・保護結果の所有権と Plan HTTP/App Server の会計を変更しない。
