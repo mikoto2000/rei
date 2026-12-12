@@ -1,0 +1,25 @@
+# エージェント委譲基盤　Phase 8-0 詳細設計案
+
+**設計レビュー提出可。実装は未着手。** [PR #691](https://github.com/mikoto2000/rei/pull/691) に統合された六つの Backend を、既存の親 Run・業務から安全に使うための案。作業基準は `13d55ff9f1a0aa7d2c8407cbe17c10f186f8b542`。この文書群の追加クラス、テーブル、操作は提案であり、権限の付与や有効化を行わない。
+
+## まず確認すること
+
+1. [現行調査と根拠](current-implementation-inventory.md)で、親 Plan HTTP、Goal 予約、三つの DB、旧実装の commit 時点を確認する。
+2. [上位実行と Activation](upper-execution-and-activation.md)で、元の発火・個別の受付・試行・外部発行を分ける。親が消えても証拠と責任を残す。
+3. [R34 七判断](standing-grant-design-r34.md)では個別の許可を分離し、原資の消費と未確定曝露は全利用者に共通の上限で検査する。[R37 四つの認可](host-tool-and-disclosure-design-r37.md)では資料取得が成功した後も、開示と追加推論を止められるようにする。
+4. [実装順と合格条件](implementation-roadmap.md)、[利用者判断](user-decision-points.md)、[設計の自己レビュー](design-review.md)を確認する。P8-U1 は F の評価条件だけに関係する。
+
+## 詳細設計と依頼書
+
+| 単位 | 主題 | 個別の実装依頼書 |
+|---|---|---|
+| A | 親の Run と安定した receipt | [親の委譲](implementation-briefs/phase-08-a.md) |
+| B | 口座を共有する複数の許可 | [Grant](implementation-briefs/phase-08-b.md) |
+| C | [上位四経路](goal-dag-scheduler-dot-integration.md) | [Goal](implementation-briefs/phase-08-c1.md)・[DAG](implementation-briefs/phase-08-c2.md)・[Scheduler](implementation-briefs/phase-08-c3.md)・[Dot](implementation-briefs/phase-08-c4.md) |
+| D | 限定ホスト Tool と追加開示 | [Tool](implementation-briefs/phase-08-d.md) |
+| E | [レビューの履歴・採否と同等性](review-workflow-design.md) | [レビュー](implementation-briefs/phase-08-e.md) |
+| F | [隔離実装・独立評価・Git](isolated-implementation-workflow-design.md) | [隔離実装](implementation-briefs/phase-08-f.md) |
+
+共通の正本は [DB と復旧](persistence-and-recovery.md)、[六 Backend の能力比較](backend-capability-matrix.md)、[CLI と Tool](cli-and-tool-contract.md)、[受け入れ試験](test-strategy.md)、[Phase 9・10・11 との境界](phase-boundaries.md)。個別の依頼書からも参照できる。
+
+[Phase 1 の確定方針](../agent-delegation-phase1/confirmed-decisions.md)と[全体要求](../agent-delegation-phase1/phase1-f/implementation-briefs/phase-08.md)を維持する。設計承認、各単位の着手指示、製品経路の合格、実環境の有効化、旧経路の切替はそれぞれ独立した判断とする。
