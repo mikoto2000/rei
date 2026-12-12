@@ -91,6 +91,152 @@ class GrantBookTest {
     assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("0");
   }
 
+  private record Bound(
+      SqliteDelegationLedger.Scope owner, GrantBook.Selection selection, String decision) {}
+
+  private Bound activate(
+      SqliteDelegationLedger.Scope owner, String name, int ceiling, int lifetime) {
+    var book = new GrantBook(db);
+    var draft = candidate(owner, name, name);
+    var v = new GrantBook.Candidate(owner, PAYER, name, "config", draft.content(), lifetime);
+    long serial = ((Number) book.compare(v).get("serial")).longValue();
+    var reviewed =
+        book.review(v, "independent", null, serial, 0, "manager", "evidence-" + name, ceiling, NOW);
+    var selected = book.select(v, "single", (String) reviewed.get("receipt"), true, "boot", NOW);
+    var request =
+        ledger.grantRequest(
+            owner,
+            new SqliteDelegationLedger.GrantRequest(
+                selected.lineage(),
+                name,
+                "config",
+                selected.digest(),
+                "grant-" + name,
+                NOW.plusSeconds(90)),
+            "boot",
+            true,
+            selected);
+    ledger.confirmGrant(
+        new SqliteDelegationLedger.StandingGrant(
+            selected.lineage(),
+            selected.digest(),
+            "human-" + name,
+            1,
+            lifetime,
+            request.deadline()),
+        request.run(),
+        NOW,
+        Runnable::run);
+    return new Bound(owner, selected, "human-" + name);
+  }
+
+  private record Pending(
+      PlanShellActivations store,
+      PlanShellActivations.Activation activation,
+      SqliteDelegationLedger.Attempt attempt,
+      Bound bound) {}
+
+  private Pending pending(String key, Bound grant) {
+    var owner = grant == null ? A : grant.owner();
+    var snapshot = new ProtectedDelegationSnapshots(db).save(owner, new byte[] {1, 2, 3});
+    var t =
+        ledger.prepareProtected(
+            owner,
+            new SqliteDelegationLedger.Plan(
+                key,
+                snapshot.id(),
+                snapshot.sha256(),
+                snapshot.id(),
+                "revision",
+                "registration",
+                PAYER,
+                "model",
+                NOW.plusSeconds(100),
+                java.util.List.of(PAYLOAD)));
+    var store = new PlanShellActivations(new StorageDatabase(root));
+    var activation =
+        new PlanShellActivations.Activation(
+            t.id(),
+            key,
+            "agent",
+            "profile",
+            grant == null ? "manual-" + key : "standing-" + t.id());
+    if (grant != null)
+      new GrantBook(db).pin(t.id(), grant.selection().lineage(), grant.decision(), key);
+    store.record(activation, null);
+    return new Pending(store, activation, t, grant);
+  }
+
+  private SqliteDelegationLedger.Lease reserve(Pending p) {
+    var budget = dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(1, 1, 0);
+    var run = p.store().reserve(p.activation(), 1, budget);
+    var t = p.attempt();
+    var g = p.bound();
+    var writer = new SqliteDelegationLedger(new StorageDatabase(root));
+    if (g != null)
+      writer.prepareGranted(
+          g.owner(),
+          t.id(),
+          t.digest(),
+          g.selection().lineage(),
+          g.selection().digest(),
+          run,
+          run,
+          NOW);
+    else
+      writer.approveProtected(
+          A, t.id(), t.digest(), p.activation().approval(), run, NOW.plusSeconds(90), NOW);
+    return writer.acquire(g == null ? A : g.owner(), t.id(), "worker", NOW, Duration.ofSeconds(5));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"account", "lifetime", "manual"})
+  void losingWriterDoesNotEvenTakeAReservation(String race) throws Exception {
+    int ceiling = race.equals("lifetime") ? 4 : 2;
+    var first = activate(A, "first", ceiling, race.equals("lifetime") ? 1 : 2);
+    var second =
+        switch (race) {
+          case "lifetime" -> first;
+          case "manual" -> null;
+          default ->
+              activate(new SqliteDelegationLedger.Scope("b", "s2", "second"), "second", ceiling, 2);
+        };
+    var prior = reserve(pending("spent", null));
+    var op = ledger.claim(prior, 1, PAYLOAD, NOW);
+    ledger.observeTerminal(prior, op.id(), "evidence", null, NOW);
+    var candidates = java.util.List.of(pending("run1", first), pending("run2", second));
+    var start = new java.util.concurrent.CyclicBarrier(2);
+    try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+      var futures =
+          candidates.stream()
+              .map(p ->
+                  pool.submit(() -> {
+                    start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    try {
+                      return reserve(p);
+                    } catch (dev.mikoto2000.rei.toolcontract.DelegationProblem denied) {
+                      return null;
+                    }
+                  }))
+              .toList();
+      var winners = new java.util.ArrayList<SqliteDelegationLedger.Lease>();
+      for (var f : futures) {
+        var result = f.get();
+        if (result != null) winners.add(result);
+      }
+      assertThat(winners).hasSize(1);
+      assertThat(scalar("SELECT count(*) FROM delegation_shell_activations WHERE reserved<>0"))
+          .isEqualTo("2");
+      var winner = winners.getFirst();
+      ledger.claim(winner, 1, PAYLOAD, NOW);
+      assertThatThrownBy(() -> ledger.claim(winner, 1, PAYLOAD, NOW))
+          .isInstanceOf(RuntimeException.class);
+      assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("2");
+      if (!race.equals("manual"))
+        assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("1");
+    }
+  }
+
   private String scalar(String sql) {
     return db.read(c -> {
       try (var st = c.createStatement();

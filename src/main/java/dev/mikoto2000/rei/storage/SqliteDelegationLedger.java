@@ -863,6 +863,7 @@ public final class SqliteDelegationLedger
       database.read(db -> {
         var row = owned(db, lease.scope(), lease.attempt());
         var now = clock.instant();
+        GrantReservations.enforce(database, db, row.exposureScope(), row.id(), true);
         requireAllowed(db, row.exposureScope());
         requireStillGranted(db, row, now);
         requireManagedReceipts(db, row, now);
@@ -1319,7 +1320,7 @@ public final class SqliteDelegationLedger
           var row = owned(db, lease.scope(), lease.attempt());
           if (!current(row, lease, now) || (row.approval() == null && row.grant() == null))
             throw refused("Lease or approval is not current");
-          GrantSchema.ready(db, row.exposureScope());
+          GrantReservations.enforce(database, db, row.exposureScope(), row.id(), true);
           requireStillGranted(db, row, now);
           int cap = requireAllowed(db, row.exposureScope());
           requireManagedReceipts(db, row, now);

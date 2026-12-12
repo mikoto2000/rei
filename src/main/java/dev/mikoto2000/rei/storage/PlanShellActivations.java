@@ -90,6 +90,8 @@ public final class PlanShellActivations {
         permit.setString(5, installation);
         permit.setString(6, scope);
         if (permit.executeUpdate() != 1) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+        GrantBook.verify(db, connection, scope);
+        GrantSchema.ready(connection, scope);
         new PlanRouteWitness(db.planWitnessDirectory(), scope)
             .activate(connection, scope, installation, existing);
       }
@@ -109,6 +111,9 @@ public final class PlanShellActivations {
     });
     if (!rollback) return;
     db.transaction(connection -> {
+      GrantBook.verify(db, connection, scope);
+      GrantBook.check(GrantBook.limit(connection, scope) == 0);
+      GrantSchema.ready(connection, scope);
       try (var sql =
           connection.prepareStatement(
               """
@@ -310,6 +315,8 @@ public final class PlanShellActivations {
                 if (row.getInt(1) == 1) return calls;
               }
             }
+            GrantReservations.reserve(db, connection, activation.attempt());
+            if (parent.remaining() < calls) throw new DelegationProblem(Code.PROFILE_DENIED);
             try (var begin =
                 connection.prepareStatement(
                     "UPDATE delegation_shell_activations SET reserved=2,call_slots=? WHERE attempt=? AND reserved=0")) {
