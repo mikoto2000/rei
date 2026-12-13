@@ -11,7 +11,7 @@
 | 初回の検証対象 | `f0561a7c2590e3755679e7652d326861c9c4560c` から起点までは Markdown 9 件のみ。再適用や追加統合は不要 |
 | 専用ブランチ | `codex/agent-delegation-review-r73-r77` |
 | Worktree | `C:\Users\mikoto\.codex\worktrees\r73-r77\rei` |
-| 今回の最終コード | `d96a8b6d1c7008f535a7a552080ac79ee237ab1b`。以降の記録追加は文書だけ |
+| 今回の最終コード | `dc2022b373e476963a879ebdd58935d1be9b0b79`。以降の記録追加は文書だけ |
 | 保存先 | 一時 DB と独立領域のみ。S 38 → 38、C は既存スキーマ。新規 migration なし |
 
 ## 特性化と障害注入
@@ -90,3 +90,107 @@ foreach($v in @('36','37')){
 }
 python scripts/grant-writers.py 38
 ```
+
+## 最終検証
+
+Windows x64、JDK 25、Maven Wrapper、WSL2 Ubuntu 24.04 Linux x64 を使用。開始時、主要修正後、最終検証前、提出前に origin を取得した。origin/main は `eacb960740ec179b7239568fe8937bcc9158561e` で変化なし。承認済み成果の適用漏れ、重複適用、競合解消、追加取り込みはない。
+
+**品質修正と再実行**　`d96a8b6d1c7008f535a7a552080ac79ee237ab1b` の Windows 全試験は失敗・エラー 0 だったが、SpotBugs が未接続 reader の `NP_NULL_ON_SOME_PATH` と再送出の `THROWS_METHOD_THROWS_RUNTIMEEXCEPTION` を検出し、verify は失敗。明示的な拒否と finally で例外時の閉鎖を保証し、元例外を維持した。関連 3 件と Spotless / SpotBugs を再試験後、下表の全検証を `dc2022b373e476963a879ebdd58935d1be9b0b79` で実行した。WSL2 の初回再起動は旧 SHA を指定したガードで開始前に停止。修正後の HEAD に合わせて再実行し、以下には最終実行だけを記載した。除外、閾値、Skip 条件は変更していない。
+
+| 対象 | 合計 | 成功 | 失敗 | エラー | Skip |
+|---|---:|---:|---:|---:|---:|
+| Windows Backend 全体 | 10,351 | 10,341 | 0 | 0 | 10 |
+| Goal パッケージ | 224 | 224 | 0 | 0 | 0 |
+| GoalDelegationTest | 66 | 66 | 0 | 0 | 0 |
+| PlanShellExecutionTest | 141 | 141 | 0 | 0 | 0 |
+| GrantBookTest | 49 | 49 | 0 | 0 | 0 |
+| ParentActivationTest | 42 | 42 | 0 | 0 | 0 |
+| DelegationShellIntegrationTest | 6 | 6 | 0 | 0 | 0 |
+| LocalStreamUsageTest | 18 | 18 | 0 | 0 | 0 |
+| ToolLoopSupportTest | 22 | 22 | 0 | 0 | 0 |
+| StorageMigrationCoordinatorTest | 27 | 27 | 0 | 0 | 0 |
+| SqliteDelegationLedgerTest | 14 | 14 | 0 | 0 | 0 |
+| アーキテクチャ検査 | 7 | 7 | 0 | 0 | 0 |
+| WSL2 Linux x64 | 489 | 489 | 0 | 0 | 0 |
+| 軽量 CLI | 224 | 224 | 0 | 0 | 0 |
+
+内訳に重複がある。Windows は C1 初回比 +54（Goal +52、製品 Shell +2）。Skip は設定依存の WSL Codex 1、実 PlantUML 1、任意ベンチマーク 7、外部の祝日 CSV 1。WSL2 の正式回帰は別の入口で、Windows の Skip を成功に読み替えていない。Linux 配置前後のクラス SHA-256 は `3f1ff72875c0dce6f924e17a6a13b551e2efc4d6a81a1a8fa9085d35aaeab468` で一致。58 コンテナ、Skip と中断 0。R63 の owner / identity と各コピー・同時変更も確認した。軽量 CLI は 218 + 6。
+
+- Maven `-Pfull,quality verify` が package を含め成功。ArchUnit、全体 Spotless、Checkstyle 違反 0、SpotBugs 指摘 0・解析エラー 0、CI 静的解析ゲート PASS。Windows 全体の所要時間 30 分 52 秒 はビルドと回帰を含む。運用時の latency 測定ではない。
+- 保存回帰には WAL の確定行を含む backup と空の専用領域への復元、壊れた backup の拒否、移行前後の照合、既存 schema 38 の writer 検査を含む。旧 JVM 36 → 37、36 → 38、37 → 38 はすべて保持中の claim / 観測 / 書込と新規起動を拒否。制御用の直接 SQL は旧 37 では通り、38 では両方拒否。これは S の R68 検証であり、全実配備中の旧プロセスの排除を証明しない。C の別 writer と起票・停止の試験は別に実施した。
+- Native 設定の静的検査は main 292、test 16、commands 38、fields 79、records 15。Native バイナリの生成・実行は行っていない。
+
+文書 52 件で相対リンク 1,108 件、見出し参照 178 件、Java メンバー 99 件、試験クラス名 73 件を解決した。9 依頼書とロードマップ、44 ケース ID の一意性、R34・R37、P8-U1=C、表の列数、コードフェンスを点検し、エラー 0。起点からの `git diff --check` も成功。初回 C1 検証文書は変更していない。
+
+## 自己レビューと判定
+
+| 判定項目 | 判定 | 根拠・制限 |
+|---|---|---|
+| R73、Goal Caller、Activation、R56 | PASS | 起票と仮公開、token と開始世代、一回の元 root、選択・停止の先後、遅延権限と handle の遮断を確認。確定前の意図と S 閉鎖を区別 |
+| R74、R57、既存 Goal | PASS | [ケース A の照合表](review-r73-r77.md#r74)のとおり。元受付を参照し、未達・停止・UNKNOWN から自動発行しない。通常の反復・承認待ち・明示再開を維持 |
+| R75、Goal 予算 | PASS | 正規親予約と同じ物理枠、commit の成否と移管・子開始を区別。補償は既存の正規条件のみ。使用量不明と後着観測を保持 |
+| R76、結果受領、永続化、UNKNOWN | PASS | 同一 DataSource、原子的 ACK と受領、C / S・独立記録・保護版の照合、通常整理後の復元を確認。元の停止や不明を再起動で解除しない |
+| R77 | PASS | [C2 の契約](review-r73-r77.md#r77) と正式依頼書を更新。並列実装と安全性実証は含まない |
+| Rei Local、Plan HTTP | PASS | 固定した Local と loopback Plan の限定製品経路。未選択・失効した能力や明示 subject のない Grant を使わない |
+| Grant、共有原資 | PASS | R34・R71 の共有制約と lifetime / per-activation、原資別上限、複数 Operation で一回の debit。既存 R69 の検査を維持 |
+| 8-A、8-B と既存機能 | PASS | 親 Host、共有口座、六 Backend、従来の Goal・通常チャット・/resume・旧経路の回帰を実施。U1〜U4、R1〜R72、P8-U1=C の変更なし |
+| 全体回帰・品質、Phase 8-C1 | PASS | 限定製品経路の最終独立レビューに提出可能。追加の利用者方針決定なし |
+| 実環境 | NOT READY | 機能の有効化は行わない |
+| main と 8-C2 | 未統合・未着手 | 最終独立レビュー承認と利用者の統合指示を待つ。統合後に次の実装依頼で着手可 |
+
+**残る検証範囲**　production Host の配備、本人性・審査権限、全 writer の運用排除、旧配備の移行と LEGACY_UNRESOLVED の解消、実認証・利用権・課金、実接続の内部 retry・Provider 停止、実効隔離、電断・実機の異常終了、Native 実バイナリ、ARM64 / DGX Spark、共有 FS・別ホスト、全正本と独立領域の同時復元は未確認。実アカウントによる推論・課金や本番 DB への操作は行っていない。今回の試験から大規模な履歴での性能保証は導かない。独立記録の検査負荷は [R76](review-r73-r77.md#r76) に記載。別 Worktree やローカル main を変更せず、push、PR 作成、merge は行っていない。
+
+## コミットとファイル
+
+起点から古い順。最後の文書コミットはこの記録自身を含むため件名を示す。
+
+```text
+adb6410a8 Fence Goal selection publication and invalidate stale dispatch authority (R73)
+d6e5fea9f Expose partial transfers and require a committed Goal receipt on the reserving worker (R75)
+71bba9e02 Exercise separate Goal ordinals for Plan HTTP groups and repair under one Grant debit
+f6e69d7ad fix(goal): verify the original checkpoint ACK, adopted response and budget across recovery (R76)
+44eb43385 test(goal): distinguish fixed steps, re-evaluation, pause and prior UNKNOWN (R74)
+e2263d5f6 fix(checkpoint): retain managed ACK revisions during cleanup and match stop revisions (R76)
+d96a8b6d1 fix(goal): reject reused ACK revisions and inconsistent completed-tool replay (R76)
+9af546d2f docs(goal): map C1 acceptance and recovery, define DAG handoff and parallel receipt checks (R74, R77)
+dc2022b37 fix(goal): fail explicitly on missing proof and preserve revocation on exceptional exits
+docs(goal): record R73-R77 final regression, quality gates and self-review
+```
+
+変更一覧（追加行、削除行、パス）。実装と試験は 15 ファイル、+1,341 / -124。検証後の変更は文書のみ。
+
+```text
+1	1	docs/agent-delegation-phase8/README.md
+2	0	docs/agent-delegation-phase8/backend-capability-matrix.md
+2	0	docs/agent-delegation-phase8/cli-and-tool-contract.md
+2	0	docs/agent-delegation-phase8/goal-dag-scheduler-dot-integration.md
+2	0	docs/agent-delegation-phase8/implementation-briefs/phase-08-c1.md
+4	0	docs/agent-delegation-phase8/implementation-briefs/phase-08-c2.md
+1	0	docs/agent-delegation-phase8/implementation-progress/README.md
+2	0	docs/agent-delegation-phase8/implementation-progress/phase-08-c1.md
+196	0	docs/agent-delegation-phase8/implementation-progress/review-r73-r77-verification.md
+112	0	docs/agent-delegation-phase8/implementation-progress/review-r73-r77.md
+1	1	docs/agent-delegation-phase8/implementation-roadmap.md
+2	0	docs/agent-delegation-phase8/parent-host-contract.md
+2	0	docs/agent-delegation-phase8/persistence-and-recovery.md
+2	0	docs/agent-delegation-phase8/phase-boundaries.md
+2	0	docs/agent-delegation-phase8/test-strategy.md
+2	0	docs/agent-delegation-phase8/upper-execution-and-activation.md
+2	0	scripts/DelegationLinux.java
+92	29	src/main/java/dev/mikoto2000/rei/checkpoint/CheckpointParentOrigin.java
+18	0	src/main/java/dev/mikoto2000/rei/checkpoint/PersistentCheckpointRepository.java
+238	23	src/main/java/dev/mikoto2000/rei/goal/GoalDelegations.java
+6	6	src/main/java/dev/mikoto2000/rei/goal/GoalRepository.java
+123	0	src/main/java/dev/mikoto2000/rei/storage/GoalAdmissionProof.java
+8	1	src/main/java/dev/mikoto2000/rei/storage/ParentActivation.java
+89	48	src/main/java/dev/mikoto2000/rei/storage/ParentBoot.java
+6	0	src/main/java/dev/mikoto2000/rei/storage/PlanRouteWitness.java
+1	1	src/main/java/dev/mikoto2000/rei/storage/ProtectedDelegationSnapshots.java
+6	1	src/main/java/dev/mikoto2000/rei/toolcontract/ParentCommands.java
+7	2	src/main/java/dev/mikoto2000/rei/toolcontract/ParentOrigin.java
+44	7	src/test/java/dev/mikoto2000/rei/core/chat/GoalParentFixture.java
+662	0	src/test/java/dev/mikoto2000/rei/goal/GoalDelegationTest.java
+39	6	src/test/java/dev/mikoto2000/rei/subagent/delegation/PlanShellExecutionTest.java
+```
+
+合計 31 ファイル、追加 1,676 行、削除 126 行。
