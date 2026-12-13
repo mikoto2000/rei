@@ -863,4 +863,168 @@ class GoalDelegationTest {
     assertThat(issued).hasValue(0);
     commands.stop();
   }
+
+  private ParentCommands singleResponse() {
+    selectAt(ignored -> {});
+    var commands = dispatch().open(owner, "task", () -> {});
+    next(commands, "one");
+    issue(commands);
+    return commands;
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "UPDATE checkpoint_parent_steps SET ack=NULL",
+        "DELETE FROM goal_delegation_receipts",
+        "UPDATE goal_delegation_receipts SET step=2",
+        "UPDATE goal_delegation_receipts SET receipt='another'",
+        "UPDATE goal_delegation_receipts SET response='another'",
+        "UPDATE goal_delegation_receipts SET digest='another'",
+        "UPDATE goal_delegation_receipts SET revision=revision+1",
+        "UPDATE checkpoint_parent_commands SET version=0",
+        "UPDATE checkpoint_parent_commands SET ordinal=1",
+        "UPDATE goal_delegation_origins SET generation='old'",
+        "UPDATE goal_delegation_origins SET principal='other'",
+        "UPDATE checkpoint_parent_commands SET digest='other';UPDATE goal_delegation_receipts SET digest='other'",
+        "DELETE FROM goal_delegation_reservations",
+        "UPDATE delegation_parent_admissions SET adopted=0",
+        "UPDATE delegation_parent_admissions SET version=0,response=NULL,digest=NULL",
+        "UPDATE delegation_parent_admissions SET local_reserved=0",
+        "UPDATE delegation_parent_admissions SET child='another'",
+        "UPDATE delegation_parent_roots SET stop_version=0",
+        "child-proof"
+      })
+  void completeCountsNeverReplaceReceiptEvidence(String fault) throws Exception {
+    var commands = singleResponse();
+    save(commands);
+    commands.stop();
+    goals.delegations().close(goal);
+    assertThat(goals.delegations().pending(goal.id())).isFalse();
+    if (fault.equals("child-proof")) {
+      var receipt =
+          goals
+              .jdbc()
+              .sql("SELECT receipt FROM goal_delegation_receipts")
+              .query(String.class)
+              .single();
+      java.nio.file.Files.delete(dir.resolve("proof").resolve("child-" + receipt));
+    } else if (fault.startsWith("UPDATE delegation_parent")) storageUpdate(fault);
+    else for (var statement : fault.split(";")) goals.jdbc().sql(statement).update();
+    assertThat(goals.delegations().pending(goal.id())).isTrue();
+    assertThat(goals.delegations().progress(goal.id())).containsEntry("integrity", "INCONSISTENT");
+    boot.close();
+    assertThatThrownBy(
+            () -> {
+              try (var unexpected =
+                  new ParentBoot(storage, checkpoints.parentOrigin(), dir.resolve("proof"))) {
+                assertThat(unexpected.installed()).isTrue();
+              }
+            })
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(issued).hasValue(1);
+  }
+
+  @Test
+  void rollbackAfterBothInsertsAndRestartCannotReissue() throws Exception {
+    var commands = singleResponse();
+    goals
+        .jdbc()
+        .sql(
+            "CREATE TRIGGER after_receipt AFTER INSERT ON goal_delegation_receipts BEGIN SELECT RAISE(ABORT,'fault'); END")
+        .update();
+    assertThatThrownBy(() -> save(commands)).isInstanceOf(RuntimeException.class);
+    assertThat(count("checkpoint_revisions WHERE event LIKE 'raw-results:%'")).isZero();
+    assertThat(count("checkpoint_parent_commands WHERE state='SAVED'")).isOne();
+    assertThat(count("goal_delegation_receipts")).isZero();
+    boot.close();
+    boot = new ParentBoot(storage, checkpoints.parentOrigin(), dir.resolve("proof"));
+    assertThatThrownBy(() -> issue(commands)).isInstanceOf(IllegalStateException.class);
+    assertThat(issued).hasValue(1);
+  }
+
+  @Test
+  void twoSourcesPointingAtTheSameFileCannotShareTheAck() {
+    var separate =
+        new GoalRepository(new DriverManagerDataSource(data.getUrl()), Clock.systemUTC());
+    assertThatThrownBy(() ->
+            separate
+                .delegations()
+                .select(
+                    goal,
+                    "local-shell",
+                    "v1",
+                    Instant.now().plusSeconds(60),
+                    List.of(LOCAL),
+                    boot,
+                    () -> {}))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(count("goal_delegation_origins")).isZero();
+  }
+
+  @Test
+  void reopenedReadersMayVerifyButCannotIssueOrRepairReceipts() throws Exception {
+    var commands = singleResponse();
+    save(commands);
+    commands.stop();
+    goals.delegations().close(goal);
+    goals.stop(claim, "BLOCKED", "unmet");
+    boot.close();
+    var another = new DriverManagerDataSource(data.getUrl());
+    var reopened = new GoalRepository(another, Clock.systemUTC());
+    assertThat(reopened.delegations().progress(goal.id())).containsEntry("integrity", "UNVERIFIED");
+    assertThat(reopened.delegations().pending(goal.id())).isTrue();
+    boot =
+        new ParentBoot(
+            storage,
+            new PersistentCheckpointRepository(another, new CheckpointProperties()).parentOrigin(),
+            dir.resolve("proof"));
+    reopened.delegations().attach(boot);
+    assertThat(reopened.delegations().progress(goal.id())).containsEntry("integrity", "MATCHED");
+    assertThat(reopened.delegations().pending(goal.id())).isFalse();
+    assertThatThrownBy(() -> reopened.claim("project", goal.id()))
+        .isInstanceOf(IllegalStateException.class);
+    reopened.jdbc().sql("UPDATE agent_goals SET objective='different'").update();
+    assertThatThrownBy(() -> reopened.verifiedWithoutRun("project", goal.id(), "changed"))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(reopened.get("project", goal.id()).status()).isEqualTo("BLOCKED");
+    assertThat(issued).hasValue(1);
+  }
+
+  @Test
+  void changedPreviousReceiptClosesTheNextModelStep() {
+    var commands = accepted();
+    issue(commands);
+    save(commands);
+    assertThat(goals.delegations().progress(goal.id())).containsEntry("integrity", "PARTIAL");
+    goals.jdbc().sql("UPDATE goal_delegation_receipts SET digest='other'").update();
+    assertThatThrownBy(commands::beforeModel).isInstanceOf(RuntimeException.class);
+    assertThat(count("checkpoint_parent_steps")).isOne();
+    assertThat(issued).hasValue(1);
+    commands.stop();
+  }
+
+  @Test
+  void restoredStorageWithAClaimButWithoutTheSavedVersionCannotComplete() throws Exception {
+    var commands = singleResponse();
+    save(commands);
+    commands.stop();
+    goals.delegations().close(goal);
+    goals.stop(claim, "BLOCKED", "unmet");
+    boot.close();
+    storageUpdate(
+        "UPDATE delegation_parent_admissions SET version=0,response=NULL,digest=NULL,adopted=0");
+    assertThatThrownBy(() -> goals.verifiedWithoutRun("project", goal.id(), "later"))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(
+            () -> {
+              try (var unexpected =
+                  new ParentBoot(storage, checkpoints.parentOrigin(), dir.resolve("proof"))) {
+                assertThat(unexpected.installed()).isTrue();
+              }
+            })
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(count("goal_delegation_receipts")).isOne();
+    assertThat(issued).hasValue(1);
+  }
 }

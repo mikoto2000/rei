@@ -112,6 +112,7 @@ public final class ParentActivation implements ParentCommands {
         touch(c);
         return null;
       });
+      if (source != null) boot.checkGoal(key);
       step = boot.origin.begin(key);
       slots = List.of();
       return null;
@@ -258,7 +259,11 @@ public final class ParentActivation implements ParentCommands {
   @Override
   public String invoke(int ordinal, Supplier<String> callback) {
     var slot = slots.get(ordinal);
-    if (!guard(() -> boot.origin.claim(key, slot))) return replay(slot);
+    if (!guard(
+        () -> {
+          if (source != null) boot.checkGoal(key);
+          return boot.origin.claim(key, slot);
+        })) return replay(slot);
     var command = new Command(slot);
     String value = ScopedValue.where(CURRENT, command).call(callback::get);
     var ref =
@@ -303,6 +308,7 @@ public final class ParentActivation implements ParentCommands {
         boot.childWitness(key, slot.receipt());
         java.util.Objects.requireNonNull(permissions.get(slot.receipt())).run();
       }
+      if (source != null) boot.checkGoal(key);
       ScopedValue.where(ParentOrigin.ACK, ack).run(save);
       return null;
     });

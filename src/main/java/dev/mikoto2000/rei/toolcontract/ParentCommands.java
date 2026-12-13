@@ -16,6 +16,11 @@ public interface ParentCommands {
   ScopedValue<java.util.Optional<Host>> SELECTED = ScopedValue.newInstance();
 
   interface Installation extends Authority {
+    boolean uses(javax.sql.DataSource source);
+
+    Runnable goalReceipts(
+        String project, String session, String goal, String root, int expected, boolean decision);
+
     ParentCommands openGoal(
         String project, String session, String parent, String task, Origin origin, Runnable active);
 
@@ -26,7 +31,7 @@ public interface ParentCommands {
   interface Origin extends Runnable {
     String goalId();
 
-    String revision();
+    String authority();
 
     void registered(String root);
 

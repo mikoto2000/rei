@@ -350,7 +350,7 @@ public class GoalRepository {
     db.sql(
             "CREATE TABLE IF NOT EXISTS agent_goal_history(sequence INTEGER PRIMARY KEY AUTOINCREMENT,goal TEXT NOT NULL,status TEXT NOT NULL,reason TEXT NOT NULL,timestamp INTEGER NOT NULL)")
         .update();
-    delegations = new GoalDelegations(this, clock);
+    delegations = new GoalDelegations(this, clock, source);
   }
 
   /** 行。 */
@@ -933,10 +933,10 @@ public class GoalRepository {
   public Goal stop(Claim claim, String state, String reason) {
     if (!Set.of("COMPLETED", "FAILED", "PAUSED", "BLOCKED", "WAITING_APPROVAL").contains(state))
       throw new IllegalArgumentException("Invalid Goal state");
+    var receipts = state.equals("COMPLETED") ? delegations.completion(claim.goal().id()) : null;
     transaction.executeWithoutResult(status -> {
       delegations.requireClosed(claim.goal().id());
-      if (state.equals("COMPLETED") && delegations.pending(claim.goal().id()))
-        throw new IllegalStateException("Missing Goal receipt");
+      if (receipts != null) receipts.run();
       String effectiveState = state;
       String effectiveReason = reason;
       if (state.equals("COMPLETED")) {
@@ -1002,8 +1002,9 @@ public class GoalRepository {
         expected.completion() == null ? null : completionEncode(expected.completion());
     String proof =
         expected.completionProof() == null ? null : completionEncode(expected.completionProof());
+    var receipts = delegations.completion(id);
     transaction.executeWithoutResult(status -> {
-      if (delegations.pending(id)) throw new IllegalStateException("Missing Goal receipt");
+      receipts.run();
       get(project, id);
       String reason = verifiedReason;
       if (db.sql(

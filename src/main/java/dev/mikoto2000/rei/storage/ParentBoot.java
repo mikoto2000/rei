@@ -302,9 +302,7 @@ public final class ParentBoot
     // A single managed start per Goal. A rollback, new claim or checkpoint cannot mint another
     // root.
     String root = ParentActivation.digest(java.util.List.of("goal/v1", project, source.goalId()));
-    var key =
-        new Key(
-            root, project, session, "local-shell", parent, task, "goal/v1/" + source.revision());
+    var key = new Key(root, project, session, "local-shell", parent, task, source.authority());
     return openRoot(
         key,
         () -> {
@@ -358,50 +356,85 @@ public final class ParentBoot
     }
   }
 
-  private java.util.List<ParentOrigin.Evidence> goalAdmissions(Key k) {
-    return db.read(c -> {
-      var admissions = new ArrayList<ParentOrigin.Evidence>();
-      try (var s =
-              statement(
-                  c,
-                  """
-                  SELECT a.*,coalesce(s.reserved,a.local_reserved) AS held,coalesce(s.call_slots,1) AS calls
-                  FROM delegation_parent_admissions a LEFT JOIN delegation_shell_activations s ON s.attempt=a.attempt
-                  WHERE a.root=?
-                  """,
-                  k.root());
-          var r = s.executeQuery()) {
-        while (r.next()) {
-          require("goal".equals(r.getString("path")));
-          var attempt = r.getString("attempt");
-          var plan = r.getString("plan");
-          if (attempt == null) {
-            attempt = r.getString("child");
-            plan =
-                ParentActivation.digest(
-                    java.util.List.of(
-                        r.getString("input"), r.getString("agent"), r.getString("profile"), plan));
+  @Override
+  public boolean uses(javax.sql.DataSource source) {
+    return origin.uses(source);
+  }
+
+  @Override
+  public Runnable goalReceipts(
+      String project, String session, String goal, String root, int expected, boolean decision) {
+    require(
+        !inside()
+            && ParentActivation.digest(java.util.List.of("goal/v1", project, goal)).equals(root));
+    verify();
+    require(installed());
+    var k =
+        db.read(c -> {
+          try (var q =
+                  statement(
+                      c,
+                      """
+                      SELECT parent,owner,authority FROM delegation_parent_roots
+                      WHERE root=? AND project=? AND session=? AND principal='local-shell'
+                      """,
+                      root,
+                      project,
+                      session);
+              var r = q.executeQuery()) {
+            require(r.next());
+            return new Key(
+                root,
+                project,
+                session,
+                "local-shell",
+                r.getString(1),
+                r.getString(2),
+                r.getString(3));
           }
-          var response =
-              r.getInt("version") == 1
-                  ? new ProtectedDelegationSnapshots.Ref(
-                          r.getString("response"), r.getString("digest"))
-                      .encoded()
-                  : "";
-          admissions.add(
-              new ParentOrigin.Evidence(
-                  r.getString("receipt"),
-                  r.getString("input"),
-                  r.getString("slot"),
-                  attempt,
-                  plan,
-                  r.getInt("held"),
-                  r.getInt("calls"),
-                  response));
-        }
-      }
-      return admissions;
-    });
+        });
+    require(k.authority().startsWith("goal/v2/"));
+    witness(name(k), k);
+    if (decision || Files.exists(directory.resolve(name(k) + ".done"))) requireStop(k);
+    var items = GoalAdmissionProof.read(db, k, decision ? new java.util.HashSet<>() : null);
+    for (var item : items) childWitness(k, item.receipt());
+    return () -> require(!failed && installed() && origin.verifyGoal(k, items) == expected);
+  }
+
+  private void requireStop(Key k) {
+    String request = ParentActivation.digest(java.util.List.of("stop/v1", k.root()));
+    var done = directory.resolve(name(k) + ".done");
+    try {
+      require(
+          "REQUESTED".equals(acceptance(k.root()))
+              && Files.isRegularFile(done, LinkOption.NOFOLLOW_LINKS)
+              && Files.readString(done).equals(request)
+              && origin.closed(k.root(), request));
+    } catch (IOException e) {
+      throw new IllegalStateException("Goal stop proof unavailable", e);
+    }
+    require(
+        db.read(c -> {
+          try (var q =
+                  statement(
+                      c,
+                      """
+                      SELECT 1 FROM delegation_parent_roots r JOIN delegation_parent_stops s USING(root)
+                      WHERE r.root=? AND r.state='CLOSED' AND r.epoch=2 AND r.stop_version=1
+                        AND s.version=r.stop_version AND s.request=?
+                      """,
+                      k.root(),
+                      request);
+              var row = q.executeQuery()) {
+            return row.next();
+          }
+        }));
+  }
+
+  void checkGoal(Key k) {
+    var items = GoalAdmissionProof.read(db, k, null);
+    for (var item : items) childWitness(k, item.receipt());
+    origin.verifyGoal(k, items);
   }
 
   private void recover() throws IOException {
@@ -426,9 +459,17 @@ public final class ParentBoot
           return found;
         });
     var expected = new java.util.HashSet<String>();
+    var scopes = new java.util.HashSet<String>();
     for (Key k : roots) {
       expected.add(name(k));
-      if (k.authority().startsWith("goal/v1/")) origin.verifyGoal(k, goalAdmissions(k));
+      if (k.authority().startsWith("goal/")) {
+        try {
+          origin.verifyGoal(k, GoalAdmissionProof.read(db, k, scopes));
+          if (Files.exists(directory.resolve(name(k) + ".done"))) requireStop(k);
+        } catch (RuntimeException e) {
+          throw new IllegalStateException("Goal recovery conflict", e);
+        }
+      }
       if (Files.exists(directory.resolve(name(k) + ".done"))) {
         String done = Files.readString(directory.resolve(name(k) + ".done"));
         require(origin.closed(k.root(), done));

@@ -17,7 +17,20 @@ public final class GoalDelegations {
   private final Clock clock;
   private final Map<String, Permit> selections = new ConcurrentHashMap<>();
 
-  GoalDelegations(GoalRepository goals, Clock clock) {
+  private final javax.sql.DataSource data;
+  private volatile ParentCommands.Installation reader;
+
+  /** Reattach the original evidence reader after boot without granting execution. */
+  public synchronized void attach(ParentCommands.Installation installation) {
+    require(
+        installation.installed()
+            && installation.uses(data)
+            && (reader == null || reader == installation || !reader.installed()));
+    reader = installation;
+  }
+
+  GoalDelegations(GoalRepository goals, Clock clock, javax.sql.DataSource data) {
+    this.data = data;
     this.goals = goals;
     this.clock = clock;
     goals
@@ -165,6 +178,7 @@ public final class GoalDelegations {
             && !inputs.isEmpty()
             && inputs.size() <= 16
             && installation.installed());
+    attach(installation);
     current.run();
     var reservations = new GoalDelegationReservations(goals);
     var expected = List.copyOf(inputs);
@@ -176,7 +190,15 @@ public final class GoalDelegations {
                 fingerprint, principal, policy, deadline.toString(), generation, digest(expected)));
     var permit =
         new Permit(
-            goal, installation, current, deadline, expected, fingerprint, revision, reservations);
+            goal,
+            installation,
+            current,
+            deadline,
+            expected,
+            fingerprint,
+            revision,
+            generation,
+            reservations);
     goals.atomic(() -> {
       goals
           .jdbc()
@@ -257,7 +279,7 @@ public final class GoalDelegations {
             .sql(
                 """
                 SELECT o.generation,o.revision,o.attempt,o.run,o.root,o.stage,o.required,o.frozen,o.deadline,
-                  a.max_calls-a.used AS remainingCalls,
+                  a.project,a.session,a.max_calls-a.used AS remainingCalls,
                   (SELECT count(*) FROM goal_delegation_receipts r WHERE r.root=o.root) AS received
                 FROM goal_delegation_origins o JOIN agent_goals a ON a.id=o.goal WHERE o.goal=?
                 """)
@@ -280,8 +302,10 @@ public final class GoalDelegations {
             .param(id)
             .query()
             .listOfRows());
+    var integrity = integrity(id, goal);
+    result.put("integrity", integrity);
     String recovery = "RECEIVED";
-    if (pending(id)) {
+    if (!integrity.equals("MATCHED")) {
       if (goal.get("run") == null && Integer.valueOf(0).equals(goal.get("frozen")))
         recovery = "NOT_STARTED";
       else recovery = "RECONCILE_ONLY";
@@ -290,21 +314,69 @@ public final class GoalDelegations {
     return result;
   }
 
-  boolean pending(String id) {
-    return goals
+  private String integrity(String id, Map<String, Object> entry) {
+    int received = ((Number) entry.get("received")).intValue();
+    if (entry.get("root") == null) return received == 0 ? "NONE" : "INCONSISTENT";
+    var proof = reader;
+    if (proof == null || !proof.installed()) return "UNVERIFIED";
+    try {
+      proof
+          .goalReceipts(
+              (String) entry.get("project"),
+              (String) entry.get("session"),
+              id,
+              (String) entry.get("root"),
+              received,
+              false)
+          .run();
+      if (received == 0) return "NONE";
+      return received == ((Number) entry.get("required")).intValue() ? "MATCHED" : "PARTIAL";
+    } catch (RuntimeException inconsistent) {
+      return "INCONSISTENT";
+    }
+  }
+
+  // Read immutable S evidence before taking the C writer. Run the final C comparison inside it.
+  Runnable completion(String id) {
+    var entry =
+        goals
             .jdbc()
             .sql(
                 """
-                SELECT count(*) FROM goal_delegation_origins g WHERE goal=?
-                AND required<>(SELECT count(*) FROM goal_delegation_receipts r WHERE r.root=g.root)
+                SELECT a.project,a.session,g.root,g.required,g.definition FROM goal_delegation_origins g
+                JOIN agent_goals a ON a.id=g.goal WHERE g.goal=?
                 """)
             .param(id)
-            .query(Integer.class)
-            .single()
-        != 0;
+            .query()
+            .listOfRows();
+    if (entry.isEmpty()) return () -> require(!selected(id));
+    var row = entry.getFirst();
+    var proof = reader;
+    require(proof != null && row.get("root") != null);
+    String project = (String) row.get("project");
+    var verify =
+        proof.goalReceipts(
+            project,
+            (String) row.get("session"),
+            id,
+            (String) row.get("root"),
+            ((Number) row.get("required")).intValue(),
+            true);
+    return () -> {
+      require(row.get("definition").equals(definition(goals.get(project, id))));
+      verify.run();
+    };
   }
 
-  /** Never enter the parent lock while holding a Goal transaction. */
+  boolean pending(String id) {
+    try {
+      completion(id).run();
+      return false;
+    } catch (RuntimeException unavailable) {
+      return true;
+    }
+  }
+
   void close(GoalRepository.Goal goal) {
     var permit = selections.get(goal.id());
     if (permit != null) {
@@ -331,7 +403,8 @@ public final class GoalDelegations {
                       .sql(
                           """
                           SELECT count(*) FROM checkpoint_parent_origins p JOIN goal_delegation_origins g USING(root)
-                          WHERE g.goal=? AND p.root=? AND p.parent=g.run AND p.authority='goal/v1/'||g.revision
+                          WHERE g.goal=? AND p.root=? AND p.parent=g.run
+                          AND (p.authority='goal/v1/'||g.revision OR p.authority='goal/v2/'||g.revision||'/'||g.generation||'/'||g.required||'/'||g.goal||'/'||g.definition)
                           AND p.intent IS NOT NULL AND p.confirmed=p.intent
                           """)
                       .params(goal.id(), bound)
@@ -422,6 +495,7 @@ public final class GoalDelegations {
     final List<String> inputs;
     final String fingerprint;
     final String revision;
+    final String generation;
     final GoalDelegationReservations reservations;
     ParentCommands commands;
     volatile boolean closing;
@@ -435,6 +509,7 @@ public final class GoalDelegations {
         List<String> inputs,
         String fingerprint,
         String revision,
+        String generation,
         GoalDelegationReservations reservations) {
       this.reservations = reservations;
       this.goal = goal;
@@ -444,6 +519,7 @@ public final class GoalDelegations {
       this.inputs = inputs;
       this.fingerprint = fingerprint;
       this.revision = revision;
+      this.generation = generation;
     }
   }
 
@@ -468,7 +544,18 @@ public final class GoalDelegations {
     }
 
     @Override
-    public String revision() {
+    public String authority() {
+      return String.join(
+          "/",
+          "goal/v2",
+          revision(),
+          permit.generation,
+          Integer.toString(permit.inputs.size()),
+          goalId(),
+          permit.fingerprint);
+    }
+
+    private String revision() {
       return permit.revision;
     }
 
@@ -544,6 +631,11 @@ public final class GoalDelegations {
     @Override
     public void receive(long step) {
       require(
+          org.springframework.transaction.support.TransactionSynchronizationManager
+                  .isActualTransactionActive()
+              && org.springframework.transaction.support.TransactionSynchronizationManager
+                  .hasResource(data));
+      require(
           goals
                   .jdbc()
                   .sql(
@@ -595,9 +687,18 @@ public final class GoalDelegations {
                         .sql(
                             """
                             SELECT count(*) FROM goal_delegation_origins WHERE goal=? AND revision=? AND run=? AND attempt=1 AND frozen=0
-                              AND coalesce(root,'')=? AND (root IS NULL OR (task=? AND stage=?))
+                              AND generation=? AND required=? AND definition=? AND coalesce(root,'')=? AND (root IS NULL OR (task=? AND stage=?))
                             """)
-                        .params(goalId(), revision(), run, root == null ? "" : root, task, stage)
+                        .params(
+                            goalId(),
+                            revision(),
+                            run,
+                            permit.generation,
+                            permit.inputs.size(),
+                            permit.fingerprint,
+                            root == null ? "" : root,
+                            task,
+                            stage)
                         .query(Integer.class)
                         .single()
                     == 1);

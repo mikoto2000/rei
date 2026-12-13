@@ -31,9 +31,12 @@ public interface ParentOrigin {
       String plan,
       int reserved,
       int calls,
-      String response) {}
+      String response,
+      String digest) {}
 
-  void verifyGoal(Key key, List<Evidence> admissions);
+  boolean uses(javax.sql.DataSource source);
+
+  int verifyGoal(Key key, List<Evidence> admissions);
 
   void register(Key key);
 

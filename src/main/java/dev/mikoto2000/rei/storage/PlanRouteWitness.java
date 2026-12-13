@@ -143,6 +143,12 @@ final class PlanRouteWitness {
     checkHistory(c, scope);
   }
 
+  void requireIssued(String operation) throws IOException {
+    String key = "op-" + UUID.fromString(operation);
+    if (!recorded(key) || !"issued".equals(Files.readString(directory.resolve(key))))
+      throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+  }
+
   void issue(String installation, String operation) throws IOException {
     if (!recorded("managed")
         || !Files.readString(directory.resolve("managed")).equals(installation)
