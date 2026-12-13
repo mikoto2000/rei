@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.delegationplan;
 
+import dev.mikoto2000.rei.storage.GrantBook;
 import dev.mikoto2000.rei.storage.SqliteDelegationLedger;
 import dev.mikoto2000.rei.subagent.SubAgentRunner;
 import dev.mikoto2000.rei.subagent.delegation.DelegationAdministration;
@@ -27,10 +28,20 @@ final class PlanStandingGrants {
   private final Clock clock;
   private final String boot = java.util.UUID.randomUUID().toString();
 
-  PlanStandingGrants(SqliteDelegationLedger ledger, DelegationApprovalPort approvals, Clock clock) {
+  final GrantBook book;
+  private final java.util.function.Function<String, String> generation;
+
+  PlanStandingGrants(
+      SqliteDelegationLedger ledger,
+      DelegationApprovalPort approvals,
+      Clock clock,
+      GrantBook book,
+      java.util.function.Function<String, String> generation) {
     this.ledger = ledger;
     this.approvals = approvals;
     this.clock = clock;
+    this.book = book;
+    this.generation = generation;
   }
 
   private static String hash(List<String> fields) {
@@ -44,13 +55,70 @@ final class PlanStandingGrants {
     }
   }
 
+  GrantBook.Candidate candidate(
+      ReadingRun owner,
+      DelegationAdministration.External resolved,
+      PlanDisclosure.Profile profile,
+      DelegationDefinitions.Grant grant) {
+    if (resolved.profile().spawned() || !grant.projects().contains(owner.projectId()))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var fields = new java.util.TreeMap<String, Object>();
+    fields.put(
+        "owner", List.of(owner.projectId(), owner.conversationId(), PlanDisclosure.PRINCIPAL));
+    fields.put("id", grant.id());
+    fields.put("config", resolved.snapshot().revision());
+    fields.put("authority", generation.apply(profile.billingScope()));
+    fields.put("profileRevision", profile.revision());
+    fields.put(
+        "identity",
+        List.of(
+            resolved.role().definition().id(),
+            resolved.agent(),
+            resolved.profile().id(),
+            profile.model(),
+            resolved.policy().id()));
+    fields.put(
+        "destination",
+        List.of(
+            "plan-http",
+            profile.account(),
+            profile.registration(),
+            profile.billingScope(),
+            resolved.profile().billingRoute()));
+    fields.put("operations", List.of("dispatch", "snapshot-send"));
+    fields.put("expires", grant.expires().toString());
+    fields.put("perActivation", grant.perActivation());
+    fields.put("lifetime", grant.lifetime());
+    fields.put("subjects", grant.subjects().stream().sorted().toList());
+    fields.put("projects", grant.projects().stream().sorted().toList());
+    fields.put("roles", grant.roles().stream().sorted().toList());
+    fields.put("agents", grant.agents().stream().sorted().toList());
+    fields.put("profiles", grant.profiles().stream().sorted().toList());
+    fields.put("accounts", grant.accounts().stream().sorted().toList());
+    fields.put("routes", grant.routes().stream().sorted().toList());
+    fields.put("purposes", grant.purposes().stream().sorted().toList());
+    fields.put("paths", grant.paths().stream().sorted().toList());
+    try {
+      return new GrantBook.Candidate(
+          PlanDisclosure.scope(owner),
+          profile.billingScope(),
+          grant.id(),
+          resolved.snapshot().revision(),
+          dev.mikoto2000.rei.storage.StorageDatabase.JSON.writeValueAsString(fields),
+          grant.lifetime());
+    } catch (java.io.IOException failure) {
+      throw new IllegalStateException(failure);
+    }
+  }
+
   Authority prepare(
       ReadingRun owner,
       DelegationAdministration.External resolved,
       PlanDisclosure.Profile profile,
       DelegationDefinitions.Grant grant,
       boolean create,
-      String subject) {
+      String subject,
+      String receipt) {
     if (!grant.expires().isAfter(clock.instant())
         || !grant.projects().contains(owner.projectId())
         || (!create && !grant.subjects().contains(subject))
@@ -60,22 +128,16 @@ final class PlanStandingGrants {
         || !grant.accounts().contains(profile.account())
         || !grant.routes().contains(resolved.profile().billingRoute()))
       throw new DelegationProblem(Code.PROFILE_DENIED);
-    // One standing authority per verified provider subject. Renames and new sessions cannot mint
-    // capacity.
-    String lineage = "plan-authority-" + hash(List.of(profile.billingScope()));
-    String digest =
-        hash(
-            List.of(
-                lineage,
-                owner.projectId(),
-                owner.conversationId(),
-                grant.id(),
-                profile.revision(),
-                profile.registration(),
-                profile.billingScope(),
-                resolved.agent(),
-                resolved.profile().id(),
-                profile.model()));
+    var selection =
+        book.select(
+            candidate(owner, resolved, profile, grant),
+            "plan-authority-" + hash(List.of(profile.billingScope())),
+            receipt,
+            create,
+            boot,
+            clock.instant());
+    String lineage = selection.lineage();
+    String digest = selection.digest();
     if (!create && !ledger.grantActive(lineage, digest, clock.instant()))
       throw new DelegationProblem(Code.APPROVAL_REQUIRED);
     var record =
@@ -89,7 +151,8 @@ final class PlanStandingGrants {
                 owner.runId(),
                 grant.expires()),
             boot,
-            create);
+            create,
+            selection);
     var approver =
         SubAgentRunner.shellDelegationOwner(
             record.run(), owner.conversationId(), owner.projectRoot(), owner.projectId());
@@ -100,6 +163,14 @@ final class PlanStandingGrants {
             " | ",
             "Standing Plan HTTP authorization",
             grant.id(),
+            "purpose " + selection.purpose(),
+            "lineage " + lineage,
+            "review " + selection.receipt(),
+            "binding " + digest,
+            "owner " + owner.projectId() + "/" + owner.conversationId(),
+            "role " + resolved.role().definition().id(),
+            "profile " + resolved.profile().id(),
+            "revision " + resolved.snapshot().revision(),
             resolved.agent(),
             profile.account(),
             resolved.profile().billingRoute(),
@@ -138,6 +209,7 @@ final class PlanStandingGrants {
               g.lifetime(),
               g.expires()),
           authority.approver().runId(),
+          clock.instant(),
           action ->
               approvals.withPreparedFence(
                   authority.approver(), authority.binding(), authority.decision(), action));
@@ -181,7 +253,8 @@ final class PlanStandingGrants {
         profile,
         matches.getFirst(),
         false,
-        parent ? "parent-run" : PlanDisclosure.PRINCIPAL);
+        parent ? "parent-run" : PlanDisclosure.PRINCIPAL,
+        null);
   }
 
   void withFence(Authority grant, Runnable action) {

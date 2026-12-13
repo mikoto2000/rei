@@ -1,5 +1,7 @@
 # 上位機能から見た六つの Backend
 
+[発行経路と writer の一覧](implementation-progress/review-r68-r72.md#writer-対応表)を参照。複数 Standing Grant は管理 Plan HTTP 固定レビューだけに対応する。手動の別 Backend でも同じ原資に属する限り共有上限と発行停止を引き継ぐ。
+
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。Local は一購読の能力と[使用量の方式](implementation-progress/review-r63-r67.md#r65)を別々に確認する。実接続は未実証。
 
 [統合時の比較](../agent-delegation-phase1/implementation-progress/phase-07-b-backend-sharing.md)を起点に、管理された新経路だけを比較する。**済** は現実装、**試** は製品 Fixture の既存証拠、**実** は範囲を限定した実体確認、A〜F は Phase 8 案、10 は Copilot 後続、**無** は非対応、**禁** は契約上許可しない操作、**未** は未検証。空白を許可と解釈しない。

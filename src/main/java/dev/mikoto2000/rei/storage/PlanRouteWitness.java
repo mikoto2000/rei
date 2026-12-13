@@ -94,6 +94,55 @@ final class PlanRouteWitness {
     }
   }
 
+  private String grantMark(long serial) throws IOException {
+    if (serial == 0) return "";
+    String key = "grant-" + serial;
+    var path = directory.resolve(key);
+    if (!recorded(key) || Files.size(path) != 132)
+      throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    String value = Files.readString(path);
+    if (!value.matches("v2:[a-f0-9]{64}:[a-f0-9]{64}"))
+      throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    return value;
+  }
+
+  void seal(Connection c, String scope, long serial) throws IOException, SQLException {
+    String prior = grantMark(serial - 1);
+    try (var q =
+            SqliteDelegationLedger.statement(
+                c, GrantProof.HISTORY + " AND e.serial=?", scope, serial);
+        var r = q.executeQuery()) {
+      if (!r.next() || recorded("grant-" + serial))
+        throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+      mark("grant-" + serial, GrantProof.mark(r, prior, GrantProof.projection(c, scope)));
+    }
+  }
+
+  void verifyGrants(Connection c, String scope, long serial) throws SQLException, IOException {
+    if (serial == 0
+        && !recorded("grant-1")
+        && GrantBook.limit(c, scope) == 0
+        && GrantBook.count(c, "SELECT count(*) FROM delegation_grant_history WHERE scope=?", scope)
+            == 0) return;
+    long seen = 0;
+    String previous = "";
+    try (var q =
+            SqliteDelegationLedger.statement(c, GrantProof.HISTORY + " ORDER BY e.serial", scope);
+        var r = q.executeQuery()) {
+      while (r.next()) {
+        String value = grantMark(++seen);
+        String projection =
+            seen == serial ? GrantProof.projection(c, scope) : value.substring(3, 67);
+        if (r.getLong(1) != seen || !value.equals(GrantProof.mark(r, previous, projection)))
+          throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+        previous = value;
+      }
+    }
+    if (seen == 0 || seen != serial || recorded("grant-" + (seen + 1)))
+      throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    checkHistory(c, scope);
+  }
+
   void issue(String installation, String operation) throws IOException {
     if (!recorded("managed")
         || !Files.readString(directory.resolve("managed")).equals(installation)

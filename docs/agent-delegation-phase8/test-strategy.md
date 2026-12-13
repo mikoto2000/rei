@@ -1,5 +1,7 @@
 # Phase 8 受け入れ試験
 
+8-B 以降は [R68〜R72 の検証記録](implementation-progress/review-r68-r72-verification.md)にある旧 JVM、予約・発行・現値の部分復元、原資別の上限縮小、保留の各試験を B1〜B4・R58a〜c と併せて実施する。
+
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。[R63〜R66 の必須回帰](implementation-progress/review-r63-r67-verification.md)を A1〜A3、R56、R57 に加える。R57c の 20 は設計例。標準 HTTP Fixture は 34 × 2 = 68 で再配送増分 0 を検証する。
 
 以下は**後続で作る試験**。既存の根拠は[現行調査](current-implementation-inventory.md)。今回の実行結果ではない。各行は public 入口からの期待値と、台帳を直接検査する条件を組にする。

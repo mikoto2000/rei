@@ -57,3 +57,7 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 2. 旧 Session・要求版・認可・実行・評価・受領・未受領成果、未マージ成果、Worktree の所有権、全 ref / OID、commit / merge の既存 claim または相当証拠を突合。存在しない証跡を作らず、不明副作用、独立 witness、使用量不明、曝露、未解消の参照を保護する。係属案件の照会・復旧担当を失わせない。
 3. R33 の原資別の発行所有権を証明し、旧新二重受付を防止。復元と切り戻し rehearsal で ID・件数・digest・残枠・Git 状態を比較する。新規受付切替後も旧 ID は元 owner に残す。代替と同等性 PASS、対象配備の実証、残件の安全な解消、復元・監査・個別承認が揃った対象だけ撤去 GO。欠ければ HOLD。無断の新旧再送、reset、成果削除を行わない。
 4. 旧専用データの処分 U4 は撤去判断から独立。dry-run、バックアップ、復元証明、保持・参照検査と別承認を省略しない。
+
+## Phase 9 の旧系列と発行所有権
+
+[R70 の正規解消手順](../../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r70)を必須とする。schema 37 の LEGACY_UNRESOLVED、原資不明の全 Plan 保留、旧形式の証跡を含む配備で検証する。[R68 の全 writer](../../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r68) の停止・旧版排除と [R69 の履歴・現在投影・独立領域](../../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r69) の対応を先に証明する。旧 lineage、消費、失効、使用量不明、UNKNOWN、外部曝露を保全し、管理者審査と将来分の人間決定を分離する。片側復元、切り戻しと二重発行禁止を実証する。欠落時は保留を維持し、有効化、旧受付の撤去、旧データ処分を個別に判定する。

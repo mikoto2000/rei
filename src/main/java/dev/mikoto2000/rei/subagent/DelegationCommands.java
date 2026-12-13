@@ -139,12 +139,44 @@ public final class DelegationCommands {
     @Option(names = "--expect")
     String revision;
 
+    @Option(names = "--kind")
+    String kind;
+
+    @Option(names = "--purpose")
+    String purpose;
+
+    @Option(names = "--reason")
+    String reason;
+
+    @Option(names = "--serial")
+    Long serial;
+
+    @Option(names = "--grant-revision")
+    Long version;
+
+    @Option(names = "--review")
+    String review;
+
+    @Option(names = "--activation")
+    String activation;
+
+    @Option(names = "--limit")
+    Integer limit;
+
     public Integer call() {
       return root.delegationOutput(() -> {
-        if (!java.util.Set.of("list", "apply", "revoke").contains(action)
+        if (!java.util.Set.of(
+                    "list", "apply", "revoke", "review", "compare", "limit", "split", "merge")
+                .contains(action)
             || ("list".equals(action) != (id == null)))
           throw new DelegationProblem(Code.INVALID_ARGUMENTS);
-        return root.fixedPlans().grants(root.manualDelegationOwner(), action, id, revision);
+        return root.fixedPlans()
+            .manageGrants(
+                root.manualDelegationOwner(),
+                action,
+                id,
+                new dev.mikoto2000.rei.toolcontract.FixedPlanShell.GrantChange(
+                    revision, kind, purpose, reason, serial, version, review, activation, limit));
       });
     }
   }

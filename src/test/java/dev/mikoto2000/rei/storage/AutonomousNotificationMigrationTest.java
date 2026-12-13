@@ -194,17 +194,8 @@ class AutonomousNotificationMigrationTest {
     prepare();
     try (var db = connection();
         var sql = db.createStatement()) {
-      sql.execute("DROP TABLE delegation_dispatch_routes");
-      sql.execute("DROP TABLE delegation_preparations");
-      sql.execute("DROP TABLE delegation_protected_attempts");
-      sql.execute("DROP TABLE delegation_snapshots");
-      sql.execute("DROP TABLE delegation_operations");
-      sql.execute("DROP TABLE delegation_grant_debits");
-      sql.execute("DROP TABLE delegation_attempts");
-      sql.execute("DROP TABLE delegation_grants");
-      sql.execute("DROP TABLE delegation_decisions");
-      sql.execute("DROP TABLE delegation_exposure");
-      sql.execute("DROP TABLE IF EXISTS autonomous_notification_outbox");
+      // Leave the delegation schema intact so only the missing outbox can stop startup.
+      sql.execute("DROP TABLE autonomous_notification_outbox");
     }
     assertThatThrownBy(this::prepare).isInstanceOf(java.io.IOException.class);
   }

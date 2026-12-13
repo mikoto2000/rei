@@ -1,5 +1,7 @@
 # 親 Run を選択する Host の接続契約（R67）
 
+8-B の複数 Grant を使う Host は [全 writer の管理条件](implementation-progress/review-r68-r72.md#r68)を満たし、[管理者審査と実行 Policy](implementation-progress/review-r68-r72.md#r71)を別々に接続する。実行上限の変更も全 root の開始を凍結し、旧 root を閉じてから公開する。所有 lease の解放後は原資ごとの新しい版と再照合が必要。
+
 **通常配布では無効。実環境は NOT READY。** 8-A の検証範囲は、制御した親からの単一 Standing Grant の Plan HTTP と Tool のない v1 Rei Local。[製品経路の検証](implementation-progress/review-r63-r67-verification.md)は、汎用 Host、実資格、実課金の検証を含まない。後続の Caller はこの文書を接続条件の正本とし、[確定判断](confirmed-decisions.md)と [R56〜R62](review-r56-r62.md) を引き継ぐ。
 
 ## 誰がどの Run を選ぶか

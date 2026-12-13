@@ -420,6 +420,34 @@ class SqliteDelegationLedgerTest {
         .isEqualTo(SqliteDelegationLedger.State.UNKNOWN);
   }
 
+  @Test
+  void possibleGrantOperationOccupiesTheManualSlotEvenForAnotherOwnerAfterRevoke() {
+    var grant =
+        new SqliteDelegationLedger.StandingGrant(
+            "original",
+            SqliteDelegationLedger.grantBinding(OWNER, plan("one", "profile-1")),
+            "human-standing",
+            1,
+            2,
+            NOW.plusSeconds(90));
+    ledger.registerGrant(grant);
+    var lease = grantLease("one", "activation", grant.lineage());
+    assertThat(ledger.grantStatus("original", NOW)).containsEntry("consumed", 0);
+    ledger.claim(lease, 1, PAYLOAD, NOW);
+    reopen().revokeGrant("original");
+    var other = new SqliteDelegationLedger.Scope("other", "other-session", "other-principal");
+    var candidate = ledger.prepare(other, plan("manual", "other-profile"));
+    ledger.approve(other, candidate.id(), candidate.digest(), "manual-click", NOW);
+    var manual = ledger.acquire(other, candidate.id(), "manual-worker", NOW, Duration.ofSeconds(5));
+    assertThatThrownBy(() -> reopen().claim(manual, 1, PAYLOAD, NOW))
+        .hasMessageContaining("exposure");
+    assertThat(reopen().inspect(other, candidate.id()).orElseThrow().operations()).isEmpty();
+    assertThat(reopen().grantStatus("original", NOW))
+        .containsEntry("consumed", 1)
+        .containsEntry("exposed", 1)
+        .containsEntry("state", "REVOKED");
+  }
+
   private SqliteDelegationLedger.Lease grantLease(String key, String activation, String lineage) {
     var attempt = reopen().prepare(OWNER, plan(key, "profile-1"));
     reopen().useGrant(OWNER, attempt.id(), attempt.digest(), lineage, activation, NOW);

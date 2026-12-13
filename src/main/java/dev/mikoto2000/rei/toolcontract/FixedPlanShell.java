@@ -48,7 +48,23 @@ public interface FixedPlanShell {
       java.time.Instant until,
       String reason);
 
-  Object grants(ReadingRun owner, String action, String id, String expect);
+  record GrantChange(
+      String config,
+      String kind,
+      String purpose,
+      String reason,
+      Long serial,
+      Long version,
+      String review,
+      String activation,
+      Integer limit) {}
+
+  default Object grants(ReadingRun owner, String action, String id, String expect) {
+    return manageGrants(
+        owner, action, id, new GrantChange(expect, null, null, null, null, null, null, null, null));
+  }
+
+  Object manageGrants(ReadingRun owner, String action, String id, GrantChange change);
 
   Review runAgain(ReadingRun owner, String prior);
 

@@ -28,6 +28,7 @@ public final class PlanShellActivations {
 
   private void activate(String scope, String registration, String route, boolean copilot) {
     db.transaction(connection -> {
+      GrantBook.verify(db, connection, scope);
       try (var origin =
               connection.prepareStatement(
                   "SELECT pristine FROM delegation_rollout_origin WHERE singleton=1");
@@ -90,6 +91,8 @@ public final class PlanShellActivations {
         permit.setString(5, installation);
         permit.setString(6, scope);
         if (permit.executeUpdate() != 1) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+        GrantBook.verify(db, connection, scope);
+        GrantSchema.ready(connection, scope);
         new PlanRouteWitness(db.planWitnessDirectory(), scope)
             .activate(connection, scope, installation, existing);
       }
@@ -109,6 +112,9 @@ public final class PlanShellActivations {
     });
     if (!rollback) return;
     db.transaction(connection -> {
+      GrantBook.verify(db, connection, scope);
+      GrantBook.check(GrantBook.limit(connection, scope) == 0);
+      GrantSchema.ready(connection, scope);
       try (var sql =
           connection.prepareStatement(
               """
@@ -307,9 +313,14 @@ public final class PlanShellActivations {
                     || row.getInt(1) == 2
                     || (row.getInt(1) == 1 && row.getInt(2) != calls))
                   throw new DelegationProblem(Code.CONFLICT);
-                if (row.getInt(1) == 1) return calls;
+                if (row.getInt(1) == 1) {
+                  GrantReservations.reserve(db, connection, activation.attempt());
+                  return calls;
+                }
               }
             }
+            GrantReservations.reserve(db, connection, activation.attempt());
+            if (parent.remaining() < calls) throw new DelegationProblem(Code.PROFILE_DENIED);
             try (var begin =
                 connection.prepareStatement(
                     "UPDATE delegation_shell_activations SET reserved=2,call_slots=? WHERE attempt=? AND reserved=0")) {
@@ -317,6 +328,22 @@ public final class PlanShellActivations {
               begin.setString(2, activation.attempt());
               if (begin.executeUpdate() != 1) throw new DelegationProblem(Code.CONFLICT);
             }
+            String payer =
+                GrantBook.text(
+                    connection,
+                    "SELECT exposure_scope FROM delegation_attempts WHERE id=?",
+                    activation.attempt());
+            if (GrantBook.limit(connection, payer) > 0)
+              GrantBook.append(
+                  db,
+                  connection,
+                  payer,
+                  null,
+                  "reserve",
+                  "writer",
+                  activation.attempt(),
+                  java.time.Instant.now(),
+                  Integer.toString(calls));
             return 0;
           });
       if (held == 0) {
@@ -325,12 +352,44 @@ public final class PlanShellActivations {
           if (!parent.tryReserve()) throw new DelegationProblem(Code.PROFILE_DENIED);
         db.transaction(connection -> {
           if (command != null) command.check(connection, activation.attempt());
+          var payer =
+              GrantBook.text(
+                  connection,
+                  "SELECT exposure_scope FROM delegation_attempts WHERE id=?",
+                  activation.attempt());
+          GrantBook.verify(db, connection, payer);
+          if (GrantBook.limit(connection, payer) > 0) {
+            // The intent holds capacity across the caller counter. A reentrant authority
+            // change invalidates this transition. Never debit the parent again.
+            GrantPolicy.require(db, connection, payer);
+            GrantBook.check(
+                GrantBook.count(
+                        connection,
+                        """
+                        SELECT count(*) FROM delegation_grant_history h JOIN delegation_grant_books b USING(scope,serial)
+                        WHERE h.scope=? AND h.action='reserve' AND h.reason=?
+                        """,
+                        payer,
+                        activation.attempt())
+                    == 1);
+          }
           try (var commit =
               connection.prepareStatement(
                   "UPDATE delegation_shell_activations SET reserved=1 WHERE attempt=? AND reserved=2")) {
             commit.setString(1, activation.attempt());
             if (commit.executeUpdate() != 1) throw new DelegationProblem(Code.CONFLICT);
           }
+          if (GrantBook.limit(connection, payer) > 0)
+            GrantBook.append(
+                db,
+                connection,
+                payer,
+                null,
+                "reserved",
+                "writer",
+                activation.attempt(),
+                java.time.Instant.now(),
+                Integer.toString(calls));
           return null;
         });
       }

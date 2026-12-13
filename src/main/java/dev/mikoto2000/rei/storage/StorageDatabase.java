@@ -33,6 +33,10 @@ public final class StorageDatabase {
     /** 処理中に再利用するデータベース接続。 */
     Connection retained;
 
+    java.nio.channels.FileLock grantOwner;
+    final java.util.concurrent.ConcurrentHashMap<String, GrantPolicy> grantPolicies =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
     volatile Path planWitnessDirectory;
     final java.util.concurrent.atomic.AtomicReference<ParentBoot> parentBoot =
         new java.util.concurrent.atomic.AtomicReference<>();
@@ -98,6 +102,33 @@ public final class StorageDatabase {
     });
   }
 
+  static void grantOwner(Path root, java.nio.channels.FileLock owner, boolean opening) {
+    var shared =
+        WRITERS.computeIfAbsent(
+            root.toAbsolutePath().normalize().resolve("storage.db"), p -> new WriterState());
+    synchronized (shared) {
+      if (opening) shared.grantOwner = owner;
+      else if (shared.grantOwner == owner) {
+        shared.grantOwner = null;
+        shared.grantPolicies.clear();
+      }
+    }
+  }
+
+  java.util.Map<String, GrantPolicy> grantPolicies() {
+    return state.grantPolicies;
+  }
+
+  void requireGrantOwner() {
+    synchronized (state) {
+      if (state.grantOwner == null || !state.grantOwner.isValid())
+        throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+            dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.OWNERSHIP_UNAVAILABLE);
+      var boot = state.parentBoot.get();
+      if (boot != null) boot.verify();
+    }
+  }
+
   java.util.concurrent.atomic.AtomicReference<ParentBoot> parentBoot() {
     return state.parentBoot;
   }
@@ -146,6 +177,7 @@ public final class StorageDatabase {
           query.execute("PRAGMA wal_autocheckpoint=" + Math.max(1, WAL_TARGET_BYTES / pageSize));
         }
         requireCurrentSchema(connection);
+        if (!readOnly) GrantWriter.connect(connection);
       }
       configured = true;
       return connection;
@@ -290,7 +322,7 @@ public final class StorageDatabase {
         try (owned) {
           try {
             connection.setAutoCommit(false);
-            if (retained) requireCurrentSchema(connection);
+            requireCurrentSchema(connection);
             T result = work.run(connection);
             connection.commit();
             return result;

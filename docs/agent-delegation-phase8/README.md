@@ -1,8 +1,10 @@
 # エージェント委譲基盤　Phase 8-0 詳細設計案
 
+8-B の現行契約は [R68〜R72](implementation-progress/review-r68-r72.md) と[検証・自己レビュー](implementation-progress/review-r68-r72-verification.md)を参照。限定構成での最終独立レビュー対象。実環境は NOT READY。
+
 8-A の独立レビュー対応は [R63〜R67](implementation-progress/review-r63-r67.md) と[今回の検証](implementation-progress/review-r63-r67-verification.md)を参照。後続の接続条件の正本は[親 Host 契約](parent-host-contract.md)。通常配布では未選択、実環境は NOT READY。
 
-[PR #695](https://github.com/mikoto2000/rei/pull/695) で 8-0 を統合。8-A の限定実装と検証結果は[実装進捗](implementation-progress/README.md)を参照。
+[PR #695](https://github.com/mikoto2000/rei/pull/695) で 8-0 を統合。[PR #696](https://github.com/mikoto2000/rei/pull/696) で 8-A・R63〜R67 を統合。8-B の[複数 Grant](implementation-progress/phase-08-b.md) と各段階の結果は[実装進捗](implementation-progress/README.md)を参照。
 
 **以下は 8-0 設計レビュー提出時の記録。** [PR #691](https://github.com/mikoto2000/rei/pull/691) に統合された六つの Backend を、既存の親 Run・業務から安全に使うための案。実装を調査した main は `13d55ff9f1a0aa7d2c8407cbe17c10f186f8b542`。この文書群の追加クラス、テーブル、操作は提案であり、権限の付与や有効化を行わない。
 
@@ -11,7 +13,7 @@
 1. [現行調査と根拠](current-implementation-inventory.md)で、親 Plan HTTP、Goal 予約、三つの DB、旧実装の commit 時点を確認する。
 2. [上位実行と Activation](upper-execution-and-activation.md)で、元の発火・個別の受付・試行・外部発行を分ける。親が消えても証拠と責任を残す。
 3. [R34 七判断](standing-grant-design-r34.md)では個別の許可を分離し、原資の消費と未確定曝露は全利用者に共通の上限で検査する。[R37 四つの認可](host-tool-and-disclosure-design-r37.md)では資料取得が成功した後も、開示と追加推論を止められるようにする。
-4. [実装順と合格条件](implementation-roadmap.md)、[確定判断 P8-U1=C](confirmed-decisions.md)、[レビュー対応と設計の正本](review-r56-r62.md)、[今回の検証・自己レビュー](review-r56-r62-verification.md)を確認する。8-A は対象設計の承認と着手依頼後に開始可能。
+4. [実装順と合格条件](implementation-roadmap.md)、[確定判断 P8-U1=C](confirmed-decisions.md)、[レビュー対応と設計の正本](review-r56-r62.md)、[今回の検証・自己レビュー](review-r56-r62-verification.md)を確認する。次の 8-C1 は 8-B の独立レビューと統合後に着手する。
 
 独立レビュー対象は `b96b07d76ae71d268cc5c2b304ff3943d31cbe27`。当時の[選択肢](user-decision-points.md)と[初回の自己レビュー](design-review.md)は履歴として参照する。
 

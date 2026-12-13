@@ -29,3 +29,7 @@
 | Copilot | [Capability 判定](live-and-copilot.md) を A〜F 順に通過 | SDK session/tool permission/auth/billing evidence ごとに限定 | feature flag を閉じ、旧 provider routing は維持。 |
 
 各 backend の「実装済み」「設定解決済み」「診断済み」「実行可能」は独立して表示する。互換入口も新 Profile を暗黙に補完しない。外部 ID だけを根拠に別の principal に復旧を許さない。
+
+## Phase 9 の旧系列と発行所有権
+
+原資別に [旧版と全入口](../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r68) を照合する。旧 ExternalAgent、管理 CLI、稼働中の worker とその再起動を含めて単独所有を実証する。同じ scope の別経路を一部だけ移行して拘束を回避しない。R33・R54・R55 の機能同等性と利用者判断を維持する。

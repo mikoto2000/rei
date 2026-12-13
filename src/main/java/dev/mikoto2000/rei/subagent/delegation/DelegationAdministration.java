@@ -445,8 +445,20 @@ public final class DelegationAdministration {
         .toList();
   }
 
+  public boolean grantForProject(String name, String project) {
+    return config.snapshot().policies().values().stream()
+        .anyMatch(
+            p -> p.grants().containsKey(name) && p.grants().get(name).projects().contains(project));
+  }
+
+  public String grantEpoch() {
+    return config.grantEpoch();
+  }
+
   public External grantTarget(String id) {
     var snapshot = config.snapshot();
+    if (snapshot.policies().values().stream().filter(p -> p.grants().containsKey(id)).count() != 1)
+      throw new DelegationProblem(Code.INVALID_CONFIGURATION);
     var matches = new java.util.ArrayList<External>();
     for (var agent : snapshot.agents().values()) {
       var policy = snapshot.policies().get(agent.policy());

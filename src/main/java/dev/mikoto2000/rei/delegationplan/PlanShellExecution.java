@@ -202,7 +202,13 @@ public final class PlanShellExecution
     this.safety = new dev.mikoto2000.rei.storage.PlanSafetyControls(database);
     this.approvals = approvals;
     this.management = new PlanBudgetManagement(database, ledger, approvals, clock);
-    this.grants = new PlanStandingGrants(ledger, approvals, clock);
+    this.grants =
+        new PlanStandingGrants(
+            ledger,
+            approvals,
+            clock,
+            new dev.mikoto2000.rei.storage.GrantBook(database),
+            scope -> administration.grantEpoch() + activeBackend.get(scope).generation());
     this.permissions = permissions;
     this.clock = clock;
   }
@@ -550,36 +556,144 @@ public final class PlanShellExecution
         : operation.get();
   }
 
+  /**
+   * Installed only by an exclusive Host with a verified all-writer deployment. No default reviewer.
+   */
+  public record GrantManager(String actor, int maximum) {}
+
+  /** Trusted Host only. The manager's maximum controls edits, never execution. */
+  public void publishGrantPolicy(String billingScope, long revision, int maximum) {
+    if (reviewer == null) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    administration.changeAuthority(() -> {
+      grants.book.publishPolicy(billingScope, revision, maximum, clock.instant());
+      return null;
+    });
+  }
+
+  @FunctionalInterface
+  public interface GrantReviewer {
+    GrantManager authenticate(ReadingRun selected, String billingScope);
+  }
+
+  private volatile GrantReviewer reviewer;
+
+  public synchronized void installGrantReviewer(GrantReviewer verified) {
+    if (reviewer != null || !independentWitness)
+      throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+    reviewer = java.util.Objects.requireNonNull(verified);
+  }
+
   @Override
-  public Object grants(ReadingRun selected, String action, String id, String expect) {
+  public Object manageGrants(ReadingRun selected, String action, String id, GrantChange change) {
     SubAgentRunner.requireShellDelegationOwner(selected);
-    var owner = selected;
-    if ("list".equals(action))
-      return administration.configuredGrants().stream()
-          .map(name ->
+    var scope = PlanDisclosure.scope(selected);
+    if ("list".equals(action)) {
+      var entries = grants.book.list(scope, change.activation(), clock.instant());
+      var names = administration.configuredGrants();
+      for (var entry : entries) {
+        String name = (String) entry.get("grant");
+        if (name == null || !names.contains(name)) entry.put("configuration", "REMOVED");
+        else
+          try {
+            var target = administration.grantTarget(name);
+            var profile = binding(target, selected);
+            var candidate =
+                grants.candidate(selected, target, profile, target.policy().grants().get(name));
+            entry.put(
+                "configuration",
+                grants.book.matches(candidate, (String) entry.get("lineage"))
+                    ? "MATCHED"
+                    : "REVIEW_REQUIRED");
+          } catch (IllegalArgumentException | IllegalStateException unavailable) {
+            entry.put("configuration", "UNAVAILABLE");
+          }
+      }
+      for (String name : names) {
+        if (!grants.book.unassigned(scope.project(), name)) continue;
+        if (administration.grantForProject(name, scope.project()))
+          entries.add(
               Map.of(
                   "grant",
                   name,
+                  "mode",
+                  names.size() > 1 ? "review-required" : "single",
                   "record",
-                  ledger
-                      .reviewedGrant(PlanDisclosure.scope(owner), name, null)
-                      .map(lineage -> ledger.grantStatus(lineage, clock.instant()))
-                      .orElseGet(() -> Map.of("state", "APPROVAL_REQUIRED"))))
-          .toList();
+                  Map.of("state", "APPROVAL_REQUIRED")));
+      }
+      return entries;
+    }
+    if ("split".equals(action) || "merge".equals(action))
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    if ("compare".equals(action)) return manageHeld(selected, action, id, change);
+    return administration.changeAuthority(
+        () -> database.withWriterLock(() -> manageHeld(selected, action, id, change)));
+  }
+
+  private Object manageHeld(ReadingRun owner, String action, String id, GrantChange change) {
     if ("revoke".equals(action)) {
-      administration.changeAuthority(() -> {
-        ledger.revokeReviewedGrant(PlanDisclosure.scope(owner), id, expect);
-        return null;
-      });
+      ledger.revokeGrant(
+          grants.book.cancellable(
+              PlanDisclosure.scope(owner), id, change.config(), change.version()));
       return Map.of("grant", id, "state", "REVOKED");
     }
     var target = administration.grantTarget(id);
-    if (expect != null && !expect.equals(target.snapshot().revision()))
+    String config = target.snapshot().revision();
+    if (change.config() != null && !change.config().equals(config))
       throw new DelegationProblem(Code.CONFLICT);
     var grant = target.policy().grants().get(id);
-    return grants.apply(
-        grants.prepare(
-            owner, target, binding(target, owner), grant, true, PlanDisclosure.PRINCIPAL));
+    var profile = binding(target, owner);
+    if ("apply".equals(action)) {
+      boolean managed = grants.book.managed(profile.billingScope());
+      if (managed && reviewer == null || !managed && administration.configuredGrants().size() > 1)
+        throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+      if (change.review() != null && change.config() == null)
+        throw new DelegationProblem(Code.CONFLICT);
+      return grants.apply(
+          grants.prepare(
+              owner, target, profile, grant, true, PlanDisclosure.PRINCIPAL, change.review()));
+    }
+    var installed = reviewer;
+    if (installed == null) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    var manager = installed.authenticate(owner, profile.billingScope());
+    if (manager == null
+        || manager.actor() == null
+        || manager.actor().isBlank()
+        || manager.actor().equals(PlanDisclosure.PRINCIPAL))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var candidate = grants.candidate(owner, target, profile, grant);
+    if ("compare".equals(action)) {
+      var result = new java.util.LinkedHashMap<>(grants.book.compare(candidate));
+      result.put("config", config);
+      result.put("maximum", manager.maximum());
+      return result;
+    }
+    if (change.serial() == null || change.config() == null)
+      throw new DelegationProblem(Code.CONFLICT);
+    if ("limit".equals(action) && change.limit() != null)
+      return grants.book.changeLimit(
+          candidate,
+          change.serial(),
+          change.limit(),
+          manager.maximum(),
+          manager.actor(),
+          change.reason(),
+          clock.instant());
+    if (!"review".equals(action)
+        || change.kind() == null
+        || change.purpose() != null && change.version() == null)
+      throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+    var prior = (Number) grants.book.compare(candidate).get("ceiling");
+    if (prior.intValue() > manager.maximum()) throw new DelegationProblem(Code.PROFILE_DENIED);
+    return grants.book.review(
+        candidate,
+        change.kind(),
+        change.purpose(),
+        change.serial(),
+        change.version() == null ? 0 : change.version(),
+        manager.actor(),
+        change.reason(),
+        prior.intValue() > 0 ? prior.intValue() : manager.maximum(),
+        clock.instant());
   }
 
   @Override
@@ -732,6 +846,12 @@ public final class PlanShellExecution
         standing == null
             ? approvals.requestFixed(owner, approval(saved, plan), summary)
             : "standing-" + saved.id();
+    if (standing != null)
+      grants.book.pin(
+          saved.id(),
+          standing.lineage(),
+          standing.decision(),
+          command == null ? owner.runId() : command.rootId());
     activations.record(
         new PlanShellActivations.Activation(
             saved.id(), owner.runId(), agent, resolved.profile().id(), approval),

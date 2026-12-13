@@ -376,6 +376,67 @@ class PlanShellExecutionTest {
     scenario(disconnect, grouped, stopped, appMode, window, false);
   }
 
+  private boolean multi;
+  private boolean renewPurpose;
+
+  @org.junit.jupiter.api.Test
+  void changingProfileAndRecreatingGrantRetainsConsumption() throws Exception {
+    renewPurpose = true;
+    multi = true;
+    scenario(false, false, false, null, null, true);
+  }
+
+  @org.junit.jupiter.api.Test
+  void twoReviewedPurposesShareManualAndParentCapacity() throws Exception {
+    multi = true;
+    scenario(false, false, false, null, null, true);
+  }
+
+  private static tools.jackson.databind.JsonNode json(
+      CommandLine shell, StringWriter output, int expected, String... parts) throws Exception {
+    var args = new java.util.ArrayList<>(List.of(parts));
+    args.add("--format");
+    args.add("json");
+    output.getBuffer().setLength(0);
+    int code = shell.execute(args.toArray(String[]::new));
+    assertThat(code).as(output.toString()).isEqualTo(expected);
+    return JSON.readTree(output.toString()).path("data");
+  }
+
+  private static void authorizePurpose(
+      CommandLine shell, StringWriter output, ApprovalCommand approval, String name)
+      throws Exception {
+    var compare = json(shell, output, 0, "grant", "compare", name);
+    String config = compare.path("config").asString();
+    var review =
+        json(
+            shell,
+            output,
+            0,
+            "grant",
+            "review",
+            name,
+            "--expect",
+            config,
+            "--serial",
+            compare.path("serial").asString(),
+            "--kind",
+            "independent",
+            "--reason",
+            "checked-ticket-" + name);
+    String receipt = review.path("receipt").asString();
+    json(shell, output, 3, "grant", "apply", name);
+    json(shell, output, 6, "grant", "apply", name, "--expect", config, "--review", "forged");
+    String[] apply = {"grant", "apply", name, "--expect", config, "--review", receipt};
+    var pending = json(shell, output, 0, apply);
+    assertThat(pending.path("state").asString()).isEqualTo("APPROVAL_REQUIRED");
+    assertThat(new CommandLine(approval).execute("approve", pending.path("approval").asString()))
+        .isZero();
+    assertThat(json(shell, output, 0, apply).path("state").asString()).isEqualTo("ACTIVE");
+    assertThat(json(shell, output, 0, apply).path("approval").asString())
+        .isEqualTo(pending.path("approval").asString());
+  }
+
   private boolean useParentModel;
   private boolean cancelAfterSend;
   private String lostAt;
@@ -653,7 +714,9 @@ class PlanShellExecutionTest {
                 clock,
                 new dev.mikoto2000.rei.subagent.SubAgentProperties(),
                 new dev.mikoto2000.rei.chatgpt.PlanProperties(
-                    !copilotMode && !claudeMode, root.resolve("credentials"), Set.of("inspect")),
+                    !copilotMode && !claudeMode,
+                    root.resolve("credentials"),
+                    multi ? Set.of("inspect", "audit") : Set.of("inspect")),
                 new VerifiedPlanRoutes(
                     List.of(
                         new VerifiedPlanRoutes.Route(
@@ -1610,20 +1673,101 @@ class PlanShellExecutionTest {
                 standing.replace(
                     "per-activation-attempts: 1, lifetime-attempts: 2",
                     "per-activation-attempts: 2, lifetime-attempts: 3");
+          Path secondProject = root.resolve("second");
+          if (multi) {
+            Files.createDirectories(secondProject.resolve("docs"));
+            Files.writeString(secondProject.resolve("docs/b.md"), "only-project-B");
+            projects.add(secondProject.toString());
+            projects.cd(secondProject.toString());
+            String secondId = projects.currentContext().id();
+            assertThat(secondId).isNotEqualTo(projectId);
+            projects.cd(project.toString());
+            projects.selectSession("test-shell");
+            String block =
+                standing.substring(
+                    standing.indexOf("      - id: docs-review"),
+                    standing.indexOf("agents: [{id: inspect"));
+            standing =
+                standing
+                    .replace("paths: [docs/**]}", "paths: [docs/a.md, docs/b.md]}")
+                    .replace(
+                        block,
+                        block.replace("docs/**", "docs/a.md")
+                            + block
+                                .replace("docs-review", "other-grant")
+                                .replace(projectId, secondId)
+                                .replace("[review]", "[audit]")
+                                .replace("[inspect]", "[audit]")
+                                .replace("docs/**", "docs/b.md"))
+                    .replace(
+                        "roles: [{id: inspect",
+                        "roles: [{id: audit, name: Audit, system-prompt: Audit sources}, {id: inspect")
+                    .replace(
+                        "agents: [{id: inspect",
+                        "agents: [{id: audit, role: audit, policy: docs, backend: {default: personal}}, {id: inspect");
+          }
           Files.writeString(
               configDir.resolve("plan.yaml"),
               standing.replace(
                   "role: inspect, policy: docs", "role: inspect, auto-select: true, policy: docs"));
           assertThat(shell.execute("config", "reload")).as(output.toString()).isZero();
           assertThat(shell.execute(plan)).isEqualTo(3);
-          output.getBuffer().setLength(0);
-          assertThat(shell.execute("grant", "apply", "docs-review", "--format", "json"))
-              .as(output.toString())
-              .isZero();
-          String grantApproval =
-              JSON.readTree(output.toString()).path("data").path("approval").asString();
-          assertThat(new CommandLine(approval).execute("approve", grantApproval)).isZero();
-          assertThat(shell.execute("grant", "apply", "docs-review")).isZero();
+          if (multi) {
+            json(shell, output, 4, "grant", "compare", "docs-review");
+            json(shell, output, 4, "grant", "apply", "docs-review");
+            var manager =
+                new java.util.concurrent.atomic.AtomicReference<>(
+                    new PlanShellExecution.GrantManager("separate-admin", 5));
+            fixedPlans.installGrantReviewer((owner, scope) -> manager.get());
+            json(
+                shell,
+                output,
+                5,
+                "grant",
+                "review",
+                "docs-review",
+                "--expect",
+                json(shell, output, 0, "grant", "compare", "docs-review").path("config").asString(),
+                "--serial",
+                "0",
+                "--kind",
+                "independent",
+                "--reason",
+                "missing-policy");
+            fixedPlans.publishGrantPolicy(account.billingScope(), 1, 9);
+            authorizePurpose(shell, output, approval, "docs-review");
+            projects.cd(secondProject.toString());
+            projects.selectSession("second-shell");
+            authorizePurpose(shell, output, approval, "other-grant");
+            var limits = json(shell, output, 0, "grant", "compare", "other-grant");
+            assertThat(limits.path("maximum").asInt()).isEqualTo(5);
+            assertThat(limits.path("executionLimit").asInt()).isEqualTo(9);
+            assertThat(limits.path("effectiveCeiling").asInt()).isEqualTo(5);
+            if (!renewPurpose) {
+              manager.set(null);
+              json(shell, output, 3, "grant", "compare", "other-grant");
+            }
+            json(shell, output, 0, "grant", "list");
+            assertThat(output.toString())
+                .contains("other-grant", "multi")
+                .doesNotContain("docs-review", "docs/a.md");
+            projects.cd(project.toString());
+            projects.selectSession("test-shell");
+            Files.writeString(project.resolve("docs/b.md"), "wrong");
+            assertThat(
+                    shell.execute("plan", "inspect", "--task", "review", "--source", "docs/b.md"))
+                .isNotZero();
+            assertThat(wire).hasSize(1);
+          } else {
+            output.getBuffer().setLength(0);
+            assertThat(shell.execute("grant", "apply", "docs-review", "--format", "json"))
+                .as(output.toString())
+                .isZero();
+            String grantApproval =
+                JSON.readTree(output.toString()).path("data").path("approval").asString();
+            assertThat(new CommandLine(approval).execute("approve", grantApproval)).isZero();
+            assertThat(shell.execute("grant", "apply", "docs-review")).isZero();
+          }
           Files.writeString(source, "original");
           output.getBuffer().setLength(0);
           assertThat(shell.execute(plan)).as(output.toString()).isZero();
@@ -1769,6 +1913,21 @@ class PlanShellExecutionTest {
                     }
                   });
               assertThat(debits).isEqualTo(2);
+              assertThat(
+                      (int)
+                          db.read(c -> {
+                            try (var q = c.createStatement();
+                                var r =
+                                    q.executeQuery(
+                                        """
+                                        SELECT count(*) FROM delegation_grant_uses u JOIN delegation_grant_versions v USING(lineage,revision)
+                                        JOIN delegation_grant_debits d ON d.attempt_id=u.attempt AND d.activation=u.activation
+                                        JOIN delegation_grants g ON g.lineage=v.lineage AND g.decision=v.decision
+                                        """)) {
+                              return r.getInt(1);
+                            }
+                          }))
+                  .isEqualTo(3);
               activationId = parentId;
             } else {
               var context =
@@ -1804,6 +1963,130 @@ class PlanShellExecutionTest {
                 .isZero();
             assertThat(shell.execute("activation", "show", "missing")).isNotZero();
             assertThat(wire).hasSize(4);
+            if (multi) {
+              var a = json(shell, output, 0, "grant", "list", "--activation", activationId).get(0);
+              assertThat(a.path("activationConsumed").asInt()).isEqualTo(2);
+              assertThat(a.path("record").path("consumed").asInt()).isEqualTo(3);
+              fixedPlans.publishGrantPolicy(account.billingScope(), 2, 3);
+              var reduced = json(shell, output, 0, "grant", "list").get(0);
+              assertThat(reduced.path("overLimit").asBoolean()).isTrue();
+              fixedPlans.publishGrantPolicy(account.billingScope(), 3, 9);
+              assertThat(
+                      json(shell, output, 0, "grant", "list")
+                          .get(0)
+                          .path("effectiveCeiling")
+                          .asInt())
+                  .isEqualTo(5);
+              json(
+                  shell,
+                  output,
+                  6,
+                  "grant",
+                  "revoke",
+                  "docs-review",
+                  "--expect",
+                  a.path("config").asString(),
+                  "--grant-revision",
+                  "0");
+              json(
+                  shell,
+                  output,
+                  0,
+                  "grant",
+                  "revoke",
+                  "docs-review",
+                  "--expect",
+                  a.path("config").asString(),
+                  "--grant-revision",
+                  "1");
+              if (renewPurpose) {
+                var file = configDir.resolve("plan.yaml");
+                String earlier = Files.readString(file);
+                Files.writeString(file, YAML);
+                assertThat(shell.execute("config", "reload")).isZero();
+                assertThat(json(shell, output, 0, "grant", "list").get(0).path("state").asString())
+                    .isEqualTo("REVOKED");
+                String recreated =
+                    earlier
+                        .replace("docs-review", "renamed")
+                        .replace("personal", "replaced")
+                        .replace("purposes: [review]", "purposes: [revision]");
+                Files.writeString(file, recreated);
+                assertThat(shell.execute("config", "reload")).isZero();
+                String[] args = {"plan", "inspect", "--task", "revision", "--source", "docs/a.md"};
+                json(shell, output, 3, args);
+                var comp = json(shell, output, 0, "grant", "compare", "renamed");
+                String configRevision = comp.path("config").asString();
+                var change =
+                    json(
+                        shell,
+                        output,
+                        0,
+                        "grant",
+                        "review",
+                        "renamed",
+                        "--expect",
+                        configRevision,
+                        "--kind",
+                        "continue",
+                        "--purpose",
+                        a.path("purpose").asString(),
+                        "--grant-revision",
+                        "1",
+                        "--reason",
+                        "same-business-new-name",
+                        "--serial",
+                        comp.path("serial").asString());
+                String[] update = {
+                  "grant",
+                  "apply",
+                  "renamed",
+                  "--expect",
+                  configRevision,
+                  "--review",
+                  change.path("receipt").asString()
+                };
+                var pending = json(shell, output, 0, update);
+                assertThat(
+                        new CommandLine(approval)
+                            .execute("approve", pending.path("approval").asString()))
+                    .isZero();
+                json(shell, output, 0, update);
+                var active = json(shell, output, 0, "grant", "list").get(0);
+                assertThat(active.path("purpose")).isEqualTo(a.path("purpose"));
+                assertThat(active.path("lineage")).isEqualTo(a.path("lineage"));
+                assertThat(active.path("revision").asInt()).isEqualTo(2);
+                assertThat(active.path("aliases").size()).isEqualTo(2);
+                assertThat(active.path("lifetimeRemaining").asInt()).isZero();
+                String attempt = json(shell, output, 0, args).path("plan").asString();
+                json(shell, output, 3, "run", "--plan", attempt);
+                json(shell, output, 4, "grant", "split", "renamed");
+                json(shell, output, 4, "grant", "merge", "renamed");
+                Files.writeString(file, YAML);
+                assertThat(shell.execute("config", "reload")).isZero();
+                Files.writeString(file, recreated);
+                assertThat(shell.execute("config", "reload")).isZero();
+                json(shell, output, 3, args);
+                json(shell, output, 6, update);
+                assertThat(wire).hasSize(4);
+                return;
+              }
+              projects.cd(secondProject.toString());
+              projects.selectSession("second-shell");
+              var b = json(shell, output, 0, "grant", "list").get(0);
+              assertThat(b.path("record").path("consumed").asInt()).isZero();
+              assertThat(b.path("revision").asInt()).isOne();
+              String[] audit = {"plan", "audit", "--task", "audit", "--source", "docs/b.md"};
+              String bPlan = json(shell, output, 0, audit).path("plan").asString();
+              assertThat(shell.execute("run", "--plan", bPlan)).as(output.toString()).isZero();
+              String exhausted = json(shell, output, 0, audit).path("plan").asString();
+              json(shell, output, 3, "run", "--plan", exhausted);
+              assertThat(wire).hasSize(5);
+              assertThat(wire.getLast()).contains("only-project-B").doesNotContain("original");
+              var status = json(shell, output, 0, "grant", "list").get(0);
+              assertThat(status.path("shared").path("spent").asInt()).isEqualTo(5);
+              assertThat(status.path("record").path("consumed").asInt()).isEqualTo(1);
+            }
             return;
           }
           assertThat(parentQuota.remaining()).isEqualTo(1);
@@ -2039,7 +2322,10 @@ class PlanShellExecutionTest {
                 "path",
                 source.path("path").asString(),
                 "quote",
-                "original",
+                "docs/b.md".equals(source.path("path").asString())
+                        && source.toString().contains("only-project-B")
+                    ? "only-project-B"
+                    : "original",
                 "sha256",
                 source.path("sha256").asString())));
   }

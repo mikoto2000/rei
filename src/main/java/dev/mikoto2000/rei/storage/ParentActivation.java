@@ -188,9 +188,25 @@ public final class ParentActivation implements ParentCommands {
 
   private record Saved(String id, String sha) {}
 
+  private void checkProjection(Connection c, String receipt)
+      throws SQLException, java.io.IOException {
+    try (var q =
+            statement(
+                c,
+                """
+                SELECT a.id,a.exposure_scope FROM delegation_parent_admissions p
+                JOIN delegation_attempts a ON a.id=p.attempt WHERE p.receipt=?
+                """,
+                receipt);
+        var r = q.executeQuery()) {
+      if (r.next()) GrantReservations.enforce(boot.db, c, r.getString(2), r.getString(1), true);
+    }
+  }
+
   private String replay(Slot s) {
     var result =
         write(c -> {
+          checkProjection(c, s.receipt());
           try (var query =
                   statement(
                       c,
@@ -541,6 +557,7 @@ public final class ParentActivation implements ParentCommands {
     private void adoptHeld() {
       boot.childWitness(key, slot.receipt());
       writeHeld(c -> {
+        checkProjection(c, slot.receipt());
         require(
             update(
                     c,
