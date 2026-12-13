@@ -175,8 +175,38 @@ public final class GrantBook {
         .getFirst();
   }
 
-  static String append(
+  static void seal(StorageDatabase db, Connection c, String scope)
+      throws IOException, SQLException {
+    new PlanRouteWitness(db.planWitnessDirectory(), scope).seal(c, scope, serial(c, scope));
+  }
+
+  // Inconsistency closes issuance. Revocation and late evidence must not bless the damaged tip.
+  static boolean intact(StorageDatabase db, Connection c, String scope) throws SQLException {
+    try {
+      new PlanRouteWitness(db.planWitnessDirectory(), scope)
+          .verifyGrants(c, scope, serial(c, scope));
+      return true;
+    } catch (IOException | DelegationProblem damaged) {
+      return false;
+    }
+  }
+
+  static void append(
       StorageDatabase db,
+      Connection c,
+      String scope,
+      String lineage,
+      String action,
+      String actor,
+      String reason,
+      Instant now,
+      String evidence)
+      throws SQLException, IOException {
+    stage(c, scope, lineage, action, actor, reason, now, evidence);
+    seal(db, c, scope);
+  }
+
+  static String stage(
       Connection c,
       String scope,
       String lineage,
@@ -207,7 +237,6 @@ public final class GrantBook {
         reason,
         now.toEpochMilli(),
         evidence);
-    new PlanRouteWitness(db.planWitnessDirectory(), scope).grant(prior + 1, id);
     return id;
   }
 
@@ -340,7 +369,7 @@ public final class GrantBook {
                 o.principal(),
                 revision)
             == 1);
-    String receipt = append(db, c, v.scope(), lineage, kind, actor, reason, now, evidence);
+    String receipt = stage(c, v.scope(), lineage, kind, actor, reason, now, evidence);
     check(
         update(
                 c,
@@ -385,6 +414,7 @@ public final class GrantBook {
         if (conflict(c, other)) retirePinned(c, other);
       }
     }
+    seal(db, c, v.scope());
     return receipt;
   }
 
@@ -528,7 +558,6 @@ public final class GrantBook {
             g.bindingDigest(),
             run);
     check(scope != null && now.isBefore(g.expires()));
-    verify(db, c, scope);
     check(limit(c, scope) == 0 || g.lifetime() <= limit(c, scope));
     check(
         update(
@@ -562,8 +591,11 @@ public final class GrantBook {
             "SELECT scope FROM delegation_grant_authorities WHERE lineage=? AND state NOT IN ('LEGACY_UNRESOLVED','REVOKED')",
             lineage);
     if (scope == null) return;
+    boolean valid = intact(db, c, scope);
     update(c, "UPDATE delegation_grant_authorities SET state='REVOKED' WHERE lineage=?", lineage);
-    append(db, c, scope, lineage, "revoke", "local-shell", "owner cancellation", now, "{}");
+    update(c, "UPDATE delegation_grants SET revoked=1 WHERE lineage=?", lineage);
+    stage(c, scope, lineage, "revoke", "local-shell", "owner cancellation", now, "{}");
+    if (valid) seal(db, c, scope);
   }
 
   static void retirePinned(Connection c, String lineage) throws SQLException {

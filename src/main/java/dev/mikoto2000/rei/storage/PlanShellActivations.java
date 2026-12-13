@@ -348,12 +348,29 @@ public final class PlanShellActivations {
           if (!parent.tryReserve()) throw new DelegationProblem(Code.PROFILE_DENIED);
         db.transaction(connection -> {
           if (command != null) command.check(connection, activation.attempt());
+          var payer =
+              GrantBook.text(
+                  connection,
+                  "SELECT exposure_scope FROM delegation_attempts WHERE id=?",
+                  activation.attempt());
+          GrantBook.verify(db, connection, payer);
           try (var commit =
               connection.prepareStatement(
                   "UPDATE delegation_shell_activations SET reserved=1 WHERE attempt=? AND reserved=2")) {
             commit.setString(1, activation.attempt());
             if (commit.executeUpdate() != 1) throw new DelegationProblem(Code.CONFLICT);
           }
+          if (GrantBook.limit(connection, payer) > 0)
+            GrantBook.append(
+                db,
+                connection,
+                payer,
+                null,
+                "reserved",
+                "writer",
+                activation.attempt(),
+                java.time.Instant.now(),
+                Integer.toString(calls));
           return null;
         });
       }

@@ -777,4 +777,153 @@ class GrantBookTest {
     assertThatThrownBy(() -> reserve(stale))
         .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
   }
+
+  private Path witness(long serial) {
+    return db.planWitnessDirectory().resolve(PAYER).resolve("grant-" + serial);
+  }
+
+  private void change(String sql) {
+    db.transaction(c -> {
+      try (var st = c.createStatement()) {
+        assertThat(st.executeUpdate(sql)).isPositive();
+      }
+      return null;
+    });
+  }
+
+  private void verifyHistory() {
+    db.transaction(c -> {
+      GrantBook.verify(db, c, PAYER);
+      return null;
+    });
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "ceiling",
+        "serial",
+        "revision",
+        "review",
+        "revoked",
+        "active",
+        "debit",
+        "uses",
+        "reservation",
+        "missingOperation",
+        "operation",
+        "terminal",
+        "content",
+        "receipt",
+        "legacy",
+        "missing",
+        "replaced"
+      })
+  void inconsistentHistoryOrProjectionNeverAuthorizesAnotherAttempt(String failure)
+      throws Exception {
+    var g = activate(A, "first", 5, 4);
+    var lease = reserve(pending("first", g));
+    var op = ledger.claim(lease, 1, PAYLOAD, NOW);
+    ledger.observeTerminal(lease, op.id(), "receipt", 14L, NOW);
+    var next = pending("manual", null);
+    verifyHistory();
+    verifyHistory();
+    long last = Long.parseLong(scalar("SELECT serial FROM delegation_grant_books"));
+    switch (failure) {
+      case "ceiling" -> change("UPDATE delegation_grant_books SET ceiling=99");
+      case "serial" -> change("UPDATE delegation_grant_books SET serial=serial-1");
+      case "revision" -> change("UPDATE delegation_grant_authorities SET revision=0");
+      case "review" -> change("UPDATE delegation_grant_authorities SET review=NULL");
+      case "revoked" -> change("UPDATE delegation_grants SET revoked=1");
+      case "active" -> {
+        ledger.revokeGrant(g.selection().lineage());
+        change("UPDATE delegation_grant_authorities SET state='ACTIVE'");
+        change("UPDATE delegation_grants SET revoked=0");
+      }
+      case "debit" -> change("DELETE FROM delegation_grant_debits");
+      case "reservation" ->
+          change("UPDATE delegation_shell_activations SET reserved=0 WHERE reserved=1");
+      case "missingOperation" -> change("DELETE FROM delegation_operations");
+      case "operation" -> change("UPDATE delegation_operations SET payload_digest='other'");
+      case "terminal" -> change("UPDATE delegation_operations SET observed_tokens=NULL");
+      case "missing" -> java.nio.file.Files.delete(witness(1));
+      case "replaced" -> java.nio.file.Files.writeString(witness(last), "different");
+      case "legacy" ->
+          java.nio.file.Files.writeString(
+              witness(1), scalar("SELECT receipt FROM delegation_grant_history WHERE serial=1"));
+      default -> {
+        // Simulate a partially restored table in this disposable fixture only. Ordinary
+        // UPDATE/DELETE is blocked by the immutable trigger, which is restored before verification.
+        String table = failure.equals("uses") ? "uses" : "history";
+        String trigger = "lock_delegation_grant_" + table + "_UPDATE";
+        String ddl = scalar("SELECT sql FROM sqlite_schema WHERE name='" + trigger + "'");
+        db.transaction(c -> {
+          try (var st = c.createStatement()) {
+            st.execute("DROP TRIGGER " + trigger);
+            st.executeUpdate(
+                switch (failure) {
+                  case "uses" -> "UPDATE delegation_grant_uses SET activation='other'";
+                  case "receipt" ->
+                      "UPDATE delegation_grant_history SET receipt='other' WHERE action='claim'";
+                  default ->
+                      "UPDATE delegation_grant_history SET actor='another' WHERE action='claim'";
+                });
+            st.execute(ddl);
+            GrantSchema.verify(c);
+          }
+          return null;
+        });
+      }
+    }
+    assertThatThrownBy(this::verifyHistory)
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    assertThatThrownBy(() -> reserve(next)).isInstanceOf(RuntimeException.class);
+    assertThat(scalar("SELECT reserved FROM delegation_shell_activations WHERE run='manual'"))
+        .isEqualTo("0");
+  }
+
+  @Test
+  void databaseFailureAfterWitnessCannotBeRetriedOrResealed() throws Exception {
+    var book = new GrantBook(db);
+    activate(A, "first", 5, 2);
+    var v = candidate(A, "first", "first");
+    assertThatThrownBy(() ->
+            db.transaction(c -> {
+              GrantBook.verify(db, c, PAYER);
+              SqliteDelegationLedger.update(c, "UPDATE delegation_grant_books SET ceiling=3");
+              GrantBook.append(db, c, PAYER, null, "limit", "manager", "shrink", NOW, "3");
+              throw new java.io.IOException("after witness, before commit");
+            }))
+        .isInstanceOf(IllegalStateException.class);
+    String orphan = java.nio.file.Files.readString(witness(3));
+    assertThat(scalar("SELECT ceiling FROM delegation_grant_books")).isEqualTo("5");
+    assertThatThrownBy(() -> book.changeLimit(v, 2, 3, 5, "manager", "retry", NOW))
+        .isInstanceOf(RuntimeException.class);
+    assertThat(java.nio.file.Files.readString(witness(3))).isEqualTo(orphan);
+    assertThatThrownBy(this::verifyHistory).isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
+  void mismatchedProofStillAcceptsLateEvidenceAndBlocksAdoption() throws Exception {
+    var g = activate(A, "first", 4, 3);
+    var l = reserve(pending("prior", g));
+    var op = ledger.claim(l, 1, PAYLOAD, NOW);
+    change("UPDATE delegation_grant_books SET ceiling=77");
+    ledger.observeTerminal(l, op.id(), "evidence", 19L, NOW);
+    assertThatThrownBy(() ->
+            ledger.adoptProtected(
+                l,
+                op.id(),
+                "validation",
+                java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC),
+                Runnable::run))
+        .isInstanceOf(RuntimeException.class);
+    ledger.stop(A, l.attempt());
+    ledger.revokeGrant(g.selection().lineage());
+    assertThat(
+            scalar(
+                "SELECT count(*) FROM delegation_operations WHERE validated_ref IS NULL AND observed_tokens=19"))
+        .isEqualTo("1");
+    assertThatThrownBy(this::verifyHistory).isInstanceOf(RuntimeException.class);
+  }
 }

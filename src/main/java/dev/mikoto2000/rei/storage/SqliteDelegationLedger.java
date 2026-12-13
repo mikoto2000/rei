@@ -588,6 +588,13 @@ public final class SqliteDelegationLedger
     database.withWriterLock(() ->
         fence.accept(() ->
             database.transaction(db -> {
+              String payer =
+                  GrantBook.text(
+                      db,
+                      "SELECT scope FROM delegation_grant_authorities WHERE lineage=?",
+                      g.lineage());
+              if (payer == null) throw refused("Missing grant review");
+              GrantBook.verify(database, db, payer);
               recordDecision(db, g.decision(), g.lineage(), "GRANT");
               requireChanged(
                   update(
@@ -1242,6 +1249,7 @@ public final class SqliteDelegationLedger
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
           if (!current(row, lease, now)) throw refused("Fenced review");
+          GrantBook.verify(database, db, row.exposureScope());
           requireAllowed(db, row.exposureScope());
           requireStillGranted(db, row, now);
           requireManagedReceipts(db, row, now);
@@ -1382,16 +1390,8 @@ public final class SqliteDelegationLedger
           }
           var id = UUID.randomUUID().toString();
           if (GrantBook.limit(db, row.exposureScope()) > 0)
-            GrantBook.append(
-                database,
-                db,
-                row.exposureScope(),
-                row.grant(),
-                "claim",
-                "writer",
-                id,
-                now,
-                row.id());
+            GrantBook.stage(
+                db, row.exposureScope(), row.grant(), "claim", "writer", id, now, row.id());
           requireChanged(
               update(
                   db,
@@ -1416,6 +1416,8 @@ public final class SqliteDelegationLedger
                   lease.epoch(),
                   lease.worker(),
                   now.toEpochMilli()));
+          if (GrantBook.limit(db, row.exposureScope()) > 0)
+            GrantBook.seal(database, db, row.exposureScope());
           return new Operation(id, ordinal, false, null, null, null);
         });
   }
@@ -1435,13 +1437,16 @@ public final class SqliteDelegationLedger
               .filter(op -> op.id().equals(operation))
               .findFirst()
               .orElseThrow(() -> refused("Operation unavailable"));
+      boolean journal =
+          GrantBook.limit(db, row.exposureScope()) > 0
+              && GrantBook.intact(database, db, row.exposureScope());
       if (existing.terminal()) {
         if (!resultRef.equals(existing.resultRef())
             || (tokens != null
                 && existing.observedTokens() != null
                 && !tokens.equals(existing.observedTokens())))
           throw refused("Terminal evidence differs");
-        if (tokens != null && existing.observedTokens() == null)
+        if (tokens != null && existing.observedTokens() == null) {
           requireChanged(
               update(
                   db,
@@ -1453,6 +1458,18 @@ public final class SqliteDelegationLedger
                   operation,
                   row.id(),
                   lease.epoch()));
+          if (journal)
+            GrantBook.append(
+                database,
+                db,
+                row.exposureScope(),
+                row.grant(),
+                "usage",
+                "writer",
+                operation,
+                now,
+                row.id());
+        }
         return false;
       }
       requireChanged(
@@ -1467,6 +1484,17 @@ public final class SqliteDelegationLedger
               operation,
               row.id(),
               lease.epoch()));
+      if (journal)
+        GrantBook.append(
+            database,
+            db,
+            row.exposureScope(),
+            row.grant(),
+            "terminal",
+            "writer",
+            operation,
+            now,
+            row.id());
       if (!current(row, lease, now) || exposureLimit(db, row.exposureScope()) == 0) {
         if (row.state() == State.ACTIVE) fence(db, row, State.UNKNOWN);
         return false;
@@ -1479,6 +1507,7 @@ public final class SqliteDelegationLedger
     database.read(db -> {
       var row = owned(db, lease.scope(), lease.attempt());
       if (!current(row, lease, now)) throw refused("Lease expired before transport or adoption");
+      GrantBook.verify(database, db, row.exposureScope());
       requireAllowed(db, row.exposureScope());
       requireStillGranted(db, row, now);
       requireManagedReceipts(db, row, now);
@@ -1513,6 +1542,7 @@ public final class SqliteDelegationLedger
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
           requireAllowed(db, row.exposureScope());
+          GrantBook.verify(database, db, row.exposureScope());
           if (managed(db, row.id()) != protectedPath) throw refused("Wrong result adoption path");
           if (!current(row, lease, now)) throw refused("Attempt is fenced");
           requireStillGranted(db, row, now);
