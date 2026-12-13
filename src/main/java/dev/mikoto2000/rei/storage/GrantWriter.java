@@ -44,8 +44,9 @@ final class GrantWriter {
           "grant_uses");
 
   static void connect(Connection c) throws SQLException {
+    // Instrumented JDBC connections may wrap the native SQLite handle.
     org.sqlite.Function.create(
-        c,
+        c.unwrap(org.sqlite.SQLiteConnection.class),
         "rei_grant_writer",
         new org.sqlite.Function() {
           @Override
