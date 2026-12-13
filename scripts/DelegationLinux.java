@@ -20,6 +20,7 @@ public class DelegationLinux {
         "goal.GoalResumeOwnershipTest",
         "goal.GoalWaitIntegrationTest",
         "subagent.delegation.PlanShellExecutionTest#goalNeedsExplicitSubjectAndOneDebit(java.lang.String)",
+        "subagent.delegation.PlanShellExecutionTest#goalReservesOneOrdinalPerGroupAndRepair",
         "storage.ParentActivationTest",
         "storage.GrantBookTest",
         "subagent.delegation.PlanShellExecutionTest#twoReviewedPurposesShareManualAndParentCapacity",

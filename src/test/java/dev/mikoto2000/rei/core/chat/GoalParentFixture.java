@@ -244,7 +244,8 @@ public final class GoalParentFixture {
             .formatHex(
                 java.security.MessageDigest.getInstance("SHA-256")
                     .digest("correct".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-    var goal = loop.create(owner, "Review and verify", "achieved.txt", digest, 3, 3);
+    int slots = mode.equals("groups") ? 3 : 1;
+    var goal = loop.create(owner, "Review and verify", "achieved.txt", digest, 3, slots + 2);
     try (var boot =
         new ParentBoot(
             db, checkpoints.parentOrigin(), Files.createDirectory(root.resolve("goal-proof")))) {
@@ -258,7 +259,7 @@ public final class GoalParentFixture {
               List.of(arguments),
               boot,
               current);
-      boolean completed = mode.equals("ok") || mode.equals("last");
+      boolean completed = mode.equals("ok") || mode.equals("last") || mode.equals("groups");
       if (mode.equals("stop")) received.set(() -> loop.cancel(owner.projectId(), goal.id()));
       loop.run(owner.projectId(), goal.id());
       jobs.remove().run();
@@ -295,9 +296,17 @@ public final class GoalParentFixture {
         assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isOne();
       } else {
         assertThat(finalGoal.status()).as(finalGoal.reason()).isEqualTo("COMPLETED");
-        assertThat(finalGoal.llmCallsUsed()).isEqualTo(3);
+        assertThat(finalGoal.llmCallsUsed()).isEqualTo(slots + 2);
         assertThat(parents).hasValue(2);
-        assertThat(count(data, "goal_delegation_reservations WHERE state='COMMITTED'")).isOne();
+        assertThat(count(data, "goal_delegation_reservations WHERE state='COMMITTED'"))
+            .isEqualTo(slots);
+        if (mode.equals("groups")) {
+          assertThat(
+                  count(
+                      data,
+                      "goal_delegation_reservations b JOIN checkpoint_parent_commands c ON b.id=c.receipt||'.'||b.ordinal WHERE b.ordinal BETWEEN 1 AND 3 AND b.observed_tokens=34"))
+              .isEqualTo(3);
+        }
         assertThat(count(data, "goal_delegation_receipts")).isOne();
         assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isOne();
         if (mode.equals("last")) {

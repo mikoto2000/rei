@@ -400,6 +400,11 @@ class PlanShellExecutionTest {
     scenario(false, false, false, null, null, true);
   }
 
+  @org.junit.jupiter.api.Test
+  void goalReservesOneOrdinalPerGroupAndRepair() throws Exception {
+    goalNeedsExplicitSubjectAndOneDebit("groups");
+  }
+
   private boolean multi;
   private boolean renewPurpose;
 
@@ -592,7 +597,8 @@ class PlanShellExecutionTest {
             var result = review(source);
             byte[] bytes =
                 ManagedPlanClientFixture.stream(
-                        grouped && !disconnect && wire.size() == 1
+                        (grouped && !disconnect && wire.size() == 1)
+                                || ("groups".equals(goalMode) && wire.size() == 3)
                             ? "{}"
                             : JSON.writeValueAsString(result))
                     .getBytes(StandardCharsets.UTF_8);
@@ -1733,6 +1739,16 @@ class PlanShellExecutionTest {
                         "agents: [{id: inspect",
                         "agents: [{id: audit, role: audit, policy: docs, backend: {default: personal}}, {id: inspect");
           }
+          if ("groups".equals(goalMode)) {
+            standing =
+                standing
+                    .replace(
+                        "system-prompt: Review sources",
+                        "system-prompt: Review sources, limits: {max-repairs: 1}")
+                    .replace(
+                        "paths: [docs/a.md, docs/b.md]", "paths: [docs/a.md, docs/b.md, docs/c.md]")
+                    .replace("paths: [docs/a.md]", "paths: [docs/a.md, docs/c.md]");
+          }
           Files.writeString(
               configDir.resolve("plan.yaml"),
               standing.replace(
@@ -1841,6 +1857,11 @@ class PlanShellExecutionTest {
             var tools = new dev.mikoto2000.rei.subagent.SubAgentTools(null, null);
             tools.standingPlanDispatch(
                 beans.getBeanProvider(dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.class));
+            boolean groups = goalMode.equals("groups");
+            if (groups) {
+              Files.writeString(project.resolve("docs/a.md"), "original" + "a ".repeat(17000));
+              Files.writeString(project.resolve("docs/c.md"), "original" + "c ".repeat(17000));
+            }
             String arguments =
                 JSON.writeValueAsString(
                     Map.of(
@@ -1851,7 +1872,7 @@ class PlanShellExecutionTest {
                         "backendId",
                         "chatgpt-plan",
                         "sourceRefs",
-                        input.sources(),
+                        groups ? List.of("docs/a.md", "docs/c.md") : input.sources(),
                         "accountRef",
                         "default",
                         "modelId",
@@ -1881,10 +1902,15 @@ class PlanShellExecutionTest {
                 !java.util.Set.of("parent-only", "policy", "PREPARED", "ACTIVE", "POSSIBLE")
                     .contains(goalMode);
             boolean goalClaimed = goalSent || goalMode.equals("POSSIBLE");
-            boolean delivered = java.util.Set.of("ok", "last").contains(goalMode);
+            boolean delivered = java.util.Set.of("ok", "last", "groups").contains(goalMode);
             boolean adopted = delivered || goalMode.equals("SAVED");
             assertThat(expiredGoal.get()).isEqualTo(Character.isUpperCase(goalMode.charAt(0)));
-            assertThat(wire).hasSize(goalSent ? 3 : 2);
+            assertThat(wire).hasSize(groups ? 5 : goalSent ? 3 : 2);
+            if (groups) {
+              assertThat(wire.get(2)).contains("docs/a.md").doesNotContain("docs/c.md");
+              assertThat(wire.get(3)).contains("docs/a.md").doesNotContain("docs/c.md");
+              assertThat(wire.get(4)).contains("docs/c.md").doesNotContain("docs/a.md");
+            }
             var goalOwner =
                 org.springframework.jdbc.core.simple.JdbcClient.create(
                         new DriverManagerDataSource(
@@ -1906,7 +1932,7 @@ class PlanShellExecutionTest {
                   var rows =
                       statement.executeQuery(
                           """
-                          SELECT count(DISTINCT p.receipt),count(d.attempt_id),count(o.id),sum(p.adopted),sum(p.version),
+                          SELECT count(DISTINCT p.receipt),count(DISTINCT d.attempt_id),count(o.id),max(p.adopted),max(p.version),
                           sum(o.state='POSSIBLE'),sum(o.observed_tokens),max(o.id)
                           FROM delegation_parent_admissions p LEFT JOIN delegation_grant_debits d ON p.attempt=d.attempt_id AND d.activation=p.root
                           LEFT JOIN delegation_operations o ON o.attempt_id=p.attempt WHERE p.path='goal'
@@ -1914,7 +1940,8 @@ class PlanShellExecutionTest {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getInt(1)).isLessThanOrEqualTo(goalMode.equals("last") ? 2 : 1);
                 assertThat(rows.getInt(2)).isEqualTo(goalClaimed ? 1 : 0);
-                assertThat(rows.getInt(3)).isEqualTo(goalClaimed ? 1 : 0);
+                assertThat(rows.getInt(3)).isEqualTo(groups ? 3 : goalClaimed ? 1 : 0);
+                if (groups) assertThat(rows.getInt(7)).isEqualTo(102);
                 assertThat(rows.getInt(4)).isEqualTo(adopted ? 1 : 0);
                 assertThat(rows.getInt(5)).isEqualTo(adopted ? 1 : 0);
                 if (goalMode.equals("disconnect")) assertThat(rows.getInt(6)).isOne();
