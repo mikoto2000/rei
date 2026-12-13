@@ -72,10 +72,11 @@ final class GrantSchema {
           ) STRICT
           """);
 
-  private static List<String> definitions() {
+  private static final List<String> TRIGGERS = triggers();
+
+  private static List<String> triggers() {
     var ddl = new java.util.ArrayList<String>();
     for (String table : TABLES) {
-      ddl.add("CREATE TABLE " + table.strip());
       String name = table.substring(0, table.indexOf('('));
       for (String verb : List.of("UPDATE", "DELETE")) {
         String event = verb;
@@ -85,7 +86,7 @@ final class GrantSchema {
           if (name.endsWith("_books")) event += " OF scope";
         }
         ddl.add(
-            "CREATE TRIGGER lock_"
+            "lock_"
                 + name
                 + "_"
                 + verb
@@ -99,7 +100,7 @@ final class GrantSchema {
     // An earlier writer cannot supply the operation-specific, independently witnessed intent.
     ddl.add(
         """
-        CREATE TRIGGER require_grant_intent BEFORE INSERT ON delegation_operations
+        require_grant_intent BEFORE INSERT ON delegation_operations
         WHEN EXISTS(SELECT 1 FROM delegation_attempts a JOIN delegation_grant_books b ON b.scope=a.exposure_scope
           WHERE a.id=NEW.attempt_id AND b.ceiling>0 AND NOT EXISTS(
             SELECT 1 FROM delegation_grant_history e WHERE e.scope=b.scope AND e.action='claim'
@@ -107,17 +108,13 @@ final class GrantSchema {
         BEGIN SELECT RAISE(ABORT,'missing managed issue intent'); END
         """
             .strip());
-    return ddl;
+    return List.copyOf(ddl);
   }
-
-  private static final List<String> CREATION =
-      definitions().stream()
-          .map(sql -> sql.replaceFirst(" (TABLE|TRIGGER) ", " $1 IF NOT EXISTS "))
-          .toList();
 
   static void migrate(Connection c) throws SQLException {
     try (var st = c.createStatement()) {
-      for (String sql : CREATION) SqliteDelegationLedger.update(c, sql);
+      for (String table : TABLES) st.execute("CREATE TABLE IF NOT EXISTS " + table);
+      for (String trigger : TRIGGERS) st.execute("CREATE TRIGGER IF NOT EXISTS " + trigger);
       verify(c);
       var before = manifest(c);
       st.executeUpdate(
@@ -199,12 +196,19 @@ final class GrantSchema {
   }
 
   static void verify(Connection c) throws SQLException {
+    verifyDefinitions(c, "CREATE TABLE ", TABLES);
+    verifyDefinitions(c, "CREATE TRIGGER ", TRIGGERS);
+  }
+
+  private static void verifyDefinitions(Connection c, String prefix, List<String> definitions)
+      throws SQLException {
     try (var q = c.prepareStatement("SELECT sql FROM sqlite_schema WHERE name=?")) {
-      for (var ddl : definitions()) {
-        q.setString(1, ddl.split("[ (]", 4)[2]);
+      for (var definition : definitions) {
+        String name = definition.split("[ (]", 2)[0];
+        q.setString(1, name);
         try (var r = q.executeQuery()) {
-          if (!r.next() || !ddl.equals(r.getString(1).strip()))
-            throw new SQLException("Unexpected grant schema " + ddl.split("[ (]", 4)[2]);
+          if (!r.next() || !(prefix + definition.strip()).equals(r.getString(1).strip()))
+            throw new SQLException("Unexpected grant schema " + name);
         }
       }
     }
