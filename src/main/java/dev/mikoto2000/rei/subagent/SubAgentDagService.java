@@ -44,7 +44,18 @@ public final class SubAgentDagService {
    * @param nodes 要素一覧
    * @param revision 改訂番号
    */
-  public record Outcome(String graphId, String status, List<NodeResult> nodes, long revision) {
+  public record Outcome(
+      String graphId,
+      String status,
+      List<NodeResult> nodes,
+      long revision,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          DagDelegation.Progress progress) {
+    public Outcome(String graphId, String status, List<NodeResult> nodes, long revision) {
+      this(graphId, status, nodes, revision, null);
+    }
+
     /** 受け取った情報からOutcomeを作成する。 */
     public Outcome {
       nodes = List.copyOf(nodes);
@@ -253,12 +264,16 @@ public final class SubAgentDagService {
   public Outcome get(AgentRunContext owner, String id) {
     var graph = repository.get(owner, id);
     var manifest = plan(graph);
+    var progress =
+        manifest.version() == 2 ? DagDelegation.progress(owner, repository, graph, manifest) : null;
     var current = results(owner, manifest, true);
     if (graph.result() == null)
-      return new Outcome(id, graph.status(), results(owner, plan(graph), false), graph.revision());
+      return new Outcome(
+          id, graph.status(), results(owner, manifest, false), graph.revision(), progress);
     try {
       var saved = json.readValue(graph.result(), Outcome.class);
-      if (!saved.graphId().equals(id)
+      if (manifest.version() == 2 && !saved.nodes().equals(current)
+          || !saved.graphId().equals(id)
           || saved.nodes().size() != current.size()
           || saved.nodes().stream()
               .anyMatch(n ->
@@ -268,7 +283,7 @@ public final class SubAgentDagService {
                               && c.childId().equals(n.childId())
                               && (!n.status().equals("COMPLETED") || c.equals(n)))))
         throw new IllegalArgumentException("DAG result identity changed");
-      return new Outcome(id, saved.status(), current, graph.revision());
+      return new Outcome(id, saved.status(), current, graph.revision(), progress);
     } catch (java.io.IOException error) {
       throw new IllegalArgumentException("DAG receipt unavailable");
     }

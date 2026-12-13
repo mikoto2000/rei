@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class DagDelegation {
   record Binding(
+      String root,
       String parent,
       String task,
       String generation,
@@ -43,6 +44,7 @@ public final class DagDelegation {
       String child,
       String reference,
       String digest,
+      int wave,
       int version,
       Map<String, String> required) {}
 
@@ -66,7 +68,7 @@ public final class DagDelegation {
   private volatile ParentCommands.Dag commands;
   private volatile Outcome outcome;
   private SavedPlan plan;
-  private String execution;
+  private int wave;
   private String revision;
   private final Map<String, Checkpoint> expected = new LinkedHashMap<>();
   private final java.util.Set<String> pendingProjection =
@@ -143,6 +145,8 @@ public final class DagDelegation {
     }
     binding =
         new Binding(
+            installation.dagRoot(
+                owner.projectId(), owner.conversationId(), owner.runId(), task, graph),
             owner.runId(),
             task,
             UUID.randomUUID().toString(),
@@ -218,7 +222,7 @@ public final class DagDelegation {
 
   void open(SavedPlan saved, String uuid) {
     plan = saved;
-    execution = uuid;
+    require(uuid.equals(memory.get(owner, graph).run()));
     remember(graph);
     revision = expected.get(graph).baseline();
     require(revision.equals(baseline(expected.get(graph).context())));
@@ -239,6 +243,7 @@ public final class DagDelegation {
             revision,
             this::current);
     commands = active;
+    require(active.root().equals(binding.root()));
     run.bindParent(active);
     active.registerNodes(calls);
   }
@@ -287,6 +292,8 @@ public final class DagDelegation {
               && child.baseline().equals(saved.revision())
               && node.id().equals(saved.node())
               && child.run().equals(saved.receipt())
+              && saved.root().equals(plan.binding().root())
+              && saved.wave() > 0
               && saved.version() == 1
               && saved.required().keySet().equals(java.util.Set.copyOf(node.dependencies())));
     }
@@ -322,6 +329,7 @@ public final class DagDelegation {
     }
     commands.locked(() -> {
       require(requests.size() <= spec.maxConcurrency());
+      wave++;
       memory.atomic(() -> {
         for (var request : requests) {
           int i = index(request.id());
@@ -362,6 +370,7 @@ public final class DagDelegation {
                   response.child(),
                   response.reference(),
                   response.digest(),
+                  row.status().equals("COMPLETED") ? read(row).wave() : wave,
                   1,
                   dependencies(spec.nodes().get(i)));
           if (row.status().equals("COMPLETED")) require(receipt.equals(read(row)));
@@ -407,6 +416,7 @@ public final class DagDelegation {
             require("COMPLETED".equals(result.state()) && "SUCCESS".equals(result.resultStatus()));
             return result.output();
           });
+      costs.flush();
       pendingProjection.add(id);
       project(id);
       pendingProjection.remove(id);
@@ -418,6 +428,7 @@ public final class DagDelegation {
           start,
           clock.instant());
     } finally {
+      costs.flush();
       commands.locked(() -> {
         var row = child(id);
         if ("RUNNING".equals(row.status())) {
@@ -457,17 +468,153 @@ public final class DagDelegation {
       return reserved;
     }
 
-    public void recordTotalTokens(Integer total) {
+    private final List<Integer> samples = new ArrayList<>();
+    private int local;
+    private boolean known;
+    private boolean incomplete;
+    private boolean flushed;
+
+    public synchronized void recordTotalTokens(Integer total) {
+      samples.add(total);
       run.sharedLlmReservation().recordTotalTokens(total);
     }
 
-    public void recordLocalTokens(Integer amount) {
+    public synchronized void recordLocalTokens(Integer amount) {
+      if (amount == null) incomplete = true;
+      else {
+        local = Math.addExact(local, amount);
+        known = true;
+      }
       run.sharedLlmReservation().recordLocalTokens(amount);
+    }
+
+    // The S ledger is authoritative, including after stop. Never charge the parent again
+    // while folding Local increments or transferring separate Plan operation samples to M.
+    void flush() {
+      if (flushed) return;
+      flushed = true;
+      commands.locked(() -> {
+        var row = child(node);
+        if (!"RUNNING".equals(row.status()) || row.pendingModels() == 0) return;
+        memory.atomic(() -> {
+          synchronized (this) {
+            if (!routes.containsKey(node) && known) samples.add(local);
+            for (int i = 0; i < row.pendingModels(); i++) {
+              Integer total = i < samples.size() ? samples.get(i) : null;
+              memory.tokens(row.id(), row.run(), total);
+              memory.tokens(graph, expected.get(graph).run(), total);
+            }
+            if (incomplete && known) {
+              memory.unknownUsage(row.id(), row.run());
+              memory.unknownUsage(graph, expected.get(graph).run());
+            }
+          }
+          return null;
+        });
+        remember(graph);
+        remember(row.id());
+      });
     }
   }
 
   void aggregate(Outcome result, Runnable complete) {
     for (var node : result.nodes()) if (node.status().equals("COMPLETED")) project(node.id());
     commands.locked(complete);
+  }
+
+  /** Content-free owner view. The activation and receipt link to the current S diagnostics. */
+  public record Progress(
+      String root,
+      String generation,
+      String revision,
+      String parent,
+      int planVersion,
+      int graphRemaining,
+      long consumedTokens,
+      boolean usageUnknown,
+      int concurrency,
+      int running,
+      boolean independent,
+      String recovery,
+      Map<String, NodeProgress> nodes) {
+    public Progress {
+      nodes = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(nodes));
+    }
+  }
+
+  public record NodeProgress(
+      String backend,
+      List<String> dependencies,
+      int wave,
+      String receipt,
+      int reserved,
+      String child,
+      String digest,
+      int responseVersion,
+      Map<String, String> required,
+      String hold) {
+    public NodeProgress {
+      dependencies = List.copyOf(dependencies);
+      required = Map.copyOf(required);
+    }
+  }
+
+  static Progress progress(
+      AgentRunContext owner, DurableSubAgentRepository memory, Checkpoint graph, SavedPlan plan) {
+    require(
+        owner.mode() == AgentRunContext.Mode.EXCLUSIVE
+            && owner.requestSource() == AgentRunContext.RequestSource.SHELL);
+    var binding = plan.binding();
+    var nodes = new LinkedHashMap<String, NodeProgress>();
+    int running = 0;
+    for (var node : plan.spec().nodes()) {
+      var row = memory.get(owner, plan.children().get(node.id()));
+      verify(plan, node, row);
+      require(graph.baseline().equals(row.baseline()));
+      var saved = row.status().equals("COMPLETED") ? read(row) : null;
+      if (row.status().equals("RUNNING")) running++;
+      var hold =
+          switch (row.status()) {
+            case "UNKNOWN" -> "RECONCILE_ONLY";
+            case "CANCELLED" -> "STOPPED";
+            case "QUEUED" ->
+                node.dependencies().stream()
+                        .anyMatch(dep ->
+                            !"COMPLETED"
+                                .equals(memory.get(owner, plan.children().get(dep)).status()))
+                    ? "REQUIRED_RESULT"
+                    : "NOT_STARTED";
+            default -> "";
+          };
+      nodes.put(
+          node.id(),
+          new NodeProgress(
+              binding.backends().get(node.id()),
+              node.dependencies(),
+              saved == null ? 0 : saved.wave(),
+              row.run(),
+              row.consumedCalls(),
+              saved == null ? null : saved.child(),
+              saved == null ? null : saved.digest(),
+              saved == null ? 0 : saved.version(),
+              saved == null ? Map.of() : saved.required(),
+              hold));
+    }
+    for (var node : nodes.values())
+      node.required().forEach((dep, hash) -> require(hash.equals(nodes.get(dep).digest())));
+    return new Progress(
+        binding.root(),
+        binding.generation(),
+        graph.baseline(),
+        graph.parentRun(),
+        plan.version(),
+        graph.maxCalls() - graph.consumedCalls(),
+        graph.consumedTokens(),
+        graph.usageUnknown() || graph.modelPending(),
+        plan.spec().maxConcurrency(),
+        running,
+        plan.spec().failurePolicy() == SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT,
+        "RECONCILE_ONLY",
+        nodes);
   }
 }

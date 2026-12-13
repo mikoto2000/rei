@@ -465,7 +465,25 @@ public final class DurableSubAgentRepository {
                 null));
   }
 
-  /** 補助エージェントへの委譲に関する所有者失われたを処理する。 */
+  synchronized void unknownUsage(String id, String run) {
+    update(
+        owned(id, run),
+        s ->
+            copy(
+                s,
+                s.status(),
+                run,
+                s.consumedCalls(),
+                s.consumedTokens(),
+                true,
+                s.operations(),
+                s.result(),
+                s.resultHash(),
+                s.ownerPid(),
+                s.ownerStart()));
+  }
+
+  /** Only called from a guarded replay of a protected, already adopted response. */
   synchronized void projectDag(Checkpoint saved, String result) {
     if (!saved.baseline().startsWith("dag/v2/")
         || saved.graphId() == null

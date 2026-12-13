@@ -590,6 +590,42 @@ class DelegationShellIntegrationTest {
       assertThat(outcome.nodes().stream().map(n -> n.id()).toList())
           .containsExactly("A", "B", "C", "D");
       assertThat(graph.execute()).isEqualTo(outcome);
+      var progress = outcome.progress();
+      assertThat(progress.graphRemaining()).isZero();
+      assertThat(progress.consumedTokens()).isEqualTo(320);
+      assertThat(progress.nodes().get("C").required())
+          .containsEntry("A", progress.nodes().get("A").digest());
+      assertThat(progress.nodes().get("B").wave()).isEqualTo(1);
+      assertThat(progress.nodes().get("D").wave()).isEqualTo(2);
+      assertThat(progress.nodes().get("D").receipt())
+          .isNotEqualTo(progress.nodes().get("C").receipt());
+      var barrier = new java.util.concurrent.CyclicBarrier(2);
+      java.util.concurrent.Callable<dev.mikoto2000.rei.subagent.SubAgentDagService.Outcome> resume =
+          () -> {
+            String id = UUID.randomUUID().toString();
+            var previous = f.run.runContext();
+            var next =
+                new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
+                    id,
+                    new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 8),
+                    null,
+                    new AgentEventFactory(Clock.systemUTC()),
+                    ignored -> {});
+            next.setRunContext(
+                new dev.mikoto2000.rei.core.chat.AgentRunContext(
+                    id, previous.conversationId(), previous.projectRoot(), previous.projectId()));
+            next.setUserRequest("subagent graph resume " + graph.id() + " " + outcome.revision());
+            barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            var saved = f.graphs.resume(next, graph.id(), outcome.revision());
+            assertThat(next.sharedLlmReservation().remaining()).isEqualTo(8);
+            return saved;
+          };
+      var left = pool.submit(resume);
+      var right = pool.submit(resume);
+      assertThat(left.get(10, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(outcome);
+      assertThat(right.get(10, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(outcome);
+      assertThat(f.count("SELECT count(*) FROM delegation_parent_roots")).isOne();
+      assertThat(f.count("SELECT count(*) FROM delegation_parent_admissions")).isEqualTo(4);
       assertThat(calls).hasValue(4);
       assertThat(f.run.sharedLlmReservation().remaining()).isZero();
       assertThat(f.memory.get(f.run.runContext(), outcome.graphId()).consumedCalls()).isEqualTo(4);

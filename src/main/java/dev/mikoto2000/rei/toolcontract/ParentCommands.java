@@ -21,6 +21,8 @@ public interface ParentCommands {
     Runnable goalReceipts(
         String project, String session, String goal, String root, int expected, boolean decision);
 
+    String dagRoot(String project, String session, String parent, String task, String graph);
+
     Dag openDag(
         String project,
         String session,

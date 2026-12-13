@@ -293,6 +293,12 @@ public final class ParentBoot
   }
 
   @Override
+  public String dagRoot(String project, String session, String parent, String task, String graph) {
+    return ParentActivation.digest(
+        java.util.List.of("dag/v1", project, session, parent, task, graph));
+  }
+
+  @Override
   public ParentActivation openDag(
       String project,
       String session,
@@ -301,8 +307,7 @@ public final class ParentBoot
       String graph,
       String revision,
       Runnable current) {
-    var root =
-        ParentActivation.digest(java.util.List.of("dag/v1", project, session, parent, task, graph));
+    var root = dagRoot(project, session, parent, task, graph);
     return openRoot(
         new Key(
             root,
