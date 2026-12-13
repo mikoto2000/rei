@@ -260,6 +260,20 @@ public final class GoalParentFixture {
       loop.run(owner.projectId(), goal.id());
       jobs.remove().run();
       var finalGoal = goals.get(owner.projectId(), goal.id());
+      var output = new java.io.StringWriter();
+      var cli =
+          new picocli.CommandLine(new dev.mikoto2000.rei.goal.GoalCommand(goals, loop, projects))
+              .setOut(new java.io.PrintWriter(output, true));
+      assertThat(cli.execute("progress", goal.id())).as(output.toString()).isZero();
+      assertThat(output.toString())
+          .contains(
+              "root=", "generation=", "remainingCalls=", "received=" + (mode.equals("ok") ? 1 : 0))
+          .doesNotContain(arguments);
+      when(projects.currentSessionId()).thenReturn("other");
+      output.getBuffer().setLength(0);
+      assertThat(cli.execute("progress", goal.id())).isEqualTo(3);
+      assertThat(output.toString()).doesNotContain("root=", "generation=");
+      when(projects.currentSessionId()).thenReturn(owner.conversationId());
       if (!mode.equals("ok")) {
         assertThat(finalGoal.status()).isEqualTo(mode.equals("stop") ? "CANCELLED" : "BLOCKED");
         assertThat(count(data, "goal_delegation_receipts")).isZero();

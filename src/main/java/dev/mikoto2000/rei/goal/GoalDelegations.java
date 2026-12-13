@@ -195,6 +195,27 @@ public final class GoalDelegations {
         == 1;
   }
 
+  // C remains readable after a restart. S and its witnesses are queried separately by activation
+  // show.
+  Map<String, Object> progress(String id) {
+    var goal =
+        goals
+            .jdbc()
+            .sql(
+                """
+                SELECT o.generation,o.revision,o.attempt,o.run,o.root,o.stage,o.required,o.frozen,o.deadline,
+                  a.max_calls-a.used AS remainingCalls,
+                  (SELECT count(*) FROM goal_delegation_receipts r WHERE r.root=o.root) AS received
+                FROM goal_delegation_origins o JOIN agent_goals a ON a.id=o.goal WHERE o.goal=?
+                """)
+            .param(id)
+            .query()
+            .singleRow();
+    var result = new java.util.LinkedHashMap<>(goal);
+    result.put("recovery", pending(id) ? "RECONCILE_BEFORE_RETRY" : "RECEIVED");
+    return result;
+  }
+
   boolean pending(String id) {
     return goals
             .jdbc()
