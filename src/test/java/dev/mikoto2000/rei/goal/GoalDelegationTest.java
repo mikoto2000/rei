@@ -500,4 +500,213 @@ class GoalDelegationTest {
     assertThat(issued).hasValue(1);
     commands.stop();
   }
+
+  private static void await(java.util.concurrent.CountDownLatch latch) {
+    try {
+      assertThat(latch.await(20, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError(e);
+    }
+  }
+
+  private void selectAt(java.util.function.Consumer<String> hook) {
+    goals
+        .delegations()
+        .select(
+            goal,
+            "local-shell",
+            "v1",
+            Instant.now().plusSeconds(300),
+            List.of(LOCAL),
+            boot,
+            () -> {},
+            hook);
+  }
+
+  private void noIssue() {
+    assertThat(count("goal_delegation_origins WHERE root IS NOT NULL")).isZero();
+    assertThat(count("checkpoint_parent_commands")).isZero();
+    assertThat(count("goal_delegation_reservations")).isZero();
+    assertThat(count("goal_delegation_receipts")).isZero();
+    assertThat(goals.get("project", goal.id()).llmCallsUsed()).isZero();
+    assertThat(issued).hasValue(0);
+    storage.read(c -> {
+      try (var s = c.createStatement();
+          var r =
+              s.executeQuery(
+                  """
+                    SELECT (SELECT count(*) FROM delegation_parent_roots)+(SELECT count(*) FROM delegation_parent_admissions)
+                    +(SELECT count(*) FROM delegation_grant_debits)+(SELECT count(*) FROM delegation_operations)
+                  """)) {
+        assertThat(r.next()).isTrue();
+        assertThat(r.getLong(1)).isZero();
+      }
+      return null;
+    });
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"committed", "published"})
+  void stopWinsBeforeSelectionCanReturn(String at) throws Exception {
+    var entered = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.CountDownLatch(1);
+    var other = new GoalRepository(data, Clock.systemUTC());
+    try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+      var selection =
+          executor.submit(() ->
+              selectAt(point -> {
+                if (at.equals(point)) {
+                  entered.countDown();
+                  await(release);
+                }
+              }));
+      try {
+        await(entered);
+        other.delegations().close(goal);
+        other.cancel("project", goal.id());
+      } finally {
+        release.countDown();
+      }
+      assertThatThrownBy(selection::get).hasCauseInstanceOf(IllegalStateException.class);
+    }
+    assertThat(goals.delegations().hasPermit(goal.id())).isFalse();
+    assertThat(count("goal_delegation_origins WHERE frozen=1")).isOne();
+    assertThatThrownBy(this::dispatch).isInstanceOf(RuntimeException.class);
+    noIssue();
+  }
+
+  @Test
+  void cancellationBeforeSelectionRejectsTheOldReadyRow() {
+    goals.cancel("project", goal.id());
+    assertThatThrownBy(this::select).isInstanceOf(RuntimeException.class);
+    assertThat(goals.delegations().hasPermit(goal.id())).isFalse();
+    noIssue();
+  }
+
+  @Test
+  void concurrentStopDuringSelectionSeesOnlyCommittedOrigins() throws Exception {
+    var entered = new java.util.concurrent.CountDownLatch(1);
+    var start = new java.util.concurrent.CountDownLatch(1);
+    var other = new GoalRepository(data, Clock.systemUTC());
+    try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+      var selection =
+          pool.submit(() ->
+              selectAt(point -> {
+                if (point.equals("in-transaction")) {
+                  entered.countDown();
+                  await(start);
+                }
+              }));
+      var stop =
+          pool.submit(() -> {
+            await(entered);
+            try {
+              assertThat(other.delegations().selected(goal.id())).isFalse();
+            } finally {
+              start.countDown();
+            }
+            try {
+              other.cancel("project", goal.id());
+            } catch (RuntimeException conflict) {
+              // SQLite may refuse promotion of the old read transaction.
+              return false;
+            }
+            return true;
+          });
+      selection.get();
+      assertThat(stop.get()).isFalse();
+    }
+    goals.delegations().close(goal);
+    other.cancel("project", goal.id());
+    noIssue();
+  }
+
+  @Test
+  void aProvisionalPermitOrAForeignRepositoryCannotClaim() {
+    var other = new GoalRepository(data, Clock.systemUTC());
+    selectAt(point -> {
+      if (!point.equals("in-transaction")) {
+        assertThatThrownBy(() -> goals.claim("project", goal.id()))
+            .isInstanceOf(IllegalStateException.class);
+      }
+    });
+    assertThatThrownBy(() -> other.claim("project", goal.id()))
+        .isInstanceOf(IllegalStateException.class);
+    var host = dispatch();
+    assertThatThrownBy(() -> goals.beginAttempt(claim)).isInstanceOf(RuntimeException.class);
+    assertThat(count("agent_goal_attempts")).isOne();
+    other.delegations().close(goal);
+    other.cancel("project", goal.id());
+    assertThatThrownBy(() -> host.open(owner, "task", () -> {}))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(() -> goals.delegations().host(claim, run))
+        .isInstanceOf(RuntimeException.class);
+    noIssue();
+  }
+
+  @Test
+  void aRevokedPermitCannotBeResurrectedByARecoveredCallback() {
+    var commands = accepted();
+    valid.set(false);
+    assertThatThrownBy(() -> issue(commands)).isInstanceOf(RuntimeException.class);
+    valid.set(true);
+    assertThatThrownBy(() -> issue(commands)).isInstanceOf(RuntimeException.class);
+    assertThat(issued).hasValue(0);
+    assertThat(count("goal_delegation_reservations")).isZero();
+    commands.stop();
+  }
+
+  @Test
+  void stopDuringOpenClosesTheOriginalRoot() throws Exception {
+    select();
+    var host = dispatch();
+    var inside = new java.util.concurrent.CountDownLatch(1);
+    var trying = new java.util.concurrent.CountDownLatch(1);
+    try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+      var open =
+          pool.submit(() ->
+              host.open(
+                  owner,
+                  "task",
+                  () -> {
+                    inside.countDown();
+                    await(trying);
+                  }));
+      var stop =
+          pool.submit(() -> {
+            await(inside);
+            trying.countDown();
+            goals.delegations().close(goal);
+          });
+      var commands = open.get();
+      stop.get();
+      assertThatThrownBy(commands::beforeModel).isInstanceOf(RuntimeException.class);
+      assertThatThrownBy(() -> host.open(owner, "task", () -> {}))
+          .isInstanceOf(RuntimeException.class);
+    }
+    assertThat(count("checkpoint_parent_origins WHERE confirmed=intent")).isOne();
+    assertThat(boot.inspectGoal("project", "session", run)).containsEntry("stopFence", "COMMITTED");
+    assertThat(count("goal_delegation_reservations")).isZero();
+  }
+
+  @Test
+  void admissionFollowedByStopCancelsLateHandleWithoutSubscription() {
+    var commands = accepted();
+    var cancelled = new java.util.concurrent.atomic.AtomicInteger();
+    assertThatThrownBy(() ->
+            commands.invoke(
+                0,
+                () -> {
+                  var child = commands.childCommand();
+                  child.local("inspect", "local", "usage-v2/pinned");
+                  goals.delegations().close(goal);
+                  child.cancelWith(cancelled::incrementAndGet);
+                  return "never";
+                }))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(cancelled).hasValue(1);
+    assertThat(count("goal_delegation_reservations")).isZero();
+    assertThat(count("goal_delegation_receipts")).isZero();
+  }
 }

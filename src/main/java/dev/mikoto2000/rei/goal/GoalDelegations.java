@@ -138,6 +138,18 @@ public final class GoalDelegations {
       List<String> inputs,
       ParentCommands.Installation installation,
       Runnable current) {
+    select(goal, principal, policy, deadline, inputs, installation, current, ignored -> {});
+  }
+
+  void select(
+      GoalRepository.Goal goal,
+      String principal,
+      String policy,
+      Instant deadline,
+      List<String> inputs,
+      ParentCommands.Installation installation,
+      Runnable current,
+      java.util.function.Consumer<String> probe) {
     require(
         "local-shell".equals(principal)
             && !policy.isBlank()
@@ -177,12 +189,48 @@ public final class GoalDelegations {
               expected.size(),
               generation)
           .update();
+      probe.accept("in-transaction");
       require(
           goals.get(goal.projectId(), goal.id()).equals(goal)
               && definition(goal).equals(fingerprint));
       return null;
     });
+    probe.accept("committed");
     require(selections.putIfAbsent(goal.id(), permit) == null);
+    try {
+      probe.accept("published");
+      current.run();
+      require(installation.installed());
+      synchronized (permit) {
+        require(!permit.closing);
+        // The INSERT alone does not grant a start. Serialize publication with other C writers.
+        goals.atomic(() -> {
+          require(
+              goals
+                      .jdbc()
+                      .sql(
+                          """
+                          UPDATE goal_delegation_origins SET frozen=frozen
+                          WHERE goal=? AND generation=? AND revision=? AND frozen=0 AND run IS NULL
+                          """)
+                      .params(goal.id(), generation, revision)
+                      .update()
+                  == 1);
+          require(
+              deadline.isAfter(clock.instant())
+                  && goals.get(goal.projectId(), goal.id()).equals(goal)
+                  && definition(goal).equals(fingerprint));
+          return null;
+        });
+        permit.ready = true;
+      }
+    } finally {
+      if (!permit.ready) selections.remove(goal.id(), permit);
+    }
+  }
+
+  boolean hasPermit(String id) {
+    return selections.containsKey(id);
   }
 
   boolean selected(String id) {
@@ -297,6 +345,26 @@ public final class GoalDelegations {
             == 0);
   }
 
+  // Called by the Goal writer. No monitor or parent lock may be acquired here.
+  void requireStartable(GoalRepository.Goal goal) {
+    var permit = selections.get(goal.id());
+    require(
+        permit != null
+            && permit.ready
+            && !permit.closing
+            && goal.attempts() == 0
+            && permit.goal.equals(goal)
+            && permit.deadline.isAfter(clock.instant())
+            && goals
+                    .jdbc()
+                    .sql(
+                        "SELECT count(*) FROM goal_delegation_origins WHERE goal=? AND revision=? AND run IS NULL AND frozen=0")
+                    .params(goal.id(), permit.revision)
+                    .query(Integer.class)
+                    .single()
+                == 1);
+  }
+
   void begin(GoalRepository.Goal goal, String run) {
     if (!selected(goal.id())) return;
     require(
@@ -318,6 +386,11 @@ public final class GoalDelegations {
       require(!selected(claim.goal().id()));
       return null;
     }
+    require(
+        permit.ready
+            && !permit.closing
+            && permit.installation.installed()
+            && goals.active(claim, run));
     return new Dispatch(permit, claim, run);
   }
 
@@ -331,7 +404,8 @@ public final class GoalDelegations {
     final String revision;
     final GoalDelegationReservations reservations;
     ParentCommands commands;
-    boolean closing;
+    volatile boolean closing;
+    volatile boolean ready;
 
     Permit(
         GoalRepository.Goal goal,
@@ -396,7 +470,7 @@ public final class GoalDelegations {
               && checkpoint != null
               && !checkpoint.isBlank());
       synchronized (permit) {
-        require(!permit.closing && permit.commands == null);
+        require(permit.ready && !permit.closing && permit.commands == null);
         task = checkpoint;
         permit.commands =
             permit.installation.openGoal(
@@ -470,6 +544,21 @@ public final class GoalDelegations {
 
     @Override
     public void run() {
+      try {
+        checkAuthority();
+      } catch (RuntimeException failure) {
+        // Revocation is sticky. Retain the handle until root stop can be confirmed.
+        permit.closing = true;
+        throw failure;
+      }
+    }
+
+    private void checkAuthority() {
+      require(
+          permit.ready
+              && !permit.closing
+              && selections.get(goalId()) == permit
+              && permit.installation.installed());
       permit.current.run();
       goals.atomic(() -> {
         for (var receipt : charges.values()) permit.reservations.requireCommitted(receipt);

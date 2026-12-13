@@ -721,8 +721,7 @@ public class GoalRepository {
   public Claim claim(String project, String id) {
     return transaction.execute(status -> {
       var goalBefore = get(project, id);
-      if (delegations.selected(id) && goalBefore.attempts() > 0)
-        throw new IllegalStateException("Managed Goal requires reconciliation");
+      if (delegations.selected(id)) delegations.requireStartable(goalBefore);
       String token = UUID.randomUUID().toString();
       var goal =
           db.sql(
