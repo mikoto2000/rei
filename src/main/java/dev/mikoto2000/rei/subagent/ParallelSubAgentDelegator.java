@@ -238,6 +238,29 @@ public final class ParallelSubAgentDelegator implements AutoCloseable {
           child,
       Duration deadlineLimit,
       boolean failFast) {
+    return batch(input, reservation, child, deadlineLimit, failFast, false);
+  }
+
+  Batch managed(
+      List<Request> input,
+      dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation reservation,
+      DagDelegation dispatch,
+      Duration deadlineLimit,
+      boolean failFast) {
+    return batch(input, reservation, dispatch::dispatch, deadlineLimit, failFast, true);
+  }
+
+  private Batch batch(
+      List<Request> input,
+      dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation reservation,
+      java.util.function.BiFunction<
+              Request,
+              dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation,
+              SubAgentResult>
+          child,
+      Duration deadlineLimit,
+      boolean failFast,
+      boolean managed) {
     Duration maximum = child == null ? batchDeadline(input) : timeout;
     if (deadlineLimit == null
         || deadlineLimit.isNegative()
@@ -259,7 +282,7 @@ public final class ParallelSubAgentDelegator implements AutoCloseable {
           || !request.id().matches("[A-Za-z0-9_-]{1,64}")
           || !ids.add(request.id())
           || request.agent() == null
-          || registry.findById(request.agent()).isEmpty()
+          || !managed && registry.findById(request.agent()).isEmpty()
           || request.task() == null
           || request.task().isBlank()
           || request.task().length() > 16384

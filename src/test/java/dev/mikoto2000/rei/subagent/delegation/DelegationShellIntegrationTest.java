@@ -76,6 +76,19 @@ class DelegationShellIntegrationTest {
     exercise(true, false);
   }
 
+  private String graphMode;
+  private final java.util.concurrent.CountDownLatch both =
+      new java.util.concurrent.CountDownLatch(2);
+  private final java.util.concurrent.CompletableFuture<Void> release =
+      new java.util.concurrent.CompletableFuture<>();
+
+  @Test
+  void graphAcceptsBothSlotsBeforeParallelLocalSubscriptionsAndReceivesInPlanOrder()
+      throws Exception {
+    graphMode = "reverse";
+    exercise(true, true);
+  }
+
   private boolean goalCase;
 
   @org.junit.jupiter.api.Test
@@ -109,6 +122,20 @@ class DelegationShellIntegrationTest {
             backend: {default: local}
         """;
     if (parentCase) definition = definition.replace("[readMultiFile]", "[]");
+    if (graphMode != null)
+      definition =
+          definition.replace(
+              "agents:",
+              """
+                - id: other
+                  access: {data-mode: local-only, tool-allow: []}
+              agents:
+                - id: sibling
+                  role: role
+                  policy: other
+                  backend: {default: local}
+              """
+                  .stripTrailing());
     final String activeDefinition = definition;
     Files.writeString(file, definition);
     var toolPolicy = new SubAgentToolPolicy(Set.of("readMultiFile"));
@@ -189,6 +216,15 @@ class DelegationShellIntegrationTest {
                                           new org.springframework.ai.chat.metadata.DefaultUsage(
                                               0, chunk.getT2()))
                                       .build()));
+                  if (graphMode != null) {
+                    boolean first = request.getUserMessage().getText().contains("first-branch");
+                    return Flux.defer(() -> {
+                      both.countDown();
+                      return first
+                          ? reactor.core.publisher.Mono.fromFuture(release).thenMany(chunks)
+                          : chunks;
+                    });
+                  }
                   if (streamFailure)
                     return chunks.concatWith(
                         Flux.error(new IllegalStateException("stream failed")));
@@ -279,6 +315,12 @@ class DelegationShellIntegrationTest {
               new AgentEventFactory(clock),
               event -> {});
       execution.setRunContext(owner);
+      if (graphMode != null) {
+        try (var fixture = new DagFixture(root, db, execution)) {
+          graph(fixture, administration, calls);
+        }
+        return;
+      }
       try (var scope = dev.mikoto2000.rei.core.chat.AgentRunScope.open(owner)) {
         org.assertj.core.api.ThrowableAssert.ThrowingCallable dispatch =
             () ->
@@ -386,5 +428,56 @@ class DelegationShellIntegrationTest {
         .isEqualTo(5);
     assertThat(output.toString()).contains("MIGRATED_AGENT_UNAVAILABLE");
     assertThat(calls).hasValue(2);
+  }
+
+  private void graph(DagFixture f, DelegationAdministration admin, AtomicInteger calls)
+      throws Exception {
+    var spec =
+        new dev.mikoto2000.rei.subagent.SubAgentDagSpec(
+            List.of(
+                DagFixture.node("A", "review", "first-branch"),
+                    DagFixture.node("B", "sibling", "second-branch"),
+                DagFixture.node("C", "review", "follow", "A"),
+                    DagFixture.node("D", "sibling", "follow", "B")),
+            dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT,
+            2);
+    var graph = f.graphs.select(f.run, spec, "task", f.boot, admin, null, Map.of(), () -> {});
+    try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var future = pool.submit(graph::execute);
+      try {
+        assertThat(both.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(
+                f.c
+                    .sql("SELECT count(*) FROM checkpoint_parent_commands")
+                    .query(Integer.class)
+                    .single())
+            .isEqualTo(4);
+        org.awaitility.Awaitility.await()
+            .atMost(java.time.Duration.ofSeconds(10))
+            .until(() ->
+                f.m
+                        .sql(
+                            "SELECT count(*) FROM subagent_checkpoints WHERE json_extract(snapshot,'$.status')='COMPLETED' AND json_extract(snapshot,'$.task')='second-branch'")
+                        .query(Integer.class)
+                        .single()
+                    == 1);
+        assertThat(calls).hasValue(2);
+      } finally {
+        release.complete(null);
+      }
+      var outcome = future.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      assertThat(outcome.status()).isEqualTo("COMPLETED");
+      assertThat(outcome.nodes().stream().map(n -> n.id()).toList())
+          .containsExactly("A", "B", "C", "D");
+      assertThat(graph.execute()).isEqualTo(outcome);
+      assertThat(calls).hasValue(4);
+      assertThat(f.run.sharedLlmReservation().remaining()).isZero();
+      assertThat(f.memory.get(f.run.runContext(), outcome.graphId()).consumedCalls()).isEqualTo(4);
+      assertThat(
+              f.count(
+                  "SELECT count(*) FROM delegation_parent_admissions WHERE path='dag' AND adopted=1 AND version=1 AND local_reserved=1 AND local_calls=1"))
+          .isEqualTo(4);
+      assertThat(f.count("SELECT count(*) FROM delegation_operations")).isZero();
+    }
   }
 }
