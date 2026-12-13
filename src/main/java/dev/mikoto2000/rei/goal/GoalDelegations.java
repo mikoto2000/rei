@@ -56,7 +56,9 @@ public final class GoalDelegations {
     private final String run;
     private final GoalDelegationReservations reservations;
     private final GoalDelegationReservations.Binding binding;
+    private final Thread worker = Thread.currentThread();
     private GoalDelegationReservations.Receipt receipt;
+    private boolean attempted;
 
     Charge(
         GoalRepository.Claim owner,
@@ -70,9 +72,12 @@ public final class GoalDelegations {
     }
 
     void transfer(GoalRepository.Claim claim, String parent) {
-      require(owner == claim && run.equals(parent) && receipt == null);
-      receipt = reservations.prepare(claim, parent, binding);
-      reservations.commit(claim, parent, receipt);
+      require(
+          Thread.currentThread() == worker && owner == claim && run.equals(parent) && !attempted);
+      attempted = true;
+      var prepared = reservations.prepare(claim, parent, binding);
+      reservations.commit(claim, parent, prepared);
+      receipt = prepared;
     }
   }
 
@@ -260,6 +265,21 @@ public final class GoalDelegations {
             .query()
             .singleRow();
     var result = new java.util.LinkedHashMap<>(goal);
+    result.put(
+        "transfers",
+        goals
+            .jdbc()
+            .sql(
+                """
+                SELECT b.id AS receipt,b.ordinal,b.attempt AS childOrAttempt,b.state,
+                    CASE WHEN b.reported=0 THEN 'UNREPORTED' WHEN b.observed_tokens IS NULL THEN 'UNKNOWN'
+                      ELSE 'OBSERVED' END AS usage,b.observed_tokens AS tokens
+                FROM goal_delegation_reservations b JOIN goal_delegation_origins g USING(goal,run)
+                WHERE g.goal=? ORDER BY b.attempt,b.ordinal LIMIT 256
+                """)
+            .param(id)
+            .query()
+            .listOfRows());
     String recovery = "RECEIVED";
     if (pending(id)) {
       if (goal.get("run") == null && Integer.valueOf(0).equals(goal.get("frozen")))
@@ -507,7 +527,7 @@ public final class GoalDelegations {
       String key = receipt + "." + ordinal;
       var binding = new GoalDelegationReservations.Binding(key, attempt, ordinal, plan);
       var charge = new Charge(claim, run, permit.reservations, binding);
-      require(!charges.containsKey(key));
+      require(!charging.isBound() && !charges.containsKey(key));
       if (!ScopedValue.where(charging, charge).call(parent::getAsBoolean)) return false;
       require(charge.receipt != null && charges.putIfAbsent(key, charge.receipt) == null);
       return true;

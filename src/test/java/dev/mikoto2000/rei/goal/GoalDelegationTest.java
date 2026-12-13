@@ -709,4 +709,158 @@ class GoalDelegationTest {
     assertThat(count("goal_delegation_reservations")).isZero();
     assertThat(count("goal_delegation_receipts")).isZero();
   }
+
+  private void storageUpdate(String sql) {
+    storage.transaction(c -> {
+      try (var statement = c.createStatement()) {
+        statement.executeUpdate(sql);
+      }
+      return null;
+    });
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "prepare",
+        "physical",
+        "commit",
+        "caught",
+        "false",
+        "exception",
+        "twice",
+        "storage",
+        "revoked",
+        "foreign",
+        "repair"
+      })
+  void transferFaultsCannotReopenTheSameOrdinal(String failure) throws Exception {
+    var commands = accepted();
+    var counter = goals.modelBudget(claim, run);
+    var repair = new GoalRepairBudget(counter, 4);
+    if (failure.equals("repair")) assertThat(repair.tryReserve()).isTrue();
+    var second =
+        goals.create(
+            new AgentRunContext(
+                "second", "second-session", dir, "project", AgentRunContext.RequestSource.WEB),
+            "Other",
+            "unrelated.txt",
+            "b".repeat(64),
+            1,
+            2);
+    var foreign = goals.claim("project", second.id());
+    var anotherRun = goals.beginAttempt(foreign);
+    String trigger =
+        switch (failure) {
+          case "prepare" -> "BEFORE INSERT ON goal_delegation_reservations";
+          case "physical" -> "AFTER UPDATE OF used ON agent_goals";
+          case "commit", "caught" -> "BEFORE UPDATE OF state ON goal_delegation_reservations";
+          default -> null;
+        };
+    if (trigger != null)
+      goals
+          .jdbc()
+          .sql("CREATE TRIGGER r75 " + trigger + " BEGIN SELECT RAISE(ABORT,'fault'); END")
+          .update();
+    if (failure.equals("storage"))
+      storageUpdate(
+          """
+          CREATE TRIGGER fail_commit BEFORE UPDATE OF local_reserved ON delegation_parent_admissions
+          WHEN new.local_reserved=1 BEGIN SELECT RAISE(ABORT,'fault'); END
+          """);
+    assertThatThrownBy(() ->
+            commands.invoke(
+                0,
+                () -> {
+                  var child = commands.childCommand();
+                  child.local("inspect", "local", "usage-v2/pinned");
+                  boolean ok =
+                      child.reserveLocal(() -> {
+                        if (failure.equals("foreign"))
+                          return goals.modelBudget(foreign, anotherRun).tryReserve();
+                        try {
+                          if (!repair.tryReserve()) return false;
+                        } catch (RuntimeException ex) {
+                          if (failure.equals("caught")) return true;
+                          throw ex;
+                        }
+                        return switch (failure) {
+                          case "false" -> false;
+                          case "exception" -> throw new IllegalStateException("after C commit");
+                          case "twice" -> counter.tryReserve();
+                          default -> true;
+                        };
+                      });
+                  if (!ok) throw new IllegalStateException("reserve failed");
+                  if (failure.equals("revoked")) valid.set(false);
+                  child.startLocal(issued::incrementAndGet);
+                  return "invalid";
+                }))
+        .isInstanceOf(RuntimeException.class);
+    if (trigger != null) goals.jdbc().sql("DROP TRIGGER r75").update();
+    if (failure.equals("storage")) storageUpdate("DROP TRIGGER fail_commit");
+    assertThatThrownBy(() -> issue(commands)).isInstanceOf(RuntimeException.class);
+    commands.stop();
+    int debits =
+        java.util.Set.of("prepare", "physical", "foreign", "repair").contains(failure) ? 0 : 1;
+    int used = debits + (failure.equals("repair") ? 1 : 0);
+    String state =
+        (failure.equals("commit") || failure.equals("caught")) ? "PREPARED" : "COMMITTED";
+    assertThat(count("goal_delegation_reservations")).isEqualTo(debits);
+    assertThat(
+            count(
+                "goal_delegation_reservations b JOIN checkpoint_parent_commands c ON b.id=c.receipt||'.1' WHERE b.state='"
+                    + state
+                    + "' AND b.ordinal=1 AND b.reported=0"))
+        .isEqualTo(debits);
+    assertThat(count("goal_delegation_receipts")).isZero();
+    assertThat(issued).hasValue(0);
+    assertThat(goals.get("project", second.id()).llmCallsUsed()).isZero();
+    var persisted = new GoalRepository(data, Clock.systemUTC());
+    assertThat(persisted.get("project", goal.id()).llmCallsUsed()).isEqualTo(used);
+    var progress = persisted.delegations().progress(goal.id());
+    assertThat(progress).containsEntry("remainingCalls", 5 - used);
+    assertThat(boot.inspectGoal("project", "session", run).toString())
+        .contains(
+            "reserved=" + (failure.equals("revoked") ? 1 : 2), "localCalls=0", "RECONCILE_ONLY");
+    if (debits == 1) assertThat(progress.toString()).contains(state, "ordinal=1", "UNREPORTED");
+    // After the exceptional dynamic extent ordinary calls use their own Goal.
+    assertThat(goals.modelBudget(foreign, anotherRun).tryReserve()).isTrue();
+    assertThat(goals.get("project", second.id()).llmCallsUsed()).isOne();
+    boot.close();
+    boot = new ParentBoot(storage, checkpoints.parentOrigin(), dir.resolve("proof"));
+    assertThat(persisted.get("project", goal.id()).llmCallsUsed()).isEqualTo(used);
+    assertThat(count("goal_delegation_reservations")).isEqualTo(debits);
+  }
+
+  @Test
+  void nestedWorkerCannotTransferTheParentReceipt() {
+    var commands = accepted();
+    var budget = goals.modelBudget(claim, run);
+    assertThatThrownBy(() ->
+            commands.invoke(
+                0,
+                () -> {
+                  var child = commands.childCommand();
+                  child.local("inspect", "local", "usage-v2/pinned");
+                  child.reserveLocal(() -> {
+                    assertThatThrownBy(() -> child.reserveLocal(budget::tryReserve))
+                        .isInstanceOf(IllegalStateException.class);
+                    try (var pool = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+                      // This worker performs an ordinary call. It cannot attest a child transfer.
+                      return pool.submit(budget::tryReserve)
+                          .get(10, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (Exception ex) {
+                      throw new AssertionError(ex);
+                    }
+                  });
+                  child.startLocal(issued::incrementAndGet);
+                  return "never";
+                }))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(goals.get("project", goal.id()).llmCallsUsed()).isOne();
+    assertThat(count("goal_delegation_reservations")).isZero();
+    assertThat(issued).hasValue(0);
+    commands.stop();
+  }
 }
