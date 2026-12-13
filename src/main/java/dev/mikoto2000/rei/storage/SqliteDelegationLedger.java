@@ -887,6 +887,7 @@ public final class SqliteDelegationLedger
           throw refused("Lease expired at transport handoff");
         return null;
       });
+      if (parent != null) parent.beforeHandoff();
       return new Dispatch<>(operation, startTransport.get());
     });
   }

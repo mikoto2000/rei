@@ -450,6 +450,15 @@ public final class ParentActivation implements ParentCommands {
       boot.issue(key, slot.receipt());
     }
 
+    // Claim is durable. Recheck the live Goal without recursively entering the root fence.
+    void beforeHandoff() {
+      requireScope();
+      if (source != null) {
+        authority.run();
+        boot.verify();
+      }
+    }
+
     void requireScope() {
       boot.requireScope(key, authority);
     }
@@ -488,6 +497,7 @@ public final class ParentActivation implements ParentCommands {
                   == 1);
           return null;
         });
+        beforeHandoff();
         subscribe.run();
         return null;
       });

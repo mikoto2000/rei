@@ -380,7 +380,20 @@ class PlanShellExecutionTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"ok", "parent-only", "policy", "disconnect", "stop"})
+      strings = {
+        "ok",
+        "parent-only",
+        "policy",
+        "disconnect",
+        "stop",
+        "last",
+        "PREPARED",
+        "ACTIVE",
+        "POSSIBLE",
+        "TERMINAL",
+        "COMPLETE",
+        "SAVED"
+      })
   void goalNeedsExplicitSubjectAndOneDebit(String mode) throws Exception {
     goalMode = mode;
     multi = true;
@@ -1847,10 +1860,47 @@ class PlanShellExecutionTest {
                         input.expected()));
             if (goalMode.equals("policy"))
               fixedPlans.publishGrantPolicy(account.billingScope(), 2, 1);
+            if (goalMode.equals("last"))
+              fixedPlans.publishGrantPolicy(account.billingScope(), 2, 3);
+            var expiredGoal = new java.util.concurrent.atomic.AtomicBoolean();
             dev.mikoto2000.rei.core.chat.GoalParentFixture.dispatch(
-                root, db, tools, parent, arguments, goalMode, onReceipt);
-            boolean goalSent = !java.util.Set.of("parent-only", "policy").contains(goalMode);
+                root,
+                db,
+                tools,
+                parent,
+                arguments,
+                goalMode,
+                onReceipt,
+                () -> {
+                  if (expiredGoal.get() || goalMode.equals(persistedStage(db))) {
+                    expiredGoal.set(true);
+                    throw new IllegalStateException("Goal policy expired");
+                  }
+                });
+            boolean goalSent =
+                !java.util.Set.of("parent-only", "policy", "PREPARED", "ACTIVE", "POSSIBLE")
+                    .contains(goalMode);
+            boolean goalClaimed = goalSent || goalMode.equals("POSSIBLE");
+            boolean delivered = java.util.Set.of("ok", "last").contains(goalMode);
+            boolean adopted = delivered || goalMode.equals("SAVED");
+            assertThat(expiredGoal.get()).isEqualTo(Character.isUpperCase(goalMode.charAt(0)));
             assertThat(wire).hasSize(goalSent ? 3 : 2);
+            var goalOwner =
+                org.springframework.jdbc.core.simple.JdbcClient.create(
+                        new DriverManagerDataSource(
+                            "jdbc:sqlite:" + root.resolve("goal-memory.db")))
+                    .sql("SELECT root FROM goal_delegation_origins ORDER BY rowid LIMIT 1")
+                    .query(String.class)
+                    .single();
+            var diagnostic = json(shell, output, 0, "activation", "show", goalOwner);
+            assertThat(diagnostic.path("stopFence").asString()).isEqualTo("COMMITTED");
+            if (goalClaimed) {
+              var child = diagnostic.path("children").get(0);
+              assertThat(child.path("caller").asString()).isEqualTo("goal");
+              assertThat(child.path("grantRevision").asString()).isNotBlank();
+              if (goalMode.equals("disconnect"))
+                assertThat(child.path("unconfirmedExternal").asInt()).isOne();
+            }
             db.read(c -> {
               try (var statement = c.createStatement();
                   var rows =
@@ -1862,11 +1912,11 @@ class PlanShellExecutionTest {
                           LEFT JOIN delegation_operations o ON o.attempt_id=p.attempt WHERE p.path='goal'
                           """)) {
                 assertThat(rows.next()).isTrue();
-                assertThat(rows.getInt(1)).isLessThanOrEqualTo(1);
-                assertThat(rows.getInt(2)).isEqualTo(goalSent ? 1 : 0);
-                assertThat(rows.getInt(3)).isEqualTo(goalSent ? 1 : 0);
-                assertThat(rows.getInt(4)).isEqualTo(goalMode.equals("ok") ? 1 : 0);
-                assertThat(rows.getInt(5)).isEqualTo(goalMode.equals("ok") ? 1 : 0);
+                assertThat(rows.getInt(1)).isLessThanOrEqualTo(goalMode.equals("last") ? 2 : 1);
+                assertThat(rows.getInt(2)).isEqualTo(goalClaimed ? 1 : 0);
+                assertThat(rows.getInt(3)).isEqualTo(goalClaimed ? 1 : 0);
+                assertThat(rows.getInt(4)).isEqualTo(adopted ? 1 : 0);
+                assertThat(rows.getInt(5)).isEqualTo(adopted ? 1 : 0);
                 if (goalMode.equals("disconnect")) assertThat(rows.getInt(6)).isOne();
                 if (goalMode.equals("ok")) assertThat(rows.getInt(7)).isEqualTo(34);
                 if (goalSent)

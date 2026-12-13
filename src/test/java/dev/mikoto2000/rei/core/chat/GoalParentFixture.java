@@ -59,7 +59,8 @@ public final class GoalParentFixture {
         owner,
         arguments,
         "ok",
-        new java.util.concurrent.atomic.AtomicReference<>());
+        new java.util.concurrent.atomic.AtomicReference<>(),
+        () -> {});
   }
 
   public static void dispatch(
@@ -69,7 +70,8 @@ public final class GoalParentFixture {
       AgentRunContext owner,
       String arguments,
       String mode,
-      java.util.concurrent.atomic.AtomicReference<Runnable> received)
+      java.util.concurrent.atomic.AtomicReference<Runnable> received,
+      Runnable current)
       throws Exception {
     var data = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("goal-memory.db"));
     var settings = new CheckpointProperties();
@@ -100,7 +102,7 @@ public final class GoalParentFixture {
                     origin.owner(),
                     "rei.llm.replay-origin-endpoint",
                     origin.endpoint());
-            if (step == 1)
+            if (step == 1 || mode.equals("last") && step == 3)
               return Flux.just(
                   new ChatResponse(
                       List.of(
@@ -255,7 +257,8 @@ public final class GoalParentFixture {
               clock.instant().plusSeconds(120),
               List.of(arguments),
               boot,
-              () -> {});
+              current);
+      boolean completed = mode.equals("ok") || mode.equals("last");
       if (mode.equals("stop")) received.set(() -> loop.cancel(owner.projectId(), goal.id()));
       loop.run(owner.projectId(), goal.id());
       jobs.remove().run();
@@ -266,17 +269,19 @@ public final class GoalParentFixture {
               .setOut(new java.io.PrintWriter(output, true));
       assertThat(cli.execute("progress", goal.id())).as(output.toString()).isZero();
       assertThat(output.toString())
-          .contains(
-              "root=", "generation=", "remainingCalls=", "received=" + (mode.equals("ok") ? 1 : 0))
+          .contains("root=", "generation=", "remainingCalls=", "received=" + (completed ? 1 : 0))
           .doesNotContain(arguments);
       when(projects.currentSessionId()).thenReturn("other");
       output.getBuffer().setLength(0);
       assertThat(cli.execute("progress", goal.id())).isEqualTo(3);
       assertThat(output.toString()).doesNotContain("root=", "generation=");
       when(projects.currentSessionId()).thenReturn(owner.conversationId());
-      if (!mode.equals("ok")) {
+      if (!completed) {
         assertThat(finalGoal.status()).isEqualTo(mode.equals("stop") ? "CANCELLED" : "BLOCKED");
         assertThat(count(data, "goal_delegation_receipts")).isZero();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> loop.run(owner.projectId(), goal.id()))
+            .isInstanceOf(RuntimeException.class);
         assertThat(parents).hasValue(1);
         assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isOne();
         return;
@@ -287,6 +292,25 @@ public final class GoalParentFixture {
       assertThat(count(data, "goal_delegation_reservations WHERE state='COMMITTED'")).isOne();
       assertThat(count(data, "goal_delegation_receipts")).isOne();
       assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isOne();
+      if (mode.equals("last")) {
+        var another = loop.create(owner, "Another review", "unmet.txt", digest, 3, 3);
+        goals
+            .delegations()
+            .select(
+                another,
+                "local-shell",
+                "policy-v1",
+                clock.instant().plusSeconds(120),
+                List.of(arguments),
+                boot,
+                current);
+        loop.run(owner.projectId(), another.id());
+        jobs.remove().run();
+        assertThat(goals.get(owner.projectId(), another.id()).status()).isEqualTo("BLOCKED");
+        assertThat(parents).hasValue(3);
+        assertThat(count(data, "goal_delegation_receipts")).isOne();
+        assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isEqualTo(2);
+      }
     }
   }
 
