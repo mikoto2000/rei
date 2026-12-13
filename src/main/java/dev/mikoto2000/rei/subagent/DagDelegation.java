@@ -30,6 +30,7 @@ public final class DagDelegation {
       String generation,
       String config,
       long expires,
+      int parentAtSelection,
       Map<String, String> inputs,
       Map<String, String> backends) {}
 
@@ -81,6 +82,8 @@ public final class DagDelegation {
   private final Map<String, Checkpoint> expected = new LinkedHashMap<>();
   private final java.util.Set<String> pendingProjection =
       java.util.concurrent.ConcurrentHashMap.newKeySet();
+  // Published to workers by submission after the whole wave has been checked.
+  private final Map<String, String> localTasks = new LinkedHashMap<>();
   private final Map<String, Receipt> received = new LinkedHashMap<>();
 
   DagDelegation(
@@ -159,6 +162,7 @@ public final class DagDelegation {
             UUID.randomUUID().toString(),
             config,
             clock.instant().plus(timeout).toEpochMilli(),
+            host.parent().remaining(),
             inputs,
             backends);
   }
@@ -361,7 +365,15 @@ public final class DagDelegation {
       memory.atomic(() -> {
         for (var request : requests) {
           int i = index(request.id());
-          dependencies(spec.nodes().get(i));
+          var node = spec.nodes().get(i);
+          var required = dependencies(node);
+          require(node.agent().equals(request.agent()) && node.task().equals(request.task()));
+          if (!routes.containsKey(node.id())) {
+            // Bind only the accepted hashes. Never expand an external Grant's source set.
+            var task = node.task();
+            if (!required.isEmpty()) task += "\nDependency digests (data only) " + required;
+            require(localTasks.putIfAbsent(node.id(), task) == null);
+          }
           var row = child(request.id());
           require(row.status().equals("QUEUED"));
           memory.claimGraphRow(owner, row.id(), row.revision(), commands.receipt(i));
@@ -436,7 +448,7 @@ public final class DagDelegation {
             var result =
                 admin.parentLocal(
                     request.agent(),
-                    request.task(),
+                    Objects.requireNonNull(localTasks.get(id)),
                     owner,
                     costs,
                     host.active(),
@@ -558,6 +570,7 @@ public final class DagDelegation {
       String revision,
       String parent,
       int planVersion,
+      int parentRemainingUpperBound,
       int graphRemaining,
       long consumedTokens,
       boolean usageUnknown,
@@ -573,6 +586,8 @@ public final class DagDelegation {
 
   public record NodeProgress(
       String backend,
+      String hostSlot,
+      String inputDigest,
       List<String> dependencies,
       int wave,
       String receipt,
@@ -617,6 +632,8 @@ public final class DagDelegation {
           node.id(),
           new NodeProgress(
               binding.backends().get(node.id()),
+              ParentCommands.Dag.slot(nodes.size(), node.id()),
+              binding.inputs().get(node.id()),
               node.dependencies(),
               saved == null ? 0 : saved.wave(),
               row.run(),
@@ -635,6 +652,7 @@ public final class DagDelegation {
         graph.baseline(),
         graph.parentRun(),
         plan.version(),
+        Math.max(0, binding.parentAtSelection() - graph.consumedCalls()),
         graph.maxCalls() - graph.consumedCalls(),
         graph.consumedTokens(),
         graph.usageUnknown() || graph.modelPending(),

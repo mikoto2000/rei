@@ -35,6 +35,8 @@ final class DagFixture implements AutoCloseable {
   final DurableSubAgentRepository memory;
   final RunExecutionContext run;
   final StorageDatabase db;
+  private final Path proof;
+  private final PersistentCheckpointRepository checkpoints;
 
   DagFixture(Path root, StorageDatabase db, RunExecutionContext run) throws Exception {
     this.db = db;
@@ -43,7 +45,7 @@ final class DagFixture implements AutoCloseable {
     var clock = Clock.systemUTC();
     var data = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("c.db"));
     c = JdbcClient.create(data);
-    var checkpoints = new PersistentCheckpointRepository(data, new CheckpointProperties());
+    checkpoints = new PersistentCheckpointRepository(data, new CheckpointProperties());
     checkpoints.save(
         PersistentCheckpoint.initial(
             "task",
@@ -63,9 +65,19 @@ final class DagFixture implements AutoCloseable {
     props.setDurableEnabled(true);
     workers = new ParallelSubAgentDelegator(null, null, new CommandCancellationService(clock));
     graphs = new SubAgentDagService(props, memory, null, null, workers, clock);
-    boot =
-        new ParentBoot(
-            db, checkpoints.parentOrigin(), Files.createDirectory(root.resolve("owner-proof")));
+    proof = Files.createDirectory(root.resolve("owner-proof"));
+    boot = new ParentBoot(db, checkpoints.parentOrigin(), proof);
+  }
+
+  void changeOwner() throws java.io.IOException {
+    boot.close();
+    try (var next = new ParentBoot(db, checkpoints.parentOrigin(), proof)) {
+      assertThat(next.installed()).isTrue();
+      assertThat(
+              count(
+                  "SELECT count(*) FROM delegation_parent_roots WHERE state='CLOSED' AND stop_version=1"))
+          .isOne();
+    }
   }
 
   int count(String sql) {

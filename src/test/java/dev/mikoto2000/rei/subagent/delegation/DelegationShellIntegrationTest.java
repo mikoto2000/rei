@@ -85,6 +85,7 @@ class DelegationShellIntegrationTest {
         "branch",
         "before",
         "bad-hash",
+        "owner",
         "closed",
         "node",
         "parent",
@@ -103,6 +104,8 @@ class DelegationShellIntegrationTest {
   }
 
   private String graphMode;
+  private final java.util.Queue<String> observed =
+      new java.util.concurrent.ConcurrentLinkedQueue<>();
   private final java.util.concurrent.CountDownLatch both =
       new java.util.concurrent.CountDownLatch(2);
   private final java.util.concurrent.CompletableFuture<Void> release =
@@ -243,6 +246,7 @@ class DelegationShellIntegrationTest {
                                               0, chunk.getT2()))
                                       .build()));
                   if (graphMode != null) {
+                    observed.add(request.getUserMessage().getText());
                     boolean first = request.getUserMessage().getText().contains("first-branch");
                     return Flux.defer(() -> {
                       both.countDown();
@@ -574,6 +578,7 @@ class DelegationShellIntegrationTest {
           case "graph" -> graph.stop();
           case "parent" -> f.run.cancel();
           case "expired" -> revoked.set(true);
+          case "owner" -> f.changeOwner();
           case "missing" ->
               f.m
                   .sql(
@@ -593,7 +598,15 @@ class DelegationShellIntegrationTest {
       } finally {
         release.complete(null);
       }
-      if (Set.of("bad-hash", "expired", "graph", "missing", "c-restore", "s-restore", "parent")
+      if (Set.of(
+              "owner",
+              "bad-hash",
+              "expired",
+              "graph",
+              "missing",
+              "c-restore",
+              "s-restore",
+              "parent")
           .contains(graphMode)) {
         try {
           assertThat(future.get(30, java.util.concurrent.TimeUnit.SECONDS).status())
@@ -632,6 +645,21 @@ class DelegationShellIntegrationTest {
       assertThat(graph.execute()).isEqualTo(outcome);
       var progress = outcome.progress();
       assertThat(progress.graphRemaining()).isZero();
+      assertThat(progress.parentRemainingUpperBound()).isZero();
+      assertThat(progress.nodes().get("D").hostSlot()).isEqualTo("dag/v1/3/D");
+      assertThat(observed)
+          .filteredOn(text -> text.contains("follow"))
+          .hasSize(2)
+          .allMatch(text -> text.contains("Dependency digests"));
+      for (String prior : List.of("A", "B"))
+        assertThat(observed)
+            .anyMatch(text -> text.contains(prior + "=" + progress.nodes().get(prior).digest()));
+      var owner = f.run.runContext();
+      var stranger =
+          new dev.mikoto2000.rei.core.chat.AgentRunContext(
+              "other", "another-session", owner.projectRoot(), owner.projectId());
+      org.assertj.core.api.Assertions.assertThatThrownBy(() -> f.graphs.get(stranger, graph.id()))
+          .isInstanceOf(RuntimeException.class);
       assertThat(progress.consumedTokens()).isEqualTo(320);
       assertThat(progress.nodes().get("C").required())
           .containsEntry("A", progress.nodes().get("A").digest());

@@ -62,6 +62,10 @@ public interface ParentCommands {
 
   /** A single, immutable graph on the checkpoint owner. Only a trusted Host can select it. */
   interface Dag extends ParentCommands {
+    static String slot(int position, String node) {
+      return "dag/v1/" + position + "/" + node;
+    }
+
     String root();
 
     void registerNodes(List<Call> calls);

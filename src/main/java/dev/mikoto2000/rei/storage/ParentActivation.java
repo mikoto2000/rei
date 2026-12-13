@@ -285,7 +285,9 @@ public final class ParentActivation implements ParentCommands.Dag {
     for (var call : calls) {
       require(ids.add(call.id()));
       String slot =
-          dag() ? "dag/v1/" + batch.size() + "/" + call.id() : "v1:" + step + ":" + batch.size();
+          dag()
+              ? ParentCommands.Dag.slot(batch.size(), call.id())
+              : "v1:" + step + ":" + batch.size();
       String receipt =
           digest(List.of(root(), dag() ? "dag" : source == null ? "parent" : "goal", slot));
       batch.add(
