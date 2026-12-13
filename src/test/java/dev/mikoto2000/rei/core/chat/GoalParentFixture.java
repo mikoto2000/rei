@@ -121,7 +121,8 @@ public final class GoalParentFixture {
                     org.springframework.ai.chat.messages.ToolResponseMessage.class::isInstance);
             assertThat(count(data, "goal_delegation_receipts")).isOne();
             try {
-              Files.writeString(owner.projectRoot().resolve("achieved.txt"), "correct");
+              if (!mode.equals("unmet"))
+                Files.writeString(owner.projectRoot().resolve("achieved.txt"), "correct");
             } catch (java.io.IOException e) {
               throw new IllegalStateException(e);
             }
@@ -245,7 +246,14 @@ public final class GoalParentFixture {
                 java.security.MessageDigest.getInstance("SHA-256")
                     .digest("correct".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     int slots = mode.equals("groups") ? 3 : 1;
-    var goal = loop.create(owner, "Review and verify", "achieved.txt", digest, 3, slots + 2);
+    var goal =
+        loop.create(
+            owner,
+            "Review and verify",
+            "achieved.txt",
+            digest,
+            3,
+            slots + (mode.equals("unmet") ? 3 : 2));
     try (var boot =
         new ParentBoot(
             db, checkpoints.parentOrigin(), Files.createDirectory(root.resolve("goal-proof")))) {
@@ -259,10 +267,13 @@ public final class GoalParentFixture {
               List.of(arguments),
               boot,
               current);
-      boolean completed = mode.equals("ok") || mode.equals("last") || mode.equals("groups");
+      boolean completed =
+          mode.equals("unmet") || mode.equals("ok") || mode.equals("last") || mode.equals("groups");
       if (mode.equals("stop")) received.set(() -> loop.cancel(owner.projectId(), goal.id()));
       loop.run(owner.projectId(), goal.id());
       jobs.remove().run();
+      // The new inspection is a separate CLI request, outside the cancelled worker.
+      if (mode.equals("stop")) Thread.interrupted();
       var finalGoal = goals.get(owner.projectId(), goal.id());
       var output = new java.io.StringWriter();
       var cli =
@@ -276,6 +287,7 @@ public final class GoalParentFixture {
       assertThat(cli.execute("list")).isZero();
       assertThat(output.toString()).contains(goal.id());
       assertThat(cli.execute("run", goal.id())).isEqualTo(6);
+      assertThat(cli.execute("wait-resume", goal.id())).isEqualTo(6);
       assertThat(output.toString()).contains("RECONCILE_ONLY");
       assertThat(jobs).isEmpty();
       when(projects.currentSessionId()).thenReturn("other");
@@ -292,10 +304,27 @@ public final class GoalParentFixture {
         org.assertj.core.api.Assertions.assertThatThrownBy(
                 () -> loop.run(owner.projectId(), goal.id()))
             .isInstanceOf(RuntimeException.class);
+        if (java.util.Set.of("disconnect", "POSSIBLE", "stop").contains(mode)) {
+          Files.writeString(owner.projectRoot().resolve("achieved.txt"), "correct");
+          var verified = loop.verify(owner.projectId(), goal.id());
+          assertThat(verified.verification().reason())
+              .isEqualTo("delegation_reconciliation_required");
+          assertThat(verified.goal().status()).isEqualTo(finalGoal.status());
+        }
         assertThat(parents).hasValue(1);
         assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isOne();
       } else {
-        assertThat(finalGoal.status()).as(finalGoal.reason()).isEqualTo("COMPLETED");
+        if (mode.equals("unmet")) {
+          assertThat(finalGoal.status()).isEqualTo("BLOCKED");
+          assertThat(finalGoal.attempts()).isOne();
+          assertThat(finalGoal.reason()).isEqualTo("delegation_reevaluation_required");
+          assertThat(loop.verify(owner.projectId(), goal.id()).verification().satisfied())
+              .isFalse();
+          Files.writeString(owner.projectRoot().resolve("achieved.txt"), "correct");
+          assertThat(loop.verify(owner.projectId(), goal.id()).goal().status())
+              .isEqualTo("COMPLETED");
+          assertThat(jobs).isEmpty();
+        } else assertThat(finalGoal.status()).as(finalGoal.reason()).isEqualTo("COMPLETED");
         assertThat(finalGoal.llmCallsUsed()).isEqualTo(slots + 2);
         assertThat(parents).hasValue(2);
         assertThat(count(data, "goal_delegation_reservations WHERE state='COMMITTED'"))
@@ -331,7 +360,6 @@ public final class GoalParentFixture {
       }
     }
     // The synchronous test worker cancelled itself. A new boot has no inherited interrupt.
-    if (mode.equals("stop")) Thread.interrupted();
     var reopenedGoals = new GoalRepository(data, clock);
     var reopenedGoal = reopenedGoals.get(owner.projectId(), goal.id());
     try (var reopened =

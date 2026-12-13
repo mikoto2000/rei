@@ -1027,4 +1027,68 @@ class GoalDelegationTest {
     assertThat(count("goal_delegation_receipts")).isOne();
     assertThat(issued).hasValue(1);
   }
+
+  @Test
+  void neitherAChangedOrderNorParallelToolsCreateACommand() {
+    String later = LOCAL.replace("review", "second");
+    goals
+        .delegations()
+        .select(
+            goal,
+            "local-shell",
+            "v1",
+            Instant.now().plusSeconds(120),
+            List.of(LOCAL, later),
+            boot,
+            () -> {});
+    var commands = dispatch().open(owner, "task", () -> {});
+    var first = new ParentCommands.Call("a", "delegateTask", LOCAL);
+    var second = new ParentCommands.Call("b", "delegateTask", later);
+    commands.beforeModel();
+    assertThatThrownBy(() -> commands.accept("ref", List.of(second), List.of()))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> commands.accept("ref", List.of(first, second), List.of()))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(count("checkpoint_parent_commands")).isZero();
+    commands.stop();
+  }
+
+  @Test
+  void invalidBatchSizeAndStrictTokenLimitCannotSelectTheLimitedHost() {
+    for (int size : List.of(0, 17)) {
+      assertThatThrownBy(() ->
+              goals
+                  .delegations()
+                  .select(
+                      goal,
+                      "local-shell",
+                      "policy",
+                      Instant.now().plusSeconds(60),
+                      java.util.Collections.nCopies(size, LOCAL),
+                      boot,
+                      () -> {}))
+          .isInstanceOf(IllegalStateException.class);
+    }
+    goals.jdbc().sql("UPDATE agent_goals SET max_tokens=1").update();
+    goal = goals.get("project", goal.id());
+    assertThatThrownBy(this::select).isInstanceOf(IllegalStateException.class);
+    assertThat(count("goal_delegation_origins")).isZero();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"PAUSED", "WAITING_APPROVAL"})
+  void pauseAndWaitPreserveTheOriginalRunWithoutASecondStart(String state) {
+    var commands = singleResponse();
+    commands.stop();
+    goals.delegations().close(goal);
+    goals.stop(claim, state, "user");
+    assertThatThrownBy(() -> goals.claim("project", goal.id()))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> save(commands)).isInstanceOf(IllegalStateException.class);
+    assertThat(goals.delegations().progress(goal.id()))
+        .containsEntry("recovery", "RECONCILE_ONLY")
+        .containsEntry("run", run);
+    assertThat(count("agent_goal_attempts")).isOne();
+    assertThat(issued).hasValue(1);
+  }
 }

@@ -401,6 +401,11 @@ class PlanShellExecutionTest {
   }
 
   @org.junit.jupiter.api.Test
+  void unmetGoalCanVerifyLaterWithoutAnotherDebit() throws Exception {
+    goalNeedsExplicitSubjectAndOneDebit("unmet");
+  }
+
+  @org.junit.jupiter.api.Test
   void goalReservesOneOrdinalPerGroupAndRepair() throws Exception {
     goalNeedsExplicitSubjectAndOneDebit("groups");
   }
@@ -1902,7 +1907,8 @@ class PlanShellExecutionTest {
                 !java.util.Set.of("parent-only", "policy", "PREPARED", "ACTIVE", "POSSIBLE")
                     .contains(goalMode);
             boolean goalClaimed = goalSent || goalMode.equals("POSSIBLE");
-            boolean delivered = java.util.Set.of("ok", "last", "groups").contains(goalMode);
+            boolean delivered =
+                java.util.Set.of("ok", "last", "groups", "unmet").contains(goalMode);
             boolean adopted = delivered || goalMode.equals("SAVED");
             assertThat(expiredGoal.get()).isEqualTo(Character.isUpperCase(goalMode.charAt(0)));
             assertThat(wire).hasSize(groups ? 5 : goalSent ? 3 : 2);

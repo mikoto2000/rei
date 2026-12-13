@@ -21,6 +21,7 @@ public class DelegationLinux {
         "goal.GoalWaitIntegrationTest",
         "subagent.delegation.PlanShellExecutionTest#goalNeedsExplicitSubjectAndOneDebit(java.lang.String)",
         "subagent.delegation.PlanShellExecutionTest#goalReservesOneOrdinalPerGroupAndRepair",
+        "subagent.delegation.PlanShellExecutionTest#unmetGoalCanVerifyLaterWithoutAnotherDebit",
         "storage.ParentActivationTest",
         "storage.GrantBookTest",
         "subagent.delegation.PlanShellExecutionTest#twoReviewedPurposesShareManualAndParentCapacity",
