@@ -1,5 +1,7 @@
 # 範囲と切替判定
 
+C1 の [業務再評価と新規発行の境界](implementation-progress/review-r73-r77.md#r74)、[C2 の業務正本と並列契約](implementation-progress/review-r73-r77.md#r77) を適用する。C2 の実装・並列保証は未着手。
+
 [R68〜R72](implementation-progress/review-r68-r72.md) は 8-B の限定製品経路に適用。業務側の起票は 8-C1 以降、旧配備の保留解消と経路撤去の可否は [Phase 9](implementation-progress/review-r68-r72.md#r70) に残す。
 
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。8-A の対象は制御された二経路。新規 Caller の選択と実環境の有効化は別に審査する。

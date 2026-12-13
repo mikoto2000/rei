@@ -46,6 +46,111 @@ final class CheckpointParentOrigin implements ParentOrigin {
     if (!ok) throw new IllegalStateException("Parent checkpoint conflict");
   }
 
+  /** Startup comparison only. Never replace a missing C admission with data from S. */
+  @Override
+  public boolean uses(javax.sql.DataSource source) {
+    return tx.getTransactionManager()
+            instanceof org.springframework.jdbc.datasource.DataSourceTransactionManager manager
+        && manager.getDataSource() == source;
+  }
+
+  @Override
+  public int verifyGoal(Key k, List<Evidence> admissions) {
+    return tx.execute(status -> {
+      var row =
+          db.sql(
+                  """
+                  SELECT g.required,
+                   (SELECT count(*) FROM goal_delegation_receipts WHERE root=p.root) AS received,
+                   (SELECT count(*) FROM checkpoint_parent_steps WHERE root=p.root AND ack IS NOT NULL) AS acknowledged,
+                   (SELECT count(*) FROM checkpoint_parent_commands WHERE root=p.root AND (admission IS NOT NULL OR state IN ('SAVED','ACK'))) AS bound
+                  FROM goal_delegation_origins g JOIN checkpoint_parent_origins p USING(root)
+                  JOIN agent_goals a ON a.id=g.goal JOIN agent_goal_attempts t ON t.goal=g.goal AND t.run=g.run AND t.number=g.attempt
+                  WHERE g.root=? AND g.run=p.parent AND g.task=p.task AND g.principal=p.principal
+                  AND p.project=? AND p.session=? AND p.parent=? AND p.authority=? AND p.task=? AND p.principal=? AND g.attempt=1 AND a.run=g.run
+                  AND (p.authority='goal/v1/'||g.revision OR p.authority='goal/v2/'||g.revision||'/'||g.generation||'/'||g.required||'/'||g.goal||'/'||g.definition)
+                  AND g.required BETWEEN 1 AND 16 AND a.project=p.project AND a.session=p.session
+                  AND a.used>=(SELECT count(*) FROM goal_delegation_reservations WHERE goal=g.goal AND state<>'RELEASED')
+                  """)
+              .params(
+                  k.root(),
+                  k.project(),
+                  k.session(),
+                  k.parent(),
+                  k.authority(),
+                  k.task(),
+                  k.principal())
+              .query()
+              .singleRow();
+      int required = ((Number) row.get("required")).intValue();
+      int received = ((Number) row.get("received")).intValue();
+      require(
+          received <= required
+              && admissions.size() <= required
+              && received == ((Number) row.get("acknowledged")).intValue());
+      int acknowledged = 0;
+      int bound = 0;
+      for (var item : admissions) {
+        var state =
+            db.sql(
+                    """
+                    SELECT c.state,c.step,c.admission FROM checkpoint_parent_commands c
+                    JOIN checkpoint_parent_steps s USING(root,step)
+                    LEFT JOIN goal_delegation_receipts g USING(root,step,receipt)
+                    WHERE c.root=? AND c.receipt=? AND c.input=? AND c.slot=?
+                      AND c.step BETWEEN 1 AND ? AND c.ordinal=0 AND c.slot='v1:'||c.step||':0'
+                      AND s.lease=? AND s.head<=s.accepted
+                      AND (s.step=1 OR EXISTS(SELECT 1 FROM checkpoint_parent_steps previous
+                            WHERE previous.root=s.root AND previous.step=s.step-1 AND previous.ack<=s.head))
+                      AND c.state IN ('CLAIMED','SAVED','ACK')
+                      AND (c.admission IS NULL OR c.admission=c.receipt)
+                      AND (c.state='CLAIMED' OR (c.admission=c.receipt AND c.response=? AND c.response<>'' AND c.digest=? AND c.version=1))
+                      AND ((c.state<>'ACK' AND g.receipt IS NULL AND s.ack IS NULL) OR
+                        (c.state='ACK' AND g.response=c.response AND g.digest=c.digest AND g.version=c.version
+                         AND g.revision=s.ack AND s.ack>s.accepted AND c.step<=?
+                         AND (?=1 OR EXISTS(SELECT 1 FROM checkpoint_revisions r WHERE r.project=? AND r.task=? AND r.revision=s.ack
+                            AND r.event LIKE 'raw-results:%' AND json_extract(r.snapshot,'$.runId')=?
+                            AND json_extract(r.snapshot,'$.sessionId')=?))))
+                    """)
+                .params(
+                    k.root(),
+                    item.receipt(),
+                    item.input(),
+                    item.slot(),
+                    required,
+                    PersistentCheckpointRepository.OWNER,
+                    item.response(),
+                    item.digest(),
+                    received,
+                    k.authority().startsWith("goal/v1/") ? 1 : 0,
+                    k.project(),
+                    k.task(),
+                    k.parent(),
+                    k.session())
+                .query()
+                .singleRow();
+        if ("ACK".equals(state.get("state"))) acknowledged++;
+        if (state.get("admission") != null) bound++;
+        if (item.reserved() == 1) {
+          require(item.calls() > 0 && item.calls() <= 16);
+          require(
+              db.sql(
+                          """
+                          SELECT count(*) FROM goal_delegation_reservations b JOIN goal_delegation_origins g USING(goal,run)
+                          WHERE g.root=? AND b.attempt=? AND b.digest=? AND b.id=?||'.'||b.ordinal
+                          AND b.ordinal BETWEEN 1 AND ? AND b.state='COMMITTED'
+                          """)
+                      .params(k.root(), item.attempt(), item.plan(), item.receipt(), item.calls())
+                      .query(Integer.class)
+                      .single()
+                  == item.calls());
+        }
+      }
+      require(acknowledged == received && bound == ((Number) row.get("bound")).intValue());
+      return received;
+    });
+  }
+
   private long head(Key k) {
     return db.sql(
             """
@@ -281,6 +386,7 @@ final class CheckpointParentOrigin implements ParentOrigin {
                 .query(Integer.class)
                 .single()
             == i);
+    a.receive().run();
   }
 
   @Override
@@ -331,6 +437,15 @@ final class CheckpointParentOrigin implements ParentOrigin {
         .list()
         .forEach(entry -> result.put(entry.getKey(), entry.getValue()));
     return result;
+  }
+
+  @Override
+  public long confirmedRevision(String root, String request) {
+    return db.sql(
+            "SELECT origin_revision FROM checkpoint_parent_origins WHERE root=? AND intent=? AND confirmed=?")
+        .params(root, request, request)
+        .query(Long.class)
+        .single();
   }
 
   @Override

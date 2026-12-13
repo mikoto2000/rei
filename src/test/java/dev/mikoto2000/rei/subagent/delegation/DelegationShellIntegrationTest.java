@@ -76,6 +76,14 @@ class DelegationShellIntegrationTest {
     exercise(true, false);
   }
 
+  private boolean goalCase;
+
+  @org.junit.jupiter.api.Test
+  void goalUsesOnePinnedChildBeforeIndependentVerification() throws Exception {
+    goalCase = true;
+    exercise(true, true);
+  }
+
   private void exercise(boolean parentCase, boolean modelLoop) throws Exception {
     var file = root.resolve("local.yaml");
     var definition =
@@ -252,6 +260,16 @@ class DelegationShellIntegrationTest {
       var owner =
           new dev.mikoto2000.rei.core.chat.AgentRunContext(
               "parent", "session", root, projectService.currentContext().id());
+      if (goalCase) {
+        dev.mikoto2000.rei.core.chat.GoalParentFixture.dispatch(
+            root,
+            db,
+            tools,
+            owner,
+            "{\"agent\":\"review\",\"task\":\"Inspect\",\"backendId\":\"rei-local\"}");
+        assertThat(calls).hasValue(1);
+        return;
+      }
       var shared = new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, modelLoop ? 4 : 2);
       var execution =
           new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(

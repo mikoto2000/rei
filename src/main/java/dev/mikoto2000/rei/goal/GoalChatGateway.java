@@ -300,11 +300,15 @@ public class GoalChatGateway
                                                       .equals("llm_call_budget_exceeded")
                                               ? "repair_reserve_reached"
                                               : result.stopCode())));
+                        var call =
+                            new ChatCall(
+                                prompt, GoalRepository.chatBudget(managedReservation), null);
+                        var selected = goals.delegations().host(claim, run);
                         var result =
-                            executeChat.apply(
-                                owner,
-                                new ChatCall(
-                                    prompt, GoalRepository.chatBudget(managedReservation), null));
+                            ScopedValue.where(
+                                    dev.mikoto2000.rei.toolcontract.ParentCommands.SELECTED,
+                                    java.util.Optional.ofNullable(selected))
+                                .call(() -> executeChat.apply(owner, call));
                         String stop =
                             slice != null
                                     && slice.boundaryReached()

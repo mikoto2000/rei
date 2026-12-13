@@ -19,7 +19,7 @@ import java.util.function.Consumer;
 
 /** Only for an administrator-provisioned private local installation without legacy writers. */
 public final class ParentBoot
-    implements AutoCloseable, dev.mikoto2000.rei.toolcontract.ParentCommands.Authority {
+    implements AutoCloseable, dev.mikoto2000.rei.toolcontract.ParentCommands.Installation {
   final StorageDatabase db;
   final ParentOrigin origin;
   final String id = UUID.randomUUID().toString();
@@ -282,6 +282,38 @@ public final class ParentBoot
     var root =
         ParentActivation.digest(java.util.List.of("parent/v1", project, session, task, parent));
     var k = new Key(root, project, session, "local-shell", parent, task, authority);
+    return openRoot(k, current, null);
+  }
+
+  @Override
+  public java.util.Map<String, Object> inspectGoal(String project, String session, String root) {
+    return ParentDiagnostics.show(
+        db, new SqliteDelegationLedger.Scope(project, session, "local-shell"), root);
+  }
+
+  @Override
+  public ParentActivation openGoal(
+      String project,
+      String session,
+      String parent,
+      String task,
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Origin source,
+      Runnable active) {
+    // A single managed start per Goal. A rollback, new claim or checkpoint cannot mint another
+    // root.
+    String root = ParentActivation.digest(java.util.List.of("goal/v1", project, source.goalId()));
+    var key = new Key(root, project, session, "local-shell", parent, task, source.authority());
+    return openRoot(
+        key,
+        () -> {
+          active.run();
+          source.run();
+        },
+        source);
+  }
+
+  private ParentActivation openRoot(
+      Key k, Runnable current, dev.mikoto2000.rei.toolcontract.ParentCommands.Origin source) {
     require(!inside());
     synchronized (mutex) {
       verify();
@@ -292,6 +324,10 @@ public final class ParentBoot
       record(name(k), ParentActivation.digest(k));
       try {
         origin.register(k);
+        if (source != null) {
+          source.registered(k.root());
+          origin.verifyGoal(k, java.util.List.of());
+        }
         db.transaction(c -> {
           require(
               update(
@@ -300,24 +336,106 @@ public final class ParentBoot
                       INSERT INTO delegation_parent_roots(root,project,session,principal,parent,authority,owner,boot,state)
                       VALUES(?,?,?,?,?,?,?,?,'OPEN')
                       """,
-                      root,
-                      project,
-                      session,
+                      k.root(),
+                      k.project(),
+                      k.session(),
                       k.principal(),
-                      parent,
-                      authority,
-                      task,
+                      k.parent(),
+                      k.authority(),
+                      k.task(),
                       id)
                   == 1);
           return null;
         });
         live.put(k, current);
-        return new ParentActivation(this, k, current);
+        return new ParentActivation(this, k, current, source);
       } catch (RuntimeException e) {
         failed = true;
         throw new IllegalStateException("Cannot create parent root", e);
       }
     }
+  }
+
+  @Override
+  public boolean uses(javax.sql.DataSource source) {
+    return origin.uses(source);
+  }
+
+  @Override
+  public Runnable goalReceipts(
+      String project, String session, String goal, String root, int expected, boolean decision) {
+    require(
+        !inside()
+            && ParentActivation.digest(java.util.List.of("goal/v1", project, goal)).equals(root));
+    verify();
+    require(installed());
+    var k =
+        db.read(c -> {
+          try (var q =
+                  statement(
+                      c,
+                      """
+                      SELECT parent,owner,authority FROM delegation_parent_roots
+                      WHERE root=? AND project=? AND session=? AND principal='local-shell'
+                      """,
+                      root,
+                      project,
+                      session);
+              var r = q.executeQuery()) {
+            require(r.next());
+            return new Key(
+                root,
+                project,
+                session,
+                "local-shell",
+                r.getString(1),
+                r.getString(2),
+                r.getString(3));
+          }
+        });
+    require(k.authority().startsWith("goal/v2/"));
+    witness(name(k), k);
+    if (decision || Files.exists(directory.resolve(name(k) + ".done"))) requireStop(k);
+    var items = GoalAdmissionProof.read(db, k, decision ? new java.util.HashSet<>() : null);
+    for (var item : items) childWitness(k, item.receipt());
+    return () -> require(!failed && installed() && origin.verifyGoal(k, items) == expected);
+  }
+
+  private void requireStop(Key k) {
+    String request = ParentActivation.digest(java.util.List.of("stop/v1", k.root()));
+    var done = directory.resolve(name(k) + ".done");
+    try {
+      require(
+          "REQUESTED".equals(acceptance(k.root()))
+              && Files.isRegularFile(done, LinkOption.NOFOLLOW_LINKS)
+              && Files.readString(done).equals(request));
+    } catch (IOException e) {
+      throw new IllegalStateException("Goal stop proof unavailable", e);
+    }
+    long revision = origin.confirmedRevision(k.root(), request);
+    require(
+        db.read(c -> {
+          try (var q =
+                  statement(
+                      c,
+                      """
+                      SELECT 1 FROM delegation_parent_roots r JOIN delegation_parent_stops s USING(root)
+                      WHERE r.root=? AND r.state='CLOSED' AND r.epoch=2 AND r.stop_version=1
+                        AND s.version=r.stop_version AND s.request=? AND s.origin_revision=?
+                      """,
+                      k.root(),
+                      request,
+                      revision);
+              var row = q.executeQuery()) {
+            return row.next();
+          }
+        }));
+  }
+
+  void checkGoal(Key k) {
+    var items = GoalAdmissionProof.read(db, k, null);
+    for (var item : items) childWitness(k, item.receipt());
+    origin.verifyGoal(k, items);
   }
 
   private void recover() throws IOException {
@@ -342,9 +460,17 @@ public final class ParentBoot
           return found;
         });
     var expected = new java.util.HashSet<String>();
+    var scopes = new java.util.HashSet<String>();
     for (Key k : roots) {
       expected.add(name(k));
-      if (Files.exists(directory.resolve(name(k) + ".done"))) {
+      if (k.authority().startsWith("goal/")) {
+        try {
+          origin.verifyGoal(k, GoalAdmissionProof.read(db, k, scopes));
+          if (Files.exists(directory.resolve(name(k) + ".done"))) requireStop(k);
+        } catch (RuntimeException e) {
+          throw new IllegalStateException("Goal recovery conflict", e);
+        }
+      } else if (Files.exists(directory.resolve(name(k) + ".done"))) {
         String done = Files.readString(directory.resolve(name(k) + ".done"));
         require(origin.closed(k.root(), done));
         require(

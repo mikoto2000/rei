@@ -714,7 +714,9 @@ public class ChatExecutionService implements ChatRunAdmission {
                 : chatConnections.options(context));
       if (resumed == null) turns.startOrdered(context, promptText, clock.instant());
       if (checkpoints != null) checkpoints.start(context, promptText);
-      if (parentHost != null
+      var selected = dev.mikoto2000.rei.toolcontract.ParentCommands.SELECTED;
+      var host = selected.isBound() ? selected.get().orElse(null) : parentHost;
+      if (host != null
           && !structuredCommand
           && resumed == null
           && checkpoints != null
@@ -724,7 +726,7 @@ public class ChatExecutionService implements ChatRunAdmission {
           && !context.conversationId().startsWith("subagent:")) {
         var task = checkpoints.activeParentTask(context);
         if (task != null) {
-          var commands = parentHost.open(context, task, execution::checkActive);
+          var commands = host.open(context, task, execution::checkActive);
           if (commands != null) {
             try {
               execution.bindParent(commands);
@@ -735,6 +737,8 @@ public class ChatExecutionService implements ChatRunAdmission {
           }
         }
       }
+      if (selected.isBound() && host != null && execution.parentCommands() == null)
+        throw new IllegalStateException("Selected parent requires a new exclusive checkpoint");
       execution.capturePlanBaseline();
       if (checkpoints != null && checkpoints.hasProgressHistory(context)) {
         int omittedToolCalls =

@@ -6,6 +6,8 @@ DAG の兄弟 slotでも [原資別の実行上限](../implementation-progress/r
 
 ## 開始条件
 
+Goal 配下を扱う場合、C1 と R73〜R77 の統合を確認し、[R77 の境界](../implementation-progress/review-r73-r77.md#r77) に従って Goal 予算 receipt と元 root を継承できることを先に確認してください。単独 DAG の依存関係は維持します。
+
 [親 Host 契約](../parent-host-contract.md)を適用する。着手前に Host の選択・正規起票・現在性・Capability の検証元を特定する。受け入れでは未選択・失効・未証明時の発行と採用を拒否し、元 graph・node の安定受付と並列の所有権を照合し、競合で二重消費しないことを示す。個別の ParentBoot や別台帳は作らない。
 
 A が承認済みであること。Local は先行可。外部自動化は B と当該 Caller 専用の人間承認済み Grant が必須。B 未統合なら外部は閉じて部分判定とすること。Goal 配下を選ぶ場合だけ C1 が必要。設計案の承認状況を確認し、未承認の選択肢を既定で有効にしないでください。[U1〜U4](../../agent-delegation-phase1/confirmed-decisions.md) と R1〜R55 を維持してください。
@@ -25,6 +27,8 @@ A が承認済みであること。Local は先行可。外部自動化は B と
 M の元 graph と node・plan 版を一括保存してから wave を発行。親停止と次 wave、resume UUID 変更と M 投影消失を競合させ、停止後は独立枝も開始せず、同じ node の受付と親枠を複製しないこと。[共通の保存・停止規則](../goal-dag-scheduler-dot-integration.md#r56r57-の適用範囲)と[追加試験](../test-strategy.md#レビュー追加試験)の CX を当該 Caller で適用し、元 DB と S の片側障害、応答消失、失効済み worker でも許可と実発行の件数が増えないことを示してください。
 
 ## テストと完了条件
+
+[R77 の受け入れ条件](../implementation-progress/review-r73-r77.md#c2-の受け入れ条件) を追加します。graph revision と node 起票、callerPath・hostSlot・ordinal の再配送、異なる worker の並列予約と最終一枠、枝と全体の停止、部分成功・UNKNOWN と依存解放を検証してください。Goal 配下では元 root・Goal の物理枠、node と Goal それぞれの受領と停止版を直接照合してください。逐次処理の ScopedValue だけで並列所有権が成立すると仮定しないでください。
 
 [試験表](../test-strategy.md) の C2・A1・B2。並列二枝、部分継続可否の両方、wave 間の障害、二重 resume、graph owner 入替を検証してください。既存動作を Characterization で固定した後、t_wada 流 Red → Green → Refactor で挙動単位に細粒度コミットしてください。Clock / Latch / Barrier、独立 Connection と制御可能な Fixture を使い、実装した Application / CLI と保存先を通して確認してください。実時間の偶然に依存しないでください。
 

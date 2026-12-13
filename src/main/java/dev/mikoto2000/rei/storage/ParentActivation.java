@@ -31,7 +31,10 @@ public final class ParentActivation implements ParentCommands {
   private long step;
   private List<Slot> slots = List.of();
 
-  ParentActivation(ParentBoot boot, Key key, Runnable authority) {
+  private final ParentCommands.Origin source;
+
+  ParentActivation(ParentBoot boot, Key key, Runnable authority, ParentCommands.Origin source) {
+    this.source = source;
     this.boot = boot;
     this.key = key;
     this.authority = authority;
@@ -109,6 +112,7 @@ public final class ParentActivation implements ParentCommands {
         touch(c);
         return null;
       });
+      if (source != null) boot.checkGoal(key);
       step = boot.origin.begin(key);
       slots = List.of();
       return null;
@@ -168,12 +172,17 @@ public final class ParentActivation implements ParentCommands {
             && !reference.isBlank()
             && !calls.isEmpty()
             && completed.size() <= calls.size());
+    if (source != null) {
+      require(calls.size() == 1);
+      var expected = new Call("expected", "delegateTask", source.expected(step));
+      require(input(expected).equals(input(calls.getFirst())));
+    }
     var batch = new ArrayList<Slot>();
     var ids = new java.util.HashSet<String>();
     for (var call : calls) {
       require(ids.add(call.id()));
       String slot = "v1:" + step + ":" + batch.size();
-      String receipt = digest(List.of(root(), "parent", slot));
+      String receipt = digest(List.of(root(), source == null ? "parent" : "goal", slot));
       batch.add(
           new Slot(slot, receipt, digest(List.of(key, "delegateTask/v1", input(call))), call.id()));
     }
@@ -232,6 +241,7 @@ public final class ParentActivation implements ParentCommands {
     return guard(() -> {
       boot.childWitness(key, s.receipt());
       java.util.Objects.requireNonNull(permissions.get(s.receipt()), "Unverified projection").run();
+      if (source != null) boot.checkGoal(key);
       boot.origin.response(key, s, ref.encoded(), digest(value));
       return value;
     });
@@ -250,7 +260,11 @@ public final class ParentActivation implements ParentCommands {
   @Override
   public String invoke(int ordinal, Supplier<String> callback) {
     var slot = slots.get(ordinal);
-    if (!guard(() -> boot.origin.claim(key, slot))) return replay(slot);
+    if (!guard(
+        () -> {
+          if (source != null) boot.checkGoal(key);
+          return boot.origin.claim(key, slot);
+        })) return replay(slot);
     var command = new Command(slot);
     String value = ScopedValue.where(CURRENT, command).call(callback::get);
     var ref =
@@ -280,7 +294,12 @@ public final class ParentActivation implements ParentCommands {
     require(responses.size() == slots.size() && !slots.isEmpty());
     var ack =
         new ParentOrigin.Ack(
-            root(), step, responses.stream().map(ParentActivation::digest).toList());
+            root(),
+            step,
+            responses.stream().map(ParentActivation::digest).toList(),
+            () -> {
+              if (source != null) source.receive(step);
+            });
     guard(() -> {
       boot.db.transaction(c -> {
         touch(c);
@@ -290,6 +309,7 @@ public final class ParentActivation implements ParentCommands {
         boot.childWitness(key, slot.receipt());
         java.util.Objects.requireNonNull(permissions.get(slot.receipt())).run();
       }
+      if (source != null) boot.checkGoal(key);
       ScopedValue.where(ParentOrigin.ACK, ack).run(save);
       return null;
     });
@@ -313,6 +333,18 @@ public final class ParentActivation implements ParentCommands {
 
     private final String child = UUID.randomUUID().toString();
     private final Slot slot;
+    private String budgetAttempt;
+    private String budgetPlan;
+
+    boolean reserve(int ordinal, java.util.function.BooleanSupplier parent) {
+      return source == null
+          ? parent.getAsBoolean()
+          : source.reserve(slot.receipt(), budgetAttempt, ordinal, budgetPlan, parent);
+    }
+
+    void observe(int ordinal, Long tokens) {
+      if (source != null) source.observe(slot.receipt(), ordinal, tokens);
+    }
 
     private Command(Slot slot) {
       this.slot = slot;
@@ -325,6 +357,10 @@ public final class ParentActivation implements ParentCommands {
 
     public String child() {
       return child;
+    }
+
+    public String subject() {
+      return source == null ? "parent-run" : "goal";
     }
 
     public String rootId() {
@@ -386,10 +422,11 @@ public final class ParentActivation implements ParentCommands {
                   c,
                   """
                   INSERT INTO delegation_parent_admissions(receipt,root,path,slot,input,agent,profile,plan,child,attempt,lineage,grant_digest)
-                  VALUES(?,?,'parent',?,?,?,?,?,?,?,?,?)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                   """,
                   slot.receipt(),
                   root(),
+                  source == null ? "parent" : "goal",
                   slot.key(),
                   slot.input(),
                   agent,
@@ -400,6 +437,8 @@ public final class ParentActivation implements ParentCommands {
                   lineage,
                   grant)
               == 1);
+      budgetAttempt = attempt == null ? child : attempt;
+      budgetPlan = attempt == null ? digest(List.of(slot.input(), agent, profile, plan)) : plan;
     }
 
     void debit(Connection c, String id, String lineage, String grant) throws SQLException {
@@ -416,6 +455,15 @@ public final class ParentActivation implements ParentCommands {
 
     void intent() {
       boot.issue(key, slot.receipt());
+    }
+
+    // Claim is durable. Recheck the live Goal without recursively entering the root fence.
+    void beforeHandoff() {
+      requireScope();
+      if (source != null) {
+        authority.run();
+        boot.verify();
+      }
     }
 
     void requireScope() {
@@ -456,6 +504,7 @@ public final class ParentActivation implements ParentCommands {
                   == 1);
           return null;
         });
+        beforeHandoff();
         subscribe.run();
         return null;
       });
@@ -500,6 +549,7 @@ public final class ParentActivation implements ParentCommands {
                 == 1);
         return null;
       });
+      observe(1, (long) total);
     }
 
     public void requireProjection(Runnable check) {
@@ -520,7 +570,7 @@ public final class ParentActivation implements ParentCommands {
                   == 1);
           return null;
         });
-        if (!reserve.getAsBoolean()) return false;
+        if (!reserve(1, reserve)) return false;
         boot.db.transaction(c -> {
           touch(c);
           require(

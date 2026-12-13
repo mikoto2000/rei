@@ -80,6 +80,7 @@ public final class ParentDiagnostics {
                   c,
                   """
                   SELECT a.receipt,a.slot,a.child,a.attempt,a.agent,a.profile,a.adopted,a.version,d.state AS delivery,
+                  a.path,a.lineage,a.grant_digest,
                     t.state AS outcome,a.local_calls,a.local_tokens,
                     CASE WHEN a.local_calls=1 AND a.plan NOT GLOB 'usage-v2/*' THEN 1 ELSE a.local_unknown END AS local_unknown,
                     coalesce(shell.reserved,a.local_reserved) AS reserved,
@@ -106,7 +107,14 @@ public final class ParentDiagnostics {
                   "version",
                   "delivery",
                   "reserved")) child.put(name, row.getObject(name));
+          if ("goal".equals(row.getString("path"))) {
+            child.put("caller", "goal");
+            child.put("lineage", row.getString("lineage"));
+            child.put("grantRevision", row.getString("grant_digest"));
+          }
           boolean local = row.getString("attempt") == null;
+          if ("goal".equals(row.getString("path")))
+            child.put("backend", local ? "rei-local" : "chatgpt-plan");
           child.put(
               "state",
               local

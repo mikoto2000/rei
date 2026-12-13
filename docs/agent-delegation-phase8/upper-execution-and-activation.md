@@ -1,5 +1,7 @@
 # 8-A　上位実行と Activation
 
+C1 は [単一開始の root](implementation-progress/review-r73-r77.md#r73) を継承し、[C2 の node](implementation-progress/review-r73-r77.md#r77) による発火枠の再作成を禁止する。
+
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。[R64 の呼出経路と排他順序](implementation-progress/review-r63-r67.md#r64)を維持し、任意 callback からの再入を拒否する。
 
 [既存契約](../agent-delegation-phase1/phase1-f/upper-layer-integration.md)を具体化する案。最初は **親 delegateTask → 既存の単一 Grant の Plan HTTP**。既に製品の親予算、固定入力、承認、台帳と SPI が通る。そこで同一受付の再配送を固定し、次に v1 Local の親接続を同じ画面から試す。手動 Local は親 ID 所有権や副作用の耐久化を保証しないため、既存の親 SubAgent を上書きせず明示的な新入口に限定する。新外部候補は [能力表](backend-capability-matrix.md) で絞る。

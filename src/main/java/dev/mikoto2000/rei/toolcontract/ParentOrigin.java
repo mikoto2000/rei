@@ -15,13 +15,28 @@ public interface ParentOrigin {
 
   record Slot(String key, String receipt, String input, String call) {}
 
-  record Ack(String root, long step, List<String> digests) {
+  record Ack(String root, long step, List<String> digests, Runnable receive) {
     public Ack {
       digests = List.copyOf(digests);
     }
   }
 
   ScopedValue<Ack> ACK = ScopedValue.newInstance();
+
+  record Evidence(
+      String receipt,
+      String input,
+      String slot,
+      String attempt,
+      String plan,
+      int reserved,
+      int calls,
+      String response,
+      String digest) {}
+
+  boolean uses(javax.sql.DataSource source);
+
+  int verifyGoal(Key key, List<Evidence> admissions);
 
   void register(Key key);
 
@@ -46,4 +61,6 @@ public interface ParentOrigin {
   java.util.Map<String, String> commands(String root);
 
   boolean closed(String root, String request);
+
+  long confirmedRevision(String root, String request);
 }

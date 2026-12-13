@@ -12,6 +12,43 @@ public interface ParentCommands {
         dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String task, Runnable active);
   }
 
+  /** Goal chat always binds its own selection. Empty excludes a generic parent-run Host. */
+  ScopedValue<java.util.Optional<Host>> SELECTED = ScopedValue.newInstance();
+
+  interface Installation extends Authority {
+    boolean uses(javax.sql.DataSource source);
+
+    Runnable goalReceipts(
+        String project, String session, String goal, String root, int expected, boolean decision);
+
+    ParentCommands openGoal(
+        String project, String session, String parent, String task, Origin origin, Runnable active);
+
+    java.util.Map<String, Object> inspectGoal(String project, String session, String root);
+  }
+
+  /** Additional constraints owned by a business origin. Never supplied by the model. */
+  interface Origin extends Runnable {
+    String goalId();
+
+    String authority();
+
+    void registered(String root);
+
+    String expected(long step);
+
+    boolean reserve(
+        String receipt,
+        String attempt,
+        int ordinal,
+        String plan,
+        java.util.function.BooleanSupplier parent);
+
+    void observe(String receipt, int ordinal, Long total);
+
+    void receive(long step);
+  }
+
   record Call(String id, String name, String arguments) {}
 
   void beforeModel();

@@ -376,6 +376,40 @@ class PlanShellExecutionTest {
     scenario(disconnect, grouped, stopped, appMode, window, false);
   }
 
+  private String goalMode;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "ok",
+        "parent-only",
+        "policy",
+        "disconnect",
+        "stop",
+        "last",
+        "PREPARED",
+        "ACTIVE",
+        "POSSIBLE",
+        "TERMINAL",
+        "COMPLETE",
+        "SAVED"
+      })
+  void goalNeedsExplicitSubjectAndOneDebit(String mode) throws Exception {
+    goalMode = mode;
+    multi = true;
+    scenario(false, false, false, null, null, true);
+  }
+
+  @org.junit.jupiter.api.Test
+  void unmetGoalCanVerifyLaterWithoutAnotherDebit() throws Exception {
+    goalNeedsExplicitSubjectAndOneDebit("unmet");
+  }
+
+  @org.junit.jupiter.api.Test
+  void goalReservesOneOrdinalPerGroupAndRepair() throws Exception {
+    goalNeedsExplicitSubjectAndOneDebit("groups");
+  }
+
   private boolean multi;
   private boolean renewPurpose;
 
@@ -560,6 +594,7 @@ class PlanShellExecutionTest {
             var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             wire.add(body);
             onReceipt.get().run();
+            if ("disconnect".equals(goalMode) && wire.size() == 3) return;
             if (disconnect && (!grouped || wire.size() > 1)) return;
             var input =
                 JSON.readTree(JSON.readTree(body).path("input").get(0).path("content").asString());
@@ -567,7 +602,8 @@ class PlanShellExecutionTest {
             var result = review(source);
             byte[] bytes =
                 ManagedPlanClientFixture.stream(
-                        grouped && !disconnect && wire.size() == 1
+                        (grouped && !disconnect && wire.size() == 1)
+                                || ("groups".equals(goalMode) && wire.size() == 3)
                             ? "{}"
                             : JSON.writeValueAsString(result))
                     .getBytes(StandardCharsets.UTF_8);
@@ -1673,6 +1709,8 @@ class PlanShellExecutionTest {
                 standing.replace(
                     "per-activation-attempts: 1, lifetime-attempts: 2",
                     "per-activation-attempts: 2, lifetime-attempts: 3");
+          if (goalMode != null && !"parent-only".equals(goalMode))
+            standing = standing.replace("[local-shell, parent-run]", "[local-shell, goal]");
           Path secondProject = root.resolve("second");
           if (multi) {
             Files.createDirectories(secondProject.resolve("docs"));
@@ -1705,6 +1743,16 @@ class PlanShellExecutionTest {
                     .replace(
                         "agents: [{id: inspect",
                         "agents: [{id: audit, role: audit, policy: docs, backend: {default: personal}}, {id: inspect");
+          }
+          if ("groups".equals(goalMode)) {
+            standing =
+                standing
+                    .replace(
+                        "system-prompt: Review sources",
+                        "system-prompt: Review sources, limits: {max-repairs: 1}")
+                    .replace(
+                        "paths: [docs/a.md, docs/b.md]", "paths: [docs/a.md, docs/b.md, docs/c.md]")
+                    .replace("paths: [docs/a.md]", "paths: [docs/a.md, docs/c.md]");
           }
           Files.writeString(
               configDir.resolve("plan.yaml"),
@@ -1808,6 +1856,112 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.dispatch(parent, parentQuota, parentRun::checkActive, input))
               .isInstanceOf(IllegalArgumentException.class);
+          if (goalMode != null) {
+            var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+            beans.registerSingleton("standingPlanDispatch", fixedPlans);
+            var tools = new dev.mikoto2000.rei.subagent.SubAgentTools(null, null);
+            tools.standingPlanDispatch(
+                beans.getBeanProvider(dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.class));
+            boolean groups = goalMode.equals("groups");
+            if (groups) {
+              Files.writeString(project.resolve("docs/a.md"), "original" + "a ".repeat(17000));
+              Files.writeString(project.resolve("docs/c.md"), "original" + "c ".repeat(17000));
+            }
+            String arguments =
+                JSON.writeValueAsString(
+                    Map.of(
+                        "agent",
+                        "inspect",
+                        "task",
+                        "review",
+                        "backendId",
+                        "chatgpt-plan",
+                        "sourceRefs",
+                        groups ? List.of("docs/a.md", "docs/c.md") : input.sources(),
+                        "accountRef",
+                        "default",
+                        "modelId",
+                        "allowed",
+                        "expectedOutput",
+                        input.expected()));
+            if (goalMode.equals("policy"))
+              fixedPlans.publishGrantPolicy(account.billingScope(), 2, 1);
+            if (goalMode.equals("last"))
+              fixedPlans.publishGrantPolicy(account.billingScope(), 2, 3);
+            var expiredGoal = new java.util.concurrent.atomic.AtomicBoolean();
+            dev.mikoto2000.rei.core.chat.GoalParentFixture.dispatch(
+                root,
+                db,
+                tools,
+                parent,
+                arguments,
+                goalMode,
+                onReceipt,
+                () -> {
+                  if (expiredGoal.get() || goalMode.equals(persistedStage(db))) {
+                    expiredGoal.set(true);
+                    throw new IllegalStateException("Goal policy expired");
+                  }
+                });
+            boolean goalSent =
+                !java.util.Set.of("parent-only", "policy", "PREPARED", "ACTIVE", "POSSIBLE")
+                    .contains(goalMode);
+            boolean goalClaimed = goalSent || goalMode.equals("POSSIBLE");
+            boolean delivered =
+                java.util.Set.of("ok", "last", "groups", "unmet").contains(goalMode);
+            boolean adopted = delivered || goalMode.equals("SAVED");
+            assertThat(expiredGoal.get()).isEqualTo(Character.isUpperCase(goalMode.charAt(0)));
+            assertThat(wire).hasSize(groups ? 5 : goalSent ? 3 : 2);
+            if (groups) {
+              assertThat(wire.get(2)).contains("docs/a.md").doesNotContain("docs/c.md");
+              assertThat(wire.get(3)).contains("docs/a.md").doesNotContain("docs/c.md");
+              assertThat(wire.get(4)).contains("docs/c.md").doesNotContain("docs/a.md");
+            }
+            var goalOwner =
+                org.springframework.jdbc.core.simple.JdbcClient.create(
+                        new DriverManagerDataSource(
+                            "jdbc:sqlite:" + root.resolve("goal-memory.db")))
+                    .sql("SELECT root FROM goal_delegation_origins ORDER BY rowid LIMIT 1")
+                    .query(String.class)
+                    .single();
+            var diagnostic = json(shell, output, 0, "activation", "show", goalOwner);
+            assertThat(diagnostic.path("stopFence").asString()).isEqualTo("COMMITTED");
+            if (goalClaimed) {
+              var child = diagnostic.path("children").get(0);
+              assertThat(child.path("caller").asString()).isEqualTo("goal");
+              assertThat(child.path("grantRevision").asString()).isNotBlank();
+              if (goalMode.equals("disconnect"))
+                assertThat(child.path("unconfirmedExternal").asInt()).isOne();
+            }
+            db.read(c -> {
+              try (var statement = c.createStatement();
+                  var rows =
+                      statement.executeQuery(
+                          """
+                          SELECT count(DISTINCT p.receipt),count(DISTINCT d.attempt_id),count(o.id),max(p.adopted),max(p.version),
+                          sum(o.state='POSSIBLE'),sum(o.observed_tokens),max(o.id)
+                          FROM delegation_parent_admissions p LEFT JOIN delegation_grant_debits d ON p.attempt=d.attempt_id AND d.activation=p.root
+                          LEFT JOIN delegation_operations o ON o.attempt_id=p.attempt WHERE p.path='goal'
+                          """)) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getInt(1)).isLessThanOrEqualTo(goalMode.equals("last") ? 2 : 1);
+                assertThat(rows.getInt(2)).isEqualTo(goalClaimed ? 1 : 0);
+                assertThat(rows.getInt(3)).isEqualTo(groups ? 3 : goalClaimed ? 1 : 0);
+                if (groups) assertThat(rows.getInt(7)).isEqualTo(102);
+                assertThat(rows.getInt(4)).isEqualTo(adopted ? 1 : 0);
+                assertThat(rows.getInt(5)).isEqualTo(adopted ? 1 : 0);
+                if (goalMode.equals("disconnect")) assertThat(rows.getInt(6)).isOne();
+                if (goalMode.equals("ok")) assertThat(rows.getInt(7)).isEqualTo(34);
+                if (goalSent)
+                  try (var paths = Files.walk(root.resolve("credentials/delegation-witnesses"))) {
+                    assertThat(paths.map(p -> p.getFileName().toString()).toList())
+                        .contains("op-" + rows.getString(8));
+                  }
+              }
+              return null;
+            });
+            return;
+          }
           String activationId = null;
           try (var runScope = dev.mikoto2000.rei.core.chat.AgentRunScope.open(parent)) {
             org.assertj.core.api.Assertions.assertThatThrownBy(

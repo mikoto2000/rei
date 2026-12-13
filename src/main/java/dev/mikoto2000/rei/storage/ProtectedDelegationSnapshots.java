@@ -138,7 +138,7 @@ public final class ProtectedDelegationSnapshots {
     return database.read(db -> load(db, scope, ref));
   }
 
-  private static byte[] load(Connection db, SqliteDelegationLedger.Scope scope, Ref ref)
+  static byte[] load(Connection db, SqliteDelegationLedger.Scope scope, Ref ref)
       throws SQLException {
     try (var sql =
         db.prepareStatement(

@@ -1,5 +1,7 @@
 # 上位機能から見た六つの Backend
 
+Goal 行は [R74 の限定能力](implementation-progress/review-r73-r77.md#r74) に従う。固定 1〜16 件の逐次実行に限り、別 Run の追加発行、並列、Strict token は対象外。
+
 [発行経路と writer の一覧](implementation-progress/review-r68-r72.md#writer-対応表)を参照。複数 Standing Grant は管理 Plan HTTP 固定レビューだけに対応する。手動の別 Backend でも同じ原資に属する限り共有上限と発行停止を引き継ぐ。
 
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。Local は一購読の能力と[使用量の方式](implementation-progress/review-r63-r67.md#r65)を別々に確認する。実接続は未実証。

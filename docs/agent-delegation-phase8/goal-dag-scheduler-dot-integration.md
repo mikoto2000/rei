@@ -1,5 +1,7 @@
 # 8-C　Caller ごとの接続
 
+C1 の提供範囲は [R74](implementation-progress/review-r73-r77.md#r74)、Goal 配下の node 起票と依存解放の境界は [R77](implementation-progress/review-r73-r77.md#r77) に従う。
+
 [R72 の接続境界](implementation-progress/review-r68-r72.md#r72)に従い、各起票者の永続キーと元の root・使用版を引き継ぐ。再評価や再配送で共有残枠を取り直さない。[現在の上限検査](implementation-progress/review-r68-r72.md#r71)を全発行に適用する。
 
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。8-C1〜C4 は元の起票と主体ごとに再配送を照合する。8-A の local-shell をサービス主体へ転用しない。

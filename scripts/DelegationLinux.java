@@ -10,6 +10,18 @@ public class DelegationLinux {
     var request = LauncherDiscoveryRequestBuilder.request()
         .filters(EngineFilter.includeEngines("junit-jupiter"));
     for (String test : java.util.List.of(
+        "goal.GoalDelegationTest",
+        "goal.GoalDelegationReservationsTest",
+        "goal.GoalLoopServiceTest",
+        "goal.GoalChatGatewayTest",
+        "goal.GoalRecoveryTest",
+        "goal.GoalBudgetChatIntegrationTest",
+        "goal.GoalStageLoopTest",
+        "goal.GoalResumeOwnershipTest",
+        "goal.GoalWaitIntegrationTest",
+        "subagent.delegation.PlanShellExecutionTest#goalNeedsExplicitSubjectAndOneDebit(java.lang.String)",
+        "subagent.delegation.PlanShellExecutionTest#goalReservesOneOrdinalPerGroupAndRepair",
+        "subagent.delegation.PlanShellExecutionTest#unmetGoalCanVerifyLaterWithoutAnotherDebit",
         "storage.ParentActivationTest",
         "storage.GrantBookTest",
         "subagent.delegation.PlanShellExecutionTest#twoReviewedPurposesShareManualAndParentCapacity",
