@@ -23,7 +23,7 @@ import java.util.UUID;
  */
 public final class StorageMigrationCoordinator implements AutoCloseable {
   /** データ形式形式のバージョン。 */
-  public static final int SCHEMA_VERSION = 37;
+  public static final int SCHEMA_VERSION = 38;
 
   /** データ保存の共通処理における段階の選択肢。 */
   public enum Stage {
@@ -133,6 +133,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
       throw new IOException("Storage schema is newer than this application: " + version);
     if (version == SCHEMA_VERSION) {
       verifyReady();
+      StorageDatabase.grantOwner(root, lease, true);
       return prepared = new Result(version, null);
     }
     if (version > 0) verifyReady(version);
@@ -171,6 +172,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
       journal(stage, backup);
       checkpoint.reached(stage, backup);
       progress.step("保存データの更新が完了しました");
+      StorageDatabase.grantOwner(root, lease, true);
       return prepared = new Result(SCHEMA_VERSION, backup);
     } catch (IOException
         | InterruptedException
@@ -372,6 +374,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
       if (version >= 35) ClaudeCodeJournal.verify(db);
       if (version >= 36) ParentSchema.verify(db);
       if (version >= 37) GrantSchema.verify(db);
+      if (version >= 38) GrantWriter.verify(db);
       if (version >= 17) {
         boolean briefingExists;
         try (var sql = db.createStatement();
@@ -493,7 +496,9 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
         if (sourceVersion < 34) CodexCliJournal.migrate(db);
         if (sourceVersion < 35) ClaudeCodeJournal.migrate(db);
         if (sourceVersion < 36) ParentSchema.migrate(db);
+        GrantWriter.connect(db);
         if (sourceVersion < 37) GrantSchema.migrate(db);
+        if (sourceVersion < 38) GrantWriter.migrate(db);
         checkpoint.reached(Stage.ROWS_IMPORTED, backup);
         if (backup != null) {
           StorageBackup.verify(backup);
@@ -548,6 +553,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
     if (!closed) {
       closed = true;
       try {
+        StorageDatabase.grantOwner(root, lease, false);
         lease.release();
       } finally {
         channel.close();

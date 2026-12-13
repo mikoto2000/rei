@@ -25,12 +25,18 @@ class GrantBookTest {
   private static final SqliteDelegationLedger.Scope A =
       new SqliteDelegationLedger.Scope("a", "s", "local-shell");
 
+  private StorageMigrationCoordinator gate;
+
+  @org.junit.jupiter.api.AfterEach
+  void close() throws Exception {
+    if (gate != null) gate.close();
+  }
+
   @BeforeEach
   void open() throws Exception {
     root = base.resolve("data");
-    try (var m = new StorageMigrationCoordinator(root)) {
-      m.prepare();
-    }
+    gate = new StorageMigrationCoordinator(root);
+    gate.prepare();
     db = new StorageDatabase(root);
     ledger = new SqliteDelegationLedger(db);
     ledger.registerExposureLimit(PAYER, 1);
@@ -321,17 +327,19 @@ class GrantBookTest {
     ledger.claim(lease, 1, PAYLOAD, NOW);
     java.nio.file.Files.copy(
         backup, root.resolve("storage.db"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-    try (var c = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
-        var st = c.createStatement()) {
-      assertThatThrownBy(() ->
-              st.executeUpdate(
-                  """
-                  INSERT INTO delegation_operations(id,attempt_id,ordinal,epoch,payload_digest,intent_at,state)
-                  SELECT 'old-writer',id,1,epoch,digest,1,'POSSIBLE' FROM delegation_attempts
-                  """))
-          .isInstanceOf(java.sql.SQLException.class)
-          .hasMessageContaining("missing managed issue intent");
-    }
+    db.transaction(c -> {
+      try (var st = c.createStatement()) {
+        assertThatThrownBy(() ->
+                st.executeUpdate(
+                    """
+                    INSERT INTO delegation_operations(id,attempt_id,ordinal,epoch,payload_digest,intent_at,state)
+                    SELECT 'old-writer',id,1,epoch,digest,1,'POSSIBLE' FROM delegation_attempts
+                    """))
+            .isInstanceOf(java.sql.SQLException.class)
+            .hasMessageContaining("missing managed issue intent");
+      }
+      return null;
+    });
     var restored = new SqliteDelegationLedger(new StorageDatabase(root));
     assertThatThrownBy(() -> restored.claim(lease, 1, PAYLOAD, NOW))
         .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
@@ -645,8 +653,10 @@ class GrantBookTest {
     var lease = ledger.acquire(A, t.id(), "worker", NOW, Duration.ofSeconds(15));
     var op = ledger.claim(lease, 1, PAYLOAD, NOW);
     ledger.revokeGrant("original");
+    gate.close();
     try (var c = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
         var st = c.createStatement()) {
+      GrantWriter.connect(c);
       st.execute(
           "INSERT INTO delegation_grant_requests VALUES('original','a','s','local-shell','former','revision','digest','revoked','revoked',1)");
       st.execute("DELETE FROM storage_migrations WHERE version>36");
@@ -682,5 +692,89 @@ class GrantBookTest {
       assertThat(scalar("SELECT count(*) FROM delegation_grant_manifest")).isEqualTo("1");
     }
     assertThatThrownBy(() -> ledger.prepare(A, plan("other"))).isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
+  void detachedWriterCannotChangeReservedOrChargedState() throws Exception {
+    try (var old = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+        var st = old.createStatement()) {
+      var g = activate(A, "fresh", 2, 2);
+      var l = reserve(pending("paid", g));
+      var op = ledger.claim(l, 1, PAYLOAD, NOW);
+      pending("next", g);
+      for (String sql :
+          java.util.List.of(
+              "UPDATE delegation_shell_activations SET reserved=2 WHERE reserved=0",
+              "UPDATE delegation_shell_activations SET reserved=1 WHERE reserved=2",
+              "UPDATE delegation_attempts SET exposure_scope='elsewhere'",
+              "UPDATE delegation_grants SET lifetime=999",
+              "DELETE FROM delegation_grant_debits",
+              "UPDATE delegation_operations SET state='TERMINAL'",
+              "UPDATE delegation_exposure SET max_active=2",
+              "UPDATE delegation_dispatch_routes SET lane='LEGACY'",
+              "DELETE FROM delegation_protected_attempts",
+              "UPDATE delegation_grant_books SET ceiling=999",
+              "INSERT INTO delegation_operations(id,attempt_id,ordinal,epoch,payload_digest,intent_at,state) SELECT 'old',id,1,epoch,digest,1,'POSSIBLE' FROM delegation_attempts")) {
+        assertThatThrownBy(() -> st.executeUpdate(sql))
+            .as(sql)
+            .isInstanceOf(java.sql.SQLException.class)
+            .hasMessageContaining("rei_grant_writer");
+      }
+      assertThat(scalar("SELECT count(*) FROM delegation_operations WHERE state='POSSIBLE'"))
+          .isEqualTo("1");
+      assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("1");
+      assertThat(scalar("SELECT sum(reserved) FROM delegation_shell_activations")).isEqualTo("1");
+      ledger.revokeGrant(g.selection().lineage());
+      ledger.observeTerminal(l, op.id(), "late", 11L, NOW);
+      assertThat(scalar("SELECT observed_tokens FROM delegation_operations")).isEqualTo("11");
+    }
+  }
+
+  @Test
+  void missingDeploymentLeaseClosesEnrollmentAndClaimButKeepsCancellation() throws Exception {
+    var g = activate(A, "first", 2, 2);
+    var l = reserve(pending("test", g));
+    gate.close();
+    assertThatThrownBy(() -> activate(A, "second", 2, 2))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    assertThatThrownBy(() -> ledger.claim(l, 1, PAYLOAD, NOW))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    ledger.revokeGrant(g.selection().lineage());
+    assertThat(scalar("SELECT revoked FROM delegation_grants")).isEqualTo("1");
+    assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("0");
+  }
+
+  @Test
+  void oldWriterCannotRaceTheLastSharedReservation() throws Exception {
+    var g = activate(A, "review", 2, 2);
+    var stale = pending("stale", g);
+    var current = pending("current", g);
+    var first = reserve(pending("first", null));
+    var op = ledger.claim(first, 1, PAYLOAD, NOW);
+    ledger.observeTerminal(first, op.id(), "terminal", 4L, NOW);
+    var barrier = new java.util.concurrent.CyclicBarrier(2);
+    try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var old =
+          pool.submit(() -> {
+            try (var c = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+                var st = c.createStatement()) {
+              barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+              assertThatThrownBy(() ->
+                      st.executeUpdate(
+                          "UPDATE delegation_shell_activations SET reserved=2 WHERE run='stale'"))
+                  .isInstanceOf(java.sql.SQLException.class)
+                  .hasMessageContaining("rei_grant_writer");
+            }
+            return true;
+          });
+      barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+      sendOnce(reserve(current));
+      assertThat(old.get()).isTrue();
+    }
+    assertThat(scalar("SELECT reserved FROM delegation_shell_activations WHERE run='stale'"))
+        .isEqualTo("0");
+    assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("2");
+    assertThatThrownBy(() -> reserve(stale))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
   }
 }

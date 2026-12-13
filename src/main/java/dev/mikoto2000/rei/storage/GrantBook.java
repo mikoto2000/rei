@@ -231,6 +231,7 @@ public final class GrantBook {
         || !v.scope().matches("plan-[0-9a-f]{64}")
         || ceiling <= 0) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
     return db.transaction(c -> {
+      GrantWriter.require(db, c);
       GrantSchema.ready(c, v.scope());
       verify(db, c, v.scope());
       check(serial(c, v.scope()) == expectedSerial);
@@ -389,6 +390,7 @@ public final class GrantBook {
 
   static void verify(StorageDatabase db, Connection c, String scope)
       throws IOException, SQLException {
+    if (limit(c, scope) > 0) GrantWriter.require(db, c);
     if (scope.matches("plan-[0-9a-f]{64}"))
       new PlanRouteWitness(db.planWitnessDirectory(), scope)
           .verifyGrants(c, scope, serial(c, scope));
