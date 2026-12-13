@@ -344,6 +344,8 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
     var verification = verifyGoal.apply(goal);
     if (stages != null && !stages.allVerified(goal))
       verification = new FileGoalVerifier.Verification(false, "stage_verification_required");
+    if (verification.satisfied() && goals.delegations().pending(id))
+      verification = new FileGoalVerifier.Verification(false, "delegation_reconciliation_required");
     if (verification.satisfied()
         && !java.util.Set.of("COMPLETED", "RUNNING", "CANCELLED").contains(goal.status())) {
       goal = goals.verifiedWithoutRun(goal, verification.reason());
@@ -360,6 +362,8 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
     if (gateway.isInFlight(goal))
       throw new IllegalStateException(
           "Goal Run is queued or executing; stop it through the normal Run controls");
+    if (java.util.Objects.equals(goal.currentRunId(), expectedRunId)
+        && goal.status().equals("RUNNING")) goals.delegations().close(goal);
     var result =
         goals.atomic(() -> {
           var reconciled = goals.reconcile(project, id, expectedRunId);
@@ -373,6 +377,7 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
   /** 対象の実行をキャンセルする。 */
   public GoalRepository.Goal cancel(String project, String id) {
     var before = goals.get(project, id);
+    goals.delegations().close(before);
     var goal =
         goals.atomic(() -> {
           var cancelled = goals.cancel(project, id);
@@ -388,6 +393,9 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
   public GoalRepository.Goal cancel(
       String project, String id, String expectedRun, long expectedAttempts) {
     var before = goals.get(project, id);
+    if (before.attempts() == expectedAttempts
+        && java.util.Objects.equals(expectedRun, before.currentRunId()))
+      goals.delegations().close(before);
     var goal =
         goals.atomic(() -> {
           var cancelled = goals.cancel(project, id, expectedRun, expectedAttempts);
@@ -409,6 +417,10 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
       GoalRepository.Claim claim, Consumer<AgentRunContext> preparation) {
     if (!goals.active(claim)) return;
     var goal = goals.get(claim.goal().projectId(), claim.goal().id());
+    if (goal.attempts() > 0 && goals.delegations().selected(goal.id())) {
+      stop(claim, "BLOCKED", "delegation_reevaluation_required");
+      return;
+    }
     var stageManagement = stages;
     GoalStageService.Selection selection =
         stageManagement == null ? null : stageManagement.select(goal);
@@ -482,6 +494,12 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
       return;
     }
     var current = goals.get(claim.goal().projectId(), claim.goal().id());
+    if (goals.delegations().pending(current.id())
+        && !"permission_required".equals(outcome.stopReason())) {
+      recordAttempt(claim, run, "BLOCKED", "delegation_reconciliation_required");
+      stop(claim, "BLOCKED", "delegation_reconciliation_required");
+      return;
+    }
     if (current.maxTotalTokens() > 0
         && (current.pendingLlmCalls() > 0
             || current.tokenUsageUnknown()
@@ -587,7 +605,10 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
 
   /** 実行中の処理を停止する。 */
   private void stop(GoalRepository.Claim claim, String state, String reason) {
-    if (goals.active(claim)) events.publish(goals.stop(claim, state, reason));
+    if (goals.active(claim)) {
+      goals.delegations().close(claim.goal());
+      events.publish(goals.stop(claim, state, reason));
+    }
   }
 
   /** 後から経緯や使用量を確認できるよう、試行を記録する。 */

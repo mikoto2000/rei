@@ -52,6 +52,25 @@ public final class GoalParentFixture {
   public static void dispatch(
       Path root, StorageDatabase db, SubAgentTools tools, AgentRunContext owner, String arguments)
       throws Exception {
+    dispatch(
+        root,
+        db,
+        tools,
+        owner,
+        arguments,
+        "ok",
+        new java.util.concurrent.atomic.AtomicReference<>());
+  }
+
+  public static void dispatch(
+      Path root,
+      StorageDatabase db,
+      SubAgentTools tools,
+      AgentRunContext owner,
+      String arguments,
+      String mode,
+      java.util.concurrent.atomic.AtomicReference<Runnable> received)
+      throws Exception {
     var data = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("goal-memory.db"));
     var settings = new CheckpointProperties();
     var checkpoints = new PersistentCheckpointRepository(data, settings);
@@ -237,9 +256,17 @@ public final class GoalParentFixture {
               List.of(arguments),
               boot,
               () -> {});
+      if (mode.equals("stop")) received.set(() -> loop.cancel(owner.projectId(), goal.id()));
       loop.run(owner.projectId(), goal.id());
       jobs.remove().run();
       var finalGoal = goals.get(owner.projectId(), goal.id());
+      if (!mode.equals("ok")) {
+        assertThat(finalGoal.status()).isEqualTo(mode.equals("stop") ? "CANCELLED" : "BLOCKED");
+        assertThat(count(data, "goal_delegation_receipts")).isZero();
+        assertThat(parents).hasValue(1);
+        assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isOne();
+        return;
+      }
       assertThat(finalGoal.status()).as(finalGoal.reason()).isEqualTo("COMPLETED");
       assertThat(finalGoal.llmCallsUsed()).isEqualTo(3);
       assertThat(parents).hasValue(2);

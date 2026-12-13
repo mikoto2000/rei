@@ -195,6 +195,46 @@ public final class GoalDelegations {
         == 1;
   }
 
+  boolean pending(String id) {
+    return goals
+            .jdbc()
+            .sql(
+                """
+                SELECT count(*) FROM goal_delegation_origins g WHERE goal=?
+                AND required<>(SELECT count(*) FROM goal_delegation_receipts r WHERE r.root=g.root)
+                """)
+            .param(id)
+            .query(Integer.class)
+            .single()
+        != 0;
+  }
+
+  /** Never enter the parent lock while holding a Goal transaction. */
+  void close(GoalRepository.Goal goal) {
+    var permit = selections.get(goal.id());
+    if (permit != null) {
+      ParentCommands commands;
+      synchronized (permit) {
+        permit.closing = true;
+        commands = permit.commands;
+      }
+      if (commands != null) commands.stop();
+    }
+    if (selected(goal.id())) {
+      require(
+          goals
+                  .jdbc()
+                  .sql(
+                      """
+                      UPDATE goal_delegation_origins SET frozen=1 WHERE goal=?
+                      """)
+                  .param(goal.id())
+                  .update()
+              == 1);
+      if (permit != null) selections.remove(goal.id(), permit);
+    }
+  }
+
   void begin(GoalRepository.Goal goal, String run) {
     if (!selected(goal.id())) return;
     require(

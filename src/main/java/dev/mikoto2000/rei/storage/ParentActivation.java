@@ -352,6 +352,10 @@ public final class ParentActivation implements ParentCommands {
       return child;
     }
 
+    public String subject() {
+      return source == null ? "parent-run" : "goal";
+    }
+
     public String rootId() {
       return root();
     }

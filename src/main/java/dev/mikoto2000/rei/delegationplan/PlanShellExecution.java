@@ -225,6 +225,11 @@ public final class PlanShellExecution
     return prepare(selected, agent, task, profileId, paths, expectedResult, false);
   }
 
+  private static String parentSubject() {
+    var command = dev.mikoto2000.rei.storage.ParentActivation.current();
+    return command == null ? "parent-run" : command.subject();
+  }
+
   private Review prepare(
       ReadingRun owner,
       String agent,
@@ -264,7 +269,7 @@ public final class PlanShellExecution
     var frozen =
         disclosure.freeze(
             owner,
-            parent ? "parent-run" : "manual",
+            parent ? parentSubject() : "manual",
             profile,
             agent,
             instructions,
@@ -1062,7 +1067,9 @@ public final class PlanShellExecution
     var frozen =
         disclosure.restore(
             owner, new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
-    if ((parentBudget != null) != frozen.goal().equals("parent-run")
+    if ((parentBudget == null
+            ? java.util.Set.of("parent-run", "goal").contains(frozen.goal())
+            : !frozen.goal().equals(parentSubject()))
         || !frozen.run().equals(owner.runId())
         || !frozen.agent().equals(activation.agent())
         || !frozen.profile().equals(binding(resolved, owner)))

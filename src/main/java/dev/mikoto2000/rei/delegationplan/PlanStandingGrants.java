@@ -230,13 +230,17 @@ final class PlanStandingGrants {
       DelegationAdministration.External resolved,
       PlanDisclosure.Profile profile,
       PlanDisclosure.Document document) {
-    boolean parent = document.goal().equals("parent-run");
+    boolean goal = document.goal().equals("goal");
+    boolean parent = goal || document.goal().equals("parent-run");
+    if (goal && !book.managed(profile.billingScope()))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var subject = parent ? document.goal() : PlanDisclosure.PRINCIPAL;
     if (document.expectedResult() != null && !parent)
       throw new DelegationProblem(Code.PROFILE_DENIED);
     var matches =
         resolved.policy().grants().values().stream()
             .filter(g ->
-                g.subjects().contains(parent ? "parent-run" : PlanDisclosure.PRINCIPAL)
+                g.subjects().contains(subject)
                     && g.purposes().contains(document.task())
                     && document.sources().stream()
                         .allMatch(s ->
@@ -247,14 +251,7 @@ final class PlanStandingGrants {
                                         : p.equals(s.path()))))
             .toList();
     if (matches.size() != 1) throw new DelegationProblem(Code.PROFILE_DENIED);
-    return prepare(
-        owner,
-        resolved,
-        profile,
-        matches.getFirst(),
-        false,
-        parent ? "parent-run" : PlanDisclosure.PRINCIPAL,
-        null);
+    return prepare(owner, resolved, profile, matches.getFirst(), false, subject, null);
   }
 
   void withFence(Authority grant, Runnable action) {

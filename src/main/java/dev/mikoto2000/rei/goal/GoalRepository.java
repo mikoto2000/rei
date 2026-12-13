@@ -708,7 +708,9 @@ public class GoalRepository {
   /** 対象を処理する担当を決めるため、目標保存と検索の窓口の利用権を確保する。 */
   public Claim claim(String project, String id) {
     return transaction.execute(status -> {
-      get(project, id);
+      var goalBefore = get(project, id);
+      if (delegations.selected(id) && goalBefore.attempts() > 0)
+        throw new IllegalStateException("Managed Goal requires reconciliation");
       String token = UUID.randomUUID().toString();
       var goal =
           db.sql(
