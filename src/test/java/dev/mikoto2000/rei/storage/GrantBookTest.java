@@ -42,6 +42,7 @@ class GrantBookTest {
     ledger.registerExposureLimit(PAYER, 1);
     routes = new PlanShellActivations(db);
     routes.activate(PAYER, "registration", "verified");
+    new GrantBook(db).publishPolicy(PAYER, 1, 10, NOW);
   }
 
   private GrantBook.Candidate candidate(
@@ -424,6 +425,15 @@ class GrantBookTest {
 
   @Test
   void twoStepSlotsRaceOneGrantActivationBeforeDebitingTheSharedParent() throws Exception {
+    raceParent(false);
+  }
+
+  @Test
+  void hostPolicyChangeClosesTheRootBeforeItsPendingReservation() throws Exception {
+    raceParent(true);
+  }
+
+  private void raceParent(boolean policyChange) throws Exception {
     var grant = activate(A, "first", 5, 4);
     var data =
         new org.springframework.jdbc.datasource.DriverManagerDataSource(
@@ -463,6 +473,43 @@ class GrantBookTest {
           java.util.List.of());
       var start = new java.util.concurrent.CyclicBarrier(2);
       var parent = dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(2, 2, 0);
+      if (policyChange) {
+        var ready = new java.util.concurrent.CountDownLatch(1);
+        var resume = new java.util.concurrent.CountDownLatch(1);
+        var work =
+            pool.submit(() ->
+                run.invoke(
+                    0,
+                    () -> {
+                      var attempt = pending(ParentActivation.current().child(), grant);
+                      ready.countDown();
+                      try {
+                        if (!resume.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                          throw new AssertionError("timed out");
+                      } catch (InterruptedException e) {
+                        throw new AssertionError(e);
+                      }
+                      reserve(attempt, parent);
+                      throw new AssertionError("closed command admitted");
+                    }));
+        try {
+          assertThat(ready.await(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+          boot.change(() -> {
+            new GrantBook(db).publishPolicy(PAYER, 2, 0, NOW);
+            return null;
+          });
+        } finally {
+          resume.countDown();
+        }
+        assertThatThrownBy(() -> work.get(15, java.util.concurrent.TimeUnit.SECONDS))
+            .isInstanceOf(java.util.concurrent.ExecutionException.class)
+            .hasCauseInstanceOf(RuntimeException.class);
+        assertThat(parent.remaining()).isEqualTo(2);
+        assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("0");
+        assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("0");
+        verifyHistory();
+        return;
+      }
       var sent = new java.util.concurrent.atomic.AtomicInteger();
       var tasks =
           java.util.List.of(0, 1).stream()
@@ -563,6 +610,16 @@ class GrantBookTest {
 
   @Test
   void repairAndSecondGroupUseOneGrantDebitAndOneAccountAttempt() {
+    reviewWithShrink(0);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {2, 3})
+  void additionalOperationsRespectCurrentPolicy(int ordinal) {
+    reviewWithShrink(ordinal);
+  }
+
+  private void reviewWithShrink(int shrinkAt) {
     var grant = activate(A, "first", 1, 1);
     var ref = new ProtectedDelegationSnapshots(db).save(A, new byte[] {1, 2, 3});
     var t =
@@ -599,6 +656,15 @@ class GrantBookTest {
     var clock = java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC);
     for (int i = 1; i <= 3; i++) {
       ledger.stageReview(lease, i, i < 3 ? 1 : 2, i == 2, PAYLOAD, PAYLOAD, ref, NOW);
+      if (i == shrinkAt) {
+        new GrantBook(db).publishPolicy(PAYER, 2, 0, NOW);
+        assertThatThrownBy(() -> ledger.claim(lease, shrinkAt, PAYLOAD, NOW))
+            .isInstanceOf(RuntimeException.class);
+        assertThat(scalar("SELECT count(*) FROM delegation_operations"))
+            .isEqualTo(Integer.toString(i - 1));
+        assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("1");
+        return;
+      }
       var op = ledger.claim(lease, i, PAYLOAD, NOW);
       ledger.observeTerminal(lease, op.id(), "proof-" + i, 5L, NOW);
       if (i == 1) ledger.rejectReview(lease, op.id(), NOW);
@@ -925,5 +991,114 @@ class GrantBookTest {
                 "SELECT count(*) FROM delegation_operations WHERE validated_ref IS NULL AND observed_tokens=19"))
         .isEqualTo("1");
     assertThatThrownBy(this::verifyHistory).isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
+  void managementReviewAloneCannotSupplyAnExecutionPolicy() throws Exception {
+    gate.close();
+    gate = new StorageMigrationCoordinator(root);
+    gate.prepare();
+    assertThatThrownBy(() -> activate(A, "first", 8, 2))
+        .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_books")).isEqualTo("0");
+  }
+
+  @Test
+  void reducingAnExecutionCapNeverRewritesApprovedCapacityChargesOrHolds() {
+    var book = new GrantBook(db);
+    var first = activate(A, "first", 8, 8);
+    var v = candidate(A, "first", "first");
+    long serial = ((Number) book.compare(v).get("serial")).longValue();
+    assertThatThrownBy(() -> book.changeLimit(v, serial, 11, 10, "actor", "raise", NOW))
+        .isInstanceOf(RuntimeException.class);
+    for (int i = 0; i < 4; i++) {
+      var l = reserve(pending("paid-" + i, null));
+      var op = ledger.claim(l, 1, PAYLOAD, NOW);
+      ledger.observeTerminal(l, op.id(), "proof-" + i, 1L, NOW);
+    }
+    var ready = reserve(pending("ready", first));
+    var manual = reserve(pending("manual", null));
+    book.publishPolicy(PAYER, 2, 3, NOW);
+    assertThatThrownBy(() -> ledger.claim(ready, 1, PAYLOAD, NOW))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(() -> ledger.claim(manual, 1, PAYLOAD, NOW))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(() -> reserve(pending("extra", null))).isInstanceOf(RuntimeException.class);
+    var view = book.list(A, null, NOW).getFirst();
+    assertThat(view)
+        .containsEntry("overLimit", true)
+        .containsEntry("ceiling", 8L)
+        .containsEntry("effectiveCeiling", 3L);
+    var totals = (java.util.Map<?, ?>) view.get("shared");
+    assertThat(totals.get("reserved")).isEqualTo(2);
+    assertThat(totals.get("spent")).isEqualTo(4);
+    book.publishPolicy(PAYER, 3, 19, NOW);
+    assertThat(book.compare(v))
+        .containsEntry("effectiveCeiling", 8L)
+        .containsEntry("executionLimit", 19);
+    verifyHistory();
+  }
+
+  @Test
+  void rebootAndFailedOrReplayedPolicyUpdatesLeaveNoFallback() throws Exception {
+    var book = new GrantBook(db);
+    var l = reserve(pending("ready", activate(A, "first", 8, 2)));
+    book.publishPolicy(PAYER, 2, 4, NOW);
+    gate.close();
+    gate = new StorageMigrationCoordinator(root);
+    gate.prepare();
+    assertThat(book.list(A, null, NOW).getFirst()).containsEntry("currentPolicy", "UNVERIFIED");
+    assertThatThrownBy(() -> book.publishPolicy(PAYER, 2, 10, NOW))
+        .isInstanceOf(RuntimeException.class);
+    book.publishPolicy(PAYER, 3, 4, NOW);
+    assertThatThrownBy(() -> book.publishPolicy(PAYER, 1, 9, NOW))
+        .isInstanceOf(RuntimeException.class);
+    assertThat(book.list(A, null, NOW).getFirst()).containsEntry("currentPolicy", "UNVERIFIED");
+    assertThatThrownBy(() -> ledger.claim(l, 1, PAYLOAD, NOW)).isInstanceOf(RuntimeException.class);
+    assertThat(scalar("SELECT count(*) FROM delegation_operations")).isEqualTo("0");
+    verifyHistory();
+  }
+
+  @Test
+  void shrinkAtTransportFencePreservesTheSingleDebitAndExposure() {
+    var l = reserve(pending("ready", activate(A, "first", 8, 2)));
+    var seen = new java.util.concurrent.atomic.AtomicInteger();
+    assertThatThrownBy(() ->
+            ledger.handoff(
+                l,
+                1,
+                PAYLOAD,
+                java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC),
+                () -> {
+                  if (seen.incrementAndGet() == 2)
+                    new GrantBook(db).publishPolicy(PAYER, 2, 0, NOW);
+                },
+                () -> {
+                  throw new AssertionError("transport must remain closed");
+                }))
+        .isInstanceOf(RuntimeException.class);
+    assertThat(seen).hasValue(2);
+    assertThat(scalar("SELECT state FROM delegation_operations")).isEqualTo("POSSIBLE");
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("1");
+    verifyHistory();
+  }
+
+  @Test
+  void shrinkAfterDispatchKeepsTerminalEvidenceWithoutAdopting() throws Exception {
+    var l = reserve(pending("ready", activate(A, "first", 8, 2)));
+    sendOnce(l);
+    new GrantBook(db).publishPolicy(PAYER, 2, 0, NOW);
+    String op = scalar("SELECT id FROM delegation_operations");
+    ledger.observeTerminal(l, op, "proof", 17L, NOW);
+    assertThatThrownBy(() ->
+            ledger.adoptProtected(
+                l,
+                op,
+                "validation",
+                java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC),
+                Runnable::run))
+        .isInstanceOf(RuntimeException.class);
+    assertThat(scalar("SELECT observed_tokens FROM delegation_operations")).isEqualTo("17");
+    verifyHistory();
   }
 }

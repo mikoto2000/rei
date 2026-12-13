@@ -561,6 +561,15 @@ public final class PlanShellExecution
    */
   public record GrantManager(String actor, int maximum) {}
 
+  /** Trusted Host only. The manager's maximum controls edits, never execution. */
+  public void publishGrantPolicy(String billingScope, long revision, int maximum) {
+    if (reviewer == null) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    administration.changeAuthority(() -> {
+      grants.book.publishPolicy(billingScope, revision, maximum, clock.instant());
+      return null;
+    });
+  }
+
   @FunctionalInterface
   public interface GrantReviewer {
     GrantManager authenticate(ReadingRun selected, String billingScope);

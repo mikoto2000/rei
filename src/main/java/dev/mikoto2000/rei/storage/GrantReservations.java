@@ -34,6 +34,7 @@ final class GrantReservations {
         count(c, "SELECT count(*) FROM delegation_operations WHERE attempt_id=?", attempt) > 0;
     String lineage = text(c, "SELECT lineage FROM delegation_grant_uses WHERE attempt=?", attempt);
     if (ceiling > 0) {
+      ceiling = Math.min(ceiling, GrantPolicy.require(storage, c, scope).maximum());
       // Include every route and every historical attempt. Never sum the same receipt twice.
       long other =
           count(

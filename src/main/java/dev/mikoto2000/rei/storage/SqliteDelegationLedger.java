@@ -1249,7 +1249,7 @@ public final class SqliteDelegationLedger
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
           if (!current(row, lease, now)) throw refused("Fenced review");
-          GrantBook.verify(database, db, row.exposureScope());
+          GrantReservations.enforce(database, db, row.exposureScope(), row.id(), true);
           requireAllowed(db, row.exposureScope());
           requireStillGranted(db, row, now);
           requireManagedReceipts(db, row, now);
@@ -1507,7 +1507,7 @@ public final class SqliteDelegationLedger
     database.read(db -> {
       var row = owned(db, lease.scope(), lease.attempt());
       if (!current(row, lease, now)) throw refused("Lease expired before transport or adoption");
-      GrantBook.verify(database, db, row.exposureScope());
+      GrantReservations.enforce(database, db, row.exposureScope(), row.id(), true);
       requireAllowed(db, row.exposureScope());
       requireStillGranted(db, row, now);
       requireManagedReceipts(db, row, now);
@@ -1542,7 +1542,7 @@ public final class SqliteDelegationLedger
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
           requireAllowed(db, row.exposureScope());
-          GrantBook.verify(database, db, row.exposureScope());
+          GrantReservations.enforce(database, db, row.exposureScope(), row.id(), true);
           if (managed(db, row.id()) != protectedPath) throw refused("Wrong result adoption path");
           if (!current(row, lease, now)) throw refused("Attempt is fenced");
           requireStillGranted(db, row, now);

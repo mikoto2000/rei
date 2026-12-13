@@ -312,7 +312,10 @@ public final class PlanShellActivations {
                     || row.getInt(1) == 2
                     || (row.getInt(1) == 1 && row.getInt(2) != calls))
                   throw new DelegationProblem(Code.CONFLICT);
-                if (row.getInt(1) == 1) return calls;
+                if (row.getInt(1) == 1) {
+                  GrantReservations.reserve(db, connection, activation.attempt());
+                  return calls;
+                }
               }
             }
             GrantReservations.reserve(db, connection, activation.attempt());
@@ -354,6 +357,21 @@ public final class PlanShellActivations {
                   "SELECT exposure_scope FROM delegation_attempts WHERE id=?",
                   activation.attempt());
           GrantBook.verify(db, connection, payer);
+          if (GrantBook.limit(connection, payer) > 0) {
+            // The intent holds capacity across the caller counter. A reentrant authority
+            // change invalidates this transition. Never debit the parent again.
+            GrantPolicy.require(db, connection, payer);
+            GrantBook.check(
+                GrantBook.count(
+                        connection,
+                        """
+                        SELECT count(*) FROM delegation_grant_history h JOIN delegation_grant_books b USING(scope,serial)
+                        WHERE h.scope=? AND h.action='reserve' AND h.reason=?
+                        """,
+                        payer,
+                        activation.attempt())
+                    == 1);
+          }
           try (var commit =
               connection.prepareStatement(
                   "UPDATE delegation_shell_activations SET reserved=1 WHERE attempt=? AND reserved=2")) {

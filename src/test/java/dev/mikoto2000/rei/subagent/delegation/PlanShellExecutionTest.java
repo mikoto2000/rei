@@ -1715,12 +1715,36 @@ class PlanShellExecutionTest {
           if (multi) {
             json(shell, output, 4, "grant", "compare", "docs-review");
             json(shell, output, 4, "grant", "apply", "docs-review");
-            fixedPlans.installGrantReviewer(
-                (owner, scope) -> new PlanShellExecution.GrantManager("separate-admin", 5));
+            var manager =
+                new java.util.concurrent.atomic.AtomicReference<>(
+                    new PlanShellExecution.GrantManager("separate-admin", 5));
+            fixedPlans.installGrantReviewer((owner, scope) -> manager.get());
+            json(
+                shell,
+                output,
+                5,
+                "grant",
+                "review",
+                "docs-review",
+                "--expect",
+                json(shell, output, 0, "grant", "compare", "docs-review").path("config").asString(),
+                "--serial",
+                "0",
+                "--kind",
+                "independent",
+                "--reason",
+                "missing-policy");
+            fixedPlans.publishGrantPolicy(account.billingScope(), 1, 9);
             authorizePurpose(shell, output, approval, "docs-review");
             projects.cd(secondProject.toString());
             projects.selectSession("second-shell");
             authorizePurpose(shell, output, approval, "other-grant");
+            var limits = json(shell, output, 0, "grant", "compare", "other-grant");
+            assertThat(limits.path("maximum").asInt()).isEqualTo(5);
+            assertThat(limits.path("executionLimit").asInt()).isEqualTo(9);
+            assertThat(limits.path("effectiveCeiling").asInt()).isEqualTo(5);
+            manager.set(null);
+            json(shell, output, 3, "grant", "compare", "other-grant");
             json(shell, output, 0, "grant", "list");
             assertThat(output.toString())
                 .contains("other-grant", "multi")
@@ -1941,6 +1965,16 @@ class PlanShellExecutionTest {
               var a = json(shell, output, 0, "grant", "list", "--activation", activationId).get(0);
               assertThat(a.path("activationConsumed").asInt()).isEqualTo(2);
               assertThat(a.path("record").path("consumed").asInt()).isEqualTo(3);
+              fixedPlans.publishGrantPolicy(account.billingScope(), 2, 3);
+              var reduced = json(shell, output, 0, "grant", "list").get(0);
+              assertThat(reduced.path("overLimit").asBoolean()).isTrue();
+              fixedPlans.publishGrantPolicy(account.billingScope(), 3, 9);
+              assertThat(
+                      json(shell, output, 0, "grant", "list")
+                          .get(0)
+                          .path("effectiveCeiling")
+                          .asInt())
+                  .isEqualTo(5);
               json(
                   shell,
                   output,

@@ -34,6 +34,8 @@ public final class StorageDatabase {
     Connection retained;
 
     java.nio.channels.FileLock grantOwner;
+    final java.util.concurrent.ConcurrentHashMap<String, GrantPolicy> grantPolicies =
+        new java.util.concurrent.ConcurrentHashMap<>();
 
     volatile Path planWitnessDirectory;
     final java.util.concurrent.atomic.AtomicReference<ParentBoot> parentBoot =
@@ -106,8 +108,15 @@ public final class StorageDatabase {
             root.toAbsolutePath().normalize().resolve("storage.db"), p -> new WriterState());
     synchronized (shared) {
       if (opening) shared.grantOwner = owner;
-      else if (shared.grantOwner == owner) shared.grantOwner = null;
+      else if (shared.grantOwner == owner) {
+        shared.grantOwner = null;
+        shared.grantPolicies.clear();
+      }
     }
+  }
+
+  java.util.Map<String, GrantPolicy> grantPolicies() {
+    return state.grantPolicies;
   }
 
   void requireGrantOwner() {

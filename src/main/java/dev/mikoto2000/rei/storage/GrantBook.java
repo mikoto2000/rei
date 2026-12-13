@@ -120,17 +120,27 @@ public final class GrantBook {
     return db.read(c -> limit(c, scope) > 0);
   }
 
+  /** Host only. Call through the same authority change fence as revocation. */
+  public void publishPolicy(String scope, long revision, int maximum, Instant now) {
+    GrantPolicy.publish(db, scope, revision, maximum, now);
+  }
+
   public Map<String, Object> compare(Candidate v) {
-    return db.read(c ->
-        Map.of(
-            "serial",
-            serial(c, v.scope()),
-            "candidate",
-            v.content(),
-            "prior",
-            comparison(c, v.scope()),
-            "ceiling",
-            limit(c, v.scope())));
+    return db.read(c -> {
+      Map<String, Object> view =
+          new LinkedHashMap<>(
+              Map.of(
+                  "serial",
+                  serial(c, v.scope()),
+                  "candidate",
+                  v.content(),
+                  "prior",
+                  comparison(c, v.scope()),
+                  "ceiling",
+                  limit(c, v.scope())));
+      GrantPolicy.describe(db, c, v.scope(), view);
+      return view;
+    });
   }
 
   private static Map<String, Object> comparison(Connection c, String scope) throws SQLException {
@@ -265,7 +275,16 @@ public final class GrantBook {
       verify(db, c, v.scope());
       check(serial(c, v.scope()) == expectedSerial);
       check(v.lifetime() <= ceiling);
-      var evidence = StorageDatabase.JSON.writeValueAsString(comparison(c, v.scope()));
+      var policy = GrantPolicy.require(db, c, v.scope());
+      var evidence =
+          StorageDatabase.JSON.writeValueAsString(
+              Map.of(
+                  "prior",
+                  comparison(c, v.scope()),
+                  "executionRevision",
+                  policy.revision(),
+                  "executionLimit",
+                  policy.maximum()));
       update(
           c,
           "INSERT INTO delegation_grant_books(scope,ceiling) VALUES(?,?) ON CONFLICT DO NOTHING",
@@ -470,6 +489,7 @@ public final class GrantBook {
               boot,
               create ? 1 : 0);
       if (multi) {
+        GrantPolicy.require(db, c, v.scope());
         if (!create && current == null) throw new DelegationProblem(Code.APPROVAL_REQUIRED);
         check(
             purpose != null
@@ -558,6 +578,7 @@ public final class GrantBook {
             g.bindingDigest(),
             run);
     check(scope != null && now.isBefore(g.expires()));
+    if (limit(c, scope) > 0) GrantPolicy.require(db, c, scope);
     check(limit(c, scope) == 0 || g.lifetime() <= limit(c, scope));
     check(
         update(
@@ -691,6 +712,7 @@ public final class GrantBook {
       throw new DelegationProblem(Code.PROFILE_DENIED);
     return db.transaction(c -> {
       verify(db, c, v.scope());
+      GrantPolicy.require(db, c, v.scope());
       check(
           update(
                   c,
@@ -777,6 +799,7 @@ public final class GrantBook {
         long ceiling = limit(c, scope);
         entry.put("mode", ceiling == 0 ? "single" : "multi");
         entry.put("ceiling", ceiling);
+        GrantPolicy.describe(db, c, scope, entry);
         entry.put("shared", shared(c, scope));
         entry.put(
             "recovery",
