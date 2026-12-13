@@ -99,7 +99,10 @@ final class CheckpointParentOrigin implements ParentOrigin {
                     LEFT JOIN goal_delegation_receipts g USING(root,step,receipt)
                     WHERE c.root=? AND c.receipt=? AND c.input=? AND c.slot=?
                       AND c.step BETWEEN 1 AND ? AND c.ordinal=0 AND c.slot='v1:'||c.step||':0'
-                      AND s.lease=? AND s.accepted IS NOT NULL AND c.state IN ('CLAIMED','SAVED','ACK')
+                      AND s.lease=? AND s.head<=s.accepted
+                      AND (s.step=1 OR EXISTS(SELECT 1 FROM checkpoint_parent_steps previous
+                            WHERE previous.root=s.root AND previous.step=s.step-1 AND previous.ack<=s.head))
+                      AND c.state IN ('CLAIMED','SAVED','ACK')
                       AND (c.admission IS NULL OR c.admission=c.receipt)
                       AND (c.state='CLAIMED' OR (c.admission=c.receipt AND c.response=? AND c.response<>'' AND c.digest=? AND c.version=1))
                       AND ((c.state<>'ACK' AND g.receipt IS NULL AND s.ack IS NULL) OR

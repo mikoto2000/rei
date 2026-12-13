@@ -278,7 +278,7 @@ public final class GoalDelegations {
             .jdbc()
             .sql(
                 """
-                SELECT o.generation,o.revision,o.attempt,o.run,o.root,o.stage,o.required,o.frozen,o.deadline,
+                SELECT o.generation,o.revision,o.definition,o.attempt,o.run,o.root,o.stage,o.required,o.frozen,o.deadline,
                   a.project,a.session,a.max_calls-a.used AS remainingCalls,
                   (SELECT count(*) FROM goal_delegation_receipts r WHERE r.root=o.root) AS received
                 FROM goal_delegation_origins o JOIN agent_goals a ON a.id=o.goal WHERE o.goal=?
@@ -302,6 +302,7 @@ public final class GoalDelegations {
             .param(id)
             .query()
             .listOfRows());
+    result.remove("definition");
     var integrity = integrity(id, goal);
     result.put("integrity", integrity);
     String recovery = "RECEIVED";
@@ -320,6 +321,8 @@ public final class GoalDelegations {
     var proof = reader;
     if (proof == null || !proof.installed()) return "UNVERIFIED";
     try {
+      require(
+          entry.get("definition").equals(definition(goals.get((String) entry.get("project"), id))));
       proof
           .goalReceipts(
               (String) entry.get("project"),

@@ -241,6 +241,7 @@ public final class ParentActivation implements ParentCommands {
     return guard(() -> {
       boot.childWitness(key, s.receipt());
       java.util.Objects.requireNonNull(permissions.get(s.receipt()), "Unverified projection").run();
+      if (source != null) boot.checkGoal(key);
       boot.origin.response(key, s, ref.encoded(), digest(value));
       return value;
     });

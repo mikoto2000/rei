@@ -985,6 +985,8 @@ class GoalDelegationTest {
     assertThatThrownBy(() -> reopened.claim("project", goal.id()))
         .isInstanceOf(IllegalStateException.class);
     reopened.jdbc().sql("UPDATE agent_goals SET objective='different'").update();
+    assertThat(reopened.delegations().progress(goal.id()))
+        .containsEntry("integrity", "INCONSISTENT");
     assertThatThrownBy(() -> reopened.verifiedWithoutRun("project", goal.id(), "changed"))
         .isInstanceOf(IllegalStateException.class);
     assertThat(reopened.get("project", goal.id()).status()).isEqualTo("BLOCKED");
@@ -1118,5 +1120,46 @@ class GoalDelegationTest {
     storageUpdate("UPDATE delegation_parent_stops SET origin_revision=origin_revision+1");
     assertThat(goals.delegations().pending(goal.id())).isTrue();
     assertThat(goals.delegations().progress(goal.id())).containsEntry("integrity", "INCONSISTENT");
+  }
+
+  @Test
+  void anEarlierStepCannotBorrowTheLastAckRevision() {
+    var commands = accepted();
+    issue(commands);
+    save(commands);
+    next(commands, "two");
+    issue(commands);
+    save(commands);
+    commands.stop();
+    goals.delegations().close(goal);
+    assertThat(goals.delegations().pending(goal.id())).isFalse();
+    goals
+        .jdbc()
+        .sql(
+            "UPDATE checkpoint_parent_steps SET ack=(SELECT max(ack) FROM checkpoint_parent_steps) WHERE step=1")
+        .update();
+    goals
+        .jdbc()
+        .sql(
+            "UPDATE goal_delegation_receipts SET revision=(SELECT max(revision) FROM goal_delegation_receipts) WHERE step=1")
+        .update();
+    assertThat(goals.delegations().pending(goal.id())).isTrue();
+    assertThat(issued).hasValue(2);
+  }
+
+  @Test
+  void corruptAckCannotBeReplayedAsACompletedTool() {
+    var commands = accepted();
+    issue(commands);
+    save(commands);
+    goals.jdbc().sql("UPDATE goal_delegation_receipts SET digest='changed'").update();
+    assertThatThrownBy(() ->
+            commands.accept(
+                "ref-one",
+                List.of(new ParentCommands.Call("one", "delegateTask", LOCAL)),
+                List.of("reviewed")))
+        .isInstanceOf(RuntimeException.class);
+    assertThat(issued).hasValue(1);
+    commands.stop();
   }
 }
