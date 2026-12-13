@@ -833,7 +833,7 @@ public class GoalRepository {
     return new dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation() {
       /** 目標の達成管理で判断に用いる試行予約の条件を確認する。 */
       public boolean tryReserve() {
-        return reserveLlm(claim, run);
+        return delegations.reserve(claim, run);
       }
 
       /** 目標の達成管理で用いる残量を返す。 */

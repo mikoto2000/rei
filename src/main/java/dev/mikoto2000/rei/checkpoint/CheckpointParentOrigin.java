@@ -281,6 +281,7 @@ final class CheckpointParentOrigin implements ParentOrigin {
                 .query(Integer.class)
                 .single()
             == i);
+    a.receive().run();
   }
 
   @Override

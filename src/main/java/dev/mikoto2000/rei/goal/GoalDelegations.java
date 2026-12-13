@@ -32,6 +32,54 @@ public final class GoalDelegations {
             ) STRICT
             """)
         .update();
+    goals
+        .jdbc()
+        .sql(
+            """
+            CREATE TABLE IF NOT EXISTS goal_delegation_receipts(
+              root TEXT NOT NULL,step INTEGER NOT NULL,receipt TEXT NOT NULL UNIQUE,
+              version INTEGER NOT NULL CHECK(version=1),response TEXT NOT NULL,digest TEXT NOT NULL,
+              revision INTEGER NOT NULL, PRIMARY KEY(root,step),
+              FOREIGN KEY(root) REFERENCES goal_delegation_origins(root)
+            ) STRICT
+            """)
+        .update();
+  }
+
+  /**
+   * Only the physical Goal counter is replaced. The enclosing Run and repair limits still apply.
+   */
+  private final ScopedValue<Charge> charging = ScopedValue.newInstance();
+
+  private final class Charge {
+    private final GoalRepository.Claim owner;
+    private final String run;
+    private final GoalDelegationReservations reservations;
+    private final GoalDelegationReservations.Binding binding;
+    private GoalDelegationReservations.Receipt receipt;
+
+    Charge(
+        GoalRepository.Claim owner,
+        String run,
+        GoalDelegationReservations reservations,
+        GoalDelegationReservations.Binding binding) {
+      this.owner = owner;
+      this.run = run;
+      this.reservations = reservations;
+      this.binding = binding;
+    }
+
+    void transfer(GoalRepository.Claim claim, String parent) {
+      require(owner == claim && run.equals(parent) && receipt == null);
+      receipt = reservations.prepare(claim, parent, binding);
+      reservations.commit(claim, parent, receipt);
+    }
+  }
+
+  boolean reserve(GoalRepository.Claim claim, String parent) {
+    if (!charging.isBound()) return goals.reserveLlm(claim, parent);
+    charging.get().transfer(claim, parent);
+    return true;
   }
 
   private static void require(boolean ok) {
@@ -101,7 +149,7 @@ public final class GoalDelegations {
             && inputs.size() <= 16
             && installation.installed());
     current.run();
-    new GoalDelegationReservations(goals);
+    var reservations = new GoalDelegationReservations(goals);
     var expected = List.copyOf(inputs);
     var fingerprint = definition(goal);
     String generation = java.util.UUID.randomUUID().toString();
@@ -109,7 +157,9 @@ public final class GoalDelegations {
         digest(
             List.of(
                 fingerprint, principal, policy, deadline.toString(), generation, digest(expected)));
-    var permit = new Permit(goal, installation, current, deadline, expected, fingerprint, revision);
+    var permit =
+        new Permit(
+            goal, installation, current, deadline, expected, fingerprint, revision, reservations);
     goals.atomic(() -> {
       goals
           .jdbc()
@@ -177,6 +227,7 @@ public final class GoalDelegations {
     final List<String> inputs;
     final String fingerprint;
     final String revision;
+    final GoalDelegationReservations reservations;
     ParentCommands commands;
     boolean closing;
 
@@ -187,7 +238,9 @@ public final class GoalDelegations {
         Instant deadline,
         List<String> inputs,
         String fingerprint,
-        String revision) {
+        String revision,
+        GoalDelegationReservations reservations) {
+      this.reservations = reservations;
       this.goal = goal;
       this.installation = installation;
       this.current = current;
@@ -265,9 +318,58 @@ public final class GoalDelegations {
       root = activation;
     }
 
+    private final Map<String, GoalDelegationReservations.Receipt> charges =
+        new ConcurrentHashMap<>();
+
+    @Override
+    public boolean reserve(
+        String receipt,
+        String attempt,
+        int ordinal,
+        String plan,
+        java.util.function.BooleanSupplier parent) {
+      String key = receipt + "." + ordinal;
+      var binding = new GoalDelegationReservations.Binding(key, attempt, ordinal, plan);
+      var charge = new Charge(claim, run, permit.reservations, binding);
+      require(!charges.containsKey(key));
+      if (!ScopedValue.where(charging, charge).call(parent::getAsBoolean)) return false;
+      require(charge.receipt != null && charges.putIfAbsent(key, charge.receipt) == null);
+      return true;
+    }
+
+    @Override
+    public void observe(String receipt, int ordinal, Long total) {
+      var original = charges.get(receipt + "." + ordinal);
+      require(original != null);
+      permit.reservations.observe(original, total);
+    }
+
+    /** Called inside the original raw-results checkpoint transaction on C. */
+    @Override
+    public void receive(long step) {
+      require(
+          goals
+                  .jdbc()
+                  .sql(
+                      """
+                      INSERT INTO goal_delegation_receipts(root,step,receipt,version,response,digest,revision)
+                      SELECT c.root,c.step,c.receipt,c.version,c.response,c.digest,s.ack
+                      FROM checkpoint_parent_commands c JOIN checkpoint_parent_steps s USING(root,step)
+                      JOIN goal_delegation_origins g USING(root) JOIN agent_goals a ON a.id=g.goal
+                      WHERE g.goal=? AND g.run=? AND g.revision=? AND g.frozen=0 AND c.root=? AND c.step=?
+                        AND c.ordinal=0 AND c.state='ACK' AND c.admission=c.receipt AND c.version=1
+                        AND a.run=g.run AND a.status='RUNNING' AND a.token=?
+                        AND (SELECT count(*) FROM goal_delegation_receipts WHERE root=g.root)=c.step-1
+                      """)
+                  .params(goalId(), run, revision(), root, step, claim.token())
+                  .update()
+              == 1);
+    }
+
     @Override
     public void run() {
       permit.current.run();
+      for (var receipt : charges.values()) permit.reservations.requireCommitted(receipt);
       var goal = goals.get(permit.goal.projectId(), goalId());
       require(
           permit.deadline.isAfter(clock.instant())

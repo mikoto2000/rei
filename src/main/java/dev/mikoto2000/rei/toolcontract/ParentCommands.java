@@ -31,6 +31,17 @@ public interface ParentCommands {
     void registered(String root);
 
     String expected(long step);
+
+    boolean reserve(
+        String receipt,
+        String attempt,
+        int ordinal,
+        String plan,
+        java.util.function.BooleanSupplier parent);
+
+    void observe(String receipt, int ordinal, Long total);
+
+    void receive(long step);
   }
 
   record Call(String id, String name, String arguments) {}

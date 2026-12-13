@@ -219,6 +219,10 @@ public class GoalDelegationReservations {
       throw unavailable();
   }
 
+  void requireCommitted(Receipt receipt) {
+    if (!get(receipt).status().equals("COMMITTED")) throw unavailable();
+  }
+
   private Reservation get(Receipt receipt) {
     return find(receipt).orElseThrow(GoalDelegationReservations::unavailable);
   }

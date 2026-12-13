@@ -266,6 +266,8 @@ public final class PlanShellActivations {
               return insert.executeUpdate() == 1;
             }
           });
+      var command = ParentActivation.current();
+      if (command != null) command.observe(operation.ordinal(), operation.observedTokens());
       if (first)
         parent.recordTotalTokens(
             operation.observedTokens() == null
@@ -349,7 +351,8 @@ public final class PlanShellActivations {
       if (held == 0) {
         if (parent.remaining() < calls) throw new DelegationProblem(Code.PROFILE_DENIED);
         for (int i = 0; i < calls; i++)
-          if (!parent.tryReserve()) throw new DelegationProblem(Code.PROFILE_DENIED);
+          if (!(command == null ? parent.tryReserve() : command.reserve(i + 1, parent::tryReserve)))
+            throw new DelegationProblem(Code.PROFILE_DENIED);
         db.transaction(connection -> {
           if (command != null) command.check(connection, activation.attempt());
           var payer =

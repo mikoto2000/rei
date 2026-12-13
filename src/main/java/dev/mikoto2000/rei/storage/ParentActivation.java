@@ -288,7 +288,12 @@ public final class ParentActivation implements ParentCommands {
     require(responses.size() == slots.size() && !slots.isEmpty());
     var ack =
         new ParentOrigin.Ack(
-            root(), step, responses.stream().map(ParentActivation::digest).toList());
+            root(),
+            step,
+            responses.stream().map(ParentActivation::digest).toList(),
+            () -> {
+              if (source != null) source.receive(step);
+            });
     guard(() -> {
       boot.db.transaction(c -> {
         touch(c);
@@ -321,6 +326,18 @@ public final class ParentActivation implements ParentCommands {
 
     private final String child = UUID.randomUUID().toString();
     private final Slot slot;
+    private String budgetAttempt;
+    private String budgetPlan;
+
+    boolean reserve(int ordinal, java.util.function.BooleanSupplier parent) {
+      return source == null
+          ? parent.getAsBoolean()
+          : source.reserve(slot.receipt(), budgetAttempt, ordinal, budgetPlan, parent);
+    }
+
+    void observe(int ordinal, Long tokens) {
+      if (source != null) source.observe(slot.receipt(), ordinal, tokens);
+    }
 
     private Command(Slot slot) {
       this.slot = slot;
@@ -409,6 +426,8 @@ public final class ParentActivation implements ParentCommands {
                   lineage,
                   grant)
               == 1);
+      budgetAttempt = attempt == null ? child : attempt;
+      budgetPlan = attempt == null ? digest(List.of(slot.input(), agent, profile, plan)) : plan;
     }
 
     void debit(Connection c, String id, String lineage, String grant) throws SQLException {
@@ -509,6 +528,7 @@ public final class ParentActivation implements ParentCommands {
                 == 1);
         return null;
       });
+      observe(1, (long) total);
     }
 
     public void requireProjection(Runnable check) {
@@ -529,7 +549,7 @@ public final class ParentActivation implements ParentCommands {
                   == 1);
           return null;
         });
-        if (!reserve.getAsBoolean()) return false;
+        if (!reserve(1, reserve)) return false;
         boot.db.transaction(c -> {
           touch(c);
           require(

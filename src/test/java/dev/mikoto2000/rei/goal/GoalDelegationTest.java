@@ -132,4 +132,51 @@ class GoalDelegationTest {
   private int count(String table) {
     return goals.jdbc().sql("SELECT count(*) FROM " + table).query(Integer.class).single();
   }
+
+  @Test
+  void parentAndGoalShareOnePhysicalReservationAndOneCheckpointReceipt() {
+    select();
+    var commands = dispatch().open(owner, "task", () -> {});
+    var budget =
+        new dev.mikoto2000.rei.llm.OutputLimitRunBudget(
+            0, 4, goals.modelBudget(claim, run), 0, 2, true);
+    var calls = List.of(new ParentCommands.Call("one", "delegateTask", LOCAL));
+    commands.beforeModel();
+    commands.accept("protected", calls, List.of());
+    assertThat(
+            commands.invoke(
+                0,
+                () -> {
+                  var child = commands.childCommand();
+                  child.local("inspect", "local", "usage-v2/pinned");
+                  assertThat(child.reserveLocal(budget::tryConsumeLlmCall)).isTrue();
+                  child.startLocal(() -> {});
+                  child.usage(3);
+                  child.usage(9);
+                  child.confirmUsage(9);
+                  child.requireProjection(() -> {});
+                  child.adopt();
+                  return "reviewed";
+                }))
+        .isEqualTo("reviewed");
+    commands.accept("protected", calls, List.of());
+    assertThat(
+            commands.invoke(
+                0,
+                () -> {
+                  throw new AssertionError();
+                }))
+        .isEqualTo("reviewed");
+    assertThat(goals.get("project", goal.id()).llmCallsUsed()).isOne();
+    assertThat(budget.snapshot().llmCalls()).isOne();
+    assertThat(count("goal_delegation_reservations WHERE state='COMMITTED' AND observed_tokens=9"))
+        .isOne();
+    assertThat(count("goal_delegation_receipts")).isZero();
+    var state = checkpoints.get("project", "task");
+    commands.checkpoint(
+        List.of("reviewed"), () -> checkpoints.save(state, state.revision(), "raw-results:1"));
+    assertThat(count("goal_delegation_receipts")).isOne();
+    assertThat(count("checkpoint_parent_commands WHERE state='ACK'")).isOne();
+    commands.stop();
+  }
 }
