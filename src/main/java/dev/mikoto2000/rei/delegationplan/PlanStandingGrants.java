@@ -230,9 +230,9 @@ final class PlanStandingGrants {
       DelegationAdministration.External resolved,
       PlanDisclosure.Profile profile,
       PlanDisclosure.Document document) {
-    boolean goal = document.goal().equals("goal");
-    boolean parent = goal || document.goal().equals("parent-run");
-    if (goal && !book.managed(profile.billingScope()))
+    boolean managed = java.util.Set.of("goal", "dag").contains(document.goal());
+    boolean parent = managed || document.goal().equals("parent-run");
+    if (managed && !book.managed(profile.billingScope()))
       throw new DelegationProblem(Code.PROFILE_DENIED);
     var subject = parent ? document.goal() : PlanDisclosure.PRINCIPAL;
     if (document.expectedResult() != null && !parent)

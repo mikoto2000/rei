@@ -376,6 +376,17 @@ class PlanShellExecutionTest {
     scenario(disconnect, grouped, stopped, appMode, window, false);
   }
 
+  private String dagMode;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"last", "policy", "parent-only", "disconnect", "lifetime", "activation"})
+  void dagUsesOneManagedGrantAndNoExtraExposure(String mode) throws Exception {
+    dagMode = mode;
+    multi = true;
+    scenario(false, false, false, null, null, true);
+  }
+
   private String goalMode;
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -594,7 +605,8 @@ class PlanShellExecutionTest {
             var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             wire.add(body);
             onReceipt.get().run();
-            if ("disconnect".equals(goalMode) && wire.size() == 3) return;
+            if (("disconnect".equals(goalMode) || "disconnect".equals(dagMode)) && wire.size() == 3)
+              return;
             if (disconnect && (!grouped || wire.size() > 1)) return;
             var input =
                 JSON.readTree(JSON.readTree(body).path("input").get(0).path("content").asString());
@@ -1711,6 +1723,14 @@ class PlanShellExecutionTest {
                     "per-activation-attempts: 2, lifetime-attempts: 3");
           if (goalMode != null && !"parent-only".equals(goalMode))
             standing = standing.replace("[local-shell, parent-run]", "[local-shell, goal]");
+          if (dagMode != null && !"parent-only".equals(dagMode)) {
+            standing = standing.replace("[local-shell, parent-run]", "[local-shell, dag]");
+            if (dagMode.equals("activation"))
+              standing =
+                  standing.replace("per-activation-attempts: 2", "per-activation-attempts: 1");
+            if (dagMode.equals("lifetime"))
+              standing = standing.replace("lifetime-attempts: 3", "lifetime-attempts: 2");
+          }
           Path secondProject = root.resolve("second");
           if (multi) {
             Files.createDirectories(secondProject.resolve("docs"));
@@ -1856,6 +1876,60 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.dispatch(parent, parentQuota, parentRun::checkActive, input))
               .isInstanceOf(IllegalArgumentException.class);
+          if (dagMode != null) {
+            if (dagMode.equals("policy"))
+              fixedPlans.publishGrantPolicy(account.billingScope(), 2, 1);
+            if (dagMode.equals("last")) fixedPlans.publishGrantPolicy(account.billingScope(), 2, 3);
+            try (var fixture = new DagFixture(root, db, parentRun)) {
+              var spec =
+                  new dev.mikoto2000.rei.subagent.SubAgentDagSpec(
+                      List.of(
+                          DagFixture.node("a", "inspect", "review"),
+                          DagFixture.node("b", "inspect", "review")),
+                      dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy
+                          .CONTINUE_INDEPENDENT,
+                      2);
+              var graph =
+                  fixture.graphs.select(
+                      parentRun,
+                      spec,
+                      "task",
+                      fixture.boot,
+                      administration,
+                      fixedPlans,
+                      Map.of("a", input, "b", input),
+                      () -> {});
+              var result = graph.execute();
+              int issued = java.util.Set.of("policy", "parent-only").contains(dagMode) ? 0 : 1;
+              int accepted = dagMode.equals("disconnect") ? 0 : issued;
+              assertThat(wire).as(dagMode).hasSize(2 + issued);
+              assertThat(graph.execute()).isEqualTo(result);
+              assertThat(wire).hasSize(2 + issued);
+              assertThat(
+                      fixture.count(
+                          "SELECT count(*) FROM delegation_grant_debits d JOIN delegation_parent_admissions p ON d.attempt_id=p.attempt AND d.activation=p.root WHERE p.path='dag'"))
+                  .isEqualTo(issued);
+              assertThat(
+                      fixture.count(
+                          "SELECT count(*) FROM delegation_operations o JOIN delegation_parent_admissions p ON o.attempt_id=p.attempt WHERE p.path='dag'"))
+                  .isEqualTo(issued);
+              assertThat(
+                      fixture.count(
+                          "SELECT count(*) FROM delegation_parent_admissions WHERE path='dag' AND adopted=1 AND version=1"))
+                  .isEqualTo(accepted);
+              assertThat(
+                      result.nodes().stream().filter(n -> n.status().equals("COMPLETED")).count())
+                  .isEqualTo(accepted);
+              assertThat(fixture.memory.get(parent, result.graphId()).consumedCalls())
+                  .isEqualTo(issued);
+              if (dagMode.equals("disconnect"))
+                assertThat(
+                        fixture.count(
+                            "SELECT count(*) FROM delegation_operations WHERE state='POSSIBLE'"))
+                    .isOne();
+            }
+            return;
+          }
           if (goalMode != null) {
             var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
             beans.registerSingleton("standingPlanDispatch", fixedPlans);

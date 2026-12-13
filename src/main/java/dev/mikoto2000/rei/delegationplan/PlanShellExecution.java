@@ -1068,7 +1068,7 @@ public final class PlanShellExecution
         disclosure.restore(
             owner, new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
     if ((parentBudget == null
-            ? java.util.Set.of("parent-run", "goal").contains(frozen.goal())
+            ? java.util.Set.of("parent-run", "goal", "dag").contains(frozen.goal())
             : !frozen.goal().equals(parentSubject()))
         || !frozen.run().equals(owner.runId())
         || !frozen.agent().equals(activation.agent())

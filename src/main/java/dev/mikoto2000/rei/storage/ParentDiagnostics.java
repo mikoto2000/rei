@@ -107,13 +107,13 @@ public final class ParentDiagnostics {
                   "version",
                   "delivery",
                   "reserved")) child.put(name, row.getObject(name));
-          if ("goal".equals(row.getString("path"))) {
-            child.put("caller", "goal");
+          if (java.util.Set.of("goal", "dag").contains(row.getString("path"))) {
+            child.put("caller", row.getString("path"));
             child.put("lineage", row.getString("lineage"));
             child.put("grantRevision", row.getString("grant_digest"));
           }
           boolean local = row.getString("attempt") == null;
-          if ("goal".equals(row.getString("path")))
+          if (java.util.Set.of("goal", "dag").contains(row.getString("path")))
             child.put("backend", local ? "rei-local" : "chatgpt-plan");
           child.put(
               "state",

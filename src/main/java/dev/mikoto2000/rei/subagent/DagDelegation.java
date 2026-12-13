@@ -54,6 +54,8 @@ public final class DagDelegation {
   private final SubAgentDagSpec spec;
   private final ParentCommands.Installation installation;
   private final DelegationAdministration admin;
+  private final StandingPlanDispatch external;
+  private final Map<String, StandingPlanDispatch.Input> routes;
   private final Runnable authority;
   private final Clock clock;
   private final String graph = UUID.randomUUID().toString();
@@ -91,7 +93,15 @@ public final class DagDelegation {
     this.admin = admin;
     this.authority = Objects.requireNonNull(authority);
     this.clock = clock;
-    require(installation.installed() && !task.isBlank() && routes.isEmpty() && external == null);
+    this.external = external;
+    this.routes = Map.copyOf(routes);
+    require(
+        installation.installed()
+            && !task.isBlank()
+            && spec.nodes().stream()
+                .map(SubAgentDagSpec.Node::id)
+                .toList()
+                .containsAll(this.routes.keySet()));
     authority.run();
     admin.registerParentAuthority(installation);
     String config = admin.safetyRevision(true);
@@ -99,13 +109,35 @@ public final class DagDelegation {
     var backends = new LinkedHashMap<String, String>();
     for (var node : spec.nodes()) {
       require(node.context() == null);
-      var summary = admin.plan(node.agent(), node.task(), null, null);
-      require(summary.backend().equals("rei") && summary.tools().isEmpty());
-      var args = Map.of("agent", node.agent(), "task", node.task(), "backendId", "rei-local");
+      var route = this.routes.get(node.id());
+      var args = new java.util.TreeMap<String, Object>();
+      args.put("agent", node.agent());
+      args.put("task", node.task());
+      if (route == null) {
+        var summary = admin.plan(node.agent(), node.task(), null, null);
+        require(summary.backend().equals("rei") && summary.tools().isEmpty());
+        args.put("backendId", "rei-local");
+      } else {
+        require(
+            external != null
+                && external.owns(node.agent())
+                && route.agent().equals(node.agent())
+                && route.task().equals(node.task()));
+        var selected = admin.external(node.agent(), null);
+        require(
+            "plan-http".equals(selected.profile().type())
+                && selected.profile().account().equals(route.account())
+                && selected.profile().model().equals(route.model()));
+        args.put("backendId", "chatgpt-plan");
+        args.put("accountRef", route.account());
+        args.put("modelId", route.model());
+        args.put("sourceRefs", route.sources());
+        args.put("expectedOutput", route.expected());
+      }
       String input = json(args);
       calls.add(new ParentCommands.Call(node.id(), "delegateTask", input));
       inputs.put(node.id(), DurableSubAgentRepository.hash(input));
-      backends.put(node.id(), "rei-local");
+      backends.put(node.id(), (String) args.get("backendId"));
     }
     binding =
         new Binding(
@@ -127,7 +159,7 @@ public final class DagDelegation {
   }
 
   int slots(SubAgentDagSpec.Node node) {
-    return 1;
+    return routes.containsKey(node.id()) ? 16 : 1;
   }
 
   static String baseline(String encoded) {
@@ -343,6 +375,14 @@ public final class DagDelegation {
       commands.invoke(
           index(id),
           () -> {
+            var route = routes.get(id);
+            if (route != null) {
+              Object result = external.dispatch(owner, costs, run::checkActive, route);
+              require(
+                  result instanceof Map<?, ?> response
+                      && "COMPLETED".equals(response.get("state")));
+              return json(result);
+            }
             var result =
                 admin.parentLocal(
                     request.agent(),
