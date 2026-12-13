@@ -12,8 +12,8 @@ public interface ParentCommands {
         dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String task, Runnable active);
   }
 
-  /** Only set around the selected Goal's independent chat, before the first model. */
-  ScopedValue<Host> SELECTED = ScopedValue.newInstance();
+  /** Goal chat always binds its own selection. Empty excludes a generic parent-run Host. */
+  ScopedValue<java.util.Optional<Host>> SELECTED = ScopedValue.newInstance();
 
   interface Installation extends Authority {
     ParentCommands openGoal(

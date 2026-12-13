@@ -715,7 +715,7 @@ public class ChatExecutionService implements ChatRunAdmission {
       if (resumed == null) turns.startOrdered(context, promptText, clock.instant());
       if (checkpoints != null) checkpoints.start(context, promptText);
       var selected = dev.mikoto2000.rei.toolcontract.ParentCommands.SELECTED;
-      var host = selected.isBound() ? selected.get() : parentHost;
+      var host = selected.isBound() ? selected.get().orElse(null) : parentHost;
       if (host != null
           && !structuredCommand
           && resumed == null
@@ -737,7 +737,7 @@ public class ChatExecutionService implements ChatRunAdmission {
           }
         }
       }
-      if (selected.isBound() && execution.parentCommands() == null)
+      if (selected.isBound() && host != null && execution.parentCommands() == null)
         throw new IllegalStateException("Selected parent requires a new exclusive checkpoint");
       execution.capturePlanBaseline();
       if (checkpoints != null && checkpoints.hasProgressHistory(context)) {

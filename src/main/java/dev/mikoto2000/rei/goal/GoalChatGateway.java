@@ -305,12 +305,10 @@ public class GoalChatGateway
                                 prompt, GoalRepository.chatBudget(managedReservation), null);
                         var selected = goals.delegations().host(claim, run);
                         var result =
-                            selected == null
-                                ? executeChat.apply(owner, call)
-                                : ScopedValue.where(
-                                        dev.mikoto2000.rei.toolcontract.ParentCommands.SELECTED,
-                                        selected)
-                                    .call(() -> executeChat.apply(owner, call));
+                            ScopedValue.where(
+                                    dev.mikoto2000.rei.toolcontract.ParentCommands.SELECTED,
+                                    java.util.Optional.ofNullable(selected))
+                                .call(() -> executeChat.apply(owner, call));
                         String stop =
                             slice != null
                                     && slice.boundaryReached()

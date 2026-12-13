@@ -242,18 +242,53 @@ public final class GoalDelegations {
       if (commands != null) commands.stop();
     }
     if (selected(goal.id())) {
-      require(
-          goals
-                  .jdbc()
-                  .sql(
-                      """
-                      UPDATE goal_delegation_origins SET frozen=1 WHERE goal=?
-                      """)
-                  .param(goal.id())
-                  .update()
-              == 1);
+      goals.atomic(() -> {
+        var bound =
+            goals
+                .jdbc()
+                .sql("SELECT coalesce(root,'') FROM goal_delegation_origins WHERE goal=?")
+                .param(goal.id())
+                .query(String.class)
+                .single();
+        if (!bound.isEmpty()) {
+          require(
+              goals
+                      .jdbc()
+                      .sql(
+                          """
+                          SELECT count(*) FROM checkpoint_parent_origins p JOIN goal_delegation_origins g USING(root)
+                          WHERE g.goal=? AND p.root=? AND p.parent=g.run AND p.authority='goal/v1/'||g.revision
+                          AND p.intent IS NOT NULL AND p.confirmed=p.intent
+                          """)
+                      .params(goal.id(), bound)
+                      .query(Integer.class)
+                      .single()
+                  == 1);
+        }
+        require(
+            goals
+                    .jdbc()
+                    .sql(
+                        "UPDATE goal_delegation_origins SET frozen=1 WHERE goal=? AND coalesce(root,'')=?")
+                    .params(goal.id(), bound)
+                    .update()
+                == 1);
+        return null;
+      });
       if (permit != null) selections.remove(goal.id(), permit);
     }
+  }
+
+  // A business writer cannot close a managed Goal ahead of its root stop receipt.
+  void requireClosed(String id) {
+    require(
+        goals
+                .jdbc()
+                .sql("SELECT count(*) FROM goal_delegation_origins WHERE goal=? AND frozen=0")
+                .param(id)
+                .query(Integer.class)
+                .single()
+            == 0);
   }
 
   void begin(GoalRepository.Goal goal, String run) {
@@ -430,26 +465,29 @@ public final class GoalDelegations {
     @Override
     public void run() {
       permit.current.run();
-      for (var receipt : charges.values()) permit.reservations.requireCommitted(receipt);
-      var goal = goals.get(permit.goal.projectId(), goalId());
-      require(
-          permit.deadline.isAfter(clock.instant())
-              && goal.attempts() == 1
-              && goalId().equals(claim.goal().id())
-              && permit.fingerprint.equals(definition(goal))
-              && stage.equals(stage(goalId(), run))
-              && goals.active(claim, run)
-              && goals
-                      .jdbc()
-                      .sql(
-                          """
-                          SELECT count(*) FROM goal_delegation_origins WHERE goal=? AND revision=? AND run=? AND attempt=1 AND frozen=0
-                            AND coalesce(root,'')=? AND (root IS NULL OR (task=? AND stage=?))
-                          """)
-                      .params(goalId(), revision(), run, root == null ? "" : root, task, stage)
-                      .query(Integer.class)
-                      .single()
-                  == 1);
+      goals.atomic(() -> {
+        for (var receipt : charges.values()) permit.reservations.requireCommitted(receipt);
+        var goal = goals.get(permit.goal.projectId(), goalId());
+        require(
+            permit.deadline.isAfter(clock.instant())
+                && goal.attempts() == 1
+                && goalId().equals(claim.goal().id())
+                && permit.fingerprint.equals(definition(goal))
+                && stage.equals(stage(goalId(), run))
+                && goals.active(claim, run)
+                && goals
+                        .jdbc()
+                        .sql(
+                            """
+                            SELECT count(*) FROM goal_delegation_origins WHERE goal=? AND revision=? AND run=? AND attempt=1 AND frozen=0
+                              AND coalesce(root,'')=? AND (root IS NULL OR (task=? AND stage=?))
+                            """)
+                        .params(goalId(), revision(), run, root == null ? "" : root, task, stage)
+                        .query(Integer.class)
+                        .single()
+                    == 1);
+        return null;
+      });
     }
   }
 }

@@ -142,6 +142,7 @@ class GoalChatGatewayTest {
     when(chat.executeIndependent(any(), anyString(), any(), any()))
         .thenAnswer(inv -> {
           var owner = inv.getArgument(0, AgentRunContext.class);
+          assertTrue(dev.mikoto2000.rei.toolcontract.ParentCommands.SELECTED.get().isEmpty());
           assertSame(reservation.get(), inv.getArgument(3));
           assertTrue(reservation.get().tryReserve());
           registry.transition(

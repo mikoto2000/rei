@@ -377,4 +377,76 @@ class GoalDelegationTest {
     assertThat(issued).hasValue(0);
     commands.stop();
   }
+
+  @Test
+  void anotherWriterCannotCancelOrFreezeAnUnfencedGoal() {
+    var commands = accepted();
+    var other = new GoalRepository(data, Clock.systemUTC());
+    assertThatThrownBy(() -> other.delegations().close(goal))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> other.cancel("project", goal.id()))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> other.reconcile("project", goal.id(), run))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> other.stop(claim, "COMPLETED", "premature"))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(goals.active(claim, run)).isTrue();
+    assertThat(count("goal_delegation_origins WHERE frozen=0")).isOne();
+    commands.stop();
+    other.delegations().close(goal);
+    other.cancel("project", goal.id());
+    assertThat(count("goal_delegation_origins WHERE frozen=1")).isOne();
+    assertThat(issued).hasValue(0);
+  }
+
+  @Test
+  void deadlineAndForeignScopeCannotCreateSlots() {
+    var now = Instant.now();
+    goals = new GoalRepository(data, Clock.fixed(now, java.time.ZoneOffset.UTC));
+    assertThatThrownBy(() ->
+            goals
+                .delegations()
+                .select(goal, "local-shell", "v1", now, List.of(LOCAL), boot, () -> {}))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() ->
+            goals
+                .delegations()
+                .select(goal, "other", "v1", now.plusSeconds(30), List.of(LOCAL), boot, () -> {}))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() ->
+            goals
+                .delegations()
+                .select(
+                    goal,
+                    "local-shell",
+                    "v1",
+                    now.plusSeconds(30),
+                    java.util.Collections.nCopies(17, LOCAL),
+                    boot,
+                    () -> {}))
+        .isInstanceOf(IllegalStateException.class);
+    select();
+    var host = dispatch();
+    for (var bad :
+        List.of(
+            new AgentRunContext(run, "another", dir, "project", AgentRunContext.RequestSource.WEB),
+            new AgentRunContext(run, "session", dir, "other", AgentRunContext.RequestSource.WEB))) {
+      assertThatThrownBy(() -> host.open(bad, "task", () -> {}))
+          .isInstanceOf(IllegalStateException.class);
+    }
+    var commands = host.open(owner, "task", () -> {});
+    commands.beforeModel();
+    for (String fake :
+        List.of(
+            LOCAL.replace("rei-local", "codex-cli"),
+            LOCAL.replace("}", ",\"goalId\":\"other\"}"))) {
+      assertThatThrownBy(() ->
+              commands.accept(
+                  "ref", List.of(new ParentCommands.Call("one", "delegateTask", fake)), List.of()))
+          .isInstanceOf(IllegalStateException.class);
+    }
+    assertThat(count("checkpoint_parent_commands")).isZero();
+    assertThat(count("goal_delegation_origins")).isOne();
+    commands.stop();
+  }
 }

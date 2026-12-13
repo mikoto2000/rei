@@ -428,7 +428,10 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
       stop(claim, "BLOCKED", selection.blocker());
       return;
     }
-    if (selection != null && stages.enabled(goal) && selection.allVerified()) {
+    if (selection != null
+        && stages.enabled(goal)
+        && selection.allVerified()
+        && !goals.delegations().pending(goal.id())) {
       var finalVerification = verifyGoal.apply(goal);
       if (finalVerification.satisfied()) {
         stop(claim, "COMPLETED", finalVerification.reason());

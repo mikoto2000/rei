@@ -923,6 +923,9 @@ public class GoalRepository {
     if (!Set.of("COMPLETED", "FAILED", "PAUSED", "BLOCKED", "WAITING_APPROVAL").contains(state))
       throw new IllegalArgumentException("Invalid Goal state");
     transaction.executeWithoutResult(status -> {
+      delegations.requireClosed(claim.goal().id());
+      if (state.equals("COMPLETED") && delegations.pending(claim.goal().id()))
+        throw new IllegalStateException("Missing Goal receipt");
       String effectiveState = state;
       String effectiveReason = reason;
       if (state.equals("COMPLETED")) {
@@ -989,6 +992,7 @@ public class GoalRepository {
     String proof =
         expected.completionProof() == null ? null : completionEncode(expected.completionProof());
     transaction.executeWithoutResult(status -> {
+      if (delegations.pending(id)) throw new IllegalStateException("Missing Goal receipt");
       get(project, id);
       String reason = verifiedReason;
       if (db.sql(
@@ -1011,6 +1015,7 @@ public class GoalRepository {
    */
   public Goal reconcile(String project, String id, String expectedRunId) {
     transaction.executeWithoutResult(status -> {
+      delegations.requireClosed(id);
       get(project, id);
       if (db.sql(
                   "UPDATE agent_goals SET status='PAUSED',reason='uncertain_run_reconciled',token=NULL,tokens_unknown=CASE WHEN max_tokens>0 AND tokens_pending>0 THEN 1 ELSE tokens_unknown END WHERE project=? AND id=? AND status='RUNNING' AND run IS ?")
@@ -1040,6 +1045,7 @@ public class GoalRepository {
   /** 対象の実行をキャンセルする。 */
   private Goal cancel(String project, String id, String expectedRun, Long expectedAttempts) {
     transaction.executeWithoutResult(status -> {
+      delegations.requireClosed(id);
       get(project, id);
       if (db.sql(
                   "UPDATE agent_goals SET status='CANCELLED',reason='human_cancelled',token=NULL,tokens_unknown=CASE WHEN max_tokens>0 AND tokens_pending>0 THEN 1 ELSE tokens_unknown END WHERE project=:project AND id=:id AND status NOT IN ('COMPLETED','CANCELLED') AND (:attempts IS NULL OR (attempts=:attempts AND run IS :run))")
