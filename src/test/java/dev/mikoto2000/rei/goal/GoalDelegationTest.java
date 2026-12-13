@@ -179,4 +179,202 @@ class GoalDelegationTest {
     assertThat(count("checkpoint_parent_commands WHERE state='ACK'")).isOne();
     commands.stop();
   }
+
+  private ParentCommands accepted() {
+    select();
+    var commands = dispatch().open(owner, "task", () -> {});
+    next(commands, "one");
+    return commands;
+  }
+
+  private void next(ParentCommands commands, String id) {
+    commands.beforeModel();
+    commands.accept(
+        "ref-" + id, List.of(new ParentCommands.Call(id, "delegateTask", LOCAL)), List.of());
+  }
+
+  private void save(ParentCommands commands) {
+    var state = checkpoints.get("project", "task");
+    commands.checkpoint(
+        List.of("reviewed"),
+        () -> checkpoints.save(state, state.revision(), "raw-results:" + state.revision()));
+  }
+
+  private final java.util.concurrent.atomic.AtomicInteger issued =
+      new java.util.concurrent.atomic.AtomicInteger();
+  private ParentCommands.Child last;
+
+  private String issue(ParentCommands commands) {
+    return commands.invoke(
+        0,
+        () -> {
+          var child = commands.childCommand();
+          last = child;
+          child.local("inspect", "local", "usage-v2/pinned");
+          if (!child.reserveLocal(goals.modelBudget(claim, run)::tryReserve))
+            throw new IllegalStateException("No budget");
+          child.startLocal(issued::incrementAndGet);
+          child.requireProjection(() -> {});
+          child.adopt();
+          return "reviewed";
+        });
+  }
+
+  @Test
+  void distinctStepsCanRequestTheSamePurposeButAThirdCannotBeInvented() {
+    var commands = accepted();
+    for (int index = 0; index < 2; index++) {
+      if (index == 1) next(commands, "two");
+      assertThat(issue(commands)).isEqualTo("reviewed");
+      assertThat(issue(commands)).isEqualTo("reviewed");
+      save(commands);
+    }
+    assertThat(issued).hasValue(2);
+    assertThat(goals.get("project", goal.id()).llmCallsUsed()).isEqualTo(2);
+    assertThat(count("goal_delegation_receipts")).isEqualTo(2);
+    assertThatThrownBy(() -> next(commands, "regenerated"))
+        .isInstanceOf(IllegalStateException.class);
+    commands.stop();
+    assertThat(count("checkpoint_parent_commands")).isEqualTo(2);
+    assertThat(count("goal_delegation_origins")).isOne();
+  }
+
+  @Test
+  void destinationFailureRollsBackTheCheckpointAckAndRedeliveryOnlyReadsTheSavedVersion() {
+    var commands = accepted();
+    issue(commands);
+    goals
+        .jdbc()
+        .sql(
+            "CREATE TRIGGER fail_ack BEFORE INSERT ON goal_delegation_receipts BEGIN SELECT RAISE(ABORT,'fault'); END")
+        .update();
+    assertThatThrownBy(() -> save(commands)).isInstanceOf(RuntimeException.class);
+    assertThat(count("checkpoint_parent_commands WHERE state='SAVED'")).isOne();
+    assertThat(count("goal_delegation_receipts")).isZero();
+    goals.jdbc().sql("DROP TRIGGER fail_ack").update();
+    assertThat(issue(commands)).isEqualTo("reviewed");
+    save(commands);
+    assertThat(issued).hasValue(1);
+    assertThat(count("goal_delegation_receipts")).isOne();
+    assertThat(count("goal_delegation_reservations")).isOne();
+    commands.stop();
+  }
+
+  @Test
+  void cancellationAfterAdoptionFencesGoalReceiptButKeepsLateUsage() {
+    var commands = accepted();
+    issue(commands);
+    goals.delegations().close(goal);
+    goals.cancel("project", goal.id());
+    last.usage(15);
+    last.confirmUsage(15);
+    assertThatThrownBy(() -> save(commands)).isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> issue(commands)).isInstanceOf(IllegalStateException.class);
+    assertThat(count("goal_delegation_receipts")).isZero();
+    assertThat(count("goal_delegation_reservations WHERE observed_tokens=15")).isOne();
+    assertThat(count("checkpoint_parent_origins WHERE confirmed=intent")).isOne();
+    assertThat(issued).hasValue(1);
+  }
+
+  @Test
+  void interruptedTransferIsNotRetried() {
+    var commands = accepted();
+    goals
+        .jdbc()
+        .sql(
+            "CREATE TRIGGER fail_transfer BEFORE UPDATE ON goal_delegation_reservations BEGIN SELECT RAISE(ABORT,'fault'); END")
+        .update();
+    assertThatThrownBy(() -> issue(commands)).isInstanceOf(RuntimeException.class);
+    goals.jdbc().sql("DROP TRIGGER fail_transfer").update();
+    assertThatThrownBy(() -> issue(commands)).isInstanceOf(RuntimeException.class);
+    assertThat(issued).hasValue(0);
+    assertThat(count("goal_delegation_reservations WHERE state='PREPARED'")).isOne();
+    assertThat(goals.get("project", goal.id()).llmCallsUsed()).isOne();
+    commands.stop();
+    assertThat(boot.inspectGoal("project", "session", run).toString())
+        .contains("reserved=2", "RECONCILE_ONLY");
+  }
+
+  @Test
+  void concurrentOrdinaryCallAndChildCompeteForTheSameFinalGoalSlot() throws Exception {
+    var commands = accepted();
+    var other = new GoalRepository(data, Clock.systemUTC());
+    for (int i = 0; i < 4; i++) assertThat(other.reserveLlm(claim, run)).isTrue();
+    var start = new java.util.concurrent.CyclicBarrier(2);
+    try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+      var ordinary =
+          pool.submit(() -> {
+            start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            return other.reserveLlm(claim, run);
+          });
+      var child =
+          pool.submit(() -> {
+            start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            try {
+              return issue(commands).equals("reviewed");
+            } catch (IllegalStateException denied) {
+              return false;
+            }
+          });
+      assertThat(ordinary.get()).isNotEqualTo(child.get());
+      assertThat(issued.get()).isEqualTo(child.get() ? 1 : 0);
+      assertThat(count("goal_delegation_reservations")).isEqualTo(issued.get());
+      assertThat(other.get("project", goal.id()).llmCallsUsed()).isEqualTo(5);
+    }
+    commands.stop();
+  }
+
+  @Test
+  void restoredCheckpointCannotBeResealedAroundNewerAdmissions() throws Exception {
+    var commands = accepted();
+    var copy = dir.resolve("before.db");
+    goals.jdbc().sql("VACUUM INTO ?").param(copy.toString()).update();
+    issue(commands);
+    boot.close();
+    var restored =
+        new PersistentCheckpointRepository(
+            new DriverManagerDataSource("jdbc:sqlite:" + copy), new CheckpointProperties());
+    assertThatThrownBy(
+            () -> {
+              try (var replaced =
+                  new ParentBoot(storage, restored.parentOrigin(), dir.resolve("proof"))) {
+                assertThat(replaced.installed()).isTrue();
+              }
+            })
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(issued).hasValue(1);
+  }
+
+  @Test
+  void lostOwnerAndNewBootReconcileWithoutRestoringWork() throws Exception {
+    var commands = accepted();
+    issue(commands);
+    boot.close();
+    assertThatThrownBy(() -> save(commands)).isInstanceOf(IllegalStateException.class);
+    boot = new ParentBoot(storage, checkpoints.parentOrigin(), dir.resolve("proof"));
+    assertThat(boot.inspectGoal("project", "session", run)).containsEntry("stopFence", "COMMITTED");
+    var reopened = new GoalRepository(data, Clock.systemUTC());
+    assertThatThrownBy(() -> reopened.delegations().host(claim, run))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> issue(commands)).isInstanceOf(IllegalStateException.class);
+    assertThat(count("goal_delegation_receipts")).isZero();
+    assertThat(issued).hasValue(1);
+  }
+
+  @Test
+  void changedStageRevisionOrLostClaimClosesBeforeTheCallback() {
+    var commands = accepted();
+    goals
+        .jdbc()
+        .sql("INSERT INTO agent_goal_stage_plans VALUES(?,1,'[]','now')")
+        .param(goal.id())
+        .update();
+    assertThatThrownBy(() -> issue(commands)).isInstanceOf(IllegalStateException.class);
+    goals.jdbc().sql("DELETE FROM agent_goal_stage_plans").update();
+    goals.jdbc().sql("UPDATE agent_goals SET token='replaced'").update();
+    assertThatThrownBy(() -> issue(commands)).isInstanceOf(IllegalStateException.class);
+    assertThat(count("goal_delegation_reservations")).isZero();
+    assertThat(issued).hasValue(0);
+    commands.stop();
+  }
 }

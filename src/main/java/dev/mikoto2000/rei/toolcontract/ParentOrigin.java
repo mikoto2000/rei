@@ -23,6 +23,18 @@ public interface ParentOrigin {
 
   ScopedValue<Ack> ACK = ScopedValue.newInstance();
 
+  record Evidence(
+      String receipt,
+      String input,
+      String slot,
+      String attempt,
+      String plan,
+      int reserved,
+      int calls,
+      String response) {}
+
+  void verifyGoal(Key key, List<Evidence> admissions);
+
   void register(Key key);
 
   void current(Key key);

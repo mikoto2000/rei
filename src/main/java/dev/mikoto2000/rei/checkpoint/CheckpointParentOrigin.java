@@ -46,6 +46,57 @@ final class CheckpointParentOrigin implements ParentOrigin {
     if (!ok) throw new IllegalStateException("Parent checkpoint conflict");
   }
 
+  /** Startup comparison only. Never replace a missing C admission with data from S. */
+  @Override
+  public void verifyGoal(Key k, List<Evidence> admissions) {
+    tx.executeWithoutResult(status -> {
+      require(
+          db.sql(
+                      """
+                      SELECT count(*) FROM goal_delegation_origins g JOIN checkpoint_parent_origins p USING(root)
+                      JOIN agent_goals a ON a.id=g.goal
+                      WHERE g.root=? AND g.run=p.parent AND g.task=p.task AND g.principal=p.principal
+                        AND p.project=? AND p.session=? AND p.parent=? AND p.authority=? AND p.task=?
+                        AND p.authority='goal/v1/'||g.revision AND a.project=p.project AND a.session=p.session
+                        AND a.used>=(SELECT count(*) FROM goal_delegation_reservations WHERE goal=g.goal AND state<>'RELEASED')
+                      """)
+                  .params(k.root(), k.project(), k.session(), k.parent(), k.authority(), k.task())
+                  .query(Integer.class)
+                  .single()
+              == 1);
+      for (var item : admissions) {
+        require(
+            db.sql(
+                        """
+                        SELECT count(*) FROM checkpoint_parent_commands c
+                        LEFT JOIN goal_delegation_receipts g USING(root,step,receipt)
+                        WHERE c.root=? AND c.receipt=? AND c.input=? AND c.slot=? AND c.state IN ('CLAIMED','SAVED','ACK')
+                          AND (c.state='CLAIMED' OR (c.admission=c.receipt AND c.response=? AND c.version=1))
+                          AND ((c.state<>'ACK' AND g.receipt IS NULL) OR
+                            (c.state='ACK' AND g.response=c.response AND g.digest=c.digest AND g.version=c.version))
+                        """)
+                    .params(k.root(), item.receipt(), item.input(), item.slot(), item.response())
+                    .query(Integer.class)
+                    .single()
+                == 1);
+        if (item.reserved() == 1) {
+          require(item.calls() > 0 && item.calls() <= 16);
+          require(
+              db.sql(
+                          """
+                          SELECT count(*) FROM goal_delegation_reservations b JOIN goal_delegation_origins g USING(goal,run)
+                          WHERE g.root=? AND b.attempt=? AND b.digest=? AND b.id=?||'.'||b.ordinal
+                            AND b.ordinal<=? AND b.state='COMMITTED'
+                          """)
+                      .params(k.root(), item.attempt(), item.plan(), item.receipt(), item.calls())
+                      .query(Integer.class)
+                      .single()
+                  == item.calls());
+        }
+      }
+    });
+  }
+
   private long head(Key k) {
     return db.sql(
             """

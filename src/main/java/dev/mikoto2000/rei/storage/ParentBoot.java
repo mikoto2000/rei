@@ -325,8 +325,11 @@ public final class ParentBoot
       require(Files.notExists(directory.resolve(name(k))));
       record(name(k), ParentActivation.digest(k));
       try {
-        if (source != null) source.registered(k.root());
         origin.register(k);
+        if (source != null) {
+          source.registered(k.root());
+          origin.verifyGoal(k, java.util.List.of());
+        }
         db.transaction(c -> {
           require(
               update(
@@ -355,6 +358,52 @@ public final class ParentBoot
     }
   }
 
+  private java.util.List<ParentOrigin.Evidence> goalAdmissions(Key k) {
+    return db.read(c -> {
+      var admissions = new ArrayList<ParentOrigin.Evidence>();
+      try (var s =
+              statement(
+                  c,
+                  """
+                  SELECT a.*,coalesce(s.reserved,a.local_reserved) AS held,coalesce(s.call_slots,1) AS calls
+                  FROM delegation_parent_admissions a LEFT JOIN delegation_shell_activations s ON s.attempt=a.attempt
+                  WHERE a.root=?
+                  """,
+                  k.root());
+          var r = s.executeQuery()) {
+        while (r.next()) {
+          require("goal".equals(r.getString("path")));
+          var attempt = r.getString("attempt");
+          var plan = r.getString("plan");
+          if (attempt == null) {
+            attempt = r.getString("child");
+            plan =
+                ParentActivation.digest(
+                    java.util.List.of(
+                        r.getString("input"), r.getString("agent"), r.getString("profile"), plan));
+          }
+          var response =
+              r.getInt("version") == 1
+                  ? new ProtectedDelegationSnapshots.Ref(
+                          r.getString("response"), r.getString("digest"))
+                      .encoded()
+                  : "";
+          admissions.add(
+              new ParentOrigin.Evidence(
+                  r.getString("receipt"),
+                  r.getString("input"),
+                  r.getString("slot"),
+                  attempt,
+                  plan,
+                  r.getInt("held"),
+                  r.getInt("calls"),
+                  response));
+        }
+      }
+      return admissions;
+    });
+  }
+
   private void recover() throws IOException {
     var roots =
         db.read(c -> {
@@ -379,6 +428,7 @@ public final class ParentBoot
     var expected = new java.util.HashSet<String>();
     for (Key k : roots) {
       expected.add(name(k));
+      if (k.authority().startsWith("goal/v1/")) origin.verifyGoal(k, goalAdmissions(k));
       if (Files.exists(directory.resolve(name(k) + ".done"))) {
         String done = Files.readString(directory.resolve(name(k) + ".done"));
         require(origin.closed(k.root(), done));
