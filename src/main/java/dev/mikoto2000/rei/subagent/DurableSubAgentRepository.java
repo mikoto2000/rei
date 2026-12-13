@@ -511,6 +511,31 @@ public final class DurableSubAgentRepository {
                 null));
   }
 
+  /** A single M read snapshot per fence, with bounded 1+16 keys. */
+  void verifyGraph(java.util.Map<String, Checkpoint> expected) {
+    if (expected.isEmpty()) return;
+    var rows =
+        db.sql("SELECT id,revision,snapshot FROM subagent_checkpoints WHERE id IN (:ids)")
+            .param("ids", expected.keySet())
+            .query((r, i) -> {
+              var row = decode(r.getString(3));
+              if (!row.equals(expected.get(r.getString(1))) || r.getLong(2) != row.revision())
+                throw new IllegalStateException("DAG checkpoint changed");
+              return row.id();
+            })
+            .list();
+    if (rows.size() != expected.size()) throw new IllegalStateException("Missing DAG checkpoint");
+  }
+
+  Checkpoint graphRow(dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String id) {
+    return get(AgentRunContext.class.cast(owner), id);
+  }
+
+  void claimGraphRow(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String id, long revision, String receipt) {
+    claim(AgentRunContext.class.cast(owner), id, revision, receipt);
+  }
+
   public synchronized void ownerLost(String id, String run) {
     var saved = owned(id, run);
     update(

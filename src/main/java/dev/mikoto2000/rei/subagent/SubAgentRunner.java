@@ -621,8 +621,11 @@ public final class SubAgentRunner {
         request.definition().id(),
         request.task(),
         null,
-        dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.class.cast(
-            request.reservation()),
+        request.childId() != null
+            ? dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.localStream(
+                request.reservation(), request::reserve)
+            : dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.class.cast(
+                request.reservation()),
         null,
         AgentRunContext.class.cast(request.parent()),
         currentExecutionLimits.get(),
@@ -658,8 +661,7 @@ public final class SubAgentRunner {
             : durable.claim(parent, checkpoint.id(), checkpoint.revision(), runId);
     var effectiveReservation =
         admitted != null
-            ? dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.localStream(
-                reservation, pinned.request()::reserve)
+            ? reservation
             : claimed == null
                 ? (reservation == null && parent == null
                     ? StandaloneSubAgentBudget.create(executionLimits.standalone())

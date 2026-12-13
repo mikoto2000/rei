@@ -30,6 +30,9 @@ public final class ParentActivation implements ParentCommands.Dag {
   private volatile boolean stopped;
   private final java.util.Set<String> cancelled = new java.util.HashSet<>();
   private final java.util.Map<String, String> claimed = new java.util.HashMap<>();
+  private final java.util.Map<String, ParentOrigin.GraphEntry> graphEntries =
+      new java.util.LinkedHashMap<>();
+  private final java.util.Map<String, Saved> versions = new java.util.HashMap<>();
   private long step;
   private List<Slot> slots = List.of();
 
@@ -92,7 +95,54 @@ public final class ParentActivation implements ParentCommands.Dag {
   }
 
   private <T> T guard(Supplier<T> work) {
-    return boot.guard(key, authority, work);
+    return boot.guard(
+        key,
+        authority,
+        () -> {
+          if (dag() && !slots.isEmpty()) verifyNodes();
+          return work.get();
+        });
+  }
+
+  // Compare to the original batch, not just the number of rows in a possibly restored DB.
+  private void verifyNodes() {
+    require(
+        boot.origin.graphEntries(key, digest(slots)).equals(List.copyOf(graphEntries.values())));
+    for (var e : graphEntries.values())
+      if (e.admission() != null) boot.childWitness(key, e.admission());
+    boot.db.read(c -> {
+      int count = 0;
+      try (var query =
+              statement(
+                  c,
+                  """
+                  SELECT receipt,slot,input,child,version,response,digest,adopted FROM delegation_parent_admissions
+                  WHERE root=? AND path='dag'
+                  """,
+                  root());
+          var r = query.executeQuery()) {
+        while (r.next()) {
+          var id = r.getString(1);
+          var entry = graphEntries.get(id);
+          require(
+              entry != null
+                  && id.equals(entry.admission())
+                  && entry.slot().key().equals(r.getString(2))
+                  && entry.slot().input().equals(r.getString(3))
+                  && r.getString(4).equals(claimed.get(id)));
+          var saved = versions.get(id);
+          require(
+              saved == null
+                  ? r.getInt(5) == 0
+                  : r.getInt(5) == 1
+                      && r.getInt(8) == 1
+                      && saved.equals(new Saved(r.getString(6), r.getString(7))));
+          count++;
+        }
+      }
+      require(count == graphEntries.values().stream().filter(e -> e.admission() != null).count());
+      return null;
+    });
   }
 
   private <T> T write(StorageDatabase.Work<T> work) {
@@ -241,6 +291,10 @@ public final class ParentActivation implements ParentCommands.Dag {
     guard(() -> {
       boot.origin.accept(key, step, reference, digest(batch), batch);
       slots = List.copyOf(batch);
+      if (dag())
+        for (var entry : slots)
+          graphEntries.put(
+              entry.receipt(), new ParentOrigin.GraphEntry(entry, "READY", null, null, null));
       return null;
     });
     for (int i = 0; i < completed.size(); i++)
@@ -306,6 +360,10 @@ public final class ParentActivation implements ParentCommands.Dag {
       if (source != null) boot.checkGoal(key);
       available(s);
       boot.origin.response(key, s, ref.encoded(), digest(value));
+      if (dag())
+        graphEntries.put(
+            s.receipt(),
+            new ParentOrigin.GraphEntry(s, "SAVED", s.receipt(), ref.encoded(), digest(value)));
       if (receive != null)
         receive.accept(
             new Projection(
@@ -339,7 +397,11 @@ public final class ParentActivation implements ParentCommands.Dag {
           available(slot);
           if (dag() && claimed.containsKey(slot.receipt())) return false;
           if (!boot.origin.claim(key, slot)) return false;
-          if (dag()) claimed.put(slot.receipt(), command.child());
+          if (dag()) {
+            claimed.put(slot.receipt(), command.child());
+            graphEntries.put(
+                slot.receipt(), new ParentOrigin.GraphEntry(slot, "CLAIMED", null, null, null));
+          }
           return true;
         })) return replay(slot);
     String value = ScopedValue.where(CURRENT, command).call(callback::get);
@@ -348,6 +410,7 @@ public final class ParentActivation implements ParentCommands.Dag {
             new SqliteDelegationLedger.Scope(key.project(), key.session(), key.principal()),
             value.getBytes(StandardCharsets.UTF_8));
     write(c -> {
+      available(slot);
       require(
           update(
                   c,
@@ -360,6 +423,7 @@ public final class ParentActivation implements ParentCommands.Dag {
                   root(),
                   command.child)
               == 1);
+      if (dag()) versions.put(slot.receipt(), new Saved(ref.id(), ref.sha256()));
       return null;
     });
     return replay(slot);
@@ -560,6 +624,10 @@ public final class ParentActivation implements ParentCommands.Dag {
 
     void bound() {
       boot.origin.bind(key, slot);
+      if (dag())
+        graphEntries.put(
+            slot.receipt(),
+            new ParentOrigin.GraphEntry(slot, "CLAIMED", slot.receipt(), null, null));
     }
 
     public void local(String agent, String profile, String plan) {

@@ -139,7 +139,15 @@ public final class SubAgentDagService {
             (budget, wave) ->
                 wave.dispatch() != null
                     ? wave.dispatch()
-                        .wave(parallel, wave.requests(), budget, wave.timeout(), wave.failFast())
+                        .wave(
+                            wave.requests(),
+                            () ->
+                                parallel.managed(
+                                    wave.requests(),
+                                    budget,
+                                    wave.dispatch(),
+                                    wave.timeout(),
+                                    wave.failFast()))
                     : parallel.delegate(
                         wave.requests(),
                         budget,
@@ -170,15 +178,26 @@ public final class SubAgentDagService {
       Map<String, dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.Input> routes,
       Runnable authority) {
     var parent = owner(run);
-    if (parent.requestSource() != AgentRunContext.RequestSource.SHELL
+    if (!"SHELL".equals(parent.sourceName())
         || run.parentCommands() != null
         || durableTokenLimit.getAsLong() != 0
         || run.sharedLlmReservation().tokenLimitEnabled())
       throw new IllegalArgumentException("Standalone, call-bounded shell DAG required");
     return new DagDelegation(
-        this,
         repository,
-        run,
+        new DagDelegation.Host(
+            parent,
+            run.sharedLlmReservation(),
+            () -> {
+              run.checkActive();
+              if (run.runContext() != parent
+                  || !dagEnabled.getAsBoolean()
+                  || durableTokenLimit.getAsLong() != 0)
+                throw new IllegalStateException("DAG owner changed");
+            },
+            run::bindParent,
+            dispatch -> submit(run, spec, dispatch),
+            id -> get(parent, id)),
         spec,
         checkpoint,
         installation,
@@ -190,7 +209,7 @@ public final class SubAgentDagService {
         dagTimeout.get());
   }
 
-  Outcome submit(RunExecutionContext run, SubAgentDagSpec spec, DagDelegation dispatch) {
+  private Outcome submit(RunExecutionContext run, SubAgentDagSpec spec, DagDelegation dispatch) {
     var owner = owner(run);
     if (spec == null) throw new IllegalArgumentException("Child DAG required");
     var definitions = new LinkedHashMap<String, SubAgentDefinition>();

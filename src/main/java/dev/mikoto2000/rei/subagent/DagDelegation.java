@@ -1,15 +1,14 @@
 package dev.mikoto2000.rei.subagent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import dev.mikoto2000.rei.core.chat.AgentRunContext;
-import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
-import dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation;
+import dev.mikoto2000.rei.modeloptions.ModelCallReservation;
 import dev.mikoto2000.rei.subagent.DurableSubAgentRepository.Checkpoint;
 import dev.mikoto2000.rei.subagent.SubAgentDagService.Outcome;
 import dev.mikoto2000.rei.subagent.SubAgentDagService.SavedPlan;
 import dev.mikoto2000.rei.subagent.delegation.DelegationAdministration;
 import dev.mikoto2000.rei.toolcontract.ParentCommands;
 import dev.mikoto2000.rei.toolcontract.StandingPlanDispatch;
+import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -49,10 +48,19 @@ public final class DagDelegation {
       Map<String, String> required) {}
 
   private static final ObjectMapper JSON = new ObjectMapper();
-  private final SubAgentDagService service;
+
+  record Host(
+      ReadingRun owner,
+      ModelCallReservation parent,
+      Runnable active,
+      java.util.function.Consumer<ParentCommands> bind,
+      java.util.function.Function<DagDelegation, Outcome> submit,
+      java.util.function.Function<String, Outcome> get) {}
+
+  private final Host host;
   private final DurableSubAgentRepository memory;
-  private final RunExecutionContext run;
-  private final AgentRunContext owner;
+
+  private final ReadingRun owner;
   private final SubAgentDagSpec spec;
   private final ParentCommands.Installation installation;
   private final DelegationAdministration admin;
@@ -76,9 +84,8 @@ public final class DagDelegation {
   private final Map<String, Receipt> received = new LinkedHashMap<>();
 
   DagDelegation(
-      SubAgentDagService service,
       DurableSubAgentRepository memory,
-      RunExecutionContext run,
+      Host host,
       SubAgentDagSpec spec,
       String task,
       ParentCommands.Installation installation,
@@ -88,10 +95,10 @@ public final class DagDelegation {
       Runnable authority,
       Clock clock,
       Duration timeout) {
-    this.service = service;
+    this.host = host;
     this.memory = memory;
-    this.run = run;
-    this.owner = run.runContext();
+
+    this.owner = host.owner();
     this.spec = spec;
     this.installation = installation;
     this.admin = admin;
@@ -187,11 +194,11 @@ public final class DagDelegation {
   public Outcome execute() {
     if (!started.compareAndSet(false, true)) {
       require(outcome != null);
-      return service.get(owner, graph);
+      return host.get().apply(graph);
     }
     try {
       current();
-      outcome = service.submit(run, spec, this);
+      outcome = host.submit().apply(this);
       return outcome;
     } finally {
       stop();
@@ -212,7 +219,7 @@ public final class DagDelegation {
         () -> {
           var row = child(id);
           if (row.status().equals("QUEUED"))
-            memory.claim(owner, row.id(), row.revision(), active.receipt(i));
+            memory.claimGraphRow(owner, row.id(), row.revision(), active.receipt(i));
           if (child(id).status().equals("RUNNING")) {
             memory.complete(row.id(), active.receipt(i), "CANCELLED", null);
             remember(row.id());
@@ -222,7 +229,7 @@ public final class DagDelegation {
 
   void open(SavedPlan saved, String uuid) {
     plan = saved;
-    require(uuid.equals(memory.get(owner, graph).run()));
+    require(uuid.equals(memory.graphRow(owner, graph).run()));
     remember(graph);
     revision = expected.get(graph).baseline();
     require(revision.equals(baseline(expected.get(graph).context())));
@@ -244,30 +251,26 @@ public final class DagDelegation {
             this::current);
     commands = active;
     require(active.root().equals(binding.root()));
-    run.bindParent(active);
+    host.bind().accept(active);
     active.registerNodes(calls);
   }
 
   // Only called under the parent's outer fence after publication. No M transaction spans C or S.
   private void current() {
-    require(
-        !closing.get()
-            && clock.millis() < binding.expires()
-            && run.runContext() == owner
-            && installation.installed());
-    run.checkActive();
+    require(!closing.get() && clock.millis() < binding.expires() && installation.installed());
+
+    host.active().run();
     authority.run();
     require(admin.safetyRevision(false).equals(binding.config()));
-    for (var entry : expected.entrySet())
-      require(entry.getValue().equals(memory.get(owner, entry.getKey())));
+    memory.verifyGraph(expected);
   }
 
   private void remember(String id) {
-    expected.put(id, memory.get(owner, id));
+    expected.put(id, memory.graphRow(owner, id));
   }
 
   private Checkpoint child(String node) {
-    return memory.get(owner, plan.children().get(node));
+    return memory.graphRow(owner, plan.children().get(node));
   }
 
   private int index(String id) {
@@ -319,11 +322,8 @@ public final class DagDelegation {
   }
 
   ParallelSubAgentDelegator.Batch wave(
-      ParallelSubAgentDelegator parallel,
       List<ParallelSubAgentDelegator.Request> requests,
-      LlmCallReservation budget,
-      Duration timeout,
-      boolean failFast) {
+      java.util.function.Supplier<ParallelSubAgentDelegator.Batch> start) {
     for (var request : requests) {
       for (String dep : spec.nodes().get(index(request.id())).dependencies()) project(dep);
     }
@@ -336,13 +336,13 @@ public final class DagDelegation {
           dependencies(spec.nodes().get(i));
           var row = child(request.id());
           require(row.status().equals("QUEUED"));
-          memory.claim(owner, row.id(), row.revision(), commands.receipt(i));
+          memory.claimGraphRow(owner, row.id(), row.revision(), commands.receipt(i));
         }
         return null;
       });
       for (var request : requests) remember(plan.children().get(request.id()));
     });
-    var batch = parallel.managed(requests, budget, this, timeout, failFast);
+    var batch = start.get();
     // A saved S response can outlive the M write. Retry only that projection, under all
     // original guards, while the graph is still live. No callback or budget entry here.
     if (batch.status() != ParallelSubAgentDelegator.Status.TIMEOUT
@@ -389,7 +389,7 @@ public final class DagDelegation {
         });
   }
 
-  SubAgentResult dispatch(ParallelSubAgentDelegator.Request request, LlmCallReservation budget) {
+  SubAgentResult dispatch(ParallelSubAgentDelegator.Request request, ModelCallReservation budget) {
     String id = request.id();
     var start = clock.instant();
     var costs = new Costs(id, budget);
@@ -399,7 +399,7 @@ public final class DagDelegation {
           () -> {
             var route = routes.get(id);
             if (route != null) {
-              Object result = external.dispatch(owner, costs, run::checkActive, route);
+              Object result = external.dispatch(owner, costs, host.active(), route);
               require(
                   result instanceof Map<?, ?> response
                       && "COMPLETED".equals(response.get("state")));
@@ -411,7 +411,7 @@ public final class DagDelegation {
                     request.task(),
                     owner,
                     costs,
-                    run::checkActive,
+                    host.active(),
                     commands.childCommand());
             require("COMPLETED".equals(result.state()) && "SUCCESS".equals(result.resultStatus()));
             return result.output();
@@ -440,11 +440,11 @@ public final class DagDelegation {
   }
 
   // Called by the existing Local reservation or Plan activation while the parent fence is held.
-  private final class Costs implements LlmCallReservation {
+  private final class Costs implements ModelCallReservation {
     private final String node;
-    private final LlmCallReservation budget;
+    private final ModelCallReservation budget;
 
-    Costs(String node, LlmCallReservation budget) {
+    Costs(String node, ModelCallReservation budget) {
       this.node = node;
       this.budget = budget;
     }
@@ -476,7 +476,7 @@ public final class DagDelegation {
 
     public synchronized void recordTotalTokens(Integer total) {
       samples.add(total);
-      run.sharedLlmReservation().recordTotalTokens(total);
+      host.parent().recordTotalTokens(total);
     }
 
     public synchronized void recordLocalTokens(Integer amount) {
@@ -485,7 +485,7 @@ public final class DagDelegation {
         local = Math.addExact(local, amount);
         known = true;
       }
-      run.sharedLlmReservation().recordLocalTokens(amount);
+      host.parent().recordLocalTokens(amount);
     }
 
     // The S ledger is authoritative, including after stop. Never charge the parent again
@@ -560,15 +560,13 @@ public final class DagDelegation {
   }
 
   static Progress progress(
-      AgentRunContext owner, DurableSubAgentRepository memory, Checkpoint graph, SavedPlan plan) {
-    require(
-        owner.mode() == AgentRunContext.Mode.EXCLUSIVE
-            && owner.requestSource() == AgentRunContext.RequestSource.SHELL);
+      ReadingRun owner, DurableSubAgentRepository memory, Checkpoint graph, SavedPlan plan) {
+    require("EXCLUSIVE".equals(owner.modeName()) && "SHELL".equals(owner.sourceName()));
     var binding = plan.binding();
     var nodes = new LinkedHashMap<String, NodeProgress>();
     int running = 0;
     for (var node : plan.spec().nodes()) {
-      var row = memory.get(owner, plan.children().get(node.id()));
+      var row = memory.graphRow(owner, plan.children().get(node.id()));
       verify(plan, node, row);
       require(graph.baseline().equals(row.baseline()));
       var saved = row.status().equals("COMPLETED") ? read(row) : null;
@@ -581,7 +579,7 @@ public final class DagDelegation {
                 node.dependencies().stream()
                         .anyMatch(dep ->
                             !"COMPLETED"
-                                .equals(memory.get(owner, plan.children().get(dep)).status()))
+                                .equals(memory.graphRow(owner, plan.children().get(dep)).status()))
                     ? "REQUIRED_RESULT"
                     : "NOT_STARTED";
             default -> "";

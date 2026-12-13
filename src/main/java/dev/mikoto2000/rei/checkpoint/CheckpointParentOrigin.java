@@ -191,6 +191,40 @@ final class CheckpointParentOrigin implements ParentOrigin {
   }
 
   @Override
+  public List<GraphEntry> graphEntries(Key k, String batch) {
+    return db.sql(
+            """
+            SELECT c.slot,c.receipt,c.input,c.call_id,c.state,c.admission,c.response,c.digest
+            FROM checkpoint_parent_commands c JOIN checkpoint_parent_steps s USING(root,step)
+            JOIN checkpoint_parent_origins p ON p.root=c.root
+            WHERE c.root=? AND c.step=1 AND p.step=1 AND s.assistant=? AND s.batch=? AND s.head<=s.accepted
+              AND p.project=? AND p.session=? AND p.parent=? AND p.task=? AND p.principal=? AND p.authority=?
+              AND p.intent IS NULL AND s.lease=? AND s.ack IS NULL
+              AND (c.version IS NULL OR c.version=1 AND c.state='SAVED')
+            ORDER BY c.ordinal
+            """)
+        .params(
+            k.root(),
+            k.authority(),
+            batch,
+            k.project(),
+            k.session(),
+            k.parent(),
+            k.task(),
+            k.principal(),
+            k.authority(),
+            PersistentCheckpointRepository.OWNER)
+        .query((r, i) ->
+            new GraphEntry(
+                new Slot(r.getString(1), r.getString(2), r.getString(3), r.getString(4)),
+                r.getString(5),
+                r.getString(6),
+                r.getString(7),
+                r.getString(8)))
+        .list();
+  }
+
+  @Override
   public void register(Key k) {
     tx.executeWithoutResult(status -> {
       db.sql(

@@ -1158,4 +1158,68 @@ class ParentActivationTest {
       assertThatThrownBy(() -> graph.invoke(1, invoke)).isInstanceOf(IllegalStateException.class);
     }
   }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"lost", "wrong", "reset", "child", "witness"})
+  void dagVerifiesDurableAdmissionAgainBeforeTheFirstSubscription(String damage) throws Exception {
+    var independent = java.nio.file.Files.createDirectory(base.resolve("proof"));
+    var starts = new java.util.concurrent.atomic.AtomicInteger();
+    try (var boot = new ParentBoot(db, origin, independent)) {
+      var graph =
+          boot.openDag("project", "session", "parent", "task", "graph", "revision", () -> {});
+      graph.registerNodes(java.util.List.of(local("A"), local("B")));
+      assertThatThrownBy(() ->
+              graph.invoke(
+                  0,
+                  () -> {
+                    var c = ParentActivation.current();
+                    c.local("inspect", "local", "fixed");
+                    c.requireProjection(() -> {});
+                    assertThat(c.reserveLocal(() -> true)).isTrue();
+                    switch (damage) {
+                      case "lost" ->
+                          sql.sql("DELETE FROM checkpoint_parent_commands WHERE call_id='A'")
+                              .update();
+                      case "wrong" ->
+                          sql.sql(
+                                  "UPDATE checkpoint_parent_commands SET input='other' WHERE call_id='A'")
+                              .update();
+                      case "reset" ->
+                          sql.sql(
+                                  "UPDATE checkpoint_parent_commands SET state='READY',admission=NULL WHERE call_id='A'")
+                              .update();
+                      case "child" ->
+                          db.transaction(d -> {
+                            try (var s = d.createStatement()) {
+                              return s.executeUpdate(
+                                  "UPDATE delegation_parent_admissions SET input='other'");
+                            }
+                          });
+                      case "witness" -> {
+                        try {
+                          java.nio.file.Files.delete(
+                              independent.resolve("child-" + graph.receipt(0)));
+                        } catch (java.io.IOException e) {
+                          throw new AssertionError(e);
+                        }
+                      }
+                      default -> throw new AssertionError();
+                    }
+                    c.startLocal(starts::incrementAndGet);
+                    return "unused";
+                  }))
+          .isInstanceOf(IllegalStateException.class);
+      assertThat(starts).hasValue(0);
+      int calls =
+          db.read(d -> {
+            try (var s = d.createStatement();
+                var rows = s.executeQuery("SELECT local_calls FROM delegation_parent_admissions")) {
+              rows.next();
+              return rows.getInt(1);
+            }
+          });
+      assertThat(calls).isZero();
+    }
+  }
 }
