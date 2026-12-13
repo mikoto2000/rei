@@ -10,6 +10,10 @@ public class DelegationLinux {
     var request = LauncherDiscoveryRequestBuilder.request()
         .filters(EngineFilter.includeEngines("junit-jupiter"));
     for (String test : java.util.List.of(
+        "subagent.SubAgentDagServiceTest",
+        "subagent.SubAgentDagSpecTest",
+        "subagent.ParallelSubAgentDelegatorTest",
+        "subagent.delegation.PlanShellExecutionTest#dagUsesOneManagedGrantAndNoExtraExposure(java.lang.String)",
         "goal.GoalDelegationTest",
         "goal.GoalDelegationReservationsTest",
         "goal.GoalLoopServiceTest",
