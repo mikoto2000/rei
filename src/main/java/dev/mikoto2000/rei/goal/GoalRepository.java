@@ -270,6 +270,12 @@ public class GoalRepository {
   /** データベースへのアクセス。 */
   private final JdbcClient db;
 
+  private final GoalDelegations delegations;
+
+  public GoalDelegations delegations() {
+    return delegations;
+  }
+
   /** 一連の更新。 */
   private final TransactionTemplate transaction;
 
@@ -344,6 +350,7 @@ public class GoalRepository {
     db.sql(
             "CREATE TABLE IF NOT EXISTS agent_goal_history(sequence INTEGER PRIMARY KEY AUTOINCREMENT,goal TEXT NOT NULL,status TEXT NOT NULL,reason TEXT NOT NULL,timestamp INTEGER NOT NULL)")
         .update();
+    delegations = new GoalDelegations(this, clock);
   }
 
   /** 行。 */
@@ -749,6 +756,7 @@ public class GoalRepository {
       db.sql("INSERT INTO agent_goal_attempts(goal,run,number,status) VALUES(?,?,?,'RUNNING')")
           .params(goal.id(), run, goal.attempts())
           .update();
+      delegations.begin(goal, run);
       return run;
     });
   }

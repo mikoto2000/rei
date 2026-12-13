@@ -12,6 +12,27 @@ public interface ParentCommands {
         dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String task, Runnable active);
   }
 
+  /** Only set around the selected Goal's independent chat, before the first model. */
+  ScopedValue<Host> SELECTED = ScopedValue.newInstance();
+
+  interface Installation extends Authority {
+    ParentCommands openGoal(
+        String project, String session, String parent, String task, Origin origin, Runnable active);
+
+    java.util.Map<String, Object> inspectGoal(String project, String session, String root);
+  }
+
+  /** Additional constraints owned by a business origin. Never supplied by the model. */
+  interface Origin extends Runnable {
+    String goalId();
+
+    String revision();
+
+    void registered(String root);
+
+    String expected(long step);
+  }
+
   record Call(String id, String name, String arguments) {}
 
   void beforeModel();

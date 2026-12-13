@@ -19,7 +19,7 @@ import java.util.function.Consumer;
 
 /** Only for an administrator-provisioned private local installation without legacy writers. */
 public final class ParentBoot
-    implements AutoCloseable, dev.mikoto2000.rei.toolcontract.ParentCommands.Authority {
+    implements AutoCloseable, dev.mikoto2000.rei.toolcontract.ParentCommands.Installation {
   final StorageDatabase db;
   final ParentOrigin origin;
   final String id = UUID.randomUUID().toString();
@@ -282,6 +282,40 @@ public final class ParentBoot
     var root =
         ParentActivation.digest(java.util.List.of("parent/v1", project, session, task, parent));
     var k = new Key(root, project, session, "local-shell", parent, task, authority);
+    return openRoot(k, current, null);
+  }
+
+  @Override
+  public java.util.Map<String, Object> inspectGoal(String project, String session, String root) {
+    return ParentDiagnostics.show(
+        db, new SqliteDelegationLedger.Scope(project, session, "local-shell"), root);
+  }
+
+  @Override
+  public ParentActivation openGoal(
+      String project,
+      String session,
+      String parent,
+      String task,
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Origin source,
+      Runnable active) {
+    // A single managed start per Goal. A rollback, new claim or checkpoint cannot mint another
+    // root.
+    String root = ParentActivation.digest(java.util.List.of("goal/v1", project, source.goalId()));
+    var key =
+        new Key(
+            root, project, session, "local-shell", parent, task, "goal/v1/" + source.revision());
+    return openRoot(
+        key,
+        () -> {
+          active.run();
+          source.run();
+        },
+        source);
+  }
+
+  private ParentActivation openRoot(
+      Key k, Runnable current, dev.mikoto2000.rei.toolcontract.ParentCommands.Origin source) {
     require(!inside());
     synchronized (mutex) {
       verify();
@@ -291,6 +325,7 @@ public final class ParentBoot
       require(Files.notExists(directory.resolve(name(k))));
       record(name(k), ParentActivation.digest(k));
       try {
+        if (source != null) source.registered(k.root());
         origin.register(k);
         db.transaction(c -> {
           require(
@@ -300,19 +335,19 @@ public final class ParentBoot
                       INSERT INTO delegation_parent_roots(root,project,session,principal,parent,authority,owner,boot,state)
                       VALUES(?,?,?,?,?,?,?,?,'OPEN')
                       """,
-                      root,
-                      project,
-                      session,
+                      k.root(),
+                      k.project(),
+                      k.session(),
                       k.principal(),
-                      parent,
-                      authority,
-                      task,
+                      k.parent(),
+                      k.authority(),
+                      k.task(),
                       id)
                   == 1);
           return null;
         });
         live.put(k, current);
-        return new ParentActivation(this, k, current);
+        return new ParentActivation(this, k, current, source);
       } catch (RuntimeException e) {
         failed = true;
         throw new IllegalStateException("Cannot create parent root", e);

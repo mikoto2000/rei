@@ -31,7 +31,10 @@ public final class ParentActivation implements ParentCommands {
   private long step;
   private List<Slot> slots = List.of();
 
-  ParentActivation(ParentBoot boot, Key key, Runnable authority) {
+  private final ParentCommands.Origin source;
+
+  ParentActivation(ParentBoot boot, Key key, Runnable authority, ParentCommands.Origin source) {
+    this.source = source;
     this.boot = boot;
     this.key = key;
     this.authority = authority;
@@ -168,12 +171,17 @@ public final class ParentActivation implements ParentCommands {
             && !reference.isBlank()
             && !calls.isEmpty()
             && completed.size() <= calls.size());
+    if (source != null) {
+      require(calls.size() == 1);
+      var expected = new Call("expected", "delegateTask", source.expected(step));
+      require(input(expected).equals(input(calls.getFirst())));
+    }
     var batch = new ArrayList<Slot>();
     var ids = new java.util.HashSet<String>();
     for (var call : calls) {
       require(ids.add(call.id()));
       String slot = "v1:" + step + ":" + batch.size();
-      String receipt = digest(List.of(root(), "parent", slot));
+      String receipt = digest(List.of(root(), source == null ? "parent" : "goal", slot));
       batch.add(
           new Slot(slot, receipt, digest(List.of(key, "delegateTask/v1", input(call))), call.id()));
     }
@@ -386,10 +394,11 @@ public final class ParentActivation implements ParentCommands {
                   c,
                   """
                   INSERT INTO delegation_parent_admissions(receipt,root,path,slot,input,agent,profile,plan,child,attempt,lineage,grant_digest)
-                  VALUES(?,?,'parent',?,?,?,?,?,?,?,?,?)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                   """,
                   slot.receipt(),
                   root(),
+                  source == null ? "parent" : "goal",
                   slot.key(),
                   slot.input(),
                   agent,
