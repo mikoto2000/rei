@@ -201,6 +201,31 @@ public final class GrantBook {
     }
   }
 
+  // Closing issuance and retaining external evidence must still work during witness failure.
+  // A missing seal leaves an unmatched serial. No future issue may fill that gap.
+  private static void safetySeal(StorageDatabase db, Connection c, String scope)
+      throws SQLException {
+    try {
+      seal(db, c, scope);
+    } catch (IOException | DelegationProblem unavailable) {
+      // Leave the independent journal untouched. The next verification fails closed.
+    }
+  }
+
+  static void safetyEvent(
+      StorageDatabase db,
+      Connection c,
+      String scope,
+      String lineage,
+      String action,
+      String reason,
+      Instant now,
+      String evidence)
+      throws SQLException, IOException {
+    stage(c, scope, lineage, action, "writer", reason, now, evidence);
+    safetySeal(db, c, scope);
+  }
+
   static void append(
       StorageDatabase db,
       Connection c,
@@ -615,8 +640,9 @@ public final class GrantBook {
     boolean valid = intact(db, c, scope);
     update(c, "UPDATE delegation_grant_authorities SET state='REVOKED' WHERE lineage=?", lineage);
     update(c, "UPDATE delegation_grants SET revoked=1 WHERE lineage=?", lineage);
+    retirePinned(c, lineage);
     stage(c, scope, lineage, "revoke", "local-shell", "owner cancellation", now, "{}");
-    if (valid) seal(db, c, scope);
+    if (valid) safetySeal(db, c, scope);
   }
 
   static void retirePinned(Connection c, String lineage) throws SQLException {
@@ -800,12 +826,18 @@ public final class GrantBook {
         entry.put("mode", ceiling == 0 ? "single" : "multi");
         entry.put("ceiling", ceiling);
         GrantPolicy.describe(db, c, scope, entry);
-        entry.put("shared", shared(c, scope));
+        boolean legacy = "LEGACY_UNRESOLVED".equals(entry.get("state"));
+        if (legacy) {
+          entry.put("mode", "held");
+          entry.put("holdReason", "LEGACY_IDENTITY_OR_APPROVAL_UNVERIFIED");
+          entry.put("holdScope", "*".equals(scope) ? "ALL_PLAN" : "BILLING_SCOPE");
+          entry.put("releaseAvailable", false);
+          entry.remove("lifetimeRemaining");
+          entry.remove("activationRemaining");
+        }
         entry.put(
-            "recovery",
-            "LEGACY_UNRESOLVED".equals(entry.get("state"))
-                ? "offline reconciliation"
-                : "compare / review / revoke");
+            "shared", "*".equals(scope) ? Map.of("status", "UNATTRIBUTED") : shared(c, scope));
+        entry.put("recovery", legacy ? "offline reconciliation" : "compare / review / revoke");
       }
       return records;
     });

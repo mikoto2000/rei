@@ -758,6 +758,22 @@ class GrantBookTest {
       assertThat(scalar("SELECT count(*) FROM delegation_grant_manifest")).isEqualTo("1");
     }
     assertThatThrownBy(() -> ledger.prepare(A, plan("other"))).isInstanceOf(RuntimeException.class);
+    var book = new GrantBook(db);
+    var entry = book.list(A, "old-run", NOW).getFirst();
+    assertThat(entry)
+        .containsEntry("holdScope", "BILLING_SCOPE")
+        .containsEntry("releaseAvailable", false)
+        .containsEntry("activationConsumed", 1L);
+    assertThat(((java.util.Map<?, ?>) entry.get("shared")).get("possible")).isEqualTo(1);
+    ledger.stop(A, t.id());
+    ledger.observeTerminal(lease, op.id(), "late", 17L, NOW);
+    var updated = book.list(A, null, NOW).getFirst();
+    assertThat(updated)
+        .containsEntry("state", "LEGACY_UNRESOLVED")
+        .containsEntry("currentApproval", false);
+    assertThat(((java.util.Map<?, ?>) updated.get("shared")).get("observedTokens")).isEqualTo(17);
+    assertThatThrownBy(() -> ledger.requireLiveLease(lease, NOW))
+        .isInstanceOf(RuntimeException.class);
   }
 
   @Test
@@ -868,6 +884,8 @@ class GrantBookTest {
   @org.junit.jupiter.params.provider.ValueSource(
       strings = {
         "ceiling",
+        "exposure",
+        "route",
         "serial",
         "revision",
         "review",
@@ -897,6 +915,8 @@ class GrantBookTest {
     long last = Long.parseLong(scalar("SELECT serial FROM delegation_grant_books"));
     switch (failure) {
       case "ceiling" -> change("UPDATE delegation_grant_books SET ceiling=99");
+      case "exposure" -> change("UPDATE delegation_exposure SET max_active=99");
+      case "route" -> change("UPDATE delegation_verified_plan_routes SET registration='another'");
       case "serial" -> change("UPDATE delegation_grant_books SET serial=serial-1");
       case "revision" -> change("UPDATE delegation_grant_authorities SET revision=0");
       case "review" -> change("UPDATE delegation_grant_authorities SET review=NULL");
@@ -1100,5 +1120,115 @@ class GrantBookTest {
         .isInstanceOf(RuntimeException.class);
     assertThat(scalar("SELECT observed_tokens FROM delegation_operations")).isEqualTo("17");
     verifyHistory();
+  }
+
+  @Test
+  void unknownLegacyScopeHoldsEveryPlanRouteEvenAfterOwnerCancellation() throws Exception {
+    ledger.registerGrant(
+        new SqliteDelegationLedger.StandingGrant(
+            "original",
+            SqliteDelegationLedger.grantBinding(A, plan("one")),
+            "decision",
+            1,
+            2,
+            NOW.plusSeconds(90)));
+    change(
+        "INSERT INTO delegation_grant_requests VALUES('original','a','s','local-shell','former','revision','digest','boot','run',1)");
+    gate.close();
+    try (var c = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+        var st = c.createStatement()) {
+      st.execute("DELETE FROM storage_migrations WHERE version>36");
+      st.execute("PRAGMA user_version=36");
+    }
+    gate = new StorageMigrationCoordinator(root);
+    gate.prepare();
+    var book = new GrantBook(db);
+    var view = book.list(A, null, NOW).getFirst();
+    assertThat(view)
+        .containsEntry("holdScope", "ALL_PLAN")
+        .containsEntry("releaseAvailable", false)
+        .containsEntry("shared", java.util.Map.of("status", "UNATTRIBUTED"));
+    assertThat(book.list(new SqliteDelegationLedger.Scope("other", "s", "local-shell"), null, NOW))
+        .isEmpty();
+    assertThatThrownBy(
+            () -> book.select(candidate(A, "renamed", "read"), "some", null, true, "boot", NOW))
+        .isInstanceOf(RuntimeException.class);
+    ledger.revokeGrant(book.cancellable(A, "former", "revision", null));
+    book.publishPolicy(PAYER, 1, 10, NOW);
+    assertThatThrownBy(() -> activate(A, "alternate", 5, 2)).isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(() ->
+            db.transaction(c -> {
+              GrantSchema.ready(c, "plan-" + PAYLOAD);
+              return null;
+            }))
+        .isInstanceOf(RuntimeException.class);
+    db.transaction(c -> {
+      GrantSchema.ready(c, "copilot-" + PAYLOAD);
+      GrantSchema.ready(c, "anthropic-api-shared");
+      return null;
+    });
+    assertThat(scalar("SELECT state FROM delegation_grant_authorities"))
+        .isEqualTo("LEGACY_UNRESOLVED");
+    assertThat(scalar("SELECT revoked FROM delegation_grants")).isEqualTo("1");
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_versions")).isEqualTo("0");
+  }
+
+  @Test
+  void restoredStopCannotReleaseCapacityOrResurrectAnAttempt() {
+    var l = reserve(pending("first", activate(A, "first", 1, 1)));
+    ledger.stop(A, l.attempt());
+    verifyHistory();
+    change("UPDATE delegation_attempts SET state='READY'");
+    assertThatThrownBy(this::verifyHistory).isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
+  void emergencyDisableAndDenialPreserveTheVerifiedReservationAndExposure() {
+    var l = reserve(pending("ready", activate(A, "first", 5, 2)));
+    var op = ledger.claim(l, 1, PAYLOAD, NOW);
+    new PlanSafetyControls(db).manage("disable", "external", null, null, () -> "config");
+    assertThat(scalar("SELECT state FROM delegation_attempts")).isEqualTo("UNKNOWN");
+    assertThat(scalar("SELECT state FROM delegation_operations")).isEqualTo("POSSIBLE");
+    verifyHistory();
+    ledger.denyExposureScope(PAYER);
+    verifyHistory();
+    ledger.observeTerminal(l, op.id(), "late", 3L, NOW);
+    verifyHistory();
+    assertThat(scalar("SELECT observed_tokens FROM delegation_operations")).isEqualTo("3");
+    assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("1");
+    change("UPDATE delegation_exposure SET denied=0");
+    assertThatThrownBy(this::verifyHistory).isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
+  void oldReceiptOnlyJournalRemainsHeldAfterUpgradeAndReopen() throws Exception {
+    var grant = activate(A, "first", 5, 2);
+    var lease = reserve(pending("issued", grant));
+    var op = ledger.claim(lease, 1, PAYLOAD, NOW);
+    var manifest = scalar("SELECT contents FROM delegation_grant_manifest WHERE version=37");
+    var receipt = scalar("SELECT receipt FROM delegation_grant_history WHERE serial=1");
+    gate.close();
+    // Simulate the old, receipt-only proof. The separate JVM probe also uses real v37 DDL.
+    java.nio.file.Files.writeString(witness(1), receipt);
+    try (var c = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+        var st = c.createStatement()) {
+      st.execute("DELETE FROM storage_migrations WHERE version>37");
+      st.execute("PRAGMA user_version=37");
+    }
+    for (int n = 0; n < 2; n++) {
+      gate = new StorageMigrationCoordinator(root);
+      assertThat(gate.prepare().backup() != null).isEqualTo(n == 0);
+      assertThatThrownBy(() -> new GrantBook(db).publishPolicy(PAYER, 2, 5, NOW))
+          .isInstanceOf(RuntimeException.class);
+      assertThat(java.nio.file.Files.readString(witness(1))).isEqualTo(receipt);
+      assertThat(scalar("SELECT id FROM delegation_operations WHERE state='POSSIBLE'"))
+          .isEqualTo(op.id());
+      assertThat(scalar("SELECT decision FROM delegation_grant_versions"))
+          .isEqualTo(grant.decision());
+      assertThat(scalar("SELECT count(*) FROM delegation_grant_debits")).isEqualTo("1");
+      assertThat(scalar("SELECT contents FROM delegation_grant_manifest WHERE version=37"))
+          .isEqualTo(manifest);
+      gate.close();
+    }
   }
 }

@@ -46,7 +46,13 @@ final class GrantProof {
   private static final List<String> CHARGES =
       List.of(
           """
-          SELECT t.id,t.project,t.session,t.principal,t.digest,t.binding_digest,t.exposure_scope,s.*,u.*
+          SELECT e.max_active,e.denied,d.lane,v.registration,v.billing_route,v.installation
+          FROM delegation_exposure e LEFT JOIN delegation_dispatch_routes d USING(scope)
+          LEFT JOIN delegation_verified_plan_routes v USING(scope) WHERE e.scope=?
+          """,
+          """
+          SELECT t.id,t.project,t.session,t.principal,t.digest,t.binding_digest,t.exposure_scope,s.*,u.*,
+            CASE WHEN t.state IN ('STOPPED','UNKNOWN','COMPLETE') THEN t.state ELSE 'OPEN' END
           FROM delegation_attempts t LEFT JOIN delegation_shell_activations s ON s.attempt=t.id
           LEFT JOIN delegation_grant_uses u ON u.attempt=t.id
           WHERE t.exposure_scope=? AND (s.reserved<>0 OR EXISTS(SELECT 1 FROM delegation_operations o WHERE o.attempt_id=t.id))
@@ -57,7 +63,7 @@ final class GrantProof {
           WHERE a.exposure_scope=? ORDER BY d.attempt_id
           """,
           """
-          SELECT o.id,o.attempt_id,o.ordinal,o.epoch,o.payload_digest,o.intent_at,o.state,o.result_ref,o.observed_tokens,
+          SELECT o.id,o.attempt_id,o.ordinal,o.epoch,o.payload_digest,o.intent_at,o.state,o.result_ref,o.observed_tokens,o.validated_ref,
             a.approval,a.grant_lineage,a.activation,a.approval_consumed
           FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
           WHERE a.exposure_scope=? ORDER BY o.id

@@ -103,6 +103,7 @@ final class GrantWriter {
     db.requireGrantOwner();
     try {
       verify(c);
+      GrantSchema.verify(c);
     } catch (SQLException mismatch) {
       throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
     }

@@ -1271,6 +1271,17 @@ public final class SqliteDelegationLedger
                 || result.getInt(3) != groups) throw refused("Missing validated review group");
           }
           fence(db, row, State.COMPLETE);
+          if (GrantBook.limit(db, row.exposureScope()) > 0)
+            GrantBook.append(
+                database,
+                db,
+                row.exposureScope(),
+                row.grant(),
+                "finish",
+                "writer",
+                row.id(),
+                now,
+                Integer.toString(groups));
           return null;
         });
   }
@@ -1459,16 +1470,8 @@ public final class SqliteDelegationLedger
                   row.id(),
                   lease.epoch()));
           if (journal)
-            GrantBook.append(
-                database,
-                db,
-                row.exposureScope(),
-                row.grant(),
-                "usage",
-                "writer",
-                operation,
-                now,
-                row.id());
+            GrantBook.safetyEvent(
+                database, db, row.exposureScope(), row.grant(), "usage", operation, now, row.id());
         }
         return false;
       }
@@ -1485,16 +1488,8 @@ public final class SqliteDelegationLedger
               row.id(),
               lease.epoch()));
       if (journal)
-        GrantBook.append(
-            database,
-            db,
-            row.exposureScope(),
-            row.grant(),
-            "terminal",
-            "writer",
-            operation,
-            now,
-            row.id());
+        GrantBook.safetyEvent(
+            database, db, row.exposureScope(), row.grant(), "terminal", operation, now, row.id());
       if (!current(row, lease, now) || exposureLimit(db, row.exposureScope()) == 0) {
         if (row.state() == State.ACTIVE) fence(db, row, State.UNKNOWN);
         return false;
@@ -1561,6 +1556,17 @@ public final class SqliteDelegationLedger
           var history = operations(db, row.id());
           if (history.size() == payloads(row).size() && !staged(db, row.id()))
             fence(db, row, State.COMPLETE);
+          if (GrantBook.limit(db, row.exposureScope()) > 0)
+            GrantBook.append(
+                database,
+                db,
+                row.exposureScope(),
+                row.grant(),
+                "adopt",
+                "writer",
+                operation,
+                now,
+                validationRef);
           return null;
         });
   }
@@ -1611,7 +1617,10 @@ public final class SqliteDelegationLedger
 
   public void denyExposureScope(String scope) {
     database.transaction(db -> {
+      boolean journal = GrantBook.limit(db, scope) > 0 && GrantBook.intact(database, db, scope);
       requireChanged(update(db, "UPDATE delegation_exposure SET denied=1 WHERE scope=?", scope));
+      if (journal)
+        GrantBook.safetyEvent(database, db, scope, null, "deny", scope, Instant.now(), "{}");
       return null;
     });
   }
@@ -1659,7 +1668,11 @@ public final class SqliteDelegationLedger
     }
   }
 
-  private static void fence(Connection db, Row row, State next) throws SQLException {
+  private void fence(Connection db, Row row, State next) throws SQLException, java.io.IOException {
+    boolean journal =
+        (next == State.UNKNOWN || next == State.STOPPED)
+            && GrantBook.limit(db, row.exposureScope()) > 0
+            && GrantBook.intact(database, db, row.exposureScope());
     requireChanged(
         update(
             db,
@@ -1671,6 +1684,16 @@ public final class SqliteDelegationLedger
             row.id(),
             row.epoch(),
             row.state().name()));
+    if (journal)
+      GrantBook.safetyEvent(
+          database,
+          db,
+          row.exposureScope(),
+          row.grant(),
+          "fence",
+          row.id(),
+          Instant.now(),
+          next.name());
   }
 
   private static Row owned(Connection db, Scope scope, String id) throws SQLException {

@@ -28,6 +28,7 @@ public final class PlanShellActivations {
 
   private void activate(String scope, String registration, String route, boolean copilot) {
     db.transaction(connection -> {
+      GrantBook.verify(db, connection, scope);
       try (var origin =
               connection.prepareStatement(
                   "SELECT pristine FROM delegation_rollout_origin WHERE singleton=1");

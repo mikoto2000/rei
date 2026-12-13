@@ -1743,8 +1743,10 @@ class PlanShellExecutionTest {
             assertThat(limits.path("maximum").asInt()).isEqualTo(5);
             assertThat(limits.path("executionLimit").asInt()).isEqualTo(9);
             assertThat(limits.path("effectiveCeiling").asInt()).isEqualTo(5);
-            manager.set(null);
-            json(shell, output, 3, "grant", "compare", "other-grant");
+            if (!renewPurpose) {
+              manager.set(null);
+              json(shell, output, 3, "grant", "compare", "other-grant");
+            }
             json(shell, output, 0, "grant", "list");
             assertThat(output.toString())
                 .contains("other-grant", "multi")

@@ -165,6 +165,14 @@ public final class PlanSafetyControls {
 
   private void stopMatching(String kind, String id) {
     db.transaction(c -> {
+      var verified = new java.util.HashMap<String, String>();
+      try (var q = c.prepareStatement("SELECT scope FROM delegation_grant_books WHERE ceiling>0");
+          var scopes = q.executeQuery()) {
+        while (scopes.next()) {
+          String scope = scopes.getString(1);
+          if (GrantBook.intact(db, c, scope)) verified.put(scope, GrantProof.projection(c, scope));
+        }
+      }
       try (var stop =
           c.prepareStatement(
               """
@@ -184,6 +192,12 @@ public final class PlanSafetyControls {
         stop.setString(6, kind);
         stop.setString(7, id);
         stop.executeUpdate();
+      }
+      for (var entry : verified.entrySet()) {
+        String scope = entry.getKey();
+        if (!entry.getValue().equals(GrantProof.projection(c, scope)))
+          GrantBook.safetyEvent(
+              db, c, scope, null, "safety-stop", kind, java.time.Instant.now(), "{}");
       }
       return null;
     });
