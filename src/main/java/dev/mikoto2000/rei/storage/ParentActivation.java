@@ -19,7 +19,7 @@ import java.util.function.Supplier;
 /**
  * Per-run authority. Only the ordered, individually dispatched callback receives the capability.
  */
-public final class ParentActivation implements ParentCommands {
+public final class ParentActivation implements ParentCommands.Dag {
   private static final ScopedValue<Command> CURRENT = ScopedValue.newInstance();
   private final ParentBoot boot;
   private final Key key;
@@ -28,6 +28,8 @@ public final class ParentActivation implements ParentCommands {
   private final java.util.concurrent.ConcurrentHashMap<String, Runnable> permissions =
       new java.util.concurrent.ConcurrentHashMap<>();
   private volatile boolean stopped;
+  private final java.util.Set<String> cancelled = new java.util.HashSet<>();
+  private final java.util.Map<String, String> claimed = new java.util.HashMap<>();
   private long step;
   private List<Slot> slots = List.of();
 
@@ -107,6 +109,11 @@ public final class ParentActivation implements ParentCommands {
 
   @Override
   public void beforeModel() {
+    require(!dag());
+    begin();
+  }
+
+  private void begin() {
     guard(() -> {
       boot.db.transaction(c -> {
         touch(c);
@@ -166,6 +173,49 @@ public final class ParentActivation implements ParentCommands {
 
   @Override
   public void accept(String reference, List<Call> calls, List<String> completed) {
+    require(!dag());
+    register(reference, calls, completed);
+  }
+
+  private boolean dag() {
+    return key.authority().startsWith("dag/v1/");
+  }
+
+  public void registerNodes(List<Call> calls) {
+    require(dag() && step == 0 && calls.size() <= 16);
+    begin();
+    register(key.authority(), calls, List.of());
+  }
+
+  public String receipt(int index) {
+    require(dag());
+    return slots.get(index).receipt();
+  }
+
+  public void locked(Runnable action) {
+    require(dag());
+    guard(() -> {
+      writeHeld(c -> null);
+      action.run();
+      return null;
+    });
+  }
+
+  public void stopNode(int index, Runnable close) {
+    var receipt = receipt(index);
+    var cancel =
+        guard(() -> {
+          if (cancelled.add(receipt)) close.run();
+          return boot.children.remove(receipt);
+        });
+    if (cancel != null) cancel.run();
+  }
+
+  private void available(Slot slot) {
+    require(!cancelled.contains(slot.receipt()));
+  }
+
+  private void register(String reference, List<Call> calls, List<String> completed) {
     require(
         step > 0
             && reference != null
@@ -181,8 +231,10 @@ public final class ParentActivation implements ParentCommands {
     var ids = new java.util.HashSet<String>();
     for (var call : calls) {
       require(ids.add(call.id()));
-      String slot = "v1:" + step + ":" + batch.size();
-      String receipt = digest(List.of(root(), source == null ? "parent" : "goal", slot));
+      String slot =
+          dag() ? "dag/v1/" + batch.size() + "/" + call.id() : "v1:" + step + ":" + batch.size();
+      String receipt =
+          digest(List.of(root(), dag() ? "dag" : source == null ? "parent" : "goal", slot));
       batch.add(
           new Slot(slot, receipt, digest(List.of(key, "delegateTask/v1", input(call))), call.id()));
     }
@@ -212,9 +264,19 @@ public final class ParentActivation implements ParentCommands {
     }
   }
 
+  public void project(int index, java.util.function.Consumer<Projection> receive) {
+    require(dag());
+    replay(slots.get(index), receive);
+  }
+
   private String replay(Slot s) {
+    return replay(s, null);
+  }
+
+  private String replay(Slot s, java.util.function.Consumer<Projection> receive) {
     var result =
         write(c -> {
+          available(s);
           checkProjection(c, s.receipt());
           try (var query =
                   statement(
@@ -242,13 +304,23 @@ public final class ParentActivation implements ParentCommands {
       boot.childWitness(key, s.receipt());
       java.util.Objects.requireNonNull(permissions.get(s.receipt()), "Unverified projection").run();
       if (source != null) boot.checkGoal(key);
+      available(s);
       boot.origin.response(key, s, ref.encoded(), digest(value));
+      if (receive != null)
+        receive.accept(
+            new Projection(
+                s.receipt(),
+                java.util.Objects.requireNonNull(claimed.get(s.receipt())),
+                ref.encoded(),
+                ref.sha256(),
+                value));
       return value;
     });
   }
 
   @Override
   public void waitForApproval(int ordinal) {
+    require(!dag());
     guard(() -> {
       var slot = slots.get(ordinal);
       require(boot.unissued(slot.receipt()));
@@ -260,12 +332,16 @@ public final class ParentActivation implements ParentCommands {
   @Override
   public String invoke(int ordinal, Supplier<String> callback) {
     var slot = slots.get(ordinal);
+    var command = new Command(slot);
     if (!guard(
         () -> {
           if (source != null) boot.checkGoal(key);
-          return boot.origin.claim(key, slot);
+          available(slot);
+          if (dag() && claimed.containsKey(slot.receipt())) return false;
+          if (!boot.origin.claim(key, slot)) return false;
+          if (dag()) claimed.put(slot.receipt(), command.child());
+          return true;
         })) return replay(slot);
-    var command = new Command(slot);
     String value = ScopedValue.where(CURRENT, command).call(callback::get);
     var ref =
         snapshots.save(
@@ -291,7 +367,7 @@ public final class ParentActivation implements ParentCommands {
 
   @Override
   public void checkpoint(List<String> responses, Runnable save) {
-    require(responses.size() == slots.size() && !slots.isEmpty());
+    require(!dag() && responses.size() == slots.size() && !slots.isEmpty());
     var ack =
         new ParentOrigin.Ack(
             root(),
@@ -360,7 +436,7 @@ public final class ParentActivation implements ParentCommands {
     }
 
     public String subject() {
-      return source == null ? "parent-run" : "goal";
+      return dag() ? "dag" : source == null ? "parent-run" : "goal";
     }
 
     public String rootId() {
@@ -376,6 +452,13 @@ public final class ParentActivation implements ParentCommands {
 
     <T> T fenced(Supplier<T> start) {
       return guard(start);
+    }
+
+    private <T> T guard(Supplier<T> work) {
+      return ParentActivation.this.guard(() -> {
+        available(slot);
+        return work.get();
+      });
     }
 
     public void cancelWith(Runnable cancel) {
@@ -426,7 +509,7 @@ public final class ParentActivation implements ParentCommands {
                   """,
                   slot.receipt(),
                   root(),
-                  source == null ? "parent" : "goal",
+                  dag() ? "dag" : source == null ? "parent" : "goal",
                   slot.key(),
                   slot.input(),
                   agent,
@@ -460,7 +543,8 @@ public final class ParentActivation implements ParentCommands {
     // Claim is durable. Recheck the live Goal without recursively entering the root fence.
     void beforeHandoff() {
       requireScope();
-      if (source != null) {
+      if (source != null || dag()) {
+        available(slot);
         authority.run();
         boot.verify();
       }

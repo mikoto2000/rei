@@ -281,6 +281,7 @@ public final class ParentBoot
       Runnable current) {
     var root =
         ParentActivation.digest(java.util.List.of("parent/v1", project, session, task, parent));
+    require(!authority.startsWith("dag/"));
     var k = new Key(root, project, session, "local-shell", parent, task, authority);
     return openRoot(k, current, null);
   }
@@ -289,6 +290,30 @@ public final class ParentBoot
   public java.util.Map<String, Object> inspectGoal(String project, String session, String root) {
     return ParentDiagnostics.show(
         db, new SqliteDelegationLedger.Scope(project, session, "local-shell"), root);
+  }
+
+  @Override
+  public ParentActivation openDag(
+      String project,
+      String session,
+      String parent,
+      String task,
+      String graph,
+      String revision,
+      Runnable current) {
+    var root =
+        ParentActivation.digest(java.util.List.of("dag/v1", project, session, parent, task, graph));
+    return openRoot(
+        new Key(
+            root,
+            project,
+            session,
+            "local-shell",
+            parent,
+            task,
+            "dag/v1/" + graph + "/" + revision),
+        current,
+        null);
   }
 
   @Override

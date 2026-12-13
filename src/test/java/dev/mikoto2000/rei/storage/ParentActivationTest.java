@@ -1121,4 +1121,41 @@ class ParentActivationTest {
           .isOne();
     }
   }
+
+  @Test
+  void graphSlotsSurviveRedeliveryAndFenceOneBranchWithoutClosingItsSibling() throws Exception {
+    try (var boot =
+        new ParentBoot(db, origin, java.nio.file.Files.createDirectory(base.resolve("dag")))) {
+      var graph =
+          boot.openDag("project", "session", "parent", "task", "graph", "revision", () -> {});
+      var calls = java.util.List.of(local("a"), local("b"));
+      graph.registerNodes(calls);
+      assertThat(
+              sql.sql("SELECT count(*) FROM checkpoint_parent_commands WHERE state='READY'")
+                  .query(Integer.class)
+                  .single())
+          .isEqualTo(2);
+      var count = new java.util.concurrent.atomic.AtomicInteger();
+      java.util.function.Supplier<String> invoke =
+          () -> {
+            var c = ParentActivation.current();
+            assertThat(c.subject()).isEqualTo("dag");
+            c.local("inspect", "local", "fixed");
+            c.requireProjection(() -> {});
+            assertThat(c.reserveLocal(() -> true)).isTrue();
+            c.startLocal(count::incrementAndGet);
+            c.adopt();
+            return "fixed";
+          };
+      graph.stopNode(0, () -> {});
+      assertThatThrownBy(() -> graph.invoke(0, invoke)).isInstanceOf(IllegalStateException.class);
+      assertThat(graph.invoke(1, invoke)).isEqualTo("fixed");
+      assertThat(graph.invoke(1, invoke)).isEqualTo("fixed");
+      assertThat(count).hasValue(1);
+      assertThatThrownBy(() -> graph.registerNodes(java.util.List.of(local("b"), local("a"))))
+          .isInstanceOf(IllegalStateException.class);
+      graph.stop();
+      assertThatThrownBy(() -> graph.invoke(1, invoke)).isInstanceOf(IllegalStateException.class);
+    }
+  }
 }

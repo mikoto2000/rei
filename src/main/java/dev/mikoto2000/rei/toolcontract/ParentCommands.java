@@ -21,6 +21,15 @@ public interface ParentCommands {
     Runnable goalReceipts(
         String project, String session, String goal, String root, int expected, boolean decision);
 
+    Dag openDag(
+        String project,
+        String session,
+        String parent,
+        String task,
+        String graph,
+        String revision,
+        Runnable current);
+
     ParentCommands openGoal(
         String project, String session, String parent, String task, Origin origin, Runnable active);
 
@@ -48,6 +57,23 @@ public interface ParentCommands {
 
     void receive(long step);
   }
+
+  /** A single, immutable graph on the checkpoint owner. Only a trusted Host can select it. */
+  interface Dag extends ParentCommands {
+    String root();
+
+    void registerNodes(List<Call> calls);
+
+    String receipt(int index);
+
+    void stopNode(int index, Runnable close);
+
+    void locked(Runnable action);
+
+    void project(int index, java.util.function.Consumer<Projection> receive);
+  }
+
+  record Projection(String receipt, String child, String reference, String digest, String value) {}
 
   record Call(String id, String name, String arguments) {}
 
