@@ -1,5 +1,7 @@
 # 利用者操作と Tool の境界
 
+8-B の [管理操作と実効値](implementation-progress/review-r68-r72.md#r71)で審査担当の maximum と原資の executionLimit を区別する。[旧系列の照合](implementation-progress/review-r68-r72.md#r70)は owner 限定。保留解除と Host の実行 Policy 更新を一般 CLI や Tool に公開しない。
+
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。通常配布では親を一般開放しない。root の照会・照合は発行や再接続を許可しない。
 
 [既存 Shell](../agent-delegation-phase1/implementation-progress/phase-05-product.md)を基準にする。以下は新契約の**設計案**。既存と明記した動詞以外は未実装。実行例として扱わない。入力 ID は常に認証済み Project / Session / principal と突合する。

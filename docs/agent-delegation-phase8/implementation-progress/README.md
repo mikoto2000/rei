@@ -8,4 +8,5 @@
 | 8-A | 新規親の二経路を限定実装。[PR #696](https://github.com/mikoto2000/rei/pull/696) で R63〜R67 とともに main へ統合 | [実装と利用手順](phase-08-a.md)・[検証と自己レビュー](phase-08-a-verification.md) |
 | R63〜R67 | 8-A の所有権・排他・使用量・障害回帰を補強。実配備は NOT READY | [対応](review-r63-r67.md)・[検証](review-r63-r67-verification.md)・[親 Host 契約](../parent-host-contract.md) |
 | 8-B | 同一原資の複数 Standing Grant。限定製品経路、独立レビュー対象、実環境は NOT READY | [実装と利用手順](phase-08-b.md)・[検証と自己レビュー](phase-08-b-verification.md) |
+| R68〜R72 | 8-B の旧 writer 排除、証跡、現行上限を補強。移行判断を Phase 9 に引き継ぐ | [対応](review-r68-r72.md)・[検証](review-r68-r72-verification.md) |
 | 8-C1 以降 | 未着手 | [分割計画](../implementation-roadmap.md) |

@@ -1,5 +1,7 @@
 # 8-B　R34 複数 Standing Grant 設計レビュー
 
+**8-B の具体化**　[共有枠の現在性](implementation-progress/review-r68-r72.md#r71)と[証跡の内容照合](implementation-progress/review-r68-r72.md#r69)を七条件すべてに適用する。旧系列の解消は [R70](implementation-progress/review-r68-r72.md#r70) に従う。
+
 **判定案**　Plan HTTP の同一確認口座に限り、個別の認可系統を複数持てる設計を採用候補とする。口座の制限を全発行経路に適用し、下記七点と移行試験が成立した配備だけで使用する。現行は一系統のまま。[R11](../agent-delegation-phase1/phase1-e/review-r10-r15.md#r11-恒常許可の累積枠)・[R34 の要求](../agent-delegation-phase1/phase1-f/implementation-briefs/phase-08.md#r34-の設計レビューゲート)に対する技術レビューで、個々の Grant の承認を兼ねない。
 
 ## 1　独立させる用途

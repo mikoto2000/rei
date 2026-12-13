@@ -1,5 +1,7 @@
 # Phase 8-B　同じ Plan 口座の複数 Standing Grant
 
+**初回レビュー時点の記録。** 現在は [schema 38 と旧 writer 制御](review-r68-r72.md#r68)、[証跡 v2](review-r68-r72.md#r69)、[旧系列の保留](review-r68-r72.md#r70)を適用する。下記の複数 Grant 利用手順には、審査担当の登録後、初回審査前に Host による [原資別の実行 Policy 公開](review-r68-r72.md#r71)が加わる。
+
 [実装依頼](../implementation-briefs/phase-08-b.md)・[R34 と R58](../standing-grant-design-r34.md)・[検証記録](phase-08-b-verification.md)を併読する。
 
 **適用範囲**　管理された Plan HTTP の固定資料レビューに限る。製品用の管理 CLI、既存の人間承認、親の起票、実際の HTTP アダプターと保存処理を接続した。試験先は loopback。一般配布には用途審査担当を認証する Host、親を起票する汎用 Bean のどちらも登録しない。実環境は NOT READY。利用者判断 U1〜U4、P8-U1=C、R1〜R67 を変更していない。

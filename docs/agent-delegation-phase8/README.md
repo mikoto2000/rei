@@ -1,5 +1,7 @@
 # エージェント委譲基盤　Phase 8-0 詳細設計案
 
+8-B の現行契約は [R68〜R72](implementation-progress/review-r68-r72.md) と[検証・自己レビュー](implementation-progress/review-r68-r72-verification.md)を参照。限定構成での最終独立レビュー対象。実環境は NOT READY。
+
 8-A の独立レビュー対応は [R63〜R67](implementation-progress/review-r63-r67.md) と[今回の検証](implementation-progress/review-r63-r67-verification.md)を参照。後続の接続条件の正本は[親 Host 契約](parent-host-contract.md)。通常配布では未選択、実環境は NOT READY。
 
 [PR #695](https://github.com/mikoto2000/rei/pull/695) で 8-0 を統合。[PR #696](https://github.com/mikoto2000/rei/pull/696) で 8-A・R63〜R67 を統合。8-B の[複数 Grant](implementation-progress/phase-08-b.md) と各段階の結果は[実装進捗](implementation-progress/README.md)を参照。

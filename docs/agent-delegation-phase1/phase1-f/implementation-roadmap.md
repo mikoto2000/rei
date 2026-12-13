@@ -66,3 +66,7 @@ Phase 7 と 10-A〜C は Tool-free で着手できる。共通契約は Phase 8 
 7-A の独立レビューでは stdin の失効と有限待機を検証し、実環境の隔離・回収・モデル証拠を開通条件に追加した。7-B は旧 Claude Code の特性化を起点に、専用の認証・Session owner と共通プロセス処理を接続した。 [レビュー判断](../implementation-progress/review-r46-r50.md)・[7-B の作業順序](implementation-briefs/phase-07.md#7-b-の作業順序)
 
 Phase 7 の両 CLI は限定製品経路の実装・レビュー対応を完了し、独立レビューに提出する。Phase 8 は Grant と原資、Phase 9 は認証同等性と旧所有権の移行を確認する。[R51〜R55](../implementation-progress/review-r51-r55.md)・[完了判定](../implementation-progress/review-r51-r55-verification.md)
+
+## Phase 9 の旧系列と発行所有権
+
+8-B の [R70](../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r70) は保留設計まで。[Phase 9 の正式な完了条件](implementation-briefs/phase-09.md#phase-9-の旧系列と発行所有権) で旧版排除、解消、復元と保留対象の切り分けを実証し、配備別に有効化を判断する。

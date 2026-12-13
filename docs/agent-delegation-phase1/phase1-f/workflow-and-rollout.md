@@ -80,3 +80,7 @@ U4 は明示的な所有関係と allowlist を満たす旧 ExternalAgent 固有
 Release 段階 U3（入口統合）とは別に、[利用者判断 U3](../confirmed-decisions.md) は旧実行が不明のままの独立した新規委譲を扱う。U4 の処分承認を R33 の移行や有効化の前提に含めない。
 
 [Phase 9 の R62 ゲート](implementation-briefs/phase-09.md#r62-経路別の切替と撤去判定)を入口・利用契約別に適用する。限定 Workflow が成功しても旧の非代替機能と未解消成果を保持し、認証・課金変更、所有権移転、撤去、U4 処分を個別に判断する。
+
+## Phase 9 の旧系列と発行所有権
+
+[保留解消の証拠と順序](../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r70) を R62 の移行・撤去判定に加える。旧担当の照合手段を残す。片側復元と切り戻しでも旧 worker を再発行可能にしない。解けない対象は HOLD とし、有効化と U4 の処分承認を分ける。

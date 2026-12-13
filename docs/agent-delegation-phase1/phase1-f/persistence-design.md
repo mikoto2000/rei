@@ -130,3 +130,7 @@ SQLite・関連する DB・独立証跡の更新が途中で止まった場合�
 ## R34 口座と Grant の記録
 
 Phase 8 の設計レビューでは、確認済み口座の会計と外部曝露、個別 Grant の lineage と承認版、ホストが識別した Activation の消費をそれぞれ照合できることを要求する。重複配信や部分失敗の後も、同じ operation と各原資に一回だけ消費を帰属できることを確認する。現在の一系統から移す記録、移せない消費の保留、既存承認の境界は [R34 の移行条件](../implementation-progress/review-r33-r36.md#r34-同一口座の恒常許可) に従う。具体的なテーブルと認可方式は Phase 8 の判断事項とする。
+
+## Phase 9 の旧系列と発行所有権
+
+[schema 38 と旧 writer](../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r68)、[独立証跡 v2 と復元](../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r69)を前提に、旧 manifest・不変系列・決定 ID・発行と保護参照を比較する。仮の scope、owner、purpose は書き換えず、[将来の解消 receipt](../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r70) と不変の対応を検証する。

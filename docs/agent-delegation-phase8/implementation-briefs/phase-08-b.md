@@ -1,5 +1,7 @@
 # Phase 8-B 実装依頼　同一口座の複数 Standing Grant
 
+提出条件には [R68〜R72](../implementation-progress/review-r68-r72.md) を含める。旧 writer と履歴内容、現在の実効上限を確かめる。旧配備の解除は Phase 9 に残す。
+
 れいの Phase 8-B だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../standing-grant-design-r34.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。
 
 ## 開始条件
