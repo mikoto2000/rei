@@ -355,7 +355,8 @@ public final class GoalDelegations {
     if (entry.isEmpty()) return () -> require(!selected(id));
     var row = entry.getFirst();
     var proof = reader;
-    require(proof != null && row.get("root") != null);
+    if (proof == null || row.get("root") == null)
+      throw new IllegalStateException("Goal receipt proof unavailable");
     String project = (String) row.get("project");
     var verify =
         proof.goalReceipts(
@@ -659,12 +660,13 @@ public final class GoalDelegations {
 
     @Override
     public void run() {
+      boolean current = false;
       try {
         checkAuthority();
-      } catch (RuntimeException failure) {
+        current = true;
+      } finally {
         // Revocation is sticky. Retain the handle until root stop can be confirmed.
-        permit.closing = true;
-        throw failure;
+        if (!current) permit.closing = true;
       }
     }
 
