@@ -1,8 +1,8 @@
 # Phase 8 分割実装計画案
 
-8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。8-A の [R63〜R67](implementation-progress/review-r63-r67.md) を独立レビューし main へ統合してから 8-B へ進む。実配備は NOT READY。
+8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。8-A と [R63〜R67](implementation-progress/review-r63-r67.md) は [PR #696](https://github.com/mikoto2000/rei/pull/696) で main へ統合。実配備は NOT READY。
 
-[8-A の実装・検証状況](implementation-progress/README.md)を別に記録する。8-B 以降は未着手。
+[実装進捗](implementation-progress/README.md)と [8-B の検証](implementation-progress/phase-08-b-verification.md)を参照。8-B は独立レビュー対象。8-C1 以降は未着手。
 
 8-0 は調査・設計のみ。以下はレビュー対象の実装単位。各行で実装、品質、自己レビュー、独立レビュー、main 統合を一度閉じ、次の依頼を待つ。M / L は変更範囲の相対値。前提「A」はその承認済み契約を含む基準を指す。
 
