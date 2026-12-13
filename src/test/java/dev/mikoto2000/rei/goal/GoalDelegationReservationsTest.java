@@ -89,4 +89,33 @@ class GoalDelegationReservationsTest {
         Clock.systemUTC(),
         properties);
   }
+
+  @Test
+  void pausedGoalChangesClaimAndRunButNotTransferredQuotaOrLateAccounting() {
+    var original = goals(new LlmProperties());
+    var goal = original.create(owner(), "Review", "out.txt", "a".repeat(64), 3, 2);
+    var first = original.claim("project", goal.id());
+    var run = original.beginAttempt(first);
+    var reservations = new GoalDelegationReservations(original);
+    var operation = binding("op-a", "1");
+    var receipt = reservations.prepare(first, run, operation);
+    reservations.commit(first, run, receipt);
+    original.recordAttempt(first, run, "CANCELLED", "run_cancelled");
+    original.stop(first, "PAUSED", "run_cancelled");
+
+    var reopened = goals(new LlmProperties());
+    var next = reopened.claim("project", goal.id());
+    var resumed = reopened.beginAttempt(next);
+    assertThat(next.token()).isNotEqualTo(first.token());
+    assertThat(resumed).isNotEqualTo(run);
+    assertThat(original.active(first, run)).isFalse();
+    assertThatThrownBy(() -> reservations.prepare(next, resumed, operation))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(reopened.reserveLlm(next, resumed)).isTrue();
+    assertThat(reopened.reserveLlm(next, resumed)).isFalse();
+    reopened.cancel("project", goal.id());
+    assertThat(reservations.observe(receipt, 12L).tokens()).isEqualTo(12L);
+    assertThat(original.get("project", goal.id()).llmCallsUsed()).isEqualTo(2);
+    assertThat(original.get("project", goal.id()).status()).isEqualTo("CANCELLED");
+  }
 }
