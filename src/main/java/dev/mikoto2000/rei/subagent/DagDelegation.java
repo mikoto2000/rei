@@ -69,6 +69,8 @@ public final class DagDelegation {
   private String execution;
   private String revision;
   private final Map<String, Checkpoint> expected = new LinkedHashMap<>();
+  private final java.util.Set<String> pendingProjection =
+      java.util.concurrent.ConcurrentHashMap.newKeySet();
   private final Map<String, Receipt> received = new LinkedHashMap<>();
 
   DagDelegation(
@@ -332,7 +334,14 @@ public final class DagDelegation {
       });
       for (var request : requests) remember(plan.children().get(request.id()));
     });
-    return parallel.managed(requests, budget, this, timeout, failFast);
+    var batch = parallel.managed(requests, budget, this, timeout, failFast);
+    // A saved S response can outlive the M write. Retry only that projection, under all
+    // original guards, while the graph is still live. No callback or budget entry here.
+    if (batch.status() != ParallelSubAgentDelegator.Status.TIMEOUT
+        && batch.status() != ParallelSubAgentDelegator.Status.CANCELLED)
+      for (var request : requests)
+        if (pendingProjection.contains(request.id())) project(request.id());
+    return batch;
   }
 
   private void project(String id) {
@@ -357,8 +366,12 @@ public final class DagDelegation {
                   dependencies(spec.nodes().get(i)));
           if (row.status().equals("COMPLETED")) require(receipt.equals(read(row)));
           else {
-            require(row.status().equals("RUNNING"));
-            memory.complete(row.id(), row.run(), "COMPLETED", json(receipt));
+            if (row.status().equals("UNKNOWN") && pendingProjection.contains(id))
+              memory.projectDag(row, json(receipt));
+            else {
+              require(row.status().equals("RUNNING"));
+              memory.complete(row.id(), row.run(), "COMPLETED", json(receipt));
+            }
             remember(row.id());
             require(receipt.equals(read(child(id))));
           }
@@ -394,7 +407,9 @@ public final class DagDelegation {
             require("COMPLETED".equals(result.state()) && "SUCCESS".equals(result.resultStatus()));
             return result.output();
           });
+      pendingProjection.add(id);
       project(id);
+      pendingProjection.remove(id);
       return new SubAgentResult(
           request.agent(),
           commands.receipt(index(id)),

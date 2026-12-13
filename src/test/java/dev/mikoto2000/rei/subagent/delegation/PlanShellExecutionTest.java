@@ -380,7 +380,17 @@ class PlanShellExecutionTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"last", "policy", "parent-only", "disconnect", "lifetime", "activation"})
+      strings = {
+        "last",
+        "policy",
+        "parent-only",
+        "disconnect",
+        "lifetime",
+        "activation",
+        "mixed",
+        "mixed-lost",
+        "stop"
+      })
   void dagUsesOneManagedGrantAndNoExtraExposure(String mode) throws Exception {
     dagMode = mode;
     multi = true;
@@ -605,8 +615,10 @@ class PlanShellExecutionTest {
             var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             wire.add(body);
             onReceipt.get().run();
-            if (("disconnect".equals(goalMode) || "disconnect".equals(dagMode)) && wire.size() == 3)
-              return;
+            if (("disconnect".equals(goalMode)
+                    || "disconnect".equals(dagMode)
+                    || "mixed-lost".equals(dagMode))
+                && wire.size() == 3) return;
             if (disconnect && (!grouped || wire.size() > 1)) return;
             var input =
                 JSON.readTree(JSON.readTree(body).path("input").get(0).path("content").asString());
@@ -686,21 +698,28 @@ class PlanShellExecutionTest {
                         + "s}\n    approval: {external: per-run}"));
       }
       var policy = new SubAgentToolPolicy(Set.of("readMultiFile"));
+      boolean mixed = dagMode != null && dagMode.startsWith("mixed");
+      var local = mixed ? DagFixture.local(root, policy, clock) : null;
       var config =
           new DelegationConfiguration(
-              new DelegationConfigLoader(configDir, policy, ignored -> false));
+              new DelegationConfigLoader(
+                  configDir, policy, name -> mixed && "loopback".equals(name)));
       var backends =
           new BackendRegistry(
-              List.of(
-                  new PlanHttpDelegationBackend(),
-                  new dev.mikoto2000.rei.delegationplan.CodexAppServerBackend(),
-                  new dev.mikoto2000.rei.delegationplan.CodexCliBackend(),
-                  new dev.mikoto2000.rei.delegationplan.ClaudeCodeBackend(),
-                  new dev.mikoto2000.rei.delegationplan.CopilotBackend()));
+              java.util.stream.Stream.<AgentBackend<?>>of(
+                      local,
+                      new PlanHttpDelegationBackend(),
+                      new dev.mikoto2000.rei.delegationplan.CodexAppServerBackend(),
+                      new dev.mikoto2000.rei.delegationplan.CodexCliBackend(),
+                      new dev.mikoto2000.rei.delegationplan.ClaudeCodeBackend(),
+                      new dev.mikoto2000.rei.delegationplan.CopilotBackend())
+                  .filter(java.util.Objects::nonNull)
+                  .toList());
       var service =
           new DelegationService(
               backends,
               (p, m) -> {
+                if (local != null) return local.resolve(p, m);
                 throw new AssertionError();
               },
               policy);
@@ -710,6 +729,7 @@ class PlanShellExecutionTest {
               service,
               backends,
               (c, m) -> {
+                if (local != null) return local.connection(c, m);
                 throw new AssertionError();
               },
               clock,
@@ -1764,6 +1784,24 @@ class PlanShellExecutionTest {
                         "agents: [{id: inspect",
                         "agents: [{id: audit, role: audit, policy: docs, backend: {default: personal}}, {id: inspect");
           }
+          if (mixed) {
+            standing =
+                standing
+                    .replace(
+                        "roles: [{id: audit",
+                        "roles: [{id: local-role, name: Local, system-prompt: Review}, {id: audit")
+                    .replace(
+                        "profiles:\n",
+                        "profiles:\n  - {id: nearby, type: rei, settings: {connection-ref: loopback}, model: {mode: backend-default}}\n")
+                    .replace(
+                        "policies:\n",
+                        "policies:\n  - {id: nearby, access: {data-mode: local-only, tool-allow: []}}\n");
+          }
+          if (mixed)
+            standing =
+                standing.replace(
+                    "agents: [{id: audit",
+                    "agents: [{id: near, role: local-role, policy: nearby, backend: {default: nearby}}, {id: audit");
           if ("groups".equals(goalMode)) {
             standing =
                 standing
@@ -1885,7 +1923,7 @@ class PlanShellExecutionTest {
                   new dev.mikoto2000.rei.subagent.SubAgentDagSpec(
                       List.of(
                           DagFixture.node("a", "inspect", "review"),
-                          DagFixture.node("b", "inspect", "review")),
+                          DagFixture.node("b", mixed ? "near" : "inspect", "review")),
                       dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy
                           .CONTINUE_INDEPENDENT,
                       2);
@@ -1897,11 +1935,16 @@ class PlanShellExecutionTest {
                       fixture.boot,
                       administration,
                       fixedPlans,
-                      Map.of("a", input, "b", input),
+                      mixed ? Map.of("a", input) : Map.of("a", input, "b", input),
                       () -> {});
+              if (dagMode.equals("stop")) onReceipt.set(parentRun::cancel);
               var result = graph.execute();
               int issued = java.util.Set.of("policy", "parent-only").contains(dagMode) ? 0 : 1;
-              int accepted = dagMode.equals("disconnect") ? 0 : issued;
+              int accepted =
+                  java.util.Set.of("disconnect", "mixed-lost", "stop").contains(dagMode)
+                      ? 0
+                      : issued;
+              if (mixed) accepted++;
               assertThat(wire).as(dagMode).hasSize(2 + issued);
               assertThat(graph.execute()).isEqualTo(result);
               assertThat(wire).hasSize(2 + issued);
@@ -1921,7 +1964,12 @@ class PlanShellExecutionTest {
                       result.nodes().stream().filter(n -> n.status().equals("COMPLETED")).count())
                   .isEqualTo(accepted);
               assertThat(fixture.memory.get(parent, result.graphId()).consumedCalls())
-                  .isEqualTo(issued);
+                  .isEqualTo(issued + (mixed ? 1 : 0));
+              if (mixed)
+                assertThat(
+                        fixture.count(
+                            "SELECT count(*) FROM delegation_parent_admissions WHERE local_calls=1 AND adopted=1"))
+                    .isOne();
               if (dagMode.equals("disconnect"))
                 assertThat(
                         fixture.count(

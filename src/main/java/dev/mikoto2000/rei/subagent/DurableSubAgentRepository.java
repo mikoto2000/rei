@@ -466,6 +466,33 @@ public final class DurableSubAgentRepository {
   }
 
   /** 補助エージェントへの委譲に関する所有者失われたを処理する。 */
+  synchronized void projectDag(Checkpoint saved, String result) {
+    if (!saved.baseline().startsWith("dag/v2/")
+        || saved.graphId() == null
+        || saved.run() == null
+        || !"UNKNOWN".equals(saved.status())
+        || saved.result() != null
+        || !saved.operations().isEmpty()
+        || result.length() > 65536
+        || !result.equals(CredentialRedactor.redact(result)))
+      throw new IllegalStateException("Not a missing DAG projection");
+    update(
+        saved,
+        s ->
+            copy(
+                s,
+                "COMPLETED",
+                s.run(),
+                s.consumedCalls(),
+                s.consumedTokens(),
+                s.usageUnknown(),
+                s.operations(),
+                result,
+                hash(result),
+                0,
+                null));
+  }
+
   public synchronized void ownerLost(String id, String run) {
     var saved = owned(id, run);
     update(

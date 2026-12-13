@@ -72,4 +72,63 @@ final class DagFixture implements AutoCloseable {
     workers.close();
     boot.close();
   }
+
+  static LocalAgentBackend local(Path dir, SubAgentToolPolicy tools, Clock clock) {
+    var registry =
+        new SubAgentRegistry(
+            dir.resolve("legacy"), new SubAgentDefinitionLoader(tools, ignored -> false));
+    var runner =
+        new SubAgentRunner(
+            registry,
+            tools,
+            ignored -> {
+              throw new AssertionError();
+            },
+            ignored -> {
+              throw new AssertionError();
+            },
+            List::of,
+            new CommandCancellationService(clock),
+            new dev.mikoto2000.rei.event.AgentEventFactory(clock),
+            ignored -> {},
+            clock);
+    return new LocalAgentBackend(
+        runner,
+        new dev.mikoto2000.rei.modeloptions.LocalDelegationModels() {
+          public boolean knowsConnection(String id) {
+            return id.equals("loopback");
+          }
+
+          public Bound bindLocalModel(String id, String model) {
+            return new Bound(
+                id,
+                "fixed",
+                "fixture",
+                Set.of("local-only", "parent-single-subscription", "cancel", "structured-result"),
+                () ->
+                    new org.springframework.ai.chat.model.ChatModel() {
+                      public org.springframework.ai.chat.model.ChatResponse call(
+                          org.springframework.ai.chat.prompt.Prompt p) {
+                        throw new AssertionError();
+                      }
+
+                      public reactor.core.publisher.Flux<
+                              org.springframework.ai.chat.model.ChatResponse>
+                          stream(org.springframework.ai.chat.prompt.Prompt p) {
+                        return reactor.core.publisher.Flux.just(
+                            new org.springframework.ai.chat.model.ChatResponse(
+                                List.of(
+                                    new org.springframework.ai.chat.model.Generation(
+                                        new org.springframework.ai.chat.messages.AssistantMessage(
+                                            "{\"status\":\"SUCCESS\",\"summary\":\"done\",\"result\":{},\"warnings\":[]}")))));
+                      }
+                    },
+                ignored ->
+                    org.springframework.ai.model.tool.ToolCallingChatOptions.builder()
+                        .model("fixed")
+                        .build(),
+                List::of);
+          }
+        });
+  }
 }

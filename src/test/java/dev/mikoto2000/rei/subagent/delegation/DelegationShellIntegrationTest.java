@@ -76,6 +76,27 @@ class DelegationShellIntegrationTest {
     exercise(true, false);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "partial",
+        "closed",
+        "node",
+        "parent",
+        "graph",
+        "last",
+        "serial",
+        "expired",
+        "missing",
+        "c-restore",
+        "s-restore",
+        "projection"
+      })
+  void graphRestrictionsAreCheckedOnWorkersAndBeforeTheNextWave(String mode) throws Exception {
+    graphMode = mode;
+    exercise(true, true);
+  }
+
   private String graphMode;
   private final java.util.concurrent.CountDownLatch both =
       new java.util.concurrent.CountDownLatch(2);
@@ -220,6 +241,10 @@ class DelegationShellIntegrationTest {
                     boolean first = request.getUserMessage().getText().contains("first-branch");
                     return Flux.defer(() -> {
                       both.countDown();
+                      if ("last".equals(graphMode) || "serial".equals(graphMode)) return chunks;
+                      if (first && Set.of("partial", "closed").contains(graphMode))
+                        return reactor.core.publisher.Mono.fromFuture(release)
+                            .thenMany(Flux.error(new IllegalStateException("stream lost")));
                       return first
                           ? reactor.core.publisher.Mono.fromFuture(release).thenMany(chunks)
                           : chunks;
@@ -306,7 +331,9 @@ class DelegationShellIntegrationTest {
         assertThat(calls).hasValue(1);
         return;
       }
-      var shared = new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, modelLoop ? 4 : 2);
+      var shared =
+          new dev.mikoto2000.rei.llm.OutputLimitRunBudget(
+              0, "last".equals(graphMode) ? 1 : modelLoop ? 4 : 2);
       var execution =
           new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
               "parent",
@@ -439,33 +466,126 @@ class DelegationShellIntegrationTest {
                     DagFixture.node("B", "sibling", "second-branch"),
                 DagFixture.node("C", "review", "follow", "A"),
                     DagFixture.node("D", "sibling", "follow", "B")),
-            dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT,
-            2);
-    var graph = f.graphs.select(f.run, spec, "task", f.boot, admin, null, Map.of(), () -> {});
+            "closed".equals(graphMode)
+                ? dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy.FAIL_FAST
+                : dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT,
+            "serial".equals(graphMode) ? 1 : 2);
+    var revoked = new java.util.concurrent.atomic.AtomicBoolean();
+    var graph =
+        f.graphs.select(
+            f.run,
+            spec,
+            "task",
+            f.boot,
+            admin,
+            null,
+            Map.of(),
+            () -> {
+              if (revoked.get()) throw new IllegalStateException("expired");
+            });
+    if ("last".equals(graphMode)) {
+      var result = graph.execute();
+      assertThat(calls).hasValue(1);
+      assertThat(f.memory.get(f.run.runContext(), result.graphId()).consumedCalls()).isOne();
+      assertThat(f.count("SELECT sum(local_calls) FROM delegation_parent_admissions")).isOne();
+      return;
+    }
+    if ("projection".equals(graphMode)) {
+      f.m
+          .sql(
+              """
+              CREATE TRIGGER lose_projection BEFORE UPDATE ON subagent_checkpoints WHEN
+              json_extract(NEW.snapshot,'$.task')='second-branch' AND json_extract(NEW.snapshot,'$.status')='COMPLETED'
+              BEGIN SELECT RAISE(IGNORE); END
+              """)
+          .update();
+    }
+    if ("serial".equals(graphMode)) {
+      assertThat(graph.execute().status()).isEqualTo("COMPLETED");
+      assertThat(calls).hasValue(4);
+      return;
+    }
     try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
       var future = pool.submit(graph::execute);
       try {
-        assertThat(both.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(both.await(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        if ("projection".equals(graphMode)) {
+          org.awaitility.Awaitility.await()
+              .atMost(java.time.Duration.ofSeconds(10))
+              .until(() ->
+                  f.m
+                          .sql(
+                              "SELECT count(*) FROM subagent_checkpoints WHERE json_extract(snapshot,'$.status')='UNKNOWN'")
+                          .query(Integer.class)
+                          .single()
+                      == 1);
+          f.m.sql("DROP TRIGGER lose_projection").update();
+        }
         assertThat(
                 f.c
                     .sql("SELECT count(*) FROM checkpoint_parent_commands")
                     .query(Integer.class)
                     .single())
             .isEqualTo(4);
-        org.awaitility.Awaitility.await()
-            .atMost(java.time.Duration.ofSeconds(10))
-            .until(() ->
-                f.m
-                        .sql(
-                            "SELECT count(*) FROM subagent_checkpoints WHERE json_extract(snapshot,'$.status')='COMPLETED' AND json_extract(snapshot,'$.task')='second-branch'")
-                        .query(Integer.class)
-                        .single()
-                    == 1);
+        if (!"projection".equals(graphMode))
+          org.awaitility.Awaitility.await()
+              .atMost(java.time.Duration.ofSeconds(10))
+              .until(() ->
+                  f.m
+                          .sql(
+                              "SELECT count(*) FROM subagent_checkpoints WHERE json_extract(snapshot,'$.status')='COMPLETED' AND json_extract(snapshot,'$.task')='second-branch'")
+                          .query(Integer.class)
+                          .single()
+                      == 1);
         assertThat(calls).hasValue(2);
+        switch (graphMode) {
+          case "node" -> graph.stopNode("A");
+          case "graph" -> graph.stop();
+          case "parent" -> f.run.cancel();
+          case "expired" -> revoked.set(true);
+          case "missing" ->
+              f.m
+                  .sql(
+                      "DELETE FROM subagent_checkpoints WHERE json_extract(snapshot,'$.task')='follow'")
+                  .update();
+          case "c-restore" ->
+              f.c.sql("DELETE FROM checkpoint_parent_commands WHERE call_id='B'").update();
+          case "s-restore" ->
+              f.db.transaction(c -> {
+                try (var st = c.createStatement()) {
+                  return st.executeUpdate(
+                      "UPDATE delegation_parent_admissions SET version=0 WHERE version=1");
+                }
+              });
+          default -> {}
+        }
       } finally {
         release.complete(null);
       }
+      if (Set.of("expired", "graph", "missing", "c-restore", "s-restore", "parent")
+          .contains(graphMode)) {
+        try {
+          assertThat(future.get(30, java.util.concurrent.TimeUnit.SECONDS).status())
+              .isNotEqualTo("COMPLETED");
+        } catch (java.util.concurrent.ExecutionException conflict) {
+          assertThat(conflict.getCause()).isInstanceOf(RuntimeException.class);
+        }
+        assertThat(calls).hasValue(2);
+        assertThat(f.count("SELECT count(*) FROM delegation_parent_roots WHERE stop_version=1"))
+            .isOne();
+        return;
+      }
       var outcome = future.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      if (Set.of("partial", "closed", "node").contains(graphMode)) {
+        assertThat(outcome.nodes().get(0).status())
+            .isEqualTo("node".equals(graphMode) ? "CANCELLED" : "UNKNOWN");
+        assertThat(outcome.nodes().get(1).status()).isEqualTo("COMPLETED");
+        assertThat(outcome.nodes().get(2).status()).isEqualTo("BLOCKED");
+        assertThat(outcome.nodes().get(3).status())
+            .isEqualTo("closed".equals(graphMode) ? "BLOCKED" : "COMPLETED");
+        assertThat(calls).hasValue("closed".equals(graphMode) ? 2 : 3);
+        return;
+      }
       assertThat(outcome.status()).isEqualTo("COMPLETED");
       assertThat(outcome.nodes().stream().map(n -> n.id()).toList())
           .containsExactly("A", "B", "C", "D");
