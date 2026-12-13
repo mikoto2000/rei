@@ -611,6 +611,33 @@ public final class ParentBoot
 
   private record Child(String receipt, String attempt) {}
 
+  void stopChild(Key key, String receipt) {
+    Child target =
+        db.read(c -> {
+          try (var s =
+                  statement(
+                      c,
+                      "SELECT attempt FROM delegation_parent_admissions WHERE root=? AND receipt=? AND path='dag'",
+                      key.root(),
+                      receipt);
+              var rows = s.executeQuery()) {
+            return new Child(receipt, rows.next() ? rows.getString(1) : null);
+          }
+        });
+    cancelChild(key, target);
+  }
+
+  private Runnable cancelChild(Key k, Child child) {
+    if (child.attempt() != null)
+      new SqliteDelegationLedger(db)
+          .stop(
+              new SqliteDelegationLedger.Scope(k.project(), k.session(), k.principal()),
+              child.attempt());
+    Runnable cancel = children.remove(child.receipt());
+    if (cancel != null) cancel.run();
+    return cancel;
+  }
+
   private void deliver(Key k, String request) {
     var remaining =
         db.transaction(c -> {
@@ -635,13 +662,7 @@ public final class ParentBoot
         });
     probe.accept("enumerated");
     for (var child : remaining) {
-      if (child.attempt() != null)
-        new SqliteDelegationLedger(db)
-            .stop(
-                new SqliteDelegationLedger.Scope(k.project(), k.session(), k.principal()),
-                child.attempt());
-      Runnable cancel = children.remove(child.receipt());
-      if (cancel != null) cancel.run();
+      Runnable cancel = cancelChild(k, child);
       db.transaction(c ->
           update(
               c,

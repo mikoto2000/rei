@@ -212,27 +212,55 @@ public final class DagDelegation {
   }
 
   public void stopNode(String id) {
-    var active = Objects.requireNonNull(commands);
-    int i = index(id);
-    active.stopNode(
-        i,
-        () -> {
-          var row = child(id);
-          if (row.status().equals("QUEUED"))
-            memory.claimGraphRow(owner, row.id(), row.revision(), active.receipt(i));
-          if (child(id).status().equals("RUNNING")) {
-            memory.complete(row.id(), active.receipt(i), "CANCELLED", null);
-            remember(row.id());
-          }
-        });
+    stopNodes(java.util.Set.of(id));
   }
 
-  void open(SavedPlan saved, String uuid) {
+  /** Close unfinished descendants as one branch, preserving every prior receipt. */
+  public void stopBranch(String id) {
+    var branch = new java.util.LinkedHashSet<String>();
+    branch.add(id);
+    int size;
+    do {
+      size = branch.size();
+      for (var node : spec.nodes())
+        if (node.dependencies().stream().anyMatch(branch::contains)) branch.add(node.id());
+    } while (size != branch.size());
+    stopNodes(branch);
+  }
+
+  private void stopNodes(java.util.Set<String> ids) {
+    var active = Objects.requireNonNull(commands);
+    active.stopNodes(() -> {
+      var stopped =
+          memory.atomic(() -> {
+            var targets = new ArrayList<Integer>();
+            for (String id : ids) {
+              int i = index(id);
+              var row = child(id);
+              if (row.status().equals("QUEUED"))
+                memory.claimGraphRow(owner, row.id(), row.revision(), active.receipt(i));
+              else if (!row.status().equals("RUNNING")) continue;
+              memory.complete(row.id(), active.receipt(i), "CANCELLED", null);
+              targets.add(i);
+            }
+            return targets;
+          });
+      for (int i : stopped) remember(plan.children().get(calls.get(i).id()));
+      return stopped;
+    });
+  }
+
+  void open(SavedPlan saved, String uuid, Checkpoint original) {
     plan = saved;
-    require(uuid.equals(memory.graphRow(owner, graph).run()));
     remember(graph);
-    revision = expected.get(graph).baseline();
-    require(revision.equals(baseline(expected.get(graph).context())));
+    var current = expected.get(graph);
+    revision = original.baseline();
+    require(
+        uuid.equals(current.run())
+            && "RUNNING".equals(current.status())
+            && original.context().equals(current.context())
+            && revision.equals(current.baseline())
+            && revision.equals(baseline(current.context())));
     for (var node : spec.nodes()) {
       var row = child(node.id());
       verify(plan, node, row);
@@ -314,8 +342,8 @@ public final class DagDelegation {
     var hashes = new LinkedHashMap<String, String>();
     for (String dep : node.dependencies()) {
       var row = child(dep);
-      var receipt = received.get(dep);
-      require("COMPLETED".equals(row.status()) && receipt != null && receipt.equals(read(row)));
+      var receipt = Objects.requireNonNull(received.get(dep), "Missing DAG receipt");
+      require("COMPLETED".equals(row.status()) && receipt.equals(read(row)));
       hashes.put(dep, receipt.digest());
     }
     return hashes;
@@ -461,7 +489,8 @@ public final class DagDelegation {
       boolean reserved =
           memory.atomic(() -> {
             require(memory.reserve(row.id(), row.run()));
-            return budget.tryReserve();
+            require(budget.tryReserve());
+            return true;
           });
       remember(graph);
       remember(row.id());

@@ -251,14 +251,17 @@ public final class ParentActivation implements ParentCommands.Dag {
     });
   }
 
-  public void stopNode(int index, Runnable close) {
-    var receipt = receipt(index);
-    var cancel =
+  public void stopNodes(Supplier<List<Integer>> close) {
+    require(dag());
+    var stopped =
         guard(() -> {
-          if (cancelled.add(receipt)) close.run();
-          return boot.children.remove(receipt);
+          writeHeld(c -> null);
+          var receipts = close.get().stream().map(this::receipt).toList();
+          cancelled.addAll(receipts);
+          return receipts;
         });
-    if (cancel != null) cancel.run();
+    // No ledger cancellation or handle delivery under the parent fence.
+    for (String receipt : stopped) boot.stopChild(key, receipt);
   }
 
   private void available(Slot slot) {
@@ -743,6 +746,11 @@ public final class ParentActivation implements ParentCommands.Dag {
         adoptHeld();
         return null;
       });
+    }
+
+    @Override
+    public boolean requiresSuccess() {
+      return dag();
     }
 
     @Override

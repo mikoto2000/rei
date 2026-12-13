@@ -80,6 +80,11 @@ class DelegationShellIntegrationTest {
   @org.junit.jupiter.params.provider.ValueSource(
       strings = {
         "partial",
+        "quota",
+        "rejected",
+        "branch",
+        "before",
+        "bad-hash",
         "closed",
         "node",
         "parent",
@@ -242,7 +247,16 @@ class DelegationShellIntegrationTest {
                     return Flux.defer(() -> {
                       both.countDown();
                       if ("last".equals(graphMode) || "serial".equals(graphMode)) return chunks;
-                      if (first && Set.of("partial", "closed").contains(graphMode))
+                      if (first && "rejected".equals(graphMode))
+                        return reactor.core.publisher.Mono.fromFuture(release)
+                            .thenMany(
+                                Flux.just(
+                                    new ChatResponse(
+                                        List.of(
+                                            new Generation(
+                                                new AssistantMessage(
+                                                    "{\"status\":\"PARTIAL\",\"summary\":\"pending\",\"result\":{},\"warnings\":[]}"))))));
+                      if (first && Set.of("partial", "closed", "quota").contains(graphMode))
                         return reactor.core.publisher.Mono.fromFuture(release)
                             .thenMany(Flux.error(new IllegalStateException("stream lost")));
                       return first
@@ -333,7 +347,7 @@ class DelegationShellIntegrationTest {
       }
       var shared =
           new dev.mikoto2000.rei.llm.OutputLimitRunBudget(
-              0, "last".equals(graphMode) ? 1 : modelLoop ? 4 : 2);
+              0, "last".equals(graphMode) ? 1 : modelLoop && !"quota".equals(graphMode) ? 4 : 2);
       var execution =
           new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
               "parent",
@@ -483,6 +497,14 @@ class DelegationShellIntegrationTest {
             () -> {
               if (revoked.get()) throw new IllegalStateException("expired");
             });
+    if ("before".equals(graphMode)) {
+      graph.stop();
+      org.assertj.core.api.Assertions.assertThatThrownBy(graph::execute)
+          .isInstanceOf(IllegalStateException.class);
+      assertThat(calls).hasValue(0);
+      assertThat(f.count("SELECT count(*) FROM delegation_parent_roots")).isZero();
+      return;
+    }
     if ("last".equals(graphMode)) {
       var result = graph.execute();
       assertThat(calls).hasValue(1);
@@ -540,6 +562,15 @@ class DelegationShellIntegrationTest {
         assertThat(calls).hasValue(2);
         switch (graphMode) {
           case "node" -> graph.stopNode("A");
+          case "branch" -> graph.stopBranch("B");
+          case "bad-hash" ->
+              f.m
+                  .sql(
+                      """
+                      UPDATE subagent_checkpoints SET snapshot=json_set(snapshot,'$.resultHash','changed')
+                      WHERE json_extract(snapshot,'$.status')='COMPLETED'
+                      """)
+                  .update();
           case "graph" -> graph.stop();
           case "parent" -> f.run.cancel();
           case "expired" -> revoked.set(true);
@@ -562,7 +593,7 @@ class DelegationShellIntegrationTest {
       } finally {
         release.complete(null);
       }
-      if (Set.of("expired", "graph", "missing", "c-restore", "s-restore", "parent")
+      if (Set.of("bad-hash", "expired", "graph", "missing", "c-restore", "s-restore", "parent")
           .contains(graphMode)) {
         try {
           assertThat(future.get(30, java.util.concurrent.TimeUnit.SECONDS).status())
@@ -576,14 +607,23 @@ class DelegationShellIntegrationTest {
         return;
       }
       var outcome = future.get(30, java.util.concurrent.TimeUnit.SECONDS);
-      if (Set.of("partial", "closed", "node").contains(graphMode)) {
+      if ("branch".equals(graphMode)) {
+        assertThat(outcome.nodes().stream().map(n -> n.status()).toList())
+            .containsExactly("COMPLETED", "COMPLETED", "COMPLETED", "CANCELLED");
+        assertThat(calls).hasValue(3);
+        return;
+      }
+      if (Set.of("partial", "closed", "node", "quota", "rejected").contains(graphMode)) {
+        if ("rejected".equals(graphMode))
+          assertThat(f.count("SELECT count(*) FROM delegation_parent_admissions WHERE adopted=1"))
+              .isEqualTo(2);
+        boolean held = Set.of("quota", "closed").contains(graphMode);
         assertThat(outcome.nodes().get(0).status())
             .isEqualTo("node".equals(graphMode) ? "CANCELLED" : "UNKNOWN");
         assertThat(outcome.nodes().get(1).status()).isEqualTo("COMPLETED");
         assertThat(outcome.nodes().get(2).status()).isEqualTo("BLOCKED");
-        assertThat(outcome.nodes().get(3).status())
-            .isEqualTo("closed".equals(graphMode) ? "BLOCKED" : "COMPLETED");
-        assertThat(calls).hasValue("closed".equals(graphMode) ? 2 : 3);
+        assertThat(outcome.nodes().get(3).status()).isEqualTo(held ? "BLOCKED" : "COMPLETED");
+        assertThat(calls).hasValue(held ? 2 : 3);
         return;
       }
       assertThat(outcome.status()).isEqualTo("COMPLETED");

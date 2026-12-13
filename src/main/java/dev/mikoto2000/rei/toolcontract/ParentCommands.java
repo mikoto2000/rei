@@ -68,7 +68,7 @@ public interface ParentCommands {
 
     String receipt(int index);
 
-    void stopNode(int index, Runnable close);
+    void stopNodes(Supplier<List<Integer>> close);
 
     void locked(Runnable action);
 
@@ -125,6 +125,10 @@ public interface ParentCommands {
     void requireProjection(Runnable check);
 
     boolean reserveLocal(java.util.function.BooleanSupplier reserve);
+
+    default boolean requiresSuccess() {
+      return false;
+    }
 
     void adoptLocal(Object configuration, Runnable check);
   }

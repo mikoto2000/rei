@@ -619,7 +619,10 @@ public final class DelegationAdministration {
       try {
         var result = running.result().toCompletableFuture().get();
         if (!"COMPLETED".equals(result.status().name())
-            || !child.child().equals(result.subAgentRunId()))
+            || !child.child().equals(result.subAgentRunId())
+            || child.requiresSuccess()
+                && (result.structuredOutput() == null
+                    || !"SUCCESS".equals(result.structuredOutput().status().name())))
           throw new DelegationProblem(Code.LOCAL_EXECUTION_FAILED);
         child.adoptLocal(config, () -> guard.check(List.of(), 1));
         return new Result(

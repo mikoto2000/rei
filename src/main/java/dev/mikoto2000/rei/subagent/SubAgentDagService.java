@@ -75,7 +75,9 @@ public final class SubAgentDagService {
       String graphId,
       SubAgentDagSpec spec,
       Map<String, String> children,
-      DagDelegation.Binding binding) {
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          DagDelegation.Binding binding) {
     /** 受け取った情報からSavedPlanを作成する。 */
     public SavedPlan {
       children = Map.copyOf(children);
@@ -375,7 +377,7 @@ public final class SubAgentDagService {
     long deadline = System.nanoTime() + dagTimeout.get().toNanos();
     String forced = null;
     try {
-      if (dispatch != null) dispatch.open(plan, execution);
+      if (dispatch != null) dispatch.open(plan, execution, saved);
       var scope = AgentRunScope.open(owner);
       try (scope) {
         for (int wave = 0; wave < 16; wave++) {

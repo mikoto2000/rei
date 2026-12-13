@@ -1147,7 +1147,7 @@ class ParentActivationTest {
             c.adopt();
             return "fixed";
           };
-      graph.stopNode(0, () -> {});
+      graph.stopNodes(() -> java.util.List.of(0));
       assertThatThrownBy(() -> graph.invoke(0, invoke)).isInstanceOf(IllegalStateException.class);
       assertThat(graph.invoke(1, invoke)).isEqualTo("fixed");
       assertThat(graph.invoke(1, invoke)).isEqualTo("fixed");
