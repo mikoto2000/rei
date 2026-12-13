@@ -1,5 +1,7 @@
 # Phase 8-C1　Goal からの限定委譲
 
+初回の実装記録。選択確定・限定能力・予算移管・復元は [R73〜R76](review-r73-r77.md)、DAG との境界は [R77](review-r73-r77.md#r77) に追記した。
+
 [依頼書](../implementation-briefs/phase-08-c1.md)・[Host 契約](../parent-host-contract.md)・[統合、受け入れ試験、再現方法](phase-08-c1-verification.md)
 
 ## 提供範囲

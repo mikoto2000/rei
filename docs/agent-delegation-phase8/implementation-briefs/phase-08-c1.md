@@ -1,5 +1,7 @@
 # Phase 8-C1 実装依頼　Goal の予算と再評価
 
+[R74 の受け入れ表](../implementation-progress/review-r73-r77.md#r74) を併用する。再評価で元成果を検証し、別 Run は照合に限る。先行 UNKNOWN、物理予算、停止後の業務受領、同一応答の再提示を [R73〜R76 の検証](../implementation-progress/review-r73-r77-verification.md) で固定する。
+
 実装結果は [正規起票、単一開始と復旧手順](../implementation-progress/phase-08-c1.md) と[検証記録](../implementation-progress/phase-08-c1-verification.md)を参照。以下は着手時の依頼。
 
 Goal の再評価でも [原資別の実行上限](../implementation-progress/review-r68-r72.md#r71) と [Caller の責務](../implementation-progress/review-r68-r72.md#r72) を維持してください。権限縮小、旧受付の再提示、同じ原資の競合を試験してください。

@@ -10,4 +10,5 @@
 | 8-B | 同一原資の複数 Standing Grant。[PR #697](https://github.com/mikoto2000/rei/pull/697) で R68〜R72 とともに統合。実環境は NOT READY | [実装と利用手順](phase-08-b.md)・[検証と自己レビュー](phase-08-b-verification.md) |
 | R68〜R72 | 8-B の旧 writer 排除、証跡、現行上限を補強。移行判断を Phase 9 に引き継ぐ | [対応](review-r68-r72.md)・[検証](review-r68-r72-verification.md) |
 | 8-C1 | Goal の限定 Local・Plan HTTP。独立レビュー対象、実環境は NOT READY | [起票と利用手順](phase-08-c1.md)・[検証と自己レビュー](phase-08-c1-verification.md) |
+| R73〜R77 | C1 の開始・予算・復元を補強。最終独立レビュー対象、未統合 | [対応と提供範囲](review-r73-r77.md)・[再検証](review-r73-r77-verification.md) |
 | 8-C2 以降 | 未着手 | [分割計画](../implementation-roadmap.md) |

@@ -1,5 +1,7 @@
 # 永続化・発行順序・復旧
 
+[C1 受領の復元条件](implementation-progress/review-r73-r77.md#r76) を適用する。新規 Goal の ACK 版は通常の履歴整理でも保護し、旧版の不足証拠は補完しない。
+
 8-B は schema 37 の保存構造を維持し、[schema 38](implementation-progress/review-r68-r72.md#r68) で接続世代を検査する。[独立証跡 v2 の保存順序と片側確定](implementation-progress/review-r68-r72.md#r69) と [旧系列を保留する条件](implementation-progress/review-r68-r72.md#r70)を適用する。
 
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。S と C の対応に加え、[R63 の所有実体](implementation-progress/review-r63-r67.md#r63)を検査する。8-A の時点では schema 36 のまま、旧 Local 使用量は小計と不明を表示する。

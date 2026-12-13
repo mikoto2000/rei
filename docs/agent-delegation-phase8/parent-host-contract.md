@@ -1,5 +1,7 @@
 # 親 Run を選択する Host の接続契約（R67）
 
+Goal Host の起票・停止は [R73](implementation-progress/review-r73-r77.md#r73)、予算移管の部分確定は [R75](implementation-progress/review-r73-r77.md#r75)、別 Caller との責務分担は [R77](implementation-progress/review-r73-r77.md#r77) を参照。
+
 8-C1 の [限定接続](implementation-progress/phase-08-c1.md) は構成層が個別 Goal を選択し、独立 chat に限って選択を束縛する。未選択の Goal は汎用親 Host から権限を得ない。新しい既定 Bean は追加しない。
 
 8-B の複数 Grant を使う Host は [全 writer の管理条件](implementation-progress/review-r68-r72.md#r68)を満たし、[管理者審査と実行 Policy](implementation-progress/review-r68-r72.md#r71)を別々に接続する。実行上限の変更も全 root の開始を凍結し、旧 root を閉じてから公開する。所有 lease の解放後は原資ごとの新しい版と再照合が必要。

@@ -1,5 +1,7 @@
 # Phase 8 受け入れ試験
 
+C1・A2・B2・CX は [R74 の対応表](implementation-progress/review-r73-r77.md#r74) と [R73〜R76 の障害注入](implementation-progress/review-r73-r77-verification.md) で具体化した。C2 では [R77](implementation-progress/review-r73-r77.md#r77) の並列予約・受領・停止を追加検証する。
+
 C1、A2、B2、CX の実施範囲と結果は [Goal 統合の検証](implementation-progress/phase-08-c1-verification.md)を参照。
 
 8-B 以降は [R68〜R72 の検証記録](implementation-progress/review-r68-r72-verification.md)にある旧 JVM、予約・発行・現値の部分復元、原資別の上限縮小、保留の各試験を B1〜B4・R58a〜c と併せて実施する。
