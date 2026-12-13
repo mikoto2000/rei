@@ -101,13 +101,13 @@ final class CheckpointParentOrigin implements ParentOrigin {
                       AND c.step BETWEEN 1 AND ? AND c.ordinal=0 AND c.slot='v1:'||c.step||':0'
                       AND s.lease=? AND s.accepted IS NOT NULL AND c.state IN ('CLAIMED','SAVED','ACK')
                       AND (c.admission IS NULL OR c.admission=c.receipt)
-                      AND (c.state='CLAIMED' OR (c.admission=c.receipt AND c.response=? AND c.digest=? AND c.version=1))
+                      AND (c.state='CLAIMED' OR (c.admission=c.receipt AND c.response=? AND c.response<>'' AND c.digest=? AND c.version=1))
                       AND ((c.state<>'ACK' AND g.receipt IS NULL AND s.ack IS NULL) OR
                         (c.state='ACK' AND g.response=c.response AND g.digest=c.digest AND g.version=c.version
                          AND g.revision=s.ack AND s.ack>s.accepted AND c.step<=?
-                         AND EXISTS(SELECT 1 FROM checkpoint_revisions r WHERE r.project=? AND r.task=? AND r.revision=s.ack
+                         AND (?=1 OR EXISTS(SELECT 1 FROM checkpoint_revisions r WHERE r.project=? AND r.task=? AND r.revision=s.ack
                             AND r.event LIKE 'raw-results:%' AND json_extract(r.snapshot,'$.runId')=?
-                            AND json_extract(r.snapshot,'$.sessionId')=?)))
+                            AND json_extract(r.snapshot,'$.sessionId')=?))))
                     """)
                 .params(
                     k.root(),
@@ -119,6 +119,7 @@ final class CheckpointParentOrigin implements ParentOrigin {
                     item.response(),
                     item.digest(),
                     received,
+                    k.authority().startsWith("goal/v1/") ? 1 : 0,
                     k.project(),
                     k.task(),
                     k.parent(),
@@ -433,6 +434,15 @@ final class CheckpointParentOrigin implements ParentOrigin {
         .list()
         .forEach(entry -> result.put(entry.getKey(), entry.getValue()));
     return result;
+  }
+
+  @Override
+  public long confirmedRevision(String root, String request) {
+    return db.sql(
+            "SELECT origin_revision FROM checkpoint_parent_origins WHERE root=? AND intent=? AND confirmed=?")
+        .params(root, request, request)
+        .query(Long.class)
+        .single();
   }
 
   @Override

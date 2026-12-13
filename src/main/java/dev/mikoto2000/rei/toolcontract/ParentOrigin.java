@@ -61,4 +61,6 @@ public interface ParentOrigin {
   java.util.Map<String, String> commands(String root);
 
   boolean closed(String root, String request);
+
+  long confirmedRevision(String root, String request);
 }

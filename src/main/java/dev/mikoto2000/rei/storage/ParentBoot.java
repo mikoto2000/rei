@@ -408,11 +408,11 @@ public final class ParentBoot
       require(
           "REQUESTED".equals(acceptance(k.root()))
               && Files.isRegularFile(done, LinkOption.NOFOLLOW_LINKS)
-              && Files.readString(done).equals(request)
-              && origin.closed(k.root(), request));
+              && Files.readString(done).equals(request));
     } catch (IOException e) {
       throw new IllegalStateException("Goal stop proof unavailable", e);
     }
+    long revision = origin.confirmedRevision(k.root(), request);
     require(
         db.read(c -> {
           try (var q =
@@ -421,10 +421,11 @@ public final class ParentBoot
                       """
                       SELECT 1 FROM delegation_parent_roots r JOIN delegation_parent_stops s USING(root)
                       WHERE r.root=? AND r.state='CLOSED' AND r.epoch=2 AND r.stop_version=1
-                        AND s.version=r.stop_version AND s.request=?
+                        AND s.version=r.stop_version AND s.request=? AND s.origin_revision=?
                       """,
                       k.root(),
-                      request);
+                      request,
+                      revision);
               var row = q.executeQuery()) {
             return row.next();
           }
@@ -469,8 +470,7 @@ public final class ParentBoot
         } catch (RuntimeException e) {
           throw new IllegalStateException("Goal recovery conflict", e);
         }
-      }
-      if (Files.exists(directory.resolve(name(k) + ".done"))) {
+      } else if (Files.exists(directory.resolve(name(k) + ".done"))) {
         String done = Files.readString(directory.resolve(name(k) + ".done"));
         require(origin.closed(k.root(), done));
         require(

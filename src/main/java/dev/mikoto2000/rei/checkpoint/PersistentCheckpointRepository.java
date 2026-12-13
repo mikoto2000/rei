@@ -830,6 +830,24 @@ public class PersistentCheckpointRepository {
    */
   private HistoryCandidates historyCandidates(PersistentCheckpoint incoming) {
     var protectedRevisions = new HashSet<RevisionKey>();
+    // The raw-results revision of a managed Goal remains part of its ACK proof, even after a new
+    // head.
+    if (db.sql(
+                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='checkpoint_parent_steps'")
+            .query(Integer.class)
+            .single()
+        != 0) {
+      protectedRevisions.addAll(
+          db.sql(
+                  """
+                  SELECT p.project,p.task,s.ack FROM checkpoint_parent_origins p
+                  JOIN checkpoint_parent_steps s USING(root)
+                  WHERE p.authority GLOB 'goal/v2/*' AND s.ack IS NOT NULL
+                  """)
+              .query((row, index) ->
+                  new RevisionKey(row.getString(1), row.getString(2), row.getLong(3)))
+              .list());
+    }
     var heads = new HashMap<TaskKey, Long>();
     // Snapshots are self-contained. A live lease or WAITING_APPROVAL never pins an entire task.
     db.sql(

@@ -1091,4 +1091,32 @@ class GoalDelegationTest {
     assertThat(count("agent_goal_attempts")).isOne();
     assertThat(issued).hasValue(1);
   }
+
+  @Test
+  void historyCleanupRetainsTheManagedRawResultsButRemovesOrdinaryHistory() throws Exception {
+    var commands = singleResponse();
+    save(commands);
+    var state = checkpoints.get("project", "task");
+    checkpoints.save(state, state.revision(), "after-the-ack");
+    commands.stop();
+    goals.delegations().close(goal);
+    checkpoints.cleanupHistory(true);
+    assertThat(count("checkpoint_revisions WHERE event='start'")).isZero();
+    assertThat(count("checkpoint_revisions WHERE event LIKE 'raw-results:%'")).isOne();
+    boot.close();
+    boot = new ParentBoot(storage, checkpoints.parentOrigin(), dir.resolve("proof"));
+    goals.delegations().attach(boot);
+    assertThat(goals.delegations().pending(goal.id())).isFalse();
+  }
+
+  @Test
+  void aDifferentStopRevisionCannotAuthorizeCompletion() {
+    var commands = singleResponse();
+    save(commands);
+    commands.stop();
+    goals.delegations().close(goal);
+    storageUpdate("UPDATE delegation_parent_stops SET origin_revision=origin_revision+1");
+    assertThat(goals.delegations().pending(goal.id())).isTrue();
+    assertThat(goals.delegations().progress(goal.id())).containsEntry("integrity", "INCONSISTENT");
+  }
 }
