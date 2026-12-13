@@ -1,5 +1,7 @@
 # Phase 8 受け入れ試験
 
+8-C2 の適用範囲は[単独 DAG の限定 Host](implementation-progress/phase-08-c2.md)。C2・A1・B2・CX、R77 の試験と適用外の組合せは[統合と検証](implementation-progress/phase-08-c2-verification.md)を参照。
+
 C1・A2・B2・CX は [R74 の対応表](implementation-progress/review-r73-r77.md#r74) と [R73〜R76 の障害注入](implementation-progress/review-r73-r77-verification.md) で具体化した。C2 では [R77](implementation-progress/review-r73-r77.md#r77) の並列予約・受領・停止を追加検証する。
 
 C1、A2、B2、CX の実施範囲と結果は [Goal 統合の検証](implementation-progress/phase-08-c1-verification.md)を参照。

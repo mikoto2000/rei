@@ -1,5 +1,7 @@
 # Durable child DAG
 
+以下は従来の SavedPlan v1 の利用手順。別途 [管理 Host が選択する単独 DAG v2](agent-delegation-phase8/implementation-progress/phase-08-c2.md) があり、同じ照会と明示的 resume を利用する。v2 の resume は照合だけを行う。通常配布ではこの Host は無効で、実環境は NOT READY。
+
 `rei.subagents.durable-enabled` と `rei.subagents.dag-enabled` は既定false。
 両方を有効にすると `delegateTaskGraph` が現在のEXCLUSIVE human Project Runの下で
 子の実行依存を扱う。Waiting条件のDependency DAGとは別で、既存SubAgent runner、
