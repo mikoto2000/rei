@@ -670,6 +670,18 @@ public class GoalRepository {
   }
 
   /** 条件に合う対象を一覧にして、呼び出し元が参照できるようにする。 */
+  List<Goal> visibleToShell(String project, String root, String session) {
+    return db.sql(
+            """
+            SELECT * FROM agent_goals a WHERE a.project=? AND ((root=? AND session=?) OR
+              NOT EXISTS (SELECT 1 FROM goal_delegation_origins o WHERE o.goal=a.id))
+            ORDER BY id LIMIT 256
+            """)
+        .params(project, root, session)
+        .query(ROW)
+        .list();
+  }
+
   public List<Goal> list(String project) {
     return transaction.execute(status ->
         db.sql("SELECT * FROM agent_goals WHERE project=? ORDER BY id LIMIT 256")

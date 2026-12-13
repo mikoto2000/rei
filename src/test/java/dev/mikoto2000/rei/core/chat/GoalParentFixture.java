@@ -271,7 +271,13 @@ public final class GoalParentFixture {
       assertThat(output.toString())
           .contains("root=", "generation=", "remainingCalls=", "received=" + (completed ? 1 : 0))
           .doesNotContain(arguments);
+      output.getBuffer().setLength(0);
+      assertThat(cli.execute("list")).isZero();
+      assertThat(output.toString()).contains(goal.id());
       when(projects.currentSessionId()).thenReturn("other");
+      output.getBuffer().setLength(0);
+      assertThat(cli.execute("list")).isZero();
+      assertThat(output.toString()).doesNotContain(goal.id());
       output.getBuffer().setLength(0);
       assertThat(cli.execute("progress", goal.id())).isEqualTo(3);
       assertThat(output.toString()).doesNotContain("root=", "generation=");
@@ -284,33 +290,49 @@ public final class GoalParentFixture {
             .isInstanceOf(RuntimeException.class);
         assertThat(parents).hasValue(1);
         assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isOne();
-        return;
-      }
-      assertThat(finalGoal.status()).as(finalGoal.reason()).isEqualTo("COMPLETED");
-      assertThat(finalGoal.llmCallsUsed()).isEqualTo(3);
-      assertThat(parents).hasValue(2);
-      assertThat(count(data, "goal_delegation_reservations WHERE state='COMMITTED'")).isOne();
-      assertThat(count(data, "goal_delegation_receipts")).isOne();
-      assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isOne();
-      if (mode.equals("last")) {
-        var another = loop.create(owner, "Another review", "unmet.txt", digest, 3, 3);
-        goals
-            .delegations()
-            .select(
-                another,
-                "local-shell",
-                "policy-v1",
-                clock.instant().plusSeconds(120),
-                List.of(arguments),
-                boot,
-                current);
-        loop.run(owner.projectId(), another.id());
-        jobs.remove().run();
-        assertThat(goals.get(owner.projectId(), another.id()).status()).isEqualTo("BLOCKED");
-        assertThat(parents).hasValue(3);
+      } else {
+        assertThat(finalGoal.status()).as(finalGoal.reason()).isEqualTo("COMPLETED");
+        assertThat(finalGoal.llmCallsUsed()).isEqualTo(3);
+        assertThat(parents).hasValue(2);
+        assertThat(count(data, "goal_delegation_reservations WHERE state='COMMITTED'")).isOne();
         assertThat(count(data, "goal_delegation_receipts")).isOne();
-        assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isEqualTo(2);
+        assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isOne();
+        if (mode.equals("last")) {
+          var another = loop.create(owner, "Another review", "unmet.txt", digest, 3, 3);
+          goals
+              .delegations()
+              .select(
+                  another,
+                  "local-shell",
+                  "policy-v1",
+                  clock.instant().plusSeconds(120),
+                  List.of(arguments),
+                  boot,
+                  current);
+          loop.run(owner.projectId(), another.id());
+          jobs.remove().run();
+          assertThat(goals.get(owner.projectId(), another.id()).status()).isEqualTo("BLOCKED");
+          assertThat(parents).hasValue(3);
+          assertThat(count(data, "goal_delegation_receipts")).isOne();
+          assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isEqualTo(2);
+        }
       }
+    }
+    // The synchronous test worker cancelled itself. A new boot has no inherited interrupt.
+    if (mode.equals("stop")) Thread.interrupted();
+    var reopenedGoals = new GoalRepository(data, clock);
+    var reopenedGoal = reopenedGoals.get(owner.projectId(), goal.id());
+    try (var reopened =
+        new ParentBoot(db, checkpoints.parentOrigin(), root.resolve("goal-proof"))) {
+      assertThat(
+              reopened.inspectGoal(
+                  owner.projectId(), owner.conversationId(), reopenedGoal.currentRunId()))
+          .containsEntry("stopFence", "COMMITTED");
+      assertThat(count(data, "goal_delegation_receipts"))
+          .isEqualTo(reopenedGoal.status().equals("COMPLETED") ? 1 : 0);
+      org.assertj.core.api.Assertions.assertThatThrownBy(
+              () -> reopenedGoals.claim(owner.projectId(), goal.id()))
+          .isInstanceOf(RuntimeException.class);
     }
   }
 

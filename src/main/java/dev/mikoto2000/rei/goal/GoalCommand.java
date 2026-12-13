@@ -247,7 +247,9 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
       }
       Object result =
           switch (action) {
-            case "list" -> goals.list(project.id());
+            case "list" ->
+                goals.visibleToShell(
+                    project.id(), project.root().toString(), currentSessionId.get());
             case "show" -> goals.get(project.id(), requiredValue());
             case "progress" -> {
               var status = readProgress.apply(project.id(), requiredValue());
