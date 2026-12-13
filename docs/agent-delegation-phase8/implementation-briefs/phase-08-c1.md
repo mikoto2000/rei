@@ -1,5 +1,7 @@
 # Phase 8-C1 実装依頼　Goal の予算と再評価
 
+実装結果は [正規起票、単一開始と復旧手順](../implementation-progress/phase-08-c1.md) と[検証記録](../implementation-progress/phase-08-c1-verification.md)を参照。以下は着手時の依頼。
+
 Goal の再評価でも [原資別の実行上限](../implementation-progress/review-r68-r72.md#r71) と [Caller の責務](../implementation-progress/review-r68-r72.md#r72) を維持してください。権限縮小、旧受付の再提示、同じ原資の競合を試験してください。
 
 れいの Phase 8-C1 だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../goal-dag-scheduler-dot-integration.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。
