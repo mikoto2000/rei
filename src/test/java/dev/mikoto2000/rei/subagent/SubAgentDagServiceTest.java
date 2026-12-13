@@ -293,4 +293,48 @@ class SubAgentDagServiceTest {
     assertTrue(prompts.size() <= 2);
     assertEquals(outcome.graphId(), service.get(parent, outcome.graphId()).graphId());
   }
+
+  @Test
+  void lastChildFailureRollsBackTheManifestAndEverySiblingBeforeDispatch() throws Exception {
+    setup(false);
+    var db = org.springframework.jdbc.core.simple.JdbcClient.create(source);
+    db.sql(
+            """
+            CREATE TRIGGER refuse_fan_in BEFORE INSERT ON subagent_checkpoints
+            WHEN json_extract(NEW.snapshot,'$.task')='compare evidence'
+            BEGIN SELECT RAISE(ABORT,'fixture'); END
+            """)
+        .update();
+    assertThrows(
+        org.springframework.dao.DataAccessException.class,
+        () -> service.submit(run, spec(SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT)));
+    assertEquals(
+        0, db.sql("SELECT count(*) FROM subagent_checkpoints").query(Integer.class).single());
+    assertTrue(prompts.isEmpty());
+    assertEquals(8, run.sharedLlmReservation().remaining());
+  }
+
+  @Test
+  void independentFollowUpKeepsPlanOrderAndSameTaskHasSeparateChildren() throws Exception {
+    setup(true);
+    var plan =
+        new SubAgentDagSpec(
+            List.of(
+                new SubAgentDagSpec.Node("a", "reviewer", "inspect a", null, List.of()),
+                new SubAgentDagSpec.Node("b", "reviewer", "inspect b", null, List.of()),
+                new SubAgentDagSpec.Node("c", "reviewer", "follow", null, List.of("a")),
+                new SubAgentDagSpec.Node("d", "reviewer", "inspect b", null, List.of("b"))),
+            SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT,
+            2);
+    var outcome = service.submit(run, plan);
+    assertEquals(
+        List.of("a", "b", "c", "d"),
+        outcome.nodes().stream().map(SubAgentDagService.NodeResult::id).toList());
+    assertEquals(
+        List.of("FAILED", "COMPLETED", "BLOCKED", "COMPLETED"),
+        outcome.nodes().stream().map(SubAgentDagService.NodeResult::status).toList());
+    assertEquals(
+        4, outcome.nodes().stream().map(SubAgentDagService.NodeResult::childId).distinct().count());
+    assertEquals(3, prompts.size());
+  }
 }
