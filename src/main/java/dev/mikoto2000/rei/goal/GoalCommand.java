@@ -244,6 +244,10 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
           writer.println("[error] EXECUTION_OWNER_DENIED");
           return 3;
         }
+        if (goal.attempts() > 0 && ("run".equals(action) || "wait-resume".equals(action))) {
+          writer.println("[error] RECONCILE_ONLY Use /goal progress for the original activation");
+          return 6;
+        }
       }
       Object result =
           switch (action) {

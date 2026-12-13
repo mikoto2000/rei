@@ -449,4 +449,55 @@ class GoalDelegationTest {
     assertThat(count("goal_delegation_origins")).isOne();
     commands.stop();
   }
+
+  @Test
+  void lostSlotAndStopConfirmationCannotCreateAReplacement() throws Exception {
+    select();
+    var commands = dispatch().open(owner, "task", () -> {});
+    commands.beforeModel();
+    goals
+        .jdbc()
+        .sql(
+            "CREATE TRIGGER no_slot BEFORE INSERT ON checkpoint_parent_commands BEGIN SELECT RAISE(ABORT,'slot'); END")
+        .update();
+    assertThatThrownBy(() ->
+            commands.accept(
+                "ref", List.of(new ParentCommands.Call("one", "delegateTask", LOCAL)), List.of()))
+        .isInstanceOf(RuntimeException.class);
+    assertThat(count("checkpoint_parent_commands")).isZero();
+    assertThat(count("goal_delegation_reservations")).isZero();
+    goals.jdbc().sql("DROP TRIGGER no_slot").update();
+    goals
+        .jdbc()
+        .sql(
+            "CREATE TRIGGER no_confirm BEFORE UPDATE OF confirmed ON checkpoint_parent_origins BEGIN SELECT RAISE(ABORT,'stop'); END")
+        .update();
+    assertThatThrownBy(() -> goals.delegations().close(goal)).isInstanceOf(RuntimeException.class);
+    assertThat(count("checkpoint_parent_origins WHERE intent IS NOT NULL AND confirmed IS NULL"))
+        .isOne();
+    assertThatThrownBy(commands::beforeModel).isInstanceOf(IllegalStateException.class);
+    goals.jdbc().sql("DROP TRIGGER no_confirm").update();
+    boot.close();
+    boot = new ParentBoot(storage, checkpoints.parentOrigin(), dir.resolve("proof"));
+    assertThat(count("checkpoint_parent_origins WHERE confirmed=intent")).isOne();
+    assertThat(boot.inspectGoal("project", "session", run)).containsEntry("stopFence", "COMMITTED");
+    assertThat(count("goal_delegation_receipts")).isZero();
+    assertThat(issued).hasValue(0);
+  }
+
+  @Test
+  void aChangedDefinitionAfterAdoptionCannotReceiveTheOldVersion() {
+    var commands = accepted();
+    issue(commands);
+    goals
+        .jdbc()
+        .sql("UPDATE agent_goals SET max_calls=max_calls-1 WHERE id=?")
+        .param(goal.id())
+        .update();
+    assertThatThrownBy(() -> save(commands)).isInstanceOf(IllegalStateException.class);
+    assertThat(count("checkpoint_parent_commands WHERE state='SAVED'")).isOne();
+    assertThat(count("goal_delegation_receipts")).isZero();
+    assertThat(issued).hasValue(1);
+    commands.stop();
+  }
 }

@@ -274,6 +274,9 @@ public final class GoalParentFixture {
       output.getBuffer().setLength(0);
       assertThat(cli.execute("list")).isZero();
       assertThat(output.toString()).contains(goal.id());
+      assertThat(cli.execute("run", goal.id())).isEqualTo(6);
+      assertThat(output.toString()).contains("RECONCILE_ONLY");
+      assertThat(jobs).isEmpty();
       when(projects.currentSessionId()).thenReturn("other");
       output.getBuffer().setLength(0);
       assertThat(cli.execute("list")).isZero();

@@ -212,7 +212,13 @@ public final class GoalDelegations {
             .query()
             .singleRow();
     var result = new java.util.LinkedHashMap<>(goal);
-    result.put("recovery", pending(id) ? "RECONCILE_BEFORE_RETRY" : "RECEIVED");
+    String recovery = "RECEIVED";
+    if (pending(id)) {
+      if (goal.get("run") == null && Integer.valueOf(0).equals(goal.get("frozen")))
+        recovery = "NOT_STARTED";
+      else recovery = "RECONCILE_ONLY";
+    }
+    result.put("recovery", recovery);
     return result;
   }
 
