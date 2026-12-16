@@ -1,5 +1,7 @@
 # 親 Run を選択する Host の接続契約（R67）
 
+単独 DAG の [取消と発行の直列化](implementation-progress/review-r78-r82.md#r79)、[予約・会計の確定順](implementation-progress/review-r78-r82.md#r80) は他 Caller に権限を追加しない。
+
 Goal Host の起票・停止は [R73](implementation-progress/review-r73-r77.md#r73)、予算移管の部分確定は [R75](implementation-progress/review-r73-r77.md#r75)、別 Caller との責務分担は [R77](implementation-progress/review-r73-r77.md#r77) を参照。
 
 8-C1 の [限定接続](implementation-progress/phase-08-c1.md) は構成層が個別 Goal を選択し、独立 chat に限って選択を束縛する。未選択の Goal は汎用親 Host から権限を得ない。新しい既定 Bean は追加しない。

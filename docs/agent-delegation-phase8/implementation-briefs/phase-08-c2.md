@@ -1,5 +1,7 @@
 # Phase 8-C2 実装依頼　DAG の依存解放と並列予算
 
+単独 DAG に対する[レビュー後の契約](../implementation-progress/review-r78-r82.md)と[受け入れ試験](../implementation-progress/review-r78-r82-verification.md)を適用する。Goal 配下は R77 に従い閉じておく。
+
 8-C2 の適用範囲は[単独 DAG の限定 Host](../implementation-progress/phase-08-c2.md)。C2・A1・B2・CX、R77 の試験と適用外の組合せは[統合と検証](../implementation-progress/phase-08-c2-verification.md)を参照。
 
 DAG の兄弟 slotでも [原資別の実行上限](../implementation-progress/review-r68-r72.md#r71) と [Caller の責務](../implementation-progress/review-r68-r72.md#r72) を維持してください。権限縮小、旧受付の再提示、同じ原資の競合を試験してください。

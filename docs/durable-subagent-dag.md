@@ -37,3 +37,7 @@ DBは既存 `subagent_checkpoints` のversion 1 JSONへ `kind`、`graphId`、
 `pendingModels` を追加する。旧レコードはCHILD、旧pending booleanは1予約として読む。
 保存graph ID、child所属、結果参照を検証し、別graphの計画差し替えを拒否する。
 ローカルSQLite・fake ChatModelの結合テストで検証し、有料モデルは呼び出していない。
+
+## 限定 Host の管理 DAG
+
+単独の v2 は [R78〜R82](agent-delegation-phase8/implementation-progress/review-r78-r82.md) に従う。宣言済みの先行成果をデータとして引き継ぐのは Local のみ。履歴は getSubAgentGraph の integrity と併読し、resume は照合に限定する。通常の v1 と区別し、既定で実環境には開放しない。

@@ -81,7 +81,7 @@
 |---|---|
 | C の Goal・起票・attempt | ID、Project / Session / principal、元 Run、attempt、定義、revision、世代、必要件数。達成の writer 内で現在の Goal・計画定義も再計算。現在の stage と claim token は稼働中に検査。終了後の token を再利用しない |
 | C の Checkpoint | 元 task、lease owner、step と前 step の ACK 順、slot、ordinal 0、元 input、command / admission receipt、version、response、digest、ACK revision、`raw-results` の run / session。ACK 数、受領数、S から引ける ACK の一致と連続した prefix を検査。受領のない未確定 CLAIMED / SAVED は完了に数えない |
-| S の共通 admission | [GoalAdmissionProof](../../../src/main/java/dev/mikoto2000/rei/storage/GoalAdmissionProof.java) で root と slot から receipt を再計算。Local の元 child と一購読、または Plan の child・Attempt・計画・完了、Grant 系列・版・発火・debit と発行済み Operation の独立証拠を検査。reserved=1 は対応する全 ordinal の C COMMITTED と照合 |
+| S の共通 admission | [GoalAdmissionProof（R81 で ParentAdmissionProof に共通化）](../../../src/main/java/dev/mikoto2000/rei/storage/ParentAdmissionProof.java) で root と slot から receipt を再計算。Local の元 child と一購読、または Plan の child・Attempt・計画・完了、Grant 系列・版・発火・debit と発行済み Operation の独立証拠を検査。reserved=1 は対応する全 ordinal の C COMMITTED と照合 |
 | S の保護応答 | scope 内の元参照から size・SHA-256 を検査して読み、応答文字列の既存方式の digest を計算し C と照合。採用欠落や version 欠落時は代替版を作らない |
 | 独立記録と停止 | [ParentBoot](../../../src/main/java/dev/mikoto2000/rei/storage/ParentBoot.java) が設置、root / child と Key の hash、pending / done、C の確認と S の epoch・stop version・request・元 revision を照合。復元時は既存 R56 の中断停止を同じ request で確定。S に対応しない独立記録でも設置を拒否。復元と達成判断で Grant の履歴・現在投影・独立証拠を検査 |
 | 結果と会計 | 外部終端、観測小計、欠損量、未確認曝露は既存 Operation 台帳と [ParentDiagnostics](../../../src/main/java/dev/mikoto2000/rei/storage/ParentDiagnostics.java) で確認。Goal 受領や親 ACK は Provider 停止・請求確定の証明には使えない |

@@ -4,7 +4,7 @@
 
 [実装進捗](implementation-progress/README.md)と [8-B の検証](implementation-progress/phase-08-b-verification.md)を参照。8-B の [R68〜R72](implementation-progress/review-r68-r72.md) は [PR #697](https://github.com/mikoto2000/rei/pull/697) で統合。[8-C1 の限定 Goal 統合](implementation-progress/phase-08-c1.md)の[初回検証記録](implementation-progress/phase-08-c1-verification.md)に続き、[R73〜R77](implementation-progress/review-r73-r77.md) を [PR #698](https://github.com/mikoto2000/rei/pull/698) で統合した。
 
-8-C2 は[単独 DAG](implementation-progress/phase-08-c2.md) の[検証記録](implementation-progress/phase-08-c2-verification.md)を独立レビューに提出する。Goal 配下の組合せには [R77 の並列予約・停止・受領](implementation-progress/review-r73-r77.md#r77) が別途必要。8-C3 以降は未着手。
+8-C2 は[単独 DAG](implementation-progress/phase-08-c2.md) の[検証記録](implementation-progress/phase-08-c2-verification.md)に続く[独立レビュー対応 R78〜R82](implementation-progress/review-r78-r82.md)と[再検証](implementation-progress/review-r78-r82-verification.md)を参照。Goal 配下の組合せには [R77 の並列予約・停止・受領](implementation-progress/review-r73-r77.md#r77) が別途必要。8-C3 以降は未着手。
 
 8-0 は調査・設計のみ。以下はレビュー対象の実装単位。各行で実装、品質、自己レビュー、独立レビュー、main 統合を一度閉じ、次の依頼を待つ。M / L は変更範囲の相対値。前提「A」はその承認済み契約を含む基準を指す。
 

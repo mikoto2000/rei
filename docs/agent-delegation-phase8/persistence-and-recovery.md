@@ -1,5 +1,7 @@
 # 永続化・発行順序・復旧
 
+管理 DAG は [部分確定時の正本](implementation-progress/review-r78-r82.md#r80) と [履歴と現在証明](implementation-progress/review-r78-r82.md#r81) を区別する。schema 38 を維持し、独立保管域の .dag を復元対象に含める。
+
 [C1 受領の復元条件](implementation-progress/review-r73-r77.md#r76) を適用する。新規 Goal の ACK 版は通常の履歴整理でも保護し、旧版の不足証拠は補完しない。
 
 8-B は schema 37 の保存構造を維持し、[schema 38](implementation-progress/review-r68-r72.md#r68) で接続世代を検査する。[独立証跡 v2 の保存順序と片側確定](implementation-progress/review-r68-r72.md#r69) と [旧系列を保留する条件](implementation-progress/review-r68-r72.md#r70)を適用する。

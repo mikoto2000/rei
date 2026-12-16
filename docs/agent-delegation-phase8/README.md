@@ -4,7 +4,7 @@
 
 8-C1 の [Goal 起票と利用手順](implementation-progress/phase-08-c1.md)・[検証と自己レビュー](implementation-progress/phase-08-c1-verification.md) は初回提出の記録。[R73〜R77 対応](implementation-progress/review-r73-r77.md)と[再検証](implementation-progress/review-r73-r77-verification.md)を含め [PR #698](https://github.com/mikoto2000/rei/pull/698) で統合した。
 
-8-C2 の [単独 DAG](implementation-progress/phase-08-c2.md)・[統合と検証](implementation-progress/phase-08-c2-verification.md) を独立レビューに提出する。Goal 配下の並列実行は選択していない。実環境は NOT READY。8-C3 以降は未着手。
+8-C2 の [単独 DAG](implementation-progress/phase-08-c2.md)・[統合と検証](implementation-progress/phase-08-c2-verification.md) に続く[独立レビュー対応 R78〜R82](implementation-progress/review-r78-r82.md)と[再検証](implementation-progress/review-r78-r82-verification.md)を参照。Goal 配下の並列実行は選択していない。実環境は NOT READY。8-C3 以降は未着手。
 
 8-A の独立レビュー対応は [R63〜R67](implementation-progress/review-r63-r67.md) と[今回の検証](implementation-progress/review-r63-r67-verification.md)を参照。後続の接続条件の正本は[親 Host 契約](parent-host-contract.md)。通常配布では未選択、実環境は NOT READY。
 

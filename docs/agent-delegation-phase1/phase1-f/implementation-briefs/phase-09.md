@@ -61,3 +61,7 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 ## Phase 9 の旧系列と発行所有権
 
 [R70 の正規解消手順](../../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r70)を必須とする。schema 37 の LEGACY_UNRESOLVED、原資不明の全 Plan 保留、旧形式の証跡を含む配備で検証する。[R68 の全 writer](../../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r68) の停止・旧版排除と [R69 の履歴・現在投影・独立領域](../../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r69) の対応を先に証明する。旧 lineage、消費、失効、使用量不明、UNKNOWN、外部曝露を保全し、管理者審査と将来分の人間決定を分離する。片側復元、切り戻しと二重発行禁止を実証する。欠落時は保留を維持し、有効化、旧受付の撤去、旧データ処分を個別に判定する。
+
+## 管理 DAG の履歴移行
+
+[R78〜R82](../../../agent-delegation-phase8/implementation-progress/review-r78-r82.md) に従う。M・C・S と独立保管域の片側復元、版違い、旧履歴を区別する。移行で権限や欠落証跡を再生成せず、使用済み枠、未確認曝露、固定受領を保持する。
