@@ -101,6 +101,17 @@ class AgentScheduleDispatcherTest {
 
   /** 時刻と期間の解釈で、指定した条件に対する結果と状態の変化を確認する。 */
   @Test
+  void missingManagedDefinitionCannotRouteTheActionToChat() {
+    var c = org.springframework.jdbc.core.simple.JdbcClient.create(
+        new DriverManagerDataSource("jdbc:sqlite:" + dir.resolve("schedule.db")));
+    c.sql("UPDATE agent_schedules SET id='timer-managed-orphan' WHERE id=?").param(id).update();
+    var ordinary = new AtomicInteger();
+    dispatcher(true, true, (entry, done) -> ordinary.incrementAndGet()).tick();
+    assertEquals(0, ordinary.get());
+    assertEquals("SCHEDULED", c.sql("SELECT status FROM agent_schedules").query(String.class).single());
+  }
+
+  @Test
   void neitherDefaultDisabledNorDisabledPolicyCanDispatch() {
     var calls = new AtomicInteger();
     var a = dispatcher(false, true, (entry, done) -> calls.incrementAndGet());

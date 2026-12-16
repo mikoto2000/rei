@@ -89,6 +89,8 @@ public class PersistentAgentScheduler
    */
   public record History(String status, Instant timestamp, String detail) {}
 
+  final ScheduleReceipts receipts;
+
   /** データベースへのアクセス。 */
   private final JdbcClient db;
 
@@ -154,10 +156,11 @@ public class PersistentAgentScheduler
     db.sql(
             "CREATE TABLE IF NOT EXISTS agent_schedule_history(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL,status TEXT NOT NULL,timestamp INTEGER NOT NULL,detail TEXT NOT NULL)")
         .update();
+    receipts = new ScheduleReceipts(source, db, transaction, clock);
   }
 
   /** 行。 */
-  private static final RowMapper<Entry> ROW =
+  static final RowMapper<Entry> ROW =
       (rs, n) ->
           new Entry(
               new ScheduledAgentTask(
@@ -206,11 +209,11 @@ public class PersistentAgentScheduler
       throw new IllegalArgumentException("Execute time must be now..366 days in the future");
     var task =
         new ScheduledAgentTask(
-            "timer-" + UUID.randomUUID(), createdAt, executeAt, action, conversationId);
+            (receipts.registering.isBound() ? "timer-managed-" : "timer-") + UUID.randomUUID(), createdAt, executeAt, action, conversationId);
     transaction.executeWithoutResult(status -> {
       int count =
           db.sql(
-                  "INSERT INTO agent_schedules(id,created,due,action,session,project,root,status) SELECT ?,?,?,?,?,?,?,'PENDING' WHERE (SELECT COUNT(*) FROM agent_schedules WHERE project=? AND status IN ('PENDING','SCHEDULED','RUNNING','WAITING_EVENT'))<256")
+                  "INSERT INTO agent_schedules(id,created,due,action,session,project,root,status) SELECT ?,?,?,?,?,?,?,'PENDING' WHERE (SELECT COUNT(*) FROM agent_schedules WHERE project=? AND status IN ('PENDING','SCHEDULED','RUNNING','WAITING_EVENT','ARMED'))<256")
               .params(
                   task.id(),
                   task.createdAt().toEpochMilli(),
@@ -330,6 +333,7 @@ public class PersistentAgentScheduler
     db.sql("UPDATE agent_schedules SET status='SCHEDULED',due=?,run=NULL WHERE id=?")
         .params(due.toEpochMilli(), id)
         .update();
+    if (ScheduleReceipts.managed(id)) receipts.advance(id, due);
     history(id, "SCHEDULED", reason);
   }
 
@@ -591,7 +595,7 @@ public class PersistentAgentScheduler
       throw new IllegalArgumentException("Owning project is required");
     return db
         .sql(
-            "SELECT * FROM agent_schedules WHERE project=? AND session=? AND status IN ('PENDING','SCHEDULED','RUNNING','WAITING_EVENT') ORDER BY due,id LIMIT 256")
+            "SELECT * FROM agent_schedules WHERE id NOT GLOB 'timer-managed-*' AND project=? AND session=? AND status IN ('PENDING','SCHEDULED','RUNNING','WAITING_EVENT','ARMED') ORDER BY due,id LIMIT 256")
         .params(owner.projectId(), owner.conversationId())
         .query(ROW)
         .list()
@@ -603,7 +607,7 @@ public class PersistentAgentScheduler
   /** 条件に合う対象を一覧にして、呼び出し元が参照できるようにする。 */
   public List<Entry> list(String project) {
     return db.sql(
-            "SELECT * FROM agent_schedules WHERE project=? ORDER BY created DESC,id LIMIT 256")
+            "SELECT * FROM agent_schedules WHERE id NOT GLOB 'timer-managed-*' AND project=? ORDER BY created DESC,id LIMIT 256")
         .param(project)
         .query(ROW)
         .list();
@@ -615,7 +619,7 @@ public class PersistentAgentScheduler
     if (limit < 1 || limit > 101)
       throw new IllegalArgumentException("Invalid projection page limit");
     return db.sql(
-            "SELECT * FROM agent_schedules WHERE project=:project AND root=:root AND (:session IS NULL OR session=:session) AND id>:after ORDER BY id LIMIT :limit")
+            "SELECT * FROM agent_schedules WHERE id NOT GLOB 'timer-managed-*' AND project=:project AND root=:root AND (:session IS NULL OR session=:session) AND id>:after ORDER BY id LIMIT :limit")
         .param("project", project)
         .param("root", root)
         .param("session", session)
@@ -628,7 +632,7 @@ public class PersistentAgentScheduler
   /** 時刻と期間の解釈で用いる作成別実行を返す。 */
   public List<Entry> createdByRun(String project, String root, String session, String run) {
     return db.sql(
-            "SELECT * FROM agent_schedules WHERE project=:project AND root=:root AND session=:session AND creator_run=:run ORDER BY id LIMIT 101")
+            "SELECT * FROM agent_schedules WHERE id NOT GLOB 'timer-managed-*' AND project=:project AND root=:root AND session=:session AND creator_run=:run ORDER BY id LIMIT 101")
         .param("project", project)
         .param("root", root)
         .param("session", session)
@@ -640,7 +644,7 @@ public class PersistentAgentScheduler
   /** 時刻と期間の解釈で用いるタスク起点を返す。 */
   public Optional<Entry> taskOrigin(String project, String root, String session, String run) {
     return db.sql(
-            "SELECT * FROM agent_schedules WHERE project=:project AND root=:root AND session=:session AND (run=:run OR id IN (SELECT id FROM agent_schedule_history WHERE status='RUNNING' AND detail=:run)) ORDER BY id LIMIT 1")
+            "SELECT * FROM agent_schedules WHERE id NOT GLOB 'timer-managed-*' AND project=:project AND root=:root AND session=:session AND (run=:run OR id IN (SELECT id FROM agent_schedule_history WHERE status='RUNNING' AND detail=:run)) ORDER BY id LIMIT 1")
         .param("project", project)
         .param("root", root)
         .param("session", session)
@@ -661,7 +665,8 @@ public class PersistentAgentScheduler
 
   /** 指定された対象の情報を、呼び出し元が参照できる形で返す。 */
   public Entry get(String project, String id) {
-    return db.sql("SELECT * FROM agent_schedules WHERE project=? AND id=?")
+    if (receipts.internal.isBound()) return receipts.entry(project, id);
+    return db.sql("SELECT * FROM agent_schedules WHERE id NOT GLOB 'timer-managed-*' AND project=? AND id=?")
         .params(project, id)
         .query(ROW)
         .optional()
@@ -749,7 +754,7 @@ public class PersistentAgentScheduler
   }
 
   /** 時刻と期間の解釈に関する状態の遷移を処理する。 */
-  private void transition(String project, String id, String from, String to) {
+  void transition(String project, String id, String from, String to) {
     transaction.executeWithoutResult(status -> {
       get(project, id);
       if (db.sql("UPDATE agent_schedules SET status=? WHERE project=? AND id=? AND status=?")
@@ -764,18 +769,21 @@ public class PersistentAgentScheduler
   public Optional<Entry> claimDue() {
     expireEventWaits();
     if (!db.sql(
-            "SELECT EXISTS(SELECT 1 FROM agent_schedules candidate WHERE candidate.status='SCHEDULED' AND candidate.due<=? AND NOT EXISTS(SELECT 1 FROM agent_schedules active WHERE active.project=candidate.project AND active.session=candidate.session AND active.status='RUNNING'))")
+            "SELECT EXISTS(SELECT 1 FROM agent_schedules candidate WHERE (candidate.status='SCHEDULED' AND candidate.id NOT GLOB 'timer-managed-*' OR candidate.status='ARMED' AND candidate.id GLOB 'timer-managed-*') AND candidate.due<=? AND NOT EXISTS(SELECT 1 FROM agent_schedules active WHERE active.project=candidate.project AND active.session=candidate.session AND active.status='RUNNING'))")
         .param(clock.millis())
         .query(Boolean.class)
         .single()) return Optional.empty();
     return transaction.execute(status -> {
       var result =
           db.sql(
-                  "UPDATE agent_schedules SET status='RUNNING',run=? WHERE id=(SELECT candidate.id FROM agent_schedules candidate WHERE candidate.status='SCHEDULED' AND candidate.due<=? AND NOT EXISTS(SELECT 1 FROM agent_schedules active WHERE active.project=candidate.project AND active.session=candidate.session AND active.status='RUNNING') ORDER BY candidate.due,candidate.id LIMIT 1) AND status='SCHEDULED' RETURNING *")
+                  "UPDATE agent_schedules SET status='RUNNING',run=? WHERE id=(SELECT candidate.id FROM agent_schedules candidate WHERE (candidate.status='SCHEDULED' AND candidate.id NOT GLOB 'timer-managed-*' OR candidate.status='ARMED' AND candidate.id GLOB 'timer-managed-*') AND candidate.due<=? AND NOT EXISTS(SELECT 1 FROM agent_schedules active WHERE active.project=candidate.project AND active.session=candidate.session AND active.status='RUNNING') ORDER BY candidate.due,candidate.id LIMIT 1) AND status IN ('SCHEDULED','ARMED') RETURNING *")
               .params(UUID.randomUUID().toString(), clock.millis())
               .query(ROW)
               .optional();
-      result.ifPresent(entry -> history(entry.task().id(), "RUNNING", entry.runId()));
+      result.ifPresent(entry -> {
+        history(entry.task().id(), "RUNNING", entry.runId());
+        if (ScheduleReceipts.managed(entry.task().id())) receipts.claim(entry);
+      });
       return result;
     });
   }
@@ -811,6 +819,8 @@ public class PersistentAgentScheduler
 
   /** 終了時に必要な状態を反映し、処理を完了させる。 */
   public void finish(Entry claim, String state, String detail) {
+    if (ScheduleReceipts.managed(claim.task().id()) && !receipts.internal.isBound())
+      throw new IllegalStateException("Managed schedule requires its result receipt");
     if (!Set.of("COMPLETED", "FAILED", "CANCELLED").contains(state))
       throw new IllegalArgumentException("Invalid terminal status");
     transaction.executeWithoutResult(status -> {
@@ -871,7 +881,7 @@ public class PersistentAgentScheduler
   }
 
   /** 過去の記録を、条件に従って参照できる形で返す。 */
-  private void history(String id, String status, String detail) {
+  void history(String id, String status, String detail) {
     db.sql("INSERT INTO agent_schedule_history(id,status,timestamp,detail) VALUES(?,?,?,?)")
         .params(id, status, clock.millis(), preview(detail))
         .update();
