@@ -346,6 +346,7 @@ public final class PlanShellActivations {
                   activation.attempt(),
                   java.time.Instant.now(),
                   Integer.toString(calls));
+            if (command != null) command.transferring(true);
             return 0;
           });
       if (held == 0) {
@@ -395,6 +396,7 @@ public final class PlanShellActivations {
                 Integer.toString(calls));
           return null;
         });
+        if (command != null) command.transferring(false);
       }
       return activation.run();
     });

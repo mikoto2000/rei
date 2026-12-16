@@ -74,6 +74,8 @@ public interface ParentCommands {
 
     void stopNodes(Supplier<List<Integer>> close);
 
+    boolean transferPending();
+
     void locked(Runnable action);
 
     void project(int index, java.util.function.Consumer<Projection> receive);
@@ -128,7 +130,12 @@ public interface ParentCommands {
 
     void requireProjection(Runnable check);
 
-    boolean reserveLocal(java.util.function.BooleanSupplier reserve);
+    default boolean reserveLocal(java.util.function.BooleanSupplier reserve) {
+      return reserveLocal(() -> true, reserve);
+    }
+
+    boolean reserveLocal(
+        java.util.function.BooleanSupplier available, java.util.function.BooleanSupplier reserve);
 
     default boolean requiresSuccess() {
       return false;

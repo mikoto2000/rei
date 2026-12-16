@@ -209,6 +209,13 @@ public final class DagDelegation {
     }
   }
 
+  private final AtomicBoolean accountingFailure = new AtomicBoolean();
+
+  boolean uncertain() {
+    var active = commands;
+    return accountingFailure.get() || active != null && active.transferPending();
+  }
+
   boolean closing() {
     return closing.get();
   }
@@ -293,7 +300,11 @@ public final class DagDelegation {
 
   // Only called under the parent's outer fence after publication. No M transaction spans C or S.
   private void current() {
-    require(!closing.get() && clock.millis() < binding.expires() && installation.installed());
+    require(
+        !closing.get()
+            && !uncertain()
+            && clock.millis() < binding.expires()
+            && installation.installed());
 
     host.active().run();
     authority.run();
@@ -390,6 +401,7 @@ public final class DagDelegation {
     // A saved S response can outlive the M write. Retry only that projection, under all
     // original guards, while the graph is still live. No callback or budget entry here.
     if (!closing()
+        && !uncertain()
         && batch.status() != ParallelSubAgentDelegator.Status.TIMEOUT
         && batch.status() != ParallelSubAgentDelegator.Status.CANCELLED)
       for (var request : requests)
@@ -556,45 +568,59 @@ public final class DagDelegation {
     private boolean flushed;
 
     public synchronized void recordTotalTokens(Integer total) {
-      samples.add(total);
-      host.parent().recordTotalTokens(total);
+      sample(() -> {
+        samples.add(total);
+        host.parent().recordTotalTokens(total);
+      });
     }
 
     public synchronized void recordLocalTokens(Integer amount) {
-      if (amount == null) incomplete = true;
-      else {
-        local = Math.addExact(local, amount);
-        known = true;
+      sample(() -> {
+        if (amount == null) incomplete = true;
+        else {
+          local = Math.addExact(local, amount);
+          known = true;
+        }
+        host.parent().recordLocalTokens(amount);
+      });
+    }
+
+    private void sample(Runnable update) {
+      try {
+        update.run();
+      } catch (RuntimeException | Error failure) {
+        accountingFailure.set(true);
+        throw failure;
       }
-      host.parent().recordLocalTokens(amount);
     }
 
     // The S ledger is authoritative, including after stop. Never charge the parent again
     // while folding Local increments or transferring separate Plan operation samples to M.
     void flush() {
       if (flushed) return;
+      commands.locked(() ->
+          sample(() -> {
+            var row = child(node);
+            if (!"RUNNING".equals(row.status()) || row.pendingModels() == 0) return;
+            memory.atomic(() -> {
+              synchronized (this) {
+                if (!routes.containsKey(node) && known) samples.add(local);
+                for (int i = 0; i < row.pendingModels(); i++) {
+                  Integer total = i < samples.size() ? samples.get(i) : null;
+                  memory.tokens(row.id(), row.run(), total);
+                  memory.tokens(graph, expected.get(graph).run(), total);
+                }
+                if (incomplete && known) {
+                  memory.unknownUsage(row.id(), row.run());
+                  memory.unknownUsage(graph, expected.get(graph).run());
+                }
+              }
+              return null;
+            });
+            remember(graph);
+            remember(row.id());
+          }));
       flushed = true;
-      commands.locked(() -> {
-        var row = child(node);
-        if (!"RUNNING".equals(row.status()) || row.pendingModels() == 0) return;
-        memory.atomic(() -> {
-          synchronized (this) {
-            if (!routes.containsKey(node) && known) samples.add(local);
-            for (int i = 0; i < row.pendingModels(); i++) {
-              Integer total = i < samples.size() ? samples.get(i) : null;
-              memory.tokens(row.id(), row.run(), total);
-              memory.tokens(graph, expected.get(graph).run(), total);
-            }
-            if (incomplete && known) {
-              memory.unknownUsage(row.id(), row.run());
-              memory.unknownUsage(graph, expected.get(graph).run());
-            }
-          }
-          return null;
-        });
-        remember(graph);
-        remember(row.id());
-      });
     }
   }
 

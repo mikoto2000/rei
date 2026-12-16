@@ -105,6 +105,18 @@ class DelegationShellIntegrationTest {
     exercise(true, true);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"deny", "rollback", "committed", "flush", "sample"})
+  void graphDoesNotIssueAnIndependentChildAfterAnUncertainTransfer(String fault) throws Exception {
+    graphMode = "fault-" + fault;
+    exercise(true, true);
+  }
+
+  private boolean fault() {
+    return graphMode != null && graphMode.startsWith("fault-");
+  }
+
   private String graphMode;
   private final java.util.Queue<String> observed =
       new java.util.concurrent.ConcurrentLinkedQueue<>();
@@ -267,7 +279,8 @@ class DelegationShellIntegrationTest {
                     boolean first = request.getUserMessage().getText().contains("first-branch");
                     return Flux.defer(() -> {
                       both.countDown();
-                      if ("last".equals(graphMode) || "serial".equals(graphMode)) return chunks;
+                      if (fault() || "last".equals(graphMode) || "serial".equals(graphMode))
+                        return chunks;
                       if (first && "rejected".equals(graphMode))
                         return reactor.core.publisher.Mono.fromFuture(release)
                             .thenMany(
@@ -369,6 +382,38 @@ class DelegationShellIntegrationTest {
       var shared =
           new dev.mikoto2000.rei.llm.OutputLimitRunBudget(
               0, "last".equals(graphMode) ? 1 : modelLoop && !"quota".equals(graphMode) ? 4 : 2);
+      if (fault()) {
+        shared = org.mockito.Mockito.spy(shared);
+        var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        org.mockito.Mockito.doAnswer(
+                invocation -> {
+                  if (!first.compareAndSet(true, false)) return invocation.callRealMethod();
+                  if (graphMode.equals("fault-deny")) return false;
+                  var result = invocation.callRealMethod();
+                  org.springframework.transaction.support.TransactionSynchronizationManager
+                      .registerSynchronization(
+                          new org.springframework.transaction.support.TransactionSynchronization() {
+                            @Override
+                            public void beforeCommit(boolean readOnly) {
+                              if (graphMode.equals("fault-rollback"))
+                                throw new IllegalStateException("M rollback");
+                            }
+
+                            @Override
+                            public void afterCommit() {
+                              if (graphMode.equals("fault-committed"))
+                                throw new IllegalStateException("M commit ack lost");
+                            }
+                          });
+                  return result;
+                })
+            .when(shared)
+            .tryConsumeLlmCall();
+        if (graphMode.equals("fault-sample"))
+          org.mockito.Mockito.doThrow(new IllegalStateException("sample"))
+              .when(shared)
+              .recordLocalTokens(org.mockito.Mockito.anyInt());
+      }
       var execution =
           new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
               "parent",
@@ -506,7 +551,7 @@ class DelegationShellIntegrationTest {
             "closed".equals(graphMode)
                 ? dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy.FAIL_FAST
                 : dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT,
-            "serial".equals(graphMode) ? 1 : 2);
+            fault() || "serial".equals(graphMode) ? 1 : 2);
     var revoked = new java.util.concurrent.atomic.AtomicBoolean();
     var selected =
         new java.util.concurrent.atomic.AtomicReference<
@@ -536,6 +581,40 @@ class DelegationShellIntegrationTest {
           .isOne();
       return;
     }
+    if (fault()) {
+      boolean observedFault = graphMode.equals("fault-flush") || graphMode.equals("fault-sample");
+      if (graphMode.equals("fault-flush"))
+        f.m
+            .sql(
+                """
+                CREATE TRIGGER fail_usage BEFORE UPDATE ON subagent_checkpoints WHEN
+                json_extract(NEW.snapshot,'$.kind')='GRAPH' AND json_extract(NEW.snapshot,'$.consumedTokens')>0
+                BEGIN SELECT RAISE(ABORT,'usage unavailable'); END
+                """)
+            .update();
+      var result = graph.execute();
+      assertThat(calls).hasValue(observedFault ? 1 : 0);
+      assertThat(f.count("SELECT count(*) FROM delegation_parent_admissions")).isOne();
+      assertThat(f.count("SELECT local_reserved FROM delegation_parent_admissions"))
+          .isEqualTo(observedFault ? 1 : 2);
+      assertThat(f.count("SELECT count(*) FROM delegation_operations")).isZero();
+      assertThat(f.count("SELECT count(*) FROM delegation_parent_roots WHERE stop_version=1"))
+          .isOne();
+      assertThat(f.run.sharedLlmReservation().remaining())
+          .isEqualTo(graphMode.equals("fault-deny") ? 4 : 3);
+      var state = f.memory.get(f.run.runContext(), graph.id());
+      assertThat(state.consumedCalls())
+          .isEqualTo(observedFault || graphMode.equals("fault-committed") ? 1 : 0);
+      assertThat(state.status()).isEqualTo("UNKNOWN");
+      assertThat(result.progress().usageUnknown()).isTrue();
+      if (graphMode.equals("fault-flush")) {
+        assertThat(f.count("SELECT local_tokens FROM delegation_parent_admissions")).isEqualTo(80);
+        assertThat(state.consumedTokens()).isZero();
+      }
+      assertThat(graph.execute()).isEqualTo(result);
+      assertThat(calls).hasValue(observedFault ? 1 : 0);
+      return;
+    }
     if ("before".equals(graphMode)) {
       graph.stop();
       org.assertj.core.api.Assertions.assertThatThrownBy(graph::execute)
@@ -549,6 +628,7 @@ class DelegationShellIntegrationTest {
       assertThat(calls).hasValue(1);
       assertThat(f.memory.get(f.run.runContext(), result.graphId()).consumedCalls()).isOne();
       assertThat(f.count("SELECT sum(local_calls) FROM delegation_parent_admissions")).isOne();
+      assertThat(f.count("SELECT sum(local_reserved) FROM delegation_parent_admissions")).isOne();
       return;
     }
     if ("projection".equals(graphMode)) {

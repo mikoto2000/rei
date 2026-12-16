@@ -28,6 +28,12 @@ public final class ParentActivation implements ParentCommands.Dag {
   private final java.util.concurrent.ConcurrentHashMap<String, Runnable> permissions =
       new java.util.concurrent.ConcurrentHashMap<>();
   private volatile boolean stopped;
+  private volatile boolean transferPending;
+
+  public boolean transferPending() {
+    return transferPending;
+  }
+
   private final java.util.Set<String> cancelled = new java.util.HashSet<>();
   private final java.util.Map<String, String> claimed = new java.util.HashMap<>();
   private final java.util.Map<String, ParentOrigin.GraphEntry> graphEntries =
@@ -99,7 +105,10 @@ public final class ParentActivation implements ParentCommands.Dag {
         key,
         authority,
         () -> {
-          if (dag() && !slots.isEmpty()) verifyNodes();
+          if (dag() && !slots.isEmpty()) {
+            require(!transferPending);
+            verifyNodes();
+          }
           return work.get();
         });
   }
@@ -481,6 +490,13 @@ public final class ParentActivation implements ParentCommands.Dag {
     private String budgetAttempt;
     private String budgetPlan;
 
+    // Only changed inside the root's outer fence. Any exceptional exit between
+    // intent and acknowledgement must block the next guard, including another slot.
+    void transferring(boolean pending) {
+      requireScope();
+      if (dag()) transferPending = pending;
+    }
+
     boolean reserve(int ordinal, java.util.function.BooleanSupplier parent) {
       return source == null
           ? parent.getAsBoolean()
@@ -713,8 +729,10 @@ public final class ParentActivation implements ParentCommands.Dag {
       require(permissions.putIfAbsent(slot.receipt(), check) == null);
     }
 
-    public boolean reserveLocal(java.util.function.BooleanSupplier reserve) {
+    public boolean reserveLocal(
+        java.util.function.BooleanSupplier available, java.util.function.BooleanSupplier reserve) {
       return guard(() -> {
+        if (dag() && !available.getAsBoolean()) return false;
         boot.childWitness(key, slot.receipt());
         boot.db.transaction(c -> {
           touch(c);
@@ -725,6 +743,7 @@ public final class ParentActivation implements ParentCommands.Dag {
                       slot.receipt(),
                       child)
                   == 1);
+          transferring(true);
           return null;
         });
         if (!reserve(1, reserve)) return false;
@@ -739,6 +758,7 @@ public final class ParentActivation implements ParentCommands.Dag {
                   == 1);
           return null;
         });
+        transferring(false);
         return true;
       });
     }

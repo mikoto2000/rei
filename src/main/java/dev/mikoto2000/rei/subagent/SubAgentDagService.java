@@ -440,8 +440,13 @@ public final class SubAgentDagService {
                           Duration.ofNanos(Math.min(left, Duration.ofSeconds(120).toNanos())),
                           plan.spec().failurePolicy() == SubAgentDagSpec.FailurePolicy.FAIL_FAST,
                           dispatch));
-          if (dispatch != null && dispatch.closing()) {
-            repository.ownerLost(saved.id(), execution);
+          if (dispatch != null && (dispatch.closing() || dispatch.uncertain())) {
+            dispatch.stop();
+            repository.atomic(() -> {
+              if (dispatch.uncertain()) repository.unknownUsage(saved.id(), execution);
+              repository.ownerLost(saved.id(), execution);
+              return null;
+            });
             return get(owner, saved.id());
           }
           if (batch.status() == ParallelSubAgentDelegator.Status.REJECTED) {
