@@ -18,6 +18,10 @@ final class ParentAdmissionProof {
     return read(db, k, verifyScopes, "goal", null);
   }
 
+  static void verifyDag(StorageDatabase db, Key k, java.util.Set<String> scopes) {
+    read(db, k, scopes, "dag", null);
+  }
+
   static String dag(StorageDatabase db, Key k, java.util.function.Consumer<String> witness) {
     var references = new ArrayList<Object>();
     var evidence = read(db, k, null, "dag", references);
@@ -95,13 +99,31 @@ final class ParentAdmissionProof {
             try (var q =
                     statement(
                         c,
-                        "SELECT id FROM delegation_operations WHERE attempt_id=? ORDER BY id LIMIT 17",
+                        "SELECT id,ordinal,epoch,payload_digest,intent_at,state,result_ref,validated_ref,observed_tokens FROM delegation_operations WHERE attempt_id=? ORDER BY id LIMIT 17",
                         attempt);
                 var rows = q.executeQuery()) {
               while (rows.next()) {
                 require(++operations <= r.getInt("calls") && held == 1);
                 witness.requireIssued(rows.getString(1));
-                if (references != null) references.add(List.of(attempt, rows.getString(1)));
+                if (references != null) {
+                  references.add(
+                      List.of(
+                          attempt,
+                          rows.getString(1),
+                          rows.getString(2),
+                          rows.getString(3),
+                          rows.getString(4),
+                          rows.getString(5)));
+                  if (adopted) {
+                    require("TERMINAL".equals(rows.getString(6)));
+                    references.add(
+                        java.util.Arrays.asList(
+                            rows.getString(6),
+                            rows.getString(7),
+                            rows.getString(8),
+                            rows.getString(9)));
+                  }
+                }
               }
             }
             require(!adopted || operations > 0);

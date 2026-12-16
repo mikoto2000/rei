@@ -29,9 +29,10 @@ public final class ParentActivation implements ParentCommands.Dag {
       new java.util.concurrent.ConcurrentHashMap<>();
   private volatile boolean stopped;
   private volatile boolean transferPending;
+  private volatile boolean usageFailed;
 
   public boolean transferPending() {
-    return transferPending;
+    return transferPending || usageFailed;
   }
 
   private final java.util.Set<String> cancelled = new java.util.HashSet<>();
@@ -114,7 +115,7 @@ public final class ParentActivation implements ParentCommands.Dag {
         authority,
         () -> {
           if (dag() && !slots.isEmpty()) {
-            require(!transferPending);
+            require(!transferPending());
             verifyNodes();
           }
           return work.get();
@@ -721,9 +722,18 @@ public final class ParentActivation implements ParentCommands.Dag {
       });
     }
 
+    private void recordUsage(StorageDatabase.Work<Void> write) {
+      try {
+        boot.db.transaction(write);
+      } catch (RuntimeException | Error problem) {
+        if (dag()) usageFailed = true;
+        throw problem;
+      }
+    }
+
     public void usage(Integer tokens) {
       if (tokens != null && tokens >= 0)
-        boot.db.transaction(c -> {
+        recordUsage(c -> {
           require(
               update(
                       c,
@@ -744,7 +754,7 @@ public final class ParentActivation implements ParentCommands.Dag {
     }
 
     public void confirmUsage(int total) {
-      boot.db.transaction(c -> {
+      recordUsage(c -> {
         require(
             update(
                     c,

@@ -531,7 +531,10 @@ public final class DagDelegation {
             return result.output();
           });
       costs.flush();
-      pendingProjection.add(id);
+      commands.locked(() -> {
+        require("RUNNING".equals(child(id).status()));
+        pendingProjection.add(id);
+      });
       project(id);
       pendingProjection.remove(id);
       return new SubAgentResult(

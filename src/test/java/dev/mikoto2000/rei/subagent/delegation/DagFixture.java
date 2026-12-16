@@ -280,5 +280,18 @@ final class DagFixture implements AutoCloseable {
       assertThat(reader.sharedLlmReservation().remaining()).isEqualTo(8);
       change("UPDATE delegation_parent_admissions SET version=1");
     }
+    java.nio.file.Path pending;
+    try (var files = Files.list(proof)) {
+      pending = files.filter(p -> p.toString().endsWith(".pending")).findFirst().orElseThrow();
+    }
+    Files.delete(pending);
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> {
+              try (var damaged = new ParentBoot(db, checkpoints.parentOrigin(), proof)) {
+                damaged.installed();
+              }
+            })
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(pending).doesNotExist();
   }
 }

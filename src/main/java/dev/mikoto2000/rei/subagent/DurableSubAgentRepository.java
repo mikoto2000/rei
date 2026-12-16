@@ -284,7 +284,7 @@ public final class DurableSubAgentRepository {
       throw new IllegalArgumentException("Invalid child page");
     return db
         .sql(
-            "SELECT snapshot FROM subagent_checkpoints WHERE json_extract(snapshot,'$.project')=? AND json_extract(snapshot,'$.root')=? AND json_extract(snapshot,'$.session')=? ORDER BY id LIMIT ? OFFSET ?")
+            "SELECT snapshot FROM subagent_checkpoints WHERE json_extract(snapshot,'$.project')=? AND json_extract(snapshot,'$.root')=? AND json_extract(snapshot,'$.session')=? AND json_extract(snapshot,'$.baseline') NOT GLOB 'dag/v2/*' ORDER BY id LIMIT ? OFFSET ?")
         .params(owner.projectId(), root(owner), owner.conversationId(), limit, offset)
         .query(String.class)
         .list()

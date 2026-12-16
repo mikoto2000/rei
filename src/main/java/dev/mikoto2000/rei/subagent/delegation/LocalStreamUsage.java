@@ -73,7 +73,16 @@ final class LocalStreamUsage {
     lastReported = true;
     if (subtotal != null && current == subtotal) return;
     int increment = current - (subtotal == null ? 0 : subtotal);
-    child.usage(current);
+    try {
+      child.usage(current);
+    } catch (RuntimeException failure) {
+      // The stream already delivered this observation. Do not lose it or replay the delta.
+      subtotal = current;
+      boolean forward = !transferFailed && increment > 0;
+      transferFailed = true;
+      if (forward) parent.recordLocalTokens(increment);
+      throw failure;
+    }
     subtotal = current;
     // S is the evidence owner. Never replay an increment after an ambiguous parent write.
     if (increment > 0 && !transferFailed) {

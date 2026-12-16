@@ -156,7 +156,10 @@ public final class SubAgentRunner {
   /** 補助エージェントへの委譲で用いる永続化された子を返す。 */
   public DurableSubAgentRepository.Checkpoint durableChild(AgentRunContext owner, String id) {
     if (durable == null) throw new IllegalArgumentException("Durable SubAgents disabled");
-    return durable.get(owner, id);
+    var child = durable.get(owner, id);
+    if (child.baseline().startsWith("dag/v2/"))
+      throw new IllegalArgumentException("Use getSubAgentGraph for managed DAG history");
+    return child;
   }
 
   /** 現在の状態と保存された記録の整合を取るため、永続化されたを照合する。 */

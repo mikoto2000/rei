@@ -147,7 +147,7 @@ public class SubAgentTools {
   /** 中断した作業を引き継ぐため、補助エージェント関連図を再開する。 */
   @Tool(
       description =
-          "Only for exact current human request: subagent graph resume GRAPH_ID REVISION. Resume remaining children with original budget and current revision; never replay unknown Tool side effects.")
+          "Only for exact current human request: subagent graph resume GRAPH_ID REVISION. Managed DAG v2 only checks history and integrity. For v1, resume remaining children with original budget and current revision; never replay unknown Tool side effects.")
   public SubAgentDagService.Outcome resumeSubAgentGraph(
       String graphId, long revision, ToolContext context) {
     return graph().resume(execution(context), graphId, revision);

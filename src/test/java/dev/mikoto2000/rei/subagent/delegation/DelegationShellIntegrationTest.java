@@ -107,7 +107,7 @@ class DelegationShellIntegrationTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"deny", "rollback", "committed", "flush", "sample"})
+      strings = {"deny", "rollback", "committed", "flush", "sample", "storage"})
   void graphDoesNotIssueAnIndependentChildAfterAnUncertainTransfer(String fault) throws Exception {
     graphMode = "fault-" + fault;
     exercise(true, true);
@@ -425,6 +425,42 @@ class DelegationShellIntegrationTest {
       if (graphMode != null) {
         try (var fixture = new DagFixture(root, db, execution)) {
           graph(fixture, administration, calls);
+          if ("fault-storage".equals(graphMode)) assertThat(shared.totalTokens()).isPositive();
+          if ("history".equals(graphMode)) {
+            var props = new dev.mikoto2000.rei.subagent.SubAgentProperties();
+            props.setDurableEnabled(true);
+            runner.configureDurable(props, fixture.memory);
+            var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+            beans.registerSingleton("graphs", fixture.graphs);
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                tools,
+                "graphService",
+                beans.getBeanProvider(dev.mikoto2000.rei.subagent.SubAgentDagService.class));
+            var toolContext =
+                new org.springframework.ai.chat.model.ToolContext(
+                    Map.of(
+                        dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, fixture.run));
+            assertThat(tools.listDurableSubAgents(0, 10, toolContext)).isEmpty();
+            for (var id :
+                fixture.m.sql("SELECT id FROM subagent_checkpoints").query(String.class).list())
+              org.assertj.core.api.Assertions.assertThatThrownBy(
+                      () -> tools.getDurableSubAgent(id, toolContext))
+                  .isInstanceOf(IllegalArgumentException.class);
+            var group =
+                fixture
+                    .m
+                    .sql(
+                        "SELECT id FROM subagent_checkpoints WHERE json_extract(snapshot,'$.kind')='GRAPH'")
+                    .query(String.class)
+                    .single();
+            fixture
+                .m
+                .sql("UPDATE subagent_checkpoints SET revision=revision-1 WHERE id=?")
+                .param(group)
+                .update();
+            assertThat(tools.getSubAgentGraph(group, toolContext).integrity())
+                .isEqualTo("INCONSISTENT");
+          }
         }
         return;
       }
@@ -582,7 +618,20 @@ class DelegationShellIntegrationTest {
       return;
     }
     if (fault()) {
-      boolean observedFault = graphMode.equals("fault-flush") || graphMode.equals("fault-sample");
+      boolean storageFailure = graphMode.equals("fault-storage");
+      boolean observedFault =
+          graphMode.equals("fault-flush") || graphMode.equals("fault-sample") || storageFailure;
+      if (storageFailure)
+        f.db.transaction(c -> {
+          try (var st = c.createStatement()) {
+            st.executeUpdate(
+                """
+                CREATE TRIGGER fail_local BEFORE UPDATE OF local_tokens ON delegation_parent_admissions
+                WHEN NEW.slot='dag/v1/0/A' BEGIN SELECT RAISE(ABORT,'accounting unavailable'); END
+                """);
+            return null;
+          }
+        });
       if (graphMode.equals("fault-flush"))
         f.m
             .sql(
@@ -607,6 +656,9 @@ class DelegationShellIntegrationTest {
           .isEqualTo(observedFault || graphMode.equals("fault-committed") ? 1 : 0);
       assertThat(state.status()).isEqualTo("UNKNOWN");
       assertThat(result.progress().usageUnknown()).isTrue();
+      if (storageFailure) {
+        assertThat(f.count("SELECT local_unknown FROM delegation_parent_admissions")).isOne();
+      }
       if (graphMode.equals("fault-flush")) {
         assertThat(f.count("SELECT local_tokens FROM delegation_parent_admissions")).isEqualTo(80);
         assertThat(state.consumedTokens()).isZero();

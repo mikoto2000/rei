@@ -1982,6 +1982,47 @@ class PlanShellExecutionTest {
                         fixture.count(
                             "SELECT count(*) FROM delegation_parent_admissions WHERE local_calls=1 AND adopted=1"))
                     .isOne();
+              if (dagMode.equals("mixed-order")) {
+                assertThat(result.integrity()).isEqualTo("MATCHED");
+                fixture
+                    .c
+                    .sql("UPDATE checkpoint_parent_commands SET slot='foreign' WHERE call_id='a'")
+                    .update();
+                assertThat(graph.execute().integrity()).isEqualTo("INCONSISTENT");
+                output.getBuffer().setLength(0);
+                assertThat(
+                        shell.execute(
+                            "activation", "show", result.progress().root(), "--format", "json"))
+                    .as(output.toString())
+                    .isZero();
+                assertThat(
+                        JSON.readTree(output.toString())
+                            .path("data")
+                            .path("admissionIntegrity")
+                            .asString())
+                    .isEqualTo("INCONSISTENT");
+                assertThat(wire).hasSize(2 + issued);
+                fixture
+                    .c
+                    .sql(
+                        "UPDATE checkpoint_parent_commands SET slot='dag/v1/0/a' WHERE call_id='a'")
+                    .update();
+                assertThat(graph.execute().integrity()).isEqualTo("MATCHED");
+                fixture.db.transaction(c -> {
+                  try (var st = c.createStatement()) {
+                    assertThat(
+                            st.executeUpdate(
+                                """
+                                UPDATE delegation_operations SET validated_ref=NULL WHERE attempt_id IN
+                                (SELECT attempt FROM delegation_parent_admissions WHERE path='dag' AND adopted=1)
+                                """))
+                        .isOne();
+                    return null;
+                  }
+                });
+                assertThat(graph.execute().integrity()).isEqualTo("INCONSISTENT");
+                assertThat(wire).hasSize(2 + issued);
+              }
               if (dagMode.equals("disconnect"))
                 assertThat(
                         fixture.count(

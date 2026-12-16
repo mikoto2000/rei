@@ -493,6 +493,16 @@ public final class ParentBoot
     var scopes = new java.util.HashSet<String>();
     for (Key k : roots) {
       expected.add(name(k));
+      if (k.authority().startsWith("dag/v1/")) {
+        ParentAdmissionProof.verifyDag(db, k, scopes);
+        if (Files.exists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS))
+          requireStop(k);
+        else if (db.read(
+                c ->
+                    GrantBook.count(
+                        c, "SELECT count(*) FROM delegation_parent_stops WHERE root=?", k.root()))
+            > 0) require("REQUESTED".equals(acceptance(k.root())));
+      }
       if (k.authority().startsWith("goal/")) {
         try {
           origin.verifyGoal(k, ParentAdmissionProof.read(db, k, scopes));
