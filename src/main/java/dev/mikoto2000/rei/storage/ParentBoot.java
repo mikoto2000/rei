@@ -299,11 +299,20 @@ public final class ParentBoot
   }
 
   @Override
-  public ParentActivation openFiring(String project, String session, String parent, String receipt,
-      String authority, Runnable current) {
+  public ParentActivation openFiring(
+      String project,
+      String session,
+      String parent,
+      String receipt,
+      String authority,
+      Runnable current) {
     require(receipt.matches("[0-9a-f]{64}") && authority.matches("scheduler/v1/[0-9a-f]{64}"));
-    // The owner of snapshots and grants remains the delegator. The service is bound in C and authority.
-    return openRoot(new Key(receipt,project,session,"local-shell",parent,receipt,authority),current,null);
+    // The owner of snapshots and grants remains the delegator. The service is bound in C and
+    // authority.
+    return openRoot(
+        new Key(receipt, project, session, "local-shell", parent, receipt, authority),
+        current,
+        null);
   }
 
   @Override
@@ -502,7 +511,7 @@ public final class ParentBoot
     for (Key k : roots) {
       expected.add(name(k));
       if (k.authority().startsWith("dag/v1/") || ParentAdmissionProof.scheduled(k)) {
-        ParentAdmissionProof.verifyDag(db, k, scopes);
+        ParentAdmissionProof.verifyBatch(db, k, scopes);
         if (Files.exists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS))
           requireStop(k);
         else if (db.read(
@@ -704,18 +713,23 @@ public final class ParentBoot
     }
   }
 
-  void sealDag(Key k, String memoryDigest) {
+  void sealBatch(Key k, String memoryDigest) {
     require(inside() && k == checked && memoryDigest.matches("[0-9a-f]{64}"));
-    record(name(k) + (ParentAdmissionProof.scheduled(k) ? ".schedule" : ".dag"), memoryDigest + "." + dagDigest(k));
+    record(
+        name(k) + (ParentAdmissionProof.scheduled(k) ? ".schedule" : ".dag"),
+        memoryDigest + "." + batchDigest(k));
   }
 
-  private String dagDigest(Key k) {
+  private String batchDigest(Key k) {
     var hash = ParentActivation.digest(k);
     checkFile(name(k), hash);
     var admissions =
-        ParentAdmissionProof.dag(db, k, receipt -> checkFile("child-" + receipt, hash));
+        ParentAdmissionProof.batch(db, k, receipt -> checkFile("child-" + receipt, hash));
     return ParentActivation.digest(
-        java.util.List.of("dag-proof/v1", origin.dagHistory(k), admissions));
+        java.util.List.of(
+            ParentAdmissionProof.scheduled(k) ? "scheduler-proof/v1" : "dag-proof/v1",
+            origin.dagHistory(k),
+            admissions));
   }
 
   private void checkFile(String name, String value) {
@@ -732,15 +746,17 @@ public final class ParentBoot
   // This read does not acquire a live lease, issue a witness or scan unrelated Grant histories.
   @Override
   public String inspectDag(String project, String session, String root, String memoryDigest) {
-    return inspectBatch(project,session,root,memoryDigest,"dag/v1/");
+    return inspectBatch(project, session, root, memoryDigest, "dag/v1/");
   }
 
   @Override
-  public String inspectFiring(String project,String session,String root,String digest) {
-    return inspectBatch(project,session,root,java.util.Objects.requireNonNull(digest),"scheduler/v1/");
+  public String inspectFiring(String project, String session, String root, String digest) {
+    return inspectBatch(
+        project, session, root, java.util.Objects.requireNonNull(digest), "scheduler/v1/");
   }
 
-  private String inspectBatch(String project,String session,String root,String memoryDigest,String prefix) {
+  private String inspectBatch(
+      String project, String session, String root, String memoryDigest, String prefix) {
     synchronized (mutex) {
       if (!installed() || changing || failed) return "UNVERIFIED";
       try {
@@ -769,7 +785,8 @@ public final class ParentBoot
                     row.getString(3));
               }
             });
-        var file = directory.resolve(name(k) + (ParentAdmissionProof.scheduled(k) ? ".schedule" : ".dag"));
+        var file =
+            directory.resolve(name(k) + (ParentAdmissionProof.scheduled(k) ? ".schedule" : ".dag"));
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS) || live.containsKey(k))
           return "UNVERIFIED";
         requireStop(k);
@@ -778,7 +795,7 @@ public final class ParentBoot
         require(
             sealed.matches("[0-9a-f]{64}[.][0-9a-f]{64}")
                 && (memoryDigest == null || sealed.substring(0, 64).equals(memoryDigest))
-                && sealed.substring(65).equals(dagDigest(k)));
+                && sealed.substring(65).equals(batchDigest(k)));
         return "MATCHED";
       } catch (RuntimeException | IOException unavailable) {
         return "INCONSISTENT";

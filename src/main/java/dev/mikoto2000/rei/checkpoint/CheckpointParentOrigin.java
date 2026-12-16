@@ -153,13 +153,17 @@ final class CheckpointParentOrigin implements ParentOrigin {
 
   private long head(Key k) {
     if (k.authority().startsWith("scheduler/v1/"))
-      return db.sql("""
-          SELECT f.generation FROM agent_schedule_firings f JOIN agent_schedule_bindings b USING(id)
-          JOIN agent_schedules a USING(id)
-          WHERE f.receipt=? AND f.run=? AND f.state='DISPATCHING' AND f.generation=b.generation
-            AND f.revision=b.revision AND f.due=b.due AND a.due=f.due AND a.run=f.run AND a.status='RUNNING'
-            AND a.project=? AND a.session=? AND b.delegator=? AND b.service='rei-scheduler'
-          """).params(k.task(),k.parent(),k.project(),k.session(),k.principal()).query(Long.class).single();
+      return db.sql(
+              """
+              SELECT f.generation FROM agent_schedule_firings f JOIN agent_schedule_bindings b USING(id)
+              JOIN agent_schedules a USING(id)
+              WHERE f.receipt=? AND f.run=? AND f.state='DISPATCHING' AND f.generation=b.generation
+                AND f.revision=b.revision AND f.due=b.due AND a.due=f.due AND a.run=f.run AND a.status='RUNNING'
+                AND a.project=? AND a.session=? AND b.delegator=? AND b.service='rei-scheduler'
+              """)
+          .params(k.task(), k.parent(), k.project(), k.session(), k.principal())
+          .query(Long.class)
+          .single();
     return db.sql(
             """
             SELECT h.revision FROM checkpoint_heads h JOIN checkpoint_revisions r USING(project,task,revision)
@@ -282,9 +286,15 @@ final class CheckpointParentOrigin implements ParentOrigin {
               .query(Long.class)
               .single();
       if (k.authority().startsWith("scheduler/v1/")) {
-        require(step==1);
+        require(step == 1);
         db.sql("INSERT INTO checkpoint_parent_steps(root,step,head,lease,event) VALUES(?,?,?,?,?)")
-            .params(k.root(),step,expected,PersistentCheckpointRepository.OWNER,"schedule:"+k.task()).update();
+            .params(
+                k.root(),
+                step,
+                expected,
+                PersistentCheckpointRepository.OWNER,
+                "schedule:" + k.task())
+            .update();
         return step;
       }
       require(

@@ -72,8 +72,8 @@ public record DelegationCliResult(int exitCode, Envelope envelope) {
     return make(code, code.name(), detail, List.of(), null);
   }
 
-  public static DelegationCliResult status(Code code,Object data){
-    return make(code,code.name(),data,List.of(),null);
+  public static DelegationCliResult status(Code code, Object data) {
+    return make(code, code.name(), data, List.of(), null);
   }
 
   private static DelegationCliResult make(

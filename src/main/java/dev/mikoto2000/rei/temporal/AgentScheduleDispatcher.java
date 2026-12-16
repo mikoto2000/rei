@@ -70,7 +70,7 @@ public class AgentScheduleDispatcher {
   private record ScheduleOperations(
       java.util.function.Supplier<java.util.Optional<PersistentAgentScheduler.Entry>> claimDue,
       java.util.function.Predicate<PersistentAgentScheduler.Entry> activeClaim,
-      java.util.function.BiConsumer<PersistentAgentScheduler.Entry,Runnable> managed,
+      java.util.function.BiConsumer<PersistentAgentScheduler.Entry, Runnable> managed,
       FinishSchedule finish,
       java.util.function.BiFunction<String, String, PersistentAgentScheduler.Entry> find,
       ReconcileSchedule reconcile) {
@@ -309,8 +309,8 @@ public class AgentScheduleDispatcher {
       claim = next.get();
       currentClaim.set(claim);
       var owned = claim;
-      if(ScheduleReceipts.managed(owned.task().id())){
-        scheduleOperations.managed().accept(owned,()->release(owned));
+      if (ScheduleReceipts.managed(owned.task().id())) {
+        scheduleOperations.managed().accept(owned, () -> release(owned));
         return;
       }
       Consumer<ChatExecutionResult> completed =
@@ -344,7 +344,9 @@ public class AgentScheduleDispatcher {
       else gateway.dispatch(owned, completed);
     } catch (RuntimeException error) {
       try {
-        if (claim != null && !ScheduleReceipts.managed(claim.task().id()) && scheduleOperations.activeClaim().test(claim))
+        if (claim != null
+            && !ScheduleReceipts.managed(claim.task().id())
+            && scheduleOperations.activeClaim().test(claim))
           scheduleOperations.finish().finish(claim, "FAILED", error.getMessage());
       } finally {
         if (claim == null) busy.set(false);

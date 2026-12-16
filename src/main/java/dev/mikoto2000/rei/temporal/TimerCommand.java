@@ -27,14 +27,15 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
 
   /** プロジェクト一覧。 */
   private final Supplier<String> currentProjectId;
+
   private final Supplier<String> currentSession;
   private final Supplier<ScheduleDelegations> managedService;
 
-  @Option(names="--managed",description="本人の管理対象予定を照会・操作します")
+  @Option(names = "--managed", description = "本人の管理対象予定を照会・操作します")
   boolean managed;
 
-  @Option(names="--format",defaultValue="text",description="管理対象予定の出力形式 text / json")
-  String format;
+  @Option(names = "--format", defaultValue = "text", description = "管理対象予定の出力形式 text / json")
+  String format = "text";
 
   /** 実行先の振り分け。 */
   @FunctionalInterface
@@ -90,8 +91,8 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
       PersistentAgentScheduler scheduler,
       ProjectService projects,
       AgentScheduleDispatcher dispatcher) {
-    this.currentSession=()->projects.currentSessionId();
-    this.managedService=()->scheduler.managedService();
+    this.currentSession = () -> projects.currentSessionId();
+    this.managedService = () -> scheduler.managedService();
     this.listSchedules = project -> scheduler.list(project);
     this.describeSchedule =
         (project, id) ->
@@ -122,8 +123,9 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
   public Integer call() {
     var writer = output == null ? CommandOutput.from(spec.commandLine().getOut()) : output;
     try {
-      if(managed || id!=null && ScheduleReceipts.managed(id))return managed(writer);
-      if(!"text".equals(format))throw new IllegalArgumentException("Use --managed for structured delegation diagnostics");
+      if (managed || id != null && ScheduleReceipts.managed(id)) return managed(writer);
+      if (!"text".equals(format))
+        throw new IllegalArgumentException("Use --managed for structured delegation diagnostics");
       String project = currentProjectId.get();
       Object result =
           switch (action) {
@@ -161,39 +163,49 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
     }
   }
 
-  /** 時刻と期間の解釈で用いる必須識別子を返す。 */
   private int managed(CommandOutput writer) {
     dev.mikoto2000.rei.subagent.DelegationCliResult result;
     try {
-      var service=managedService.get();
-      if(service==null)throw new DelegationProblem(Code.EXECUTION_DISABLED);
-      service.verifyShell(currentProjectId.get(),currentSession.get());
-      if(!List.of("json","text").contains(format))throw new DelegationProblem(Code.INVALID_FORMAT);
-      if("list".equals(action)){
-        result=dev.mikoto2000.rei.subagent.DelegationCliResult.status(Code.OK,service.list());
+      var service = managedService.get();
+      if (service == null) throw new DelegationProblem(Code.EXECUTION_DISABLED);
+      service.verifyShell(currentProjectId.get(), currentSession.get());
+      if (!List.of("json", "text").contains(format))
+        throw new DelegationProblem(Code.INVALID_FORMAT);
+      if ("list".equals(action)) {
+        result = dev.mikoto2000.rei.subagent.DelegationCliResult.status(Code.OK, service.list());
       } else {
-        var timer=requiredId();
-        if(("stop".equals(action)||"reconcile".equals(action)) && (expectedRunId==null || expectedRunId.isBlank()))
+        var timer = requiredId();
+        if (("stop".equals(action) || "reconcile".equals(action))
+            && (expectedRunId == null || expectedRunId.isBlank()))
           throw new DelegationProblem(Code.INVALID_ARGUMENTS);
-        switch(action) {
+        switch (action) {
           case "activate" -> service.activate(timer);
           case "cancel" -> service.cancel(timer);
-          case "stop" -> service.stop(timer,expectedRunId);
-          case "reconcile" -> service.reconcile(timer,expectedRunId);
-          case "show","history" -> { }
+          case "stop" -> service.stop(timer, expectedRunId);
+          case "reconcile" -> {
+            if (acknowledgeUncertain) service.acknowledge(timer, expectedRunId);
+            else service.reconcile(timer, expectedRunId);
+          }
+          case "show", "history" -> {}
           default -> throw new DelegationProblem(Code.INVALID_ARGUMENTS);
         }
-        var data=service.show(timer);
-        result=dev.mikoto2000.rei.subagent.DelegationCliResult.status(
-          Boolean.TRUE.equals(data.get("held")) ? Code.OUTCOME_UNKNOWN : Code.OK,data);
+        var data = service.show(timer);
+        result =
+            dev.mikoto2000.rei.subagent.DelegationCliResult.status(
+                Boolean.TRUE.equals(data.get("held")) ? Code.OUTCOME_UNKNOWN : Code.OK, data);
       }
-    } catch(RuntimeException error) {
-      var problem=DelegationProblem.find(error);
-      result=dev.mikoto2000.rei.subagent.DelegationCliResult.status(problem==null?Code.CONFLICT:problem.code(),java.util.Map.of());
+    } catch (RuntimeException error) {
+      var problem = DelegationProblem.find(error);
+      result =
+          dev.mikoto2000.rei.subagent.DelegationCliResult.status(
+              problem == null ? Code.CONFLICT : problem.code(), java.util.Map.of());
     }
-    writer.println("json".equals(format)
-        ? tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(result.envelope())
-        : dev.mikoto2000.rei.event.CredentialRedactor.redact(result.envelope().toString()));
+    writer.println(
+        "json".equals(format)
+            ? tools.jackson.databind.json.JsonMapper.builder()
+                .build()
+                .writeValueAsString(result.envelope())
+            : dev.mikoto2000.rei.event.CredentialRedactor.redact(result.envelope().toString()));
     return result.exitCode();
   }
 

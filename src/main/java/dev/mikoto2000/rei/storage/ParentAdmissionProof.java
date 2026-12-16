@@ -26,11 +26,11 @@ final class ParentAdmissionProof {
     return scheduled(k) ? "scheduler" : "dag";
   }
 
-  static void verifyDag(StorageDatabase db, Key k, java.util.Set<String> scopes) {
+  static void verifyBatch(StorageDatabase db, Key k, java.util.Set<String> scopes) {
     read(db, k, scopes, path(k), null);
   }
 
-  static String dag(StorageDatabase db, Key k, java.util.function.Consumer<String> witness) {
+  static String batch(StorageDatabase db, Key k, java.util.function.Consumer<String> witness) {
     var references = new ArrayList<Object>();
     var evidence = read(db, k, null, path(k), references);
     for (var item : evidence) witness.accept(item.receipt());

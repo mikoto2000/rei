@@ -97,16 +97,16 @@ public class PersistentAgentScheduler
   }
 
   synchronized void install(ScheduleDelegations selected) {
-    if(managed!=null) throw new IllegalStateException("Schedule Host already installed");
-    managed=selected;
+    if (managed != null) throw new IllegalStateException("Schedule Host already installed");
+    managed = selected;
   }
 
-  void dispatchManaged(Entry claim,Runnable done) {
-    var selected=managed;
-    if(selected==null) {
-      history(claim.task().id(),"UNVERIFIED","Host unavailable");
+  void dispatchManaged(Entry claim, Runnable done) {
+    var selected = managed;
+    if (selected == null) {
+      history(claim.task().id(), "UNVERIFIED", "Host unavailable");
       done.run();
-    } else selected.dispatch(claim,done);
+    } else selected.dispatch(claim, done);
   }
 
   /** データベースへのアクセス。 */
@@ -227,7 +227,11 @@ public class PersistentAgentScheduler
       throw new IllegalArgumentException("Execute time must be now..366 days in the future");
     var task =
         new ScheduledAgentTask(
-            (receipts.registering.isBound() ? "timer-managed-" : "timer-") + UUID.randomUUID(), createdAt, executeAt, action, conversationId);
+            (receipts.registering.isBound() ? "timer-managed-" : "timer-") + UUID.randomUUID(),
+            createdAt,
+            executeAt,
+            action,
+            conversationId);
     transaction.executeWithoutResult(status -> {
       int count =
           db.sql(
@@ -348,6 +352,7 @@ public class PersistentAgentScheduler
 
   /** 指定された時刻や条件で実行できるよう、次を予約する。 */
   private void scheduleNext(String id, Instant due, String reason) {
+    if (ScheduleReceipts.managed(id) && receipts.cancelled(id)) return;
     db.sql("UPDATE agent_schedules SET status='SCHEDULED',due=?,run=NULL WHERE id=?")
         .params(due.toEpochMilli(), id)
         .update();
@@ -684,7 +689,8 @@ public class PersistentAgentScheduler
   /** 指定された対象の情報を、呼び出し元が参照できる形で返す。 */
   public Entry get(String project, String id) {
     if (receipts.internal.isBound()) return receipts.entry(project, id);
-    return db.sql("SELECT * FROM agent_schedules WHERE id NOT GLOB 'timer-managed-*' AND project=? AND id=?")
+    return db.sql(
+            "SELECT * FROM agent_schedules WHERE id NOT GLOB 'timer-managed-*' AND project=? AND id=?")
         .params(project, id)
         .query(ROW)
         .optional()
@@ -798,11 +804,19 @@ public class PersistentAgentScheduler
               .params(UUID.randomUUID().toString(), clock.millis())
               .query(ROW)
               .optional();
-      result.ifPresent(entry -> {
-        history(entry.task().id(), "RUNNING", entry.runId());
-        if (ScheduleReceipts.managed(entry.task().id())) receipts.claim(entry);
+      return result.filter(entry -> {
+        var id = entry.task().id();
+        history(id, "RUNNING", entry.runId());
+        if (!ScheduleReceipts.managed(id) || receipts.claim(entry)) return true;
+        ScheduleReceipts.require(
+            db.sql(
+                        "UPDATE agent_schedules SET status='UNKNOWN' WHERE id=? AND run=? AND status='RUNNING'")
+                    .params(id, entry.runId())
+                    .update()
+                == 1);
+        history(id, "UNKNOWN", "Invalid timer binding");
+        return false;
       });
-      return result;
     });
   }
 

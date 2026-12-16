@@ -67,10 +67,20 @@ class DelegationShellIntegrationTest {
   private String scheduleMode;
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"ok","finish","stop","witness","policy","claim","restore","boot","budget","missing"})
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "ok", "finish", "stop", "witness", "policy", "claim", "restore", "boot", "budget",
+        "missing", "race", "early", "active", "history", "usage", "storage", "edited", "expired",
+        "receipt", "lost", "root", "cron", "ack", "commit", "unsealed", "future"
+      })
   void scheduledLocalUsesTheOriginalReceipt(String mode) throws Exception {
-    scheduleMode=mode;
-    exercise(true,false);
+    scheduleMode = mode;
+    exercise(true, false);
+  }
+
+  @org.junit.jupiter.api.Test
+  void lostStartHistoryBlocksTheOriginalFiring() throws Exception {
+    scheduledLocalUsesTheOriginalReceipt("origin");
   }
 
   private boolean incomplete;
@@ -379,8 +389,9 @@ class DelegationShellIntegrationTest {
       var owner =
           new dev.mikoto2000.rei.core.chat.AgentRunContext(
               "parent", "session", root, projectService.currentContext().id());
-      if (scheduleMode!=null) {
-        dev.mikoto2000.rei.temporal.ScheduleFixture.local(root,db,owner,administration,calls,scheduleMode);
+      if (scheduleMode != null) {
+        dev.mikoto2000.rei.temporal.ScheduleFixture.local(
+            root, db, owner, administration, calls, scheduleMode);
         return;
       }
       if (goalCase) {

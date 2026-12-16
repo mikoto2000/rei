@@ -25,8 +25,13 @@ public interface ParentCommands {
 
     String dagRoot(String project, String session, String parent, String task, String graph);
 
-    Batch openFiring(String project, String session, String parent, String receipt,
-        String authority, Runnable current);
+    Batch openFiring(
+        String project,
+        String session,
+        String parent,
+        String receipt,
+        String authority,
+        Runnable current);
 
     String inspectFiring(String project, String session, String root, String digest);
 
@@ -67,9 +72,16 @@ public interface ParentCommands {
     void receive(long step);
   }
 
-  /** Selected only by the installing Host. The binding includes the pinned configuration and disclosure. */
-  record Review(dev.mikoto2000.rei.tooldelivery.ReadingRun owner, Call input, String binding,
-      Runnable current, Execute execute) {}
+  /**
+   * Selected only by the installing Host. The binding includes the pinned configuration and
+   * disclosure.
+   */
+  record Review(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
+      Call input,
+      String binding,
+      Runnable current,
+      Execute execute) {}
 
   @FunctionalInterface
   interface Execute {

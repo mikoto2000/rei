@@ -140,7 +140,8 @@ public final class ParentActivation implements ParentCommands.Dag {
                     FROM delegation_parent_admissions a LEFT JOIN delegation_shell_activations s ON s.attempt=a.attempt
                     WHERE a.root=? AND a.path=?
                   """,
-                  root(), path());
+                  root(),
+                  path());
           var r = query.executeQuery()) {
         while (r.next()) {
           var id = r.getString(1);
@@ -287,7 +288,7 @@ public final class ParentActivation implements ParentCommands.Dag {
   public void seal(String memoryDigest) {
     require(batch());
     boot.requireScope(key, authority);
-    boot.sealDag(key, memoryDigest);
+    boot.sealBatch(key, memoryDigest);
   }
 
   public void locked(Runnable action) {
@@ -336,8 +337,7 @@ public final class ParentActivation implements ParentCommands.Dag {
           batch()
               ? scheduled() ? "scheduler/v1/0" : ParentCommands.Dag.slot(batch.size(), call.id())
               : "v1:" + step + ":" + batch.size();
-      String receipt =
-          digest(List.of(root(), path(), slot));
+      String receipt = digest(List.of(root(), path(), slot));
       batch.add(
           new Slot(slot, receipt, digest(List.of(key, "delegateTask/v1", input(call))), call.id()));
     }
