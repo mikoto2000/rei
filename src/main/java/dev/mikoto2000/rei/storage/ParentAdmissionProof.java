@@ -99,7 +99,7 @@ final class ParentAdmissionProof {
             try (var q =
                     statement(
                         c,
-                        "SELECT id,ordinal,epoch,payload_digest,intent_at,state,result_ref,validated_ref,observed_tokens FROM delegation_operations WHERE attempt_id=? ORDER BY id LIMIT 17",
+                        "SELECT id,ordinal,epoch,payload_digest,intent_at,state,result_ref,validated_ref FROM delegation_operations WHERE attempt_id=? ORDER BY id LIMIT 17",
                         attempt);
                 var rows = q.executeQuery()) {
               while (rows.next()) {
@@ -114,14 +114,12 @@ final class ParentAdmissionProof {
                           rows.getString(3),
                           rows.getString(4),
                           rows.getString(5)));
+                  // Late usage is appendable even after adoption. GrantProof owns its accounting.
                   if (adopted) {
                     require("TERMINAL".equals(rows.getString(6)));
                     references.add(
                         java.util.Arrays.asList(
-                            rows.getString(6),
-                            rows.getString(7),
-                            rows.getString(8),
-                            rows.getString(9)));
+                            rows.getString(6), rows.getString(7), rows.getString(8)));
                   }
                 }
               }

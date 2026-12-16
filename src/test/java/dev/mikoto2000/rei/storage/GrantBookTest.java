@@ -1233,7 +1233,8 @@ class GrantBookTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings = {"manual", "dag", "policy"})
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"manual", "dag", "policy", "claimed", "late"})
   void dagAndConcurrentCallersCannotSplitTheLastSharedSlot(String race) throws Exception {
     var grant = activate(A, "first", 2, 2);
     var prior = reserve(pending("spent", null));
@@ -1257,6 +1258,7 @@ class GrantBookTest {
                 java.nio.file.Files.createDirectory(base.resolve("proof")));
         var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
       var roots = new java.util.ArrayList<ParentActivation>();
+      var closing = new java.util.concurrent.atomic.AtomicBoolean();
       for (int i = 0; i < (race.equals("dag") ? 2 : 1); i++) {
         var task = "task" + i;
         var run = "run" + i;
@@ -1274,7 +1276,18 @@ class GrantBookTest {
                     + "\",\"status\":\"RUNNING\"}")
             .update();
         assertThat(repo.acquire("a", task, run)).isTrue();
-        var graph = boot.openDag("a", "s", run, task, "graph" + i, "revision", () -> {});
+        var graph =
+            boot.openDag(
+                "a",
+                "s",
+                run,
+                task,
+                "graph" + i,
+                "revision",
+                () -> {
+                  if (closing.get())
+                    throw new java.util.concurrent.CancellationException("closing");
+                });
         graph.registerNodes(
             java.util.List.of(
                 new dev.mikoto2000.rei.toolcontract.ParentCommands.Call(
@@ -1292,13 +1305,38 @@ class GrantBookTest {
             try {
               start.await(10, java.util.concurrent.TimeUnit.SECONDS);
               var lease = reserve(attempt, parent);
-              if (race.equals("policy")) {
+              if (race.equals("claimed")) {
+                var checks = new java.util.concurrent.atomic.AtomicInteger();
+                assertThatThrownBy(() ->
+                        ledger
+                            .forParent(child)
+                            .handoff(
+                                lease,
+                                1,
+                                PAYLOAD,
+                                java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC),
+                                () -> {
+                                  if (checks.incrementAndGet() == 2) closing.set(true);
+                                },
+                                sent::incrementAndGet))
+                    .isInstanceOf(java.util.concurrent.CancellationException.class);
+                assertThat(checks).hasValue(2);
+                roots.getFirst().stop();
+              } else if (race.equals("policy")) {
                 start.await(10, java.util.concurrent.TimeUnit.SECONDS);
                 start.await(10, java.util.concurrent.TimeUnit.SECONDS);
                 assertThatThrownBy(() -> sendOnce(lease)).isInstanceOf(RuntimeException.class);
               } else {
                 sendOnce(lease);
                 sent.incrementAndGet();
+                if (race.equals("late")) {
+                  roots.getFirst().stop();
+                  var id = scalar("SELECT id FROM delegation_operations WHERE state='POSSIBLE'");
+                  ledger.observeTerminal(lease, id, "late", 17L, NOW);
+                  assertThat(scalar("SELECT sum(observed_tokens) FROM delegation_operations"))
+                      .isEqualTo("17");
+                  assertThatThrownBy(child::adopt).isInstanceOf(RuntimeException.class);
+                }
               }
             } catch (dev.mikoto2000.rei.toolcontract.DelegationProblem denied) {
               if (race.equals("policy")) throw denied;
@@ -1316,6 +1354,7 @@ class GrantBookTest {
                       else if (race.equals("manual")) compete.get();
                       else {
                         start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                        if (!race.equals("policy")) return null;
                         start.await(10, java.util.concurrent.TimeUnit.SECONDS);
                         boot.change(() -> {
                           new GrantBook(db).publishPolicy(PAYER, 2, 0, NOW);
@@ -1331,7 +1370,14 @@ class GrantBookTest {
               .toList();
       for (var worker : workers) worker.get(30, java.util.concurrent.TimeUnit.SECONDS);
       boolean stopped = race.equals("policy");
-      assertThat(sent).hasValue(stopped ? 0 : 1);
+      assertThat(sent).hasValue(stopped || race.equals("claimed") ? 0 : 1);
+      if (race.equals("claimed"))
+        assertThat(scalar("SELECT count(*) FROM delegation_operations WHERE state='POSSIBLE'"))
+            .isEqualTo("1");
+      assertThat(
+              scalar(
+                  "SELECT count(*) FROM delegation_parent_admissions WHERE adopted=1 OR version=1"))
+          .isEqualTo("0");
       assertThat(parent.remaining()).isOne();
       assertThat(scalar("SELECT count(*) FROM delegation_operations"))
           .isEqualTo(stopped ? "1" : "2");

@@ -632,6 +632,11 @@ class PlanShellExecutionTest {
                             ? "{}"
                             : JSON.writeValueAsString(result))
                     .getBytes(StandardCharsets.UTF_8);
+            if ("mixed-order".equals(dagMode) && wire.size() == 3)
+              bytes =
+                  new String(bytes, StandardCharsets.UTF_8)
+                      .replace(",\"usage\":{\"total_tokens\":34}", "")
+                      .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, bytes.length);
             exchange.getResponseBody().write(bytes);
@@ -1984,6 +1989,41 @@ class PlanShellExecutionTest {
                     .isOne();
               if (dagMode.equals("mixed-order")) {
                 assertThat(result.integrity()).isEqualTo("MATCHED");
+                var observation =
+                    fixture.db.read(c -> {
+                      try (var st = c.createStatement();
+                          var row =
+                              st.executeQuery(
+                                  """
+                                  SELECT o.id,o.attempt_id,o.epoch,o.result_ref,a.project,a.session,a.principal,a.worker
+                                  FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
+                                  JOIN delegation_parent_admissions p ON p.attempt=a.id
+                                  WHERE p.path='dag' AND p.adopted=1 AND o.observed_tokens IS NULL
+                                  """)) {
+                        assertThat(row.next()).isTrue();
+                        var lease =
+                            new SqliteDelegationLedger.Lease(
+                                new SqliteDelegationLedger.Scope(
+                                    row.getString(5), row.getString(6), row.getString(7)),
+                                row.getString(2),
+                                row.getString(8),
+                                row.getLong(3));
+                        String operation = row.getString(1);
+                        String reference = row.getString(4);
+                        return (Runnable)
+                            () ->
+                                new SqliteDelegationLedger(fixture.db)
+                                    .observeTerminal(
+                                        lease, operation, reference, 23L, java.time.Instant.now());
+                      }
+                    });
+                observation.run();
+                observation.run();
+                assertThat(
+                        fixture.count(
+                            "SELECT sum(observed_tokens) FROM delegation_operations WHERE attempt_id IN (SELECT attempt FROM delegation_parent_admissions WHERE path='dag')"))
+                    .isEqualTo(23);
+                assertThat(graph.execute().integrity()).as("late usage").isEqualTo("MATCHED");
                 fixture
                     .c
                     .sql("UPDATE checkpoint_parent_commands SET slot='foreign' WHERE call_id='a'")

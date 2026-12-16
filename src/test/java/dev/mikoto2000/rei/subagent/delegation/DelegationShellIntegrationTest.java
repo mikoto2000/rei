@@ -118,6 +118,7 @@ class DelegationShellIntegrationTest {
   }
 
   private String graphMode;
+  private Runnable atSelection = () -> {};
   private final java.util.Queue<String> observed =
       new java.util.concurrent.ConcurrentLinkedQueue<>();
   private final java.util.concurrent.CountDownLatch both =
@@ -382,6 +383,17 @@ class DelegationShellIntegrationTest {
       var shared =
           new dev.mikoto2000.rei.llm.OutputLimitRunBudget(
               0, "last".equals(graphMode) ? 1 : modelLoop && !"quota".equals(graphMode) ? 4 : 2);
+      if (graphMode != null && graphMode.startsWith("ready-")) {
+        var coordinator = Thread.currentThread();
+        shared = org.mockito.Mockito.spy(shared);
+        org.mockito.Mockito.doAnswer(
+                invocation -> {
+                  if (Thread.currentThread() == coordinator) atSelection.run();
+                  return invocation.callRealMethod();
+                })
+            .when(shared)
+            .remainingLlmCalls();
+      }
       if (fault()) {
         shared = org.mockito.Mockito.spy(shared);
         var first = new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -584,7 +596,7 @@ class DelegationShellIntegrationTest {
                     ? DagFixture.node("C", "review", "merge-follow", "B", "A")
                     : DagFixture.node("C", "review", "follow", "A"),
                 DagFixture.node("D", "sibling", "follow", "B")),
-            "closed".equals(graphMode)
+            ("closed".equals(graphMode) || "ready-fast".equals(graphMode))
                 ? dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy.FAIL_FAST
                 : dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT,
             fault() || "serial".equals(graphMode) ? 1 : 2);
@@ -607,6 +619,32 @@ class DelegationShellIntegrationTest {
               if ("publishing".equals(graphMode) && openings.incrementAndGet() == 3)
                 selected.get().stop();
             });
+    if (graphMode.startsWith("ready-")) {
+      release.complete(null);
+      var stopped = new java.util.concurrent.atomic.AtomicBoolean();
+      atSelection =
+          () -> {
+            if (!stopped.get()
+                && f.m
+                        .sql(
+                            "SELECT count(*) FROM subagent_checkpoints WHERE json_extract(snapshot,'$.status')='COMPLETED'")
+                        .query(Integer.class)
+                        .single()
+                    == 2) {
+              stopped.set(true);
+              graph.stopBranch("C");
+            }
+          };
+      var result = graph.execute();
+      assertThat(stopped).isTrue();
+      boolean fast = graphMode.equals("ready-fast");
+      assertThat(result.nodes().stream().map(n -> n.status()).toList())
+          .containsExactly("COMPLETED", "COMPLETED", "CANCELLED", fast ? "BLOCKED" : "COMPLETED");
+      assertThat(calls).hasValue(fast ? 2 : 3);
+      assertThat(f.count("SELECT sum(local_calls) FROM delegation_parent_admissions"))
+          .isEqualTo(fast ? 2 : 3);
+      return;
+    }
     if ("publishing".equals(graphMode)) {
       selected.set(graph);
       org.assertj.core.api.Assertions.assertThatThrownBy(graph::execute)
@@ -931,6 +969,13 @@ class DelegationShellIntegrationTest {
       strings = {"plan", "profile", "reservation", "call", "projection-stop"})
   void graphGuardsTheOriginalAdmissionBeforeReleasingDependencies(String damage) throws Exception {
     graphMode = damage;
+    exercise(true, true);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"ready-fast", "ready-independent"})
+  void graphStopsABranchAfterSelectionBeforeClaim(String policy) throws Exception {
+    graphMode = policy;
     exercise(true, true);
   }
 }

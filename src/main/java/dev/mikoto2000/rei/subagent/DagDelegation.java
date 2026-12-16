@@ -389,6 +389,9 @@ public final class DagDelegation {
     }
     commands.locked(() -> {
       require(requests.size() <= spec.maxConcurrency());
+      // A branch may have stopped since ready() chose this wave. Apply the same policy at claim.
+      if (spec.failurePolicy() == SubAgentDagSpec.FailurePolicy.FAIL_FAST
+          && expected.values().stream().anyMatch(row -> "CANCELLED".equals(row.status()))) return;
       wave++;
       memory.atomic(() -> {
         for (var request : requests) {
