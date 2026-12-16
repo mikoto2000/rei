@@ -219,7 +219,9 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
       extends dev.mikoto2000.rei.core.completion.FirstArgumentCandidates {
     /** 既定の状態でActionCandidatesを初期化する。 */
     public ActionCandidates() {
-      super("list", "show", "activate", "cancel", "history", "reconcile", "stop");
+      // Static completion has no authenticated Host or timer ID. Do not suggest managed-only stop
+      // here.
+      super("list", "show", "activate", "cancel", "history", "reconcile");
     }
   }
 }
