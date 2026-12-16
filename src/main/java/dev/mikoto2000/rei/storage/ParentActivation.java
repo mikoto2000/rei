@@ -251,6 +251,12 @@ public final class ParentActivation implements ParentCommands.Dag {
     return slots.get(index).receipt();
   }
 
+  public void seal(String memoryDigest) {
+    require(dag());
+    boot.requireScope(key, authority);
+    boot.sealDag(key, memoryDigest);
+  }
+
   public void locked(Runnable action) {
     require(dag());
     guard(() -> {

@@ -51,9 +51,12 @@ public final class SubAgentDagService {
       long revision,
       @com.fasterxml.jackson.annotation.JsonInclude(
               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-          DagDelegation.Progress progress) {
+          DagDelegation.Progress progress,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          String integrity) {
     public Outcome(String graphId, String status, List<NodeResult> nodes, long revision) {
-      this(graphId, status, nodes, revision, null);
+      this(graphId, status, nodes, revision, null, null);
     }
 
     /** 受け取った情報からOutcomeを作成する。 */
@@ -185,30 +188,43 @@ public final class SubAgentDagService {
         || durableTokenLimit.getAsLong() != 0
         || run.sharedLlmReservation().tokenLimitEnabled())
       throw new IllegalArgumentException("Standalone, call-bounded shell DAG required");
-    return new DagDelegation(
-        repository,
-        new DagDelegation.Host(
-            parent,
-            run.sharedLlmReservation(),
-            () -> {
-              run.checkActive();
-              if (run.runContext() != parent
-                  || !dagEnabled.getAsBoolean()
-                  || durableTokenLimit.getAsLong() != 0)
-                throw new IllegalStateException("DAG owner changed");
-            },
-            run::bindParent,
-            dispatch -> submit(run, spec, dispatch),
-            id -> get(parent, id)),
-        spec,
-        checkpoint,
-        installation,
-        admin,
-        external,
-        routes,
-        authority,
-        clock,
-        dagTimeout.get());
+    var selected =
+        new DagDelegation(
+            repository,
+            new DagDelegation.Host(
+                parent,
+                run.sharedLlmReservation(),
+                () -> {
+                  run.checkActive();
+                  if (run.runContext() != parent
+                      || !dagEnabled.getAsBoolean()
+                      || durableTokenLimit.getAsLong() != 0)
+                    throw new IllegalStateException("DAG owner changed");
+                },
+                run::bindParent,
+                dispatch -> submit(run, spec, dispatch),
+                id -> get(parent, id)),
+            spec,
+            checkpoint,
+            installation,
+            admin,
+            external,
+            routes,
+            authority,
+            clock,
+            dagTimeout.get());
+    bindHistory(installation);
+    return selected;
+  }
+
+  private volatile dev.mikoto2000.rei.toolcontract.ParentCommands.Installation history;
+
+  /** Supply read-only historical verification after a boot change. Never opens a graph. */
+  public void bindHistory(
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Installation installation) {
+    if (!installation.installed())
+      throw new IllegalStateException("Unavailable parent installation");
+    history = installation;
   }
 
   private Outcome submit(RunExecutionContext run, SubAgentDagSpec spec, DagDelegation dispatch) {
@@ -284,6 +300,37 @@ public final class SubAgentDagService {
   /** 指定された対象の情報を、呼び出し元が参照できる形で返す。 */
   public Outcome get(AgentRunContext owner, String id) {
     var graph = repository.get(owner, id);
+    if (!graph.baseline().startsWith("dag/v2/")) return view(owner, id, graph, null);
+    if (!"GRAPH".equals(graph.kind())
+        || !id.equals(graph.id())
+        || !"EXCLUSIVE".equals(owner.modeName())
+        || !"SHELL".equals(owner.sourceName()))
+      throw new IllegalArgumentException("Exclusive shell graph owner required");
+    try {
+      var saved = plan(graph);
+      var rows = new TreeMap<String, DurableSubAgentRepository.Checkpoint>();
+      rows.put(id, graph);
+      for (String child : saved.children().values()) rows.put(child, repository.get(owner, child));
+      var digest = repository.graphDigest(rows);
+      var verifier = history;
+      String integrity =
+          verifier == null
+              ? "UNVERIFIED"
+              : verifier.inspectDag(
+                  owner.projectId(), owner.conversationId(), saved.binding().root(), digest);
+      var result = view(owner, id, graph, integrity);
+      repository.verifyGraph(rows);
+      return result;
+    } catch (RuntimeException damaged) {
+      return new Outcome(id, graph.status(), List.of(), graph.revision(), null, "INCONSISTENT");
+    }
+  }
+
+  private Outcome view(
+      AgentRunContext owner,
+      String id,
+      DurableSubAgentRepository.Checkpoint graph,
+      String integrity) {
     var manifest = plan(graph);
     var progress =
         manifest.version() == 2 ? DagDelegation.progress(owner, repository, graph, manifest) : null;
@@ -294,7 +341,8 @@ public final class SubAgentDagService {
           graph.status(),
           results(owner, manifest, manifest.version() == 2 && !"RUNNING".equals(graph.status())),
           graph.revision(),
-          progress);
+          progress,
+          integrity);
     try {
       var saved = json.readValue(graph.result(), Outcome.class);
       if (manifest.version() == 2 && !saved.nodes().equals(current)
@@ -308,7 +356,7 @@ public final class SubAgentDagService {
                               && c.childId().equals(n.childId())
                               && (!n.status().equals("COMPLETED") || c.equals(n)))))
         throw new IllegalArgumentException("DAG result identity changed");
-      return new Outcome(id, saved.status(), current, graph.revision(), progress);
+      return new Outcome(id, saved.status(), current, graph.revision(), progress, integrity);
     } catch (java.io.IOException error) {
       throw new IllegalArgumentException("DAG receipt unavailable");
     }
@@ -320,11 +368,11 @@ public final class SubAgentDagService {
     if (!("subagent graph resume " + id + " " + revision).equals(run.userRequest().strip()))
       throw new IllegalArgumentException("Exact current human DAG resume request required");
     var graph = repository.get(owner, id);
-    var plan = plan(graph);
-    if (plan.version() == 2) {
+    if (graph.baseline().startsWith("dag/v2/")) {
       if (graph.revision() != revision) throw new IllegalArgumentException("DAG revision changed");
       return get(owner, id);
     }
+    var plan = plan(graph);
     if (graph.revision() != revision || !graph.baseline().equals(baseline(owner, plan.spec())))
       throw new IllegalArgumentException("DAG revision or definition/Git baseline changed");
     return execute(run, graph, plan, true, null);

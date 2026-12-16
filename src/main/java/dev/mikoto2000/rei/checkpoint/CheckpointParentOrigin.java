@@ -200,7 +200,7 @@ final class CheckpointParentOrigin implements ParentOrigin {
             WHERE c.root=? AND c.step=1 AND p.step=1 AND s.assistant=? AND s.batch=? AND s.head<=s.accepted
               AND p.project=? AND p.session=? AND p.parent=? AND p.task=? AND p.principal=? AND p.authority=?
               AND p.intent IS NULL AND s.lease=? AND s.ack IS NULL
-              AND (c.version IS NULL OR c.version=1 AND c.state='SAVED')
+              AND ((c.version IS NULL AND c.state<>'SAVED') OR c.version=1 AND c.state='SAVED')
             ORDER BY c.ordinal
             """)
         .params(
@@ -490,5 +490,39 @@ final class CheckpointParentOrigin implements ParentOrigin {
             .query(Integer.class)
             .single()
         == 1;
+  }
+
+  // The issuing lease may have expired. Read its original identity without reacquiring it.
+  @Override
+  public List<List<String>> dagHistory(Key k) {
+    var rows =
+        db.sql(
+                """
+                SELECT s.head,s.lease,s.event,s.assistant,s.batch,s.accepted,c.ordinal,c.slot,c.receipt,
+                       c.input,c.call_id,c.state,c.admission,c.response,c.digest,c.version
+                FROM checkpoint_parent_origins p JOIN checkpoint_parent_steps s USING(root)
+                JOIN checkpoint_parent_commands c USING(root,step)
+                WHERE p.root=? AND p.project=? AND p.session=? AND p.parent=? AND p.task=? AND p.principal=?
+                AND p.authority=? AND p.step=s.step AND s.step=1 AND s.assistant=p.authority
+                AND s.head<=s.accepted AND s.ack IS NULL ORDER BY c.ordinal LIMIT 17
+                """)
+            .params(
+                k.root(),
+                k.project(),
+                k.session(),
+                k.parent(),
+                k.task(),
+                k.principal(),
+                k.authority())
+            .query((r, i) -> {
+              require(i == r.getInt("ordinal"));
+              List<String> fields = new java.util.ArrayList<>();
+              for (int j = 1; j <= r.getMetaData().getColumnCount(); j++)
+                fields.add(r.getString(j));
+              return fields;
+            })
+            .list();
+    require(!rows.isEmpty() && rows.size() <= 16);
+    return rows;
   }
 }

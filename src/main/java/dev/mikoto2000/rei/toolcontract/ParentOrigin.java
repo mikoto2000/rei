@@ -40,6 +40,8 @@ public interface ParentOrigin {
 
   record GraphEntry(Slot slot, String state, String admission, String response, String digest) {}
 
+  List<List<String>> dagHistory(Key key);
+
   List<GraphEntry> graphEntries(Key key, String batch);
 
   void register(Key key);

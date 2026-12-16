@@ -512,6 +512,15 @@ public final class DurableSubAgentRepository {
   }
 
   /** A single M read snapshot per fence, with bounded 1+16 keys. */
+  String graphDigest(java.util.Map<String, Checkpoint> rows) {
+    verifyGraph(rows);
+    return hash(
+        rows.values().stream()
+            .sorted(java.util.Comparator.comparing(Checkpoint::id))
+            .map(row -> hash(encode(row)))
+            .collect(java.util.stream.Collectors.joining()));
+  }
+
   void verifyGraph(java.util.Map<String, Checkpoint> expected) {
     if (expected.isEmpty()) return;
     var rows =

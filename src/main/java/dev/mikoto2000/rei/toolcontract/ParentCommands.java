@@ -21,6 +21,8 @@ public interface ParentCommands {
     Runnable goalReceipts(
         String project, String session, String goal, String root, int expected, boolean decision);
 
+    String inspectDag(String project, String session, String root, String memoryDigest);
+
     String dagRoot(String project, String session, String parent, String task, String graph);
 
     Dag openDag(
@@ -73,6 +75,8 @@ public interface ParentCommands {
     String receipt(int index);
 
     void stopNodes(Supplier<List<Integer>> close);
+
+    void seal(String memoryDigest);
 
     boolean transferPending();
 

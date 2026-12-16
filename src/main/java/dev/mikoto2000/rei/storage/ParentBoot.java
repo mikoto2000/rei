@@ -426,7 +426,7 @@ public final class ParentBoot
     require(k.authority().startsWith("goal/v2/"));
     witness(name(k), k);
     if (decision || Files.exists(directory.resolve(name(k) + ".done"))) requireStop(k);
-    var items = GoalAdmissionProof.read(db, k, decision ? new java.util.HashSet<>() : null);
+    var items = ParentAdmissionProof.read(db, k, decision ? new java.util.HashSet<>() : null);
     for (var item : items) childWitness(k, item.receipt());
     return () -> require(!failed && installed() && origin.verifyGoal(k, items) == expected);
   }
@@ -463,7 +463,7 @@ public final class ParentBoot
   }
 
   void checkGoal(Key k) {
-    var items = GoalAdmissionProof.read(db, k, null);
+    var items = ParentAdmissionProof.read(db, k, null);
     for (var item : items) childWitness(k, item.receipt());
     origin.verifyGoal(k, items);
   }
@@ -495,7 +495,7 @@ public final class ParentBoot
       expected.add(name(k));
       if (k.authority().startsWith("goal/")) {
         try {
-          origin.verifyGoal(k, GoalAdmissionProof.read(db, k, scopes));
+          origin.verifyGoal(k, ParentAdmissionProof.read(db, k, scopes));
           if (Files.exists(directory.resolve(name(k) + ".done"))) requireStop(k);
         } catch (RuntimeException e) {
           throw new IllegalStateException("Goal recovery conflict", e);
@@ -682,6 +682,79 @@ public final class ParentBoot
       failed = true;
       if (db.parentBoot().compareAndSet(this, null)) {
         held.close();
+      }
+    }
+  }
+
+  void sealDag(Key k, String memoryDigest) {
+    require(inside() && k == checked && memoryDigest.matches("[0-9a-f]{64}"));
+    record(name(k) + ".dag", memoryDigest + "." + dagDigest(k));
+  }
+
+  private String dagDigest(Key k) {
+    var hash = ParentActivation.digest(k);
+    checkFile(name(k), hash);
+    var admissions =
+        ParentAdmissionProof.dag(db, k, receipt -> checkFile("child-" + receipt, hash));
+    return ParentActivation.digest(
+        java.util.List.of("dag-proof/v1", origin.dagHistory(k), admissions));
+  }
+
+  private void checkFile(String name, String value) {
+    var file = directory.resolve(name);
+    try {
+      require(
+          Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+              && value.equals(Files.readString(file)));
+    } catch (IOException error) {
+      throw new IllegalStateException("DAG evidence unavailable", error);
+    }
+  }
+
+  // This read does not acquire a live lease, issue a witness or scan unrelated Grant histories.
+  @Override
+  public String inspectDag(String project, String session, String root, String memoryDigest) {
+    synchronized (mutex) {
+      if (!installed() || changing || failed) return "UNVERIFIED";
+      try {
+        verify();
+        var k =
+            db.read(c -> {
+              try (var query =
+                      statement(
+                          c,
+                          """
+                          SELECT parent,owner,authority,state FROM delegation_parent_roots
+                          WHERE root=? AND project=? AND session=? AND principal='local-shell'
+                          """,
+                          root,
+                          project,
+                          session);
+                  var row = query.executeQuery()) {
+                require(row.next() && row.getString(3).startsWith("dag/v1/"));
+                return new Key(
+                    root,
+                    project,
+                    session,
+                    "local-shell",
+                    row.getString(1),
+                    row.getString(2),
+                    row.getString(3));
+              }
+            });
+        var file = directory.resolve(name(k) + ".dag");
+        if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS) || live.containsKey(k))
+          return "UNVERIFIED";
+        requireStop(k);
+        require(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS));
+        String sealed = Files.readString(file);
+        require(
+            sealed.matches("[0-9a-f]{64}[.][0-9a-f]{64}")
+                && (memoryDigest == null || sealed.substring(0, 64).equals(memoryDigest))
+                && sealed.substring(65).equals(dagDigest(k)));
+        return "MATCHED";
+      } catch (RuntimeException | IOException unavailable) {
+        return "INCONSISTENT";
       }
     }
   }

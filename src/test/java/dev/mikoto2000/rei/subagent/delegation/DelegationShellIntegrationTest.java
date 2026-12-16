@@ -822,6 +822,7 @@ class DelegationShellIntegrationTest {
       var right = pool.submit(resume);
       assertThat(left.get(10, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(outcome);
       assertThat(right.get(10, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(outcome);
+      if ("history".equals(graphMode)) f.checkHistory(outcome);
       assertThat(f.count("SELECT count(*) FROM delegation_parent_roots")).isOne();
       assertThat(f.count("SELECT count(*) FROM delegation_parent_admissions")).isEqualTo(4);
       assertThat(calls).hasValue(4);
@@ -833,5 +834,11 @@ class DelegationShellIntegrationTest {
           .isEqualTo(4);
       assertThat(f.count("SELECT count(*) FROM delegation_operations")).isZero();
     }
+  }
+
+  @Test
+  void graphHistoryRequiresCurrentEvidenceAcrossAllThreeStores() throws Exception {
+    graphMode = "history";
+    exercise(true, true);
   }
 }

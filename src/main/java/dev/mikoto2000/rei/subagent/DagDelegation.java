@@ -202,11 +202,12 @@ public final class DagDelegation {
     }
     try {
       current();
-      outcome = host.submit().apply(this);
-      return outcome;
+      host.submit().apply(this);
     } finally {
       stop();
     }
+    outcome = host.get().apply(graph);
+    return outcome;
   }
 
   private final AtomicBoolean accountingFailure = new AtomicBoolean();
@@ -626,7 +627,11 @@ public final class DagDelegation {
 
   void aggregate(Outcome result, Runnable complete) {
     for (var node : result.nodes()) if (node.status().equals("COMPLETED")) project(node.id());
-    commands.locked(complete);
+    commands.locked(() -> {
+      complete.run();
+      remember(graph);
+      commands.seal(memory.graphDigest(expected));
+    });
   }
 
   /** Content-free owner view. The activation and receipt link to the current S diagnostics. */
