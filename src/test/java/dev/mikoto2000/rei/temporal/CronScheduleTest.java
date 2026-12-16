@@ -108,6 +108,46 @@ class CronScheduleTest {
         Instant.parse("2026-03-09T06:30:00Z"), scheduler.get("project", id).task().executeAt());
   }
 
+  @Test
+  void repeatedWallTimeUsesDistinctInstantsAndNeverOverlapsTheRunningClaim() throws Exception {
+    var first = scheduler(Instant.parse("2026-11-01T05:00:00Z"));
+    String id = create(first, "0 30 1 * * *", "America/New_York", 2);
+    first.activate("project", id);
+    var due = Instant.parse("2026-11-01T05:30:00Z");
+    var a = scheduler(due);
+    var b = scheduler(due);
+    var gate = new java.util.concurrent.CyclicBarrier(2);
+    try (var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var left =
+          workers.submit(() -> {
+            gate.await();
+            return a.claimDue();
+          });
+      var right =
+          workers.submit(() -> {
+            gate.await();
+            return b.claimDue();
+          });
+      var winners =
+          java.util.stream.Stream.of(left.get(), right.get())
+              .flatMap(java.util.Optional::stream)
+              .toList();
+      assertEquals(1, winners.size());
+      var claim = winners.getFirst();
+      assertEquals(due, claim.task().executeAt());
+      assertTrue(scheduler(due.plusSeconds(3600)).claimDue().isEmpty());
+      assertThrows(IllegalStateException.class, () -> b.cancel("project", id));
+      a.finish(claim, "COMPLETED", "ok");
+      assertEquals(due.plusSeconds(3600), b.get("project", id).task().executeAt());
+      assertTrue(scheduler(due.minusSeconds(3600)).claimDue().isEmpty());
+      var late = scheduler(due.plusSeconds(7200));
+      var second = late.claimDue().orElseThrow();
+      assertEquals(due.plusSeconds(3600), second.task().executeAt());
+      late.finish(second, "COMPLETED", "ok");
+      assertEquals(0, b.cron("project", id).orElseThrow().remaining());
+    }
+  }
+
   /** 完全一致の会話所有権を維持することを確認する。 */
   @Test
   void toolRegistrationKeepsExactSessionOwnershipAndPendingState() {
