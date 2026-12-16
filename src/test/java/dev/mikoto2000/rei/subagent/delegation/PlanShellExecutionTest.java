@@ -379,11 +379,12 @@ class PlanShellExecutionTest {
   private String scheduleMode;
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"ok","policy","wrong","disconnect","stop","lifetime","revoke"})
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"ok", "policy", "wrong", "disconnect", "stop", "lifetime", "revoke"})
   void scheduledPlanPinsApprovedContentAndGrant(String mode) throws Exception {
-    scheduleMode=mode;
-    multi=true;
-    scenario(false,false,false,null,null,true);
+    scheduleMode = mode;
+    multi = true;
+    scenario(false, false, false, null, null, true);
   }
 
   private String dagMode;
@@ -409,6 +410,11 @@ class PlanShellExecutionTest {
   }
 
   private String goalMode;
+
+  @org.junit.jupiter.api.Test
+  void goalAndTimerShareTheLastSlot() throws Exception {
+    goalNeedsExplicitSubjectAndOneDebit("timer");
+  }
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
@@ -626,7 +632,8 @@ class PlanShellExecutionTest {
             var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             wire.add(body);
             onReceipt.get().run();
-            if (("disconnect".equals(scheduleMode) || "disconnect".equals(goalMode)
+            if (("disconnect".equals(scheduleMode)
+                    || "disconnect".equals(goalMode)
                     || "disconnect".equals(dagMode)
                     || "mixed-lost".equals(dagMode))
                 && wire.size() == 3) return;
@@ -1757,12 +1764,20 @@ class PlanShellExecutionTest {
                 standing.replace(
                     "per-activation-attempts: 1, lifetime-attempts: 2",
                     "per-activation-attempts: 2, lifetime-attempts: 3");
-          if (scheduleMode!=null) {
-            standing=standing.replace("[local-shell, parent-run]",scheduleMode.equals("wrong")?"[local-shell, dag]":"[local-shell, scheduler]");
-            if(scheduleMode.equals("lifetime"))standing=standing.replace("lifetime-attempts: 3","lifetime-attempts: 2");
+          if (scheduleMode != null) {
+            standing =
+                standing.replace(
+                    "[local-shell, parent-run]",
+                    scheduleMode.equals("wrong")
+                        ? "[local-shell, dag]"
+                        : "[local-shell, scheduler]");
+            if (scheduleMode.equals("lifetime"))
+              standing = standing.replace("lifetime-attempts: 3", "lifetime-attempts: 2");
           }
           if (goalMode != null && !"parent-only".equals(goalMode))
             standing = standing.replace("[local-shell, parent-run]", "[local-shell, goal]");
+          if ("timer".equals(goalMode))
+            standing = standing.replace("[local-shell, goal]", "[local-shell, goal, scheduler]");
           if (dagMode != null && !"parent-only".equals(dagMode)) {
             standing = standing.replace("[local-shell, parent-run]", "[local-shell, dag]");
             if (dagMode.equals("activation"))
@@ -1934,13 +1949,28 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.dispatch(parent, parentQuota, parentRun::checkActive, input))
               .isInstanceOf(IllegalArgumentException.class);
-          if(scheduleMode!=null){
-            try(var timers=new dev.mikoto2000.rei.temporal.ScheduleFixture(root,db,parent)){
-              timers.http(fixedPlans,input,source,wire,onReceipt,scheduleMode,
-                  ()->fixedPlans.publishGrantPolicy(account.billingScope(),2,1),
-                  ()->json(shell,output,0,"grant","revoke","docs-review","--expect",
-                      json(shell,output,0,"grant","list").get(0).path("config").asString(),
-                      "--grant-revision","1"));
+          if (scheduleMode != null) {
+            try (var timers = new dev.mikoto2000.rei.temporal.ScheduleFixture(root, db, parent)) {
+              timers.http(
+                  fixedPlans,
+                  input,
+                  source,
+                  wire,
+                  onReceipt,
+                  scheduleMode,
+                  () -> fixedPlans.publishGrantPolicy(account.billingScope(), 2, 1),
+                  () ->
+                      json(
+                          shell,
+                          output,
+                          0,
+                          "grant",
+                          "revoke",
+                          "docs-review",
+                          "--expect",
+                          json(shell, output, 0, "grant", "list").get(0).path("config").asString(),
+                          "--grant-revision",
+                          "1"));
             }
             return;
           }
@@ -2125,7 +2155,7 @@ class PlanShellExecutionTest {
                         input.expected()));
             if (goalMode.equals("policy"))
               fixedPlans.publishGrantPolicy(account.billingScope(), 2, 1);
-            if (goalMode.equals("last"))
+            if (goalMode.equals("last") || goalMode.equals("timer"))
               fixedPlans.publishGrantPolicy(account.billingScope(), 2, 3);
             var expiredGoal = new java.util.concurrent.atomic.AtomicBoolean();
             dev.mikoto2000.rei.core.chat.GoalParentFixture.dispatch(
@@ -2141,13 +2171,24 @@ class PlanShellExecutionTest {
                     expiredGoal.set(true);
                     throw new IllegalStateException("Goal policy expired");
                   }
+                },
+                (memory, boot) -> {
+                  if (goalMode.equals("timer")) {
+                    var timer =
+                        dev.mikoto2000.rei.temporal.ScheduleFixture.competitor(
+                            db, parent, memory, boot, fixedPlans.scheduled(parent, boot, input));
+                    onReceipt.set(() -> {
+                      onReceipt.set(() -> {});
+                      timer.run();
+                    });
+                  }
                 });
             boolean goalSent =
                 !java.util.Set.of("parent-only", "policy", "PREPARED", "ACTIVE", "POSSIBLE")
                     .contains(goalMode);
             boolean goalClaimed = goalSent || goalMode.equals("POSSIBLE");
             boolean delivered =
-                java.util.Set.of("ok", "last", "groups", "unmet").contains(goalMode);
+                java.util.Set.of("ok", "last", "groups", "unmet", "timer").contains(goalMode);
             boolean adopted = delivered || goalMode.equals("SAVED");
             assertThat(expiredGoal.get()).isEqualTo(Character.isUpperCase(goalMode.charAt(0)));
             assertThat(wire).hasSize(groups ? 5 : goalSent ? 3 : 2);

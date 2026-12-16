@@ -73,6 +73,20 @@ public final class GoalParentFixture {
       java.util.concurrent.atomic.AtomicReference<Runnable> received,
       Runnable current)
       throws Exception {
+    dispatch(root, db, tools, owner, arguments, mode, received, current, (data, boot) -> {});
+  }
+
+  public static void dispatch(
+      Path root,
+      StorageDatabase db,
+      SubAgentTools tools,
+      AgentRunContext owner,
+      String arguments,
+      String mode,
+      java.util.concurrent.atomic.AtomicReference<Runnable> received,
+      Runnable current,
+      java.util.function.BiConsumer<DriverManagerDataSource, ParentBoot> prepare)
+      throws Exception {
     var data = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("goal-memory.db"));
     var settings = new CheckpointProperties();
     var checkpoints = new PersistentCheckpointRepository(data, settings);
@@ -267,8 +281,13 @@ public final class GoalParentFixture {
               List.of(arguments),
               boot,
               current);
+      prepare.accept(data, boot);
       boolean completed =
-          mode.equals("unmet") || mode.equals("ok") || mode.equals("last") || mode.equals("groups");
+          mode.equals("timer")
+              || mode.equals("unmet")
+              || mode.equals("ok")
+              || mode.equals("last")
+              || mode.equals("groups");
       if (mode.equals("stop")) received.set(() -> loop.cancel(owner.projectId(), goal.id()));
       loop.run(owner.projectId(), goal.id());
       jobs.remove().run();
@@ -337,7 +356,8 @@ public final class GoalParentFixture {
               .isEqualTo(3);
         }
         assertThat(count(data, "goal_delegation_receipts")).isOne();
-        assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent")).isOne();
+        assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent"))
+            .isEqualTo(mode.equals("timer") ? 2 : 1);
         if (mode.equals("last")) {
           var another = loop.create(owner, "Another review", "unmet.txt", digest, 3, 3);
           goals

@@ -1234,14 +1234,30 @@ class GrantBookTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"manual", "dag", "policy", "claimed", "late","timer-manual","timer-dag","timer-timer","timer-claimed","timer-late","timer-policy"})
+      strings = {
+        "manual",
+        "dag",
+        "policy",
+        "claimed",
+        "late",
+        "timer-manual",
+        "timer-dag",
+        "timer-timer",
+        "timer-claimed",
+        "timer-late",
+        "timer-policy"
+      })
   void dagAndConcurrentCallersCannotSplitTheLastSharedSlot(String kind) throws Exception {
-    lastSharedSlot(kind.startsWith("timer-"),kind.replace("timer-",""));
+    lastSharedSlot(kind.startsWith("timer-"), kind.replace("timer-", ""));
   }
 
-  private void lastSharedSlot(boolean scheduled,String race) throws Exception {
+  private void lastSharedSlot(boolean scheduled, String race) throws Exception {
     var grant = activate(A, "first", 2, 2);
-    var second=race.equals("timer")?activate(new SqliteDelegationLedger.Scope("b","other","local-shell"),"second",2,2):grant;
+    var second =
+        race.equals("timer")
+            ? activate(
+                new SqliteDelegationLedger.Scope("b", "other", "local-shell"), "second", 2, 2)
+            : grant;
     var prior = reserve(pending("spent", null));
     var operation = ledger.claim(prior, 1, PAYLOAD, NOW);
     ledger.observeTerminal(prior, operation.id(), "evidence", null, NOW);
@@ -1264,8 +1280,10 @@ class GrantBookTest {
         var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
       var roots = new java.util.ArrayList<ParentActivation>();
       var closing = new java.util.concurrent.atomic.AtomicBoolean();
-      if(scheduled)new dev.mikoto2000.rei.temporal.PersistentAgentScheduler(data,java.time.Clock.fixed(NOW,java.time.ZoneOffset.UTC));
-      for (int i = 0; i < (race.equals("dag")||race.equals("timer") ? 2 : 1); i++) {
+      if (scheduled)
+        new dev.mikoto2000.rei.temporal.PersistentAgentScheduler(
+            data, java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC));
+      for (int i = 0; i < (race.equals("dag") || race.equals("timer") ? 2 : 1); i++) {
         var task = "task" + i;
         var run = "run" + i;
         sql.sql("INSERT INTO checkpoint_heads(project,task,revision) VALUES('a',?,1)")
@@ -1282,18 +1300,20 @@ class GrantBookTest {
                     + "\",\"status\":\"RUNNING\"}")
             .update();
         assertThat(repo.acquire("a", task, run)).isTrue();
-        var graph = scheduled && (i==0||race.equals("timer"))
-            ? firing(boot,sql,i==0?A:second.owner(),run,closing) : boot.openDag(
-                "a",
-                "s",
-                run,
-                task,
-                "graph" + i,
-                "revision",
-                () -> {
-                  if (closing.get())
-                    throw new java.util.concurrent.CancellationException("closing");
-                });
+        var graph =
+            scheduled && (i == 0 || race.equals("timer"))
+                ? firing(boot, sql, i == 0 ? A : second.owner(), run, closing)
+                : boot.openDag(
+                    "a",
+                    "s",
+                    run,
+                    task,
+                    "graph" + i,
+                    "revision",
+                    () -> {
+                      if (closing.get())
+                        throw new java.util.concurrent.CancellationException("closing");
+                    });
         graph.registerNodes(
             java.util.List.of(
                 new dev.mikoto2000.rei.toolcontract.ParentCommands.Call(
@@ -1307,7 +1327,12 @@ class GrantBookTest {
       java.util.function.Supplier<String> compete =
           () -> {
             var child = ParentActivation.current();
-            var attempt = child == null ? pending("manual", null) : pending(child.child(), child.rootId().equals(roots.getFirst().root())?grant:second);
+            var attempt =
+                child == null
+                    ? pending("manual", null)
+                    : pending(
+                        child.child(),
+                        child.rootId().equals(roots.getFirst().root()) ? grant : second);
             try {
               start.await(10, java.util.concurrent.TimeUnit.SECONDS);
               var lease = reserve(attempt, parent);
@@ -1339,7 +1364,7 @@ class GrantBookTest {
                   roots.getFirst().stop();
                   var id = scalar("SELECT id FROM delegation_operations WHERE state='POSSIBLE'");
                   ledger.observeTerminal(lease, id, "late", 17L, NOW);
-                  if(scheduled)ledger.observeTerminal(lease,id,"late",17L,NOW);
+                  if (scheduled) ledger.observeTerminal(lease, id, "late", 17L, NOW);
                   assertThat(scalar("SELECT sum(observed_tokens) FROM delegation_operations"))
                       .isEqualTo("17");
                   assertThatThrownBy(child::adopt).isInstanceOf(RuntimeException.class);
@@ -1398,17 +1423,33 @@ class GrantBookTest {
   }
 
   // Supply the C lease at this boundary. ScheduleFixture covers the corresponding product writer.
-  private ParentActivation firing(ParentBoot boot,org.springframework.jdbc.core.simple.JdbcClient sql,
-      SqliteDelegationLedger.Scope scope,String run,java.util.concurrent.atomic.AtomicBoolean closing) {
-    String receipt=ParentActivation.digest(run);
-    sql.sql("INSERT INTO agent_schedules(id,created,due,action,session,project,root,status,run) VALUES(?,0,1,'review',?,?,'root','RUNNING',?)")
-        .params(run,scope.session(),scope.project(),run).update();
-    sql.sql("INSERT INTO agent_schedule_bindings(id,revision,service,delegator,policy,expires,zone,total,due) VALUES(?,'rev','rei-scheduler','local-shell','policy',99,'UTC',2,1)")
-        .param(run).update();
-    sql.sql("INSERT INTO agent_schedule_firings(id,generation,due,started,run,revision,receipt,state,root) VALUES(?,1,1,1,?,'rev',?,'DISPATCHING',?)")
-        .params(run,run,receipt,receipt).update();
-    return boot.openFiring(scope.project(),scope.session(),run,receipt,"scheduler/v1/"+receipt,()->{
-      if(closing.get())throw new java.util.concurrent.CancellationException("closing");
-    });
+  private ParentActivation firing(
+      ParentBoot boot,
+      org.springframework.jdbc.core.simple.JdbcClient sql,
+      SqliteDelegationLedger.Scope scope,
+      String run,
+      java.util.concurrent.atomic.AtomicBoolean closing) {
+    String receipt = ParentActivation.digest(run);
+    sql.sql(
+            "INSERT INTO agent_schedules(id,created,due,action,session,project,root,status,run) VALUES(?,0,1,'review',?,?,'root','RUNNING',?)")
+        .params(run, scope.session(), scope.project(), run)
+        .update();
+    sql.sql(
+            "INSERT INTO agent_schedule_bindings(id,revision,service,delegator,policy,expires,zone,total,due) VALUES(?,'rev','rei-scheduler','local-shell','policy',99,'UTC',2,1)")
+        .param(run)
+        .update();
+    sql.sql(
+            "INSERT INTO agent_schedule_firings(id,generation,due,started,run,revision,receipt,state,root) VALUES(?,1,1,1,?,'rev',?,'DISPATCHING',?)")
+        .params(run, run, receipt, receipt)
+        .update();
+    return boot.openFiring(
+        scope.project(),
+        scope.session(),
+        run,
+        receipt,
+        "scheduler/v1/" + receipt,
+        () -> {
+          if (closing.get()) throw new java.util.concurrent.CancellationException("closing");
+        });
   }
 }
