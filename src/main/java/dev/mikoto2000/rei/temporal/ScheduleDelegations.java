@@ -1,0 +1,334 @@
+package dev.mikoto2000.rei.temporal;
+
+import static dev.mikoto2000.rei.temporal.ScheduleReceipts.hash;
+import static dev.mikoto2000.rei.temporal.ScheduleReceipts.require;
+
+import dev.mikoto2000.rei.core.chat.AgentRunContext;
+import dev.mikoto2000.rei.core.chat.AgentRunScope;
+import dev.mikoto2000.rei.temporal.PersistentAgentScheduler.Entry;
+import dev.mikoto2000.rei.temporal.ScheduleReceipts.Definition;
+import dev.mikoto2000.rei.toolcontract.ParentCommands;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/** An optional trusted Application binding. Never assembled from timer text or Tool arguments. */
+public final class ScheduleDelegations {
+  private static final String SERVICE="rei-scheduler";
+
+  /** Recheck the registered project, session, delegator, service, policy and host capability.
+   * Changes must use the same installation's authority fence. No I/O or re-entry here. */
+  @FunctionalInterface
+  public interface Authority {
+    void check(AgentRunContext delegator,String service,String policy);
+  }
+
+  private record Permit(AgentRunContext owner, ParentCommands.Installation installation,
+      ParentCommands.Review review, String revision, long firstDue) {}
+
+  private final PersistentAgentScheduler timers;
+  private final ScheduleReceipts c;
+  private final Supplier<AgentRunContext> authenticatedShell;
+  private final Authority authority;
+  private final Executor executor;
+  private volatile ParentCommands.Installation reader;
+  private final Map<String,Permit> permits=new ConcurrentHashMap<>();
+  private final Map<String,Delivery> active=new ConcurrentHashMap<>();
+
+  public ScheduleDelegations(PersistentAgentScheduler timers, ParentCommands.Installation installation,
+      Supplier<AgentRunContext> authenticatedShell, Authority authority, Executor executor) {
+    this.timers=timers;
+    c=timers.receipts;
+    this.authenticatedShell=authenticatedShell;
+    this.authority=authority;
+    this.executor=executor;
+    attach(installation);
+    timers.install(this);
+  }
+
+  /** A replacement boot can only inspect the old receipts. */
+  public synchronized void attach(ParentCommands.Installation next) {
+    require(next.installed() && next.uses(c.source) && (reader==null || !reader.installed()));
+    reader=next;
+  }
+
+  private AgentRunContext viewer() {
+    var owner=authenticatedShell.get();
+    require(AgentRunScope.current()==null && owner!=null && owner.requestSource()==AgentRunContext.RequestSource.SHELL
+        && owner.mode()==AgentRunContext.Mode.EXCLUSIVE && !owner.conversationId().startsWith("subagent:"));
+    return owner;
+  }
+
+  private Entry owned(String id) {
+    var owner=viewer();
+    var e=c.entry(owner.projectId(),id);
+    require(e.task().conversationId().equals(owner.conversationId()) && e.projectRoot().equals(owner.projectRoot().toString())
+        && "local-shell".equals(c.binding(id).delegator()));
+    return e;
+  }
+
+  /** The Host supplies one existing bounded cron or interval registration. Publication follows C commit. */
+  public String register(ParentCommands.Review review,String policy,Instant deadline,
+      Function<String,ScheduledAgentTask> create) {
+    var owner=viewer();
+    var boot=reader;
+    require(owner.equals(review.owner()) && !policy.isBlank() && boot.installed()
+        && deadline.isAfter(c.clock.instant()) && !review.binding().isBlank());
+    authority.check(owner,SERVICE,policy);
+    review.current().run();
+    String action="review/v1/"+hash(review.input().name(),review.input().id(),review.input().arguments(),review.binding());
+    var e=c.tx.execute(status->{
+      ScheduledAgentTask task;
+      try(var scope=AgentRunScope.open(owner)){
+        task=ScopedValue.where(c.registering,true).call(()->create.apply(action));
+      }
+      var entry=c.entry(owner.projectId(),task.id());
+      require(entry.status().equals("PENDING") && action.equals(entry.task().action())
+          && entry.task().conversationId().equals(owner.conversationId())
+          && entry.projectRoot().equals(owner.projectRoot().toString()));
+      var rule=c.rule(task.id());
+      var revision=c.revision(entry,SERVICE,policy,deadline.toEpochMilli(),rule.remaining());
+      c.db.sql("""
+          INSERT INTO agent_schedule_bindings(id,revision,service,delegator,policy,expires,zone,total,due)
+            VALUES(?,?,?,'local-shell',?,?,?,?,?)
+          """).params(task.id(),revision,SERVICE,policy,deadline.toEpochMilli(),rule.zone(),
+              rule.remaining(),entry.task().executeAt().toEpochMilli()).update();
+      return new Permit(owner,boot,review,revision,entry.task().executeAt().toEpochMilli());
+    });
+    String id=c.db.sql("SELECT id FROM agent_schedule_bindings WHERE revision=?").param(e.revision()).query(String.class).single();
+    require(permits.putIfAbsent(id,e)==null);
+    return id;
+  }
+
+  public void activate(String id) {
+    var entry=owned(id);
+    var def=c.binding(id);
+    var permit=permits.get(id);
+    require(permit!=null && permit.revision().equals(def.revision()) && permit.firstDue()==def.due());
+    authorized(permit,def);
+    c.tx.executeWithoutResult(status->{
+      c.check(entry,def);
+      ScopedValue.where(c.internal,true).run(()->timers.transition(entry.projectId(),id,"PENDING","ARMED"));
+    });
+  }
+
+  public void cancel(String id) {
+    var entry=owned(id);
+    require(List.of("PENDING","ARMED").contains(entry.status()));
+    ScopedValue.where(c.internal,true).run(()->timers.transition(entry.projectId(),id,entry.status(),"CANCELLED"));
+    permits.remove(id);
+  }
+
+  private void authorized(Permit permit,Definition def) {
+    require(permit.installation()==reader && reader.installed() && SERVICE.equals(def.service())
+        && permit.revision().equals(def.revision()) && c.clock.millis()<def.expires());
+    authority.check(permit.owner(),SERVICE,def.policy());
+    permit.review().current().run();
+  }
+
+  private record Firing(String id,int generation,long due,long started,String run,String revision,
+      String receipt,String state,String root,String admission,String child,String response,String digest) {
+    String proof() {
+      return hash(id,generation,due,started,run,revision,receipt,root,admission,child,response,digest);
+    }
+  }
+
+  private List<Firing> history(String id) {
+    return c.db.sql("SELECT * FROM agent_schedule_firings WHERE id=? ORDER BY generation LIMIT 101")
+        .param(id).query(ScheduleDelegations::read).list();
+  }
+
+  private static Firing read(java.sql.ResultSet r,int row) throws java.sql.SQLException {
+    return new Firing(r.getString("id"),r.getInt("generation"),r.getLong("due"),r.getLong("started"),
+        r.getString("run"),r.getString("revision"),r.getString("receipt"),r.getString("state"),
+        r.getString("root"),r.getString("admission"),r.getString("child"),r.getString("response"),r.getString("digest"));
+  }
+
+  private Firing firing(String id,String run) {
+    return c.db.sql("SELECT * FROM agent_schedule_firings WHERE id=? AND run=?").params(id,run)
+        .query(ScheduleDelegations::read).single();
+  }
+
+  private String integrity(Entry entry,Firing f) {
+    if(f.admission()==null) return "UNVERIFIED";
+    if(!f.receipt().equals(f.root()) || !f.id().equals(entry.task().id())
+        || !f.revision().equals(c.binding(f.id()).revision())) return "INCONSISTENT";
+    return reader.inspectFiring(entry.projectId(),entry.task().conversationId(),f.root(),f.proof());
+  }
+
+  public Map<String,Object> show(String id) {
+    var entry=owned(id);
+    var def=c.binding(id);
+    var rows=new java.util.ArrayList<Map<String,Object>>();
+    for(var f:history(id)){
+      var item=new java.util.LinkedHashMap<String,Object>();
+      item.put("generation",f.generation());
+      item.put("due",f.due());
+      item.put("started",f.started());
+      item.put("run",f.run());
+      item.put("receipt",f.receipt());
+      item.put("status",f.state());
+      item.put("integrity",integrity(entry,f));
+      item.put("admission",f.admission());
+      item.put("digest",f.digest());
+      if(f.root()!=null) {
+        try {
+          item.put("parent",reader.inspectGoal(entry.projectId(),entry.task().conversationId(),f.root()));
+        } catch (RuntimeException unavailable) {
+          item.put("parent","UNVERIFIED");
+        }
+      }
+      rows.add(item);
+    }
+    return Map.of("timer",id,"status",entry.status(),"due",def.due(),"zone",def.zone(),
+        "service",def.service(),"delegator",def.delegator(),"revision",def.revision(),
+        "firings",rows,"recovery","RECONCILE_ONLY");
+  }
+
+  /** Only copy an already sealed result. No lease, parent, callback, budget or grant is acquired. */
+  public Map<String,Object> reconcile(String id,String run) {
+    var entry=owned(id);
+    var f=firing(id,run);
+    if(f.state().equals("ACK")) finish(entry,f);
+    return show(id);
+  }
+
+  private void finish(Entry entry,Firing f) {
+    require(entry.runId().equals(f.run()) && "MATCHED".equals(integrity(entry,f)));
+    c.tx.executeWithoutResult(status->{
+      require(c.db.sql("UPDATE agent_schedule_firings SET state='COMPLETED' WHERE run=? AND state='ACK'")
+          .param(f.run()).update()==1);
+      c.check(entry,c.binding(f.id()));
+      require(firing(f.id(),f.run()).proof().equals(f.proof()));
+      ScopedValue.where(c.internal,true).run(()->timers.finish(entry,"COMPLETED",f.receipt()));
+    });
+    if(!"ARMED".equals(c.entry(entry.projectId(),f.id()).status())) permits.remove(f.id());
+  }
+
+  void dispatch(Entry entry,Runnable released) {
+    var d=new Delivery(entry);
+    if(active.putIfAbsent(entry.runId(),d)!=null){ released.run(); return; }
+    try {
+      executor.execute(()->{
+        try { d.run(); }
+        catch(RuntimeException uncertain) {
+          org.slf4j.LoggerFactory.getLogger(getClass()).warn("Managed timer held: {}",uncertain.getClass().getSimpleName());
+        } finally {
+          active.remove(entry.runId(),d);
+          released.run();
+        }
+      });
+    } catch(RuntimeException failure){
+      active.remove(entry.runId(),d);
+      throw failure;
+    }
+  }
+
+  public void stop(String id,String run) {
+    var entry=owned(id);
+    require(run.equals(entry.runId()) && entry.status().equals("RUNNING"));
+    var d=active.get(run);
+    if(d!=null) d.stop();
+    // Before delivery, close the claim itself. An already dispatched worker owns its R56 stop.
+    int changed=c.db.sql("UPDATE agent_schedule_firings SET state='STOPPED' WHERE id=? AND run=? AND state='CLAIMED'")
+        .params(id,run).update();
+    require(changed==1 || d!=null);
+  }
+
+  private final class Delivery {
+    private final Entry entry;
+    private final String id;
+    private final Permit permit;
+    private final Definition def;
+    private volatile boolean closing;
+    private ParentCommands.Batch parent;
+    private Firing expected;
+
+    Delivery(Entry entry) {
+      this.entry=entry;
+      id=entry.task().id();
+      permit=permits.get(id);
+      def=c.binding(id);
+    }
+
+    private void current() {
+      require(!closing && permit!=null && permit==permits.get(id));
+      authorized(permit,def);
+      require(def.equals(c.binding(id)) && expected.equals(firing(id,entry.runId())));
+      c.check(entry,def);
+    }
+
+    void stop() {
+      ParentCommands.Batch target;
+      synchronized(this) {
+        closing=true;
+        target=parent;
+      }
+      if(target!=null) target.stop();
+    }
+
+    void run() {
+      if(c.db.sql("""
+          UPDATE agent_schedule_firings SET state='DISPATCHING',root=receipt
+          WHERE id=? AND run=? AND state='CLAIMED' AND root IS NULL
+          """).params(id,entry.runId()).update()!=1) return;
+      try {
+        expected=firing(id,entry.runId());
+        current();
+        require(expected.generation()==def.generation() && expected.due()==def.due()
+            && expected.revision().equals(def.revision())
+            && expected.receipt().equals(hash("firing/v1",id,def.revision(),def.generation(),def.due())));
+        var rows=history(id);
+        require(rows.size()==def.generation() && rows.getLast().equals(expected));
+        if(rows.size()==1) require(def.previous().isEmpty() && permit.firstDue()==def.due());
+        else {
+          require(rows.get(rows.size()-2).receipt().equals(def.previous()));
+          for(var prior:rows.subList(0,rows.size()-1)) require("COMPLETED".equals(prior.state())
+              && "MATCHED".equals(integrity(entry,prior)));
+        }
+        var review=permit.review();
+        var run=new AgentRunContext(entry.runId(),entry.task().conversationId(),permit.owner().projectRoot(),
+            entry.projectId(),AgentRunContext.RequestSource.WEB);
+        synchronized(this){
+          current();
+          parent=permit.installation().openFiring(entry.projectId(),run.conversationId(),entry.runId(),
+              expected.receipt(),"scheduler/v1/"+hash(expected.receipt(),def.service(),def.revision(),expected.run(),expected.started()),this::current);
+        }
+        try(var scope=AgentRunScope.open(run)){
+          parent.registerNodes(List.of(review.input()));
+          parent.invoke(0,()->review.execute().run(run,parent.childCommand(),this::current));
+          parent.project(0,this::receive);
+        }
+      } finally {
+        stop();
+        var result=firing(id,entry.runId());
+        if(result.state().equals("ACK")) finish(entry,result);
+        else c.tx.executeWithoutResult(status->{
+          require(c.db.sql("UPDATE agent_schedule_firings SET state='UNKNOWN' WHERE run=? AND state='DISPATCHING'")
+              .param(entry.runId()).update()==1);
+          timers.history(id,"UNKNOWN",result.receipt());
+        });
+      }
+    }
+
+    private void receive(ParentCommands.Projection output) {
+      current();
+      require(parent.receipt(0).equals(output.receipt()));
+      var ack=new Firing(id,expected.generation(),expected.due(),expected.started(),expected.run(),expected.revision(),
+          expected.receipt(),"ACK",parent.root(),output.receipt(),output.child(),output.reference(),output.digest());
+      parent.seal(ack.proof());
+      c.tx.executeWithoutResult(status->{
+        require(c.db.sql("""
+            UPDATE agent_schedule_firings SET state='ACK',admission=?,child=?,response=?,digest=?
+            WHERE run=? AND receipt=? AND state='DISPATCHING' AND admission IS NULL
+            """).params(output.receipt(),output.child(),output.reference(),output.digest(),
+                entry.runId(),parent.root()).update()==1);
+        require(ack.equals(firing(id,entry.runId())));
+      });
+    }
+  }
+}

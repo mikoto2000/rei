@@ -90,6 +90,20 @@ public class PersistentAgentScheduler
   public record History(String status, Instant timestamp, String detail) {}
 
   final ScheduleReceipts receipts;
+  private volatile ScheduleDelegations managed;
+
+  synchronized void install(ScheduleDelegations selected) {
+    if(managed!=null) throw new IllegalStateException("Schedule Host already installed");
+    managed=selected;
+  }
+
+  void dispatchManaged(Entry claim,Runnable done) {
+    var selected=managed;
+    if(selected==null) {
+      history(claim.task().id(),"UNVERIFIED","Host unavailable");
+      done.run();
+    } else selected.dispatch(claim,done);
+  }
 
   /** データベースへのアクセス。 */
   private final JdbcClient db;
