@@ -38,6 +38,12 @@ public interface ParentOrigin {
 
   int verifyGoal(Key key, List<Evidence> admissions);
 
+  record GraphEntry(Slot slot, String state, String admission, String response, String digest) {}
+
+  List<List<String>> dagHistory(Key key);
+
+  List<GraphEntry> graphEntries(Key key, String batch);
+
   void register(Key key);
 
   void current(Key key);

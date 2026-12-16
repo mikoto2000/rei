@@ -156,7 +156,10 @@ public final class SubAgentRunner {
   /** 補助エージェントへの委譲で用いる永続化された子を返す。 */
   public DurableSubAgentRepository.Checkpoint durableChild(AgentRunContext owner, String id) {
     if (durable == null) throw new IllegalArgumentException("Durable SubAgents disabled");
-    return durable.get(owner, id);
+    var child = durable.get(owner, id);
+    if (child.baseline().startsWith("dag/v2/"))
+      throw new IllegalArgumentException("Use getSubAgentGraph for managed DAG history");
+    return child;
   }
 
   /** 現在の状態と保存された記録の整合を取るため、永続化されたを照合する。 */
@@ -621,8 +624,11 @@ public final class SubAgentRunner {
         request.definition().id(),
         request.task(),
         null,
-        dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.class.cast(
-            request.reservation()),
+        request.childId() != null
+            ? dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.localStream(
+                request.reservation(), request::reserve)
+            : dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.class.cast(
+                request.reservation()),
         null,
         AgentRunContext.class.cast(request.parent()),
         currentExecutionLimits.get(),
@@ -658,8 +664,7 @@ public final class SubAgentRunner {
             : durable.claim(parent, checkpoint.id(), checkpoint.revision(), runId);
     var effectiveReservation =
         admitted != null
-            ? dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.localStream(
-                reservation, pinned.request()::reserve)
+            ? reservation
             : claimed == null
                 ? (reservation == null && parent == null
                     ? StandaloneSubAgentBudget.create(executionLimits.standalone())

@@ -22,6 +22,24 @@ final class GrantReservations {
     String scope = text(c, "SELECT exposure_scope FROM delegation_attempts WHERE id=?", attempt);
     if (scope == null) throw new DelegationProblem(Code.CONFLICT);
     enforce(storage, c, scope, attempt, false);
+    // One pending dispatch already owns the possible exposure, even before its first
+    // Operation exists. Do not charge another DAG sibling in this interval.
+    if ("dag"
+        .equals(
+            text(c, "SELECT path FROM delegation_parent_admissions WHERE attempt=?", attempt))) {
+      available(
+          count(
+                  c,
+                  """
+                  SELECT count(*) FROM delegation_attempts a
+                  JOIN delegation_shell_activations s ON s.attempt=a.id
+                  WHERE a.exposure_scope=? AND a.id<>? AND
+                    (s.reserved=2 OR (s.reserved=1 AND a.state IN ('PREPARED','READY','ACTIVE')))
+                  """,
+                  scope,
+                  attempt)
+              == 0);
+    }
   }
 
   static void enforce(

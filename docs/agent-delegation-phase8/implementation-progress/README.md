@@ -9,6 +9,8 @@
 | R63〜R67 | 8-A の所有権・排他・使用量・障害回帰を補強。実配備は NOT READY | [対応](review-r63-r67.md)・[検証](review-r63-r67-verification.md)・[親 Host 契約](../parent-host-contract.md) |
 | 8-B | 同一原資の複数 Standing Grant。[PR #697](https://github.com/mikoto2000/rei/pull/697) で R68〜R72 とともに統合。実環境は NOT READY | [実装と利用手順](phase-08-b.md)・[検証と自己レビュー](phase-08-b-verification.md) |
 | R68〜R72 | 8-B の旧 writer 排除、証跡、現行上限を補強。移行判断を Phase 9 に引き継ぐ | [対応](review-r68-r72.md)・[検証](review-r68-r72-verification.md) |
-| 8-C1 | Goal の限定 Local・Plan HTTP。独立レビュー対象、実環境は NOT READY | [起票と利用手順](phase-08-c1.md)・[検証と自己レビュー](phase-08-c1-verification.md) |
-| R73〜R77 | C1 の開始・予算・復元を補強。最終独立レビュー対象、未統合 | [対応と提供範囲](review-r73-r77.md)・[再検証](review-r73-r77-verification.md) |
-| 8-C2 以降 | 未着手 | [分割計画](../implementation-roadmap.md) |
+| 8-C1 | Goal の限定 Local・Plan HTTP。実環境は NOT READY | [起票と利用手順](phase-08-c1.md)・[検証と自己レビュー](phase-08-c1-verification.md) |
+| R73〜R77 | C1 の開始・予算・復元を補強。[PR #698](https://github.com/mikoto2000/rei/pull/698) で C1 とともに main 統合 | [対応と提供範囲](review-r73-r77.md)・[再検証](review-r73-r77-verification.md) |
+| 8-C2 | 単独 DAG、Local 並列、限定 Plan HTTP。実環境は NOT READY | [実装と復旧](phase-08-c2.md)・[統合と検証](phase-08-c2-verification.md) |
+| R78〜R82 | Local 依存データ、並列停止・予約、履歴照合と性能評価 | [対応](review-r78-r82.md)・[再検証](review-r78-r82-verification.md) |
+| 8-C3 以降 | 未着手 | [分割計画](../implementation-roadmap.md) |

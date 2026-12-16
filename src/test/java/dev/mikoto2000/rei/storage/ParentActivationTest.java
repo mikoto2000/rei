@@ -1121,4 +1121,166 @@ class ParentActivationTest {
           .isOne();
     }
   }
+
+  @Test
+  void graphSlotsSurviveRedeliveryAndFenceOneBranchWithoutClosingItsSibling() throws Exception {
+    try (var boot =
+        new ParentBoot(db, origin, java.nio.file.Files.createDirectory(base.resolve("dag")))) {
+      var graph =
+          boot.openDag("project", "session", "parent", "task", "graph", "revision", () -> {});
+      var calls = java.util.List.of(local("a"), local("b"));
+      graph.registerNodes(calls);
+      assertThat(
+              sql.sql("SELECT count(*) FROM checkpoint_parent_commands WHERE state='READY'")
+                  .query(Integer.class)
+                  .single())
+          .isEqualTo(2);
+      var count = new java.util.concurrent.atomic.AtomicInteger();
+      java.util.function.Supplier<String> invoke =
+          () -> {
+            var c = ParentActivation.current();
+            assertThat(c.subject()).isEqualTo("dag");
+            c.local("inspect", "local", "fixed");
+            c.requireProjection(() -> {});
+            assertThat(c.reserveLocal(() -> true)).isTrue();
+            c.startLocal(count::incrementAndGet);
+            c.adopt();
+            return "fixed";
+          };
+      graph.stopNodes(() -> java.util.List.of(0));
+      assertThatThrownBy(() -> graph.invoke(0, invoke)).isInstanceOf(IllegalStateException.class);
+      assertThat(graph.invoke(1, invoke)).isEqualTo("fixed");
+      assertThat(graph.invoke(1, invoke)).isEqualTo("fixed");
+      assertThat(count).hasValue(1);
+      assertThatThrownBy(() -> graph.registerNodes(java.util.List.of(local("b"), local("a"))))
+          .isInstanceOf(IllegalStateException.class);
+      graph.stop();
+      assertThatThrownBy(() -> graph.invoke(1, invoke)).isInstanceOf(IllegalStateException.class);
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"lost", "wrong", "reset", "child", "witness"})
+  void dagVerifiesDurableAdmissionAgainBeforeTheFirstSubscription(String damage) throws Exception {
+    var independent = java.nio.file.Files.createDirectory(base.resolve("proof"));
+    var starts = new java.util.concurrent.atomic.AtomicInteger();
+    try (var boot = new ParentBoot(db, origin, independent)) {
+      var graph =
+          boot.openDag("project", "session", "parent", "task", "graph", "revision", () -> {});
+      graph.registerNodes(java.util.List.of(local("A"), local("B")));
+      assertThatThrownBy(() ->
+              graph.invoke(
+                  0,
+                  () -> {
+                    var c = ParentActivation.current();
+                    c.local("inspect", "local", "fixed");
+                    c.requireProjection(() -> {});
+                    assertThat(c.reserveLocal(() -> true)).isTrue();
+                    switch (damage) {
+                      case "lost" ->
+                          sql.sql("DELETE FROM checkpoint_parent_commands WHERE call_id='A'")
+                              .update();
+                      case "wrong" ->
+                          sql.sql(
+                                  "UPDATE checkpoint_parent_commands SET input='other' WHERE call_id='A'")
+                              .update();
+                      case "reset" ->
+                          sql.sql(
+                                  "UPDATE checkpoint_parent_commands SET state='READY',admission=NULL WHERE call_id='A'")
+                              .update();
+                      case "child" ->
+                          db.transaction(d -> {
+                            try (var s = d.createStatement()) {
+                              return s.executeUpdate(
+                                  "UPDATE delegation_parent_admissions SET input='other'");
+                            }
+                          });
+                      case "witness" -> {
+                        try {
+                          java.nio.file.Files.delete(
+                              independent.resolve("child-" + graph.receipt(0)));
+                        } catch (java.io.IOException e) {
+                          throw new AssertionError(e);
+                        }
+                      }
+                      default -> throw new AssertionError();
+                    }
+                    c.startLocal(starts::incrementAndGet);
+                    return "unused";
+                  }))
+          .isInstanceOf(IllegalStateException.class);
+      assertThat(starts).hasValue(0);
+      int calls =
+          db.read(d -> {
+            try (var s = d.createStatement();
+                var rows = s.executeQuery("SELECT local_calls FROM delegation_parent_admissions")) {
+              rows.next();
+              return rows.getInt(1);
+            }
+          });
+      assertThat(calls).isZero();
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"reserve", "start", "adopt", "receipt"})
+  void dagStopPrecedesDelayedWorkerEvenWhenItIgnoresInterrupt(String point) throws Exception {
+    try (var boot =
+            new ParentBoot(db, origin, java.nio.file.Files.createDirectory(base.resolve("late")));
+        var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var run = boot.openDag("project", "session", "parent", "task", "g", "fixed", () -> {});
+      run.registerNodes(java.util.List.of(local("A")));
+      var paused = new java.util.concurrent.CountDownLatch(1);
+      var gate = new java.util.concurrent.CountDownLatch(1);
+      var starts = new java.util.concurrent.atomic.AtomicInteger();
+      var result =
+          pool.submit(() ->
+              run.invoke(
+                  0,
+                  () -> {
+                    var cmd = ParentActivation.current();
+                    cmd.local("review", "local", "usage-v2/fixed");
+                    cmd.requireProjection(() -> {});
+                    java.util.function.Consumer<String> waitAt =
+                        name -> {
+                          if (!point.equals(name)) return;
+                          paused.countDown();
+                          try {
+                            if (!gate.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                              throw new AssertionError();
+                          } catch (InterruptedException ignored) {
+                            Thread.interrupted();
+                          }
+                        };
+                    waitAt.accept("reserve");
+                    assertThat(cmd.reserveLocal(() -> true)).isTrue();
+                    waitAt.accept("start");
+                    cmd.startLocal(starts::incrementAndGet);
+                    waitAt.accept("adopt");
+                    if ("adopt".equals(point)) cmd.usage(17);
+                    cmd.adopt();
+                    waitAt.accept("receipt");
+                    return "response";
+                  }));
+      try {
+        assertThat(paused.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        run.stop();
+      } finally {
+        gate.countDown();
+      }
+      assertThatThrownBy(() -> result.get(10, java.util.concurrent.TimeUnit.SECONDS))
+          .isInstanceOf(java.util.concurrent.ExecutionException.class)
+          .hasCauseInstanceOf(IllegalStateException.class);
+      assertThat(starts).hasValue(java.util.Set.of("reserve", "start").contains(point) ? 0 : 1);
+      assertThat(number("SELECT local_reserved FROM delegation_parent_admissions"))
+          .isEqualTo("reserve".equals(point) ? 0 : 1);
+      assertThat(number("SELECT adopted FROM delegation_parent_admissions"))
+          .isEqualTo("receipt".equals(point) ? 1 : 0);
+      assertThat(number("SELECT version FROM delegation_parent_admissions")).isZero();
+      assertThat(number("SELECT count(*) FROM delegation_operations")).isZero();
+      if ("adopt".equals(point))
+        assertThat(number("SELECT local_tokens FROM delegation_parent_admissions")).isEqualTo(17);
+    }
+  }
 }

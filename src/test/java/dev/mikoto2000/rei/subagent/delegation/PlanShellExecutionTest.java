@@ -376,6 +376,28 @@ class PlanShellExecutionTest {
     scenario(disconnect, grouped, stopped, appMode, window, false);
   }
 
+  private String dagMode;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "last",
+        "policy",
+        "parent-only",
+        "disconnect",
+        "lifetime",
+        "activation",
+        "mixed",
+        "mixed-order",
+        "mixed-lost",
+        "stop"
+      })
+  void dagUsesOneManagedGrantAndNoExtraExposure(String mode) throws Exception {
+    dagMode = mode;
+    multi = true;
+    scenario(false, false, false, null, null, true);
+  }
+
   private String goalMode;
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -594,7 +616,10 @@ class PlanShellExecutionTest {
             var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             wire.add(body);
             onReceipt.get().run();
-            if ("disconnect".equals(goalMode) && wire.size() == 3) return;
+            if (("disconnect".equals(goalMode)
+                    || "disconnect".equals(dagMode)
+                    || "mixed-lost".equals(dagMode))
+                && wire.size() == 3) return;
             if (disconnect && (!grouped || wire.size() > 1)) return;
             var input =
                 JSON.readTree(JSON.readTree(body).path("input").get(0).path("content").asString());
@@ -607,6 +632,11 @@ class PlanShellExecutionTest {
                             ? "{}"
                             : JSON.writeValueAsString(result))
                     .getBytes(StandardCharsets.UTF_8);
+            if ("mixed-order".equals(dagMode) && wire.size() == 3)
+              bytes =
+                  new String(bytes, StandardCharsets.UTF_8)
+                      .replace(",\"usage\":{\"total_tokens\":34}", "")
+                      .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, bytes.length);
             exchange.getResponseBody().write(bytes);
@@ -674,21 +704,28 @@ class PlanShellExecutionTest {
                         + "s}\n    approval: {external: per-run}"));
       }
       var policy = new SubAgentToolPolicy(Set.of("readMultiFile"));
+      boolean mixed = dagMode != null && dagMode.startsWith("mixed");
+      var local = mixed ? DagFixture.local(root, policy, clock) : null;
       var config =
           new DelegationConfiguration(
-              new DelegationConfigLoader(configDir, policy, ignored -> false));
+              new DelegationConfigLoader(
+                  configDir, policy, name -> mixed && "loopback".equals(name)));
       var backends =
           new BackendRegistry(
-              List.of(
-                  new PlanHttpDelegationBackend(),
-                  new dev.mikoto2000.rei.delegationplan.CodexAppServerBackend(),
-                  new dev.mikoto2000.rei.delegationplan.CodexCliBackend(),
-                  new dev.mikoto2000.rei.delegationplan.ClaudeCodeBackend(),
-                  new dev.mikoto2000.rei.delegationplan.CopilotBackend()));
+              java.util.stream.Stream.<AgentBackend<?>>of(
+                      local,
+                      new PlanHttpDelegationBackend(),
+                      new dev.mikoto2000.rei.delegationplan.CodexAppServerBackend(),
+                      new dev.mikoto2000.rei.delegationplan.CodexCliBackend(),
+                      new dev.mikoto2000.rei.delegationplan.ClaudeCodeBackend(),
+                      new dev.mikoto2000.rei.delegationplan.CopilotBackend())
+                  .filter(java.util.Objects::nonNull)
+                  .toList());
       var service =
           new DelegationService(
               backends,
               (p, m) -> {
+                if (local != null) return local.resolve(p, m);
                 throw new AssertionError();
               },
               policy);
@@ -698,6 +735,7 @@ class PlanShellExecutionTest {
               service,
               backends,
               (c, m) -> {
+                if (local != null) return local.connection(c, m);
                 throw new AssertionError();
               },
               clock,
@@ -1711,6 +1749,14 @@ class PlanShellExecutionTest {
                     "per-activation-attempts: 2, lifetime-attempts: 3");
           if (goalMode != null && !"parent-only".equals(goalMode))
             standing = standing.replace("[local-shell, parent-run]", "[local-shell, goal]");
+          if (dagMode != null && !"parent-only".equals(dagMode)) {
+            standing = standing.replace("[local-shell, parent-run]", "[local-shell, dag]");
+            if (dagMode.equals("activation"))
+              standing =
+                  standing.replace("per-activation-attempts: 2", "per-activation-attempts: 1");
+            if (dagMode.equals("lifetime"))
+              standing = standing.replace("lifetime-attempts: 3", "lifetime-attempts: 2");
+          }
           Path secondProject = root.resolve("second");
           if (multi) {
             Files.createDirectories(secondProject.resolve("docs"));
@@ -1744,6 +1790,24 @@ class PlanShellExecutionTest {
                         "agents: [{id: inspect",
                         "agents: [{id: audit, role: audit, policy: docs, backend: {default: personal}}, {id: inspect");
           }
+          if (mixed) {
+            standing =
+                standing
+                    .replace(
+                        "roles: [{id: audit",
+                        "roles: [{id: local-role, name: Local, system-prompt: Review}, {id: audit")
+                    .replace(
+                        "profiles:\n",
+                        "profiles:\n  - {id: nearby, type: rei, settings: {connection-ref: loopback}, model: {mode: backend-default}}\n")
+                    .replace(
+                        "policies:\n",
+                        "policies:\n  - {id: nearby, access: {data-mode: local-only, tool-allow: []}}\n");
+          }
+          if (mixed)
+            standing =
+                standing.replace(
+                    "agents: [{id: audit",
+                    "agents: [{id: near, role: local-role, policy: nearby, backend: {default: nearby}}, {id: audit");
           if ("groups".equals(goalMode)) {
             standing =
                 standing
@@ -1856,6 +1920,157 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.dispatch(parent, parentQuota, parentRun::checkActive, input))
               .isInstanceOf(IllegalArgumentException.class);
+          if (dagMode != null) {
+            if (dagMode.equals("policy"))
+              fixedPlans.publishGrantPolicy(account.billingScope(), 2, 1);
+            if (dagMode.equals("last")) fixedPlans.publishGrantPolicy(account.billingScope(), 2, 3);
+            try (var fixture = new DagFixture(root, db, parentRun)) {
+              var spec =
+                  new dev.mikoto2000.rei.subagent.SubAgentDagSpec(
+                      List.of(
+                          dagMode.equals("mixed-order")
+                              ? DagFixture.node("a", "inspect", "review", "b")
+                              : DagFixture.node("a", "inspect", "review"),
+                          DagFixture.node("b", mixed ? "near" : "inspect", "review")),
+                      dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy
+                          .CONTINUE_INDEPENDENT,
+                      2);
+              var graph =
+                  fixture.graphs.select(
+                      parentRun,
+                      spec,
+                      "task",
+                      fixture.boot,
+                      administration,
+                      fixedPlans,
+                      mixed ? Map.of("a", input) : Map.of("a", input, "b", input),
+                      () -> {});
+              if (dagMode.equals("stop")) onReceipt.set(parentRun::cancel);
+              var result = graph.execute();
+              int issued = java.util.Set.of("policy", "parent-only").contains(dagMode) ? 0 : 1;
+              int accepted =
+                  java.util.Set.of("disconnect", "mixed-lost", "stop").contains(dagMode)
+                      ? 0
+                      : issued;
+              if (mixed) accepted++;
+              assertThat(wire).as(dagMode).hasSize(2 + issued);
+              if (dagMode.equals("mixed-order")) {
+                assertThat(result.progress().nodes().get("a").required())
+                    .containsEntry("b", result.progress().nodes().get("b").digest());
+                assertThat(wire.get(2))
+                    .doesNotContain(
+                        "LOCAL-ONLY-716",
+                        "Dependency digests",
+                        result.progress().nodes().get("b").digest());
+              }
+              assertThat(graph.execute()).isEqualTo(result);
+              assertThat(wire).hasSize(2 + issued);
+              assertThat(
+                      fixture.count(
+                          "SELECT count(*) FROM delegation_grant_debits d JOIN delegation_parent_admissions p ON d.attempt_id=p.attempt AND d.activation=p.root WHERE p.path='dag'"))
+                  .isEqualTo(issued);
+              assertThat(
+                      fixture.count(
+                          "SELECT count(*) FROM delegation_operations o JOIN delegation_parent_admissions p ON o.attempt_id=p.attempt WHERE p.path='dag'"))
+                  .isEqualTo(issued);
+              assertThat(
+                      fixture.count(
+                          "SELECT count(*) FROM delegation_parent_admissions WHERE path='dag' AND adopted=1 AND version=1"))
+                  .isEqualTo(accepted);
+              assertThat(
+                      result.nodes().stream().filter(n -> n.status().equals("COMPLETED")).count())
+                  .isEqualTo(accepted);
+              assertThat(fixture.memory.get(parent, result.graphId()).consumedCalls())
+                  .isEqualTo(issued + (mixed ? 1 : 0));
+              if (mixed)
+                assertThat(
+                        fixture.count(
+                            "SELECT count(*) FROM delegation_parent_admissions WHERE local_calls=1 AND adopted=1"))
+                    .isOne();
+              if (dagMode.equals("mixed-order")) {
+                assertThat(result.integrity()).isEqualTo("MATCHED");
+                var observation =
+                    fixture.db.read(c -> {
+                      try (var st = c.createStatement();
+                          var row =
+                              st.executeQuery(
+                                  """
+                                  SELECT o.id,o.attempt_id,o.epoch,o.result_ref,a.project,a.session,a.principal,a.worker
+                                  FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
+                                  JOIN delegation_parent_admissions p ON p.attempt=a.id
+                                  WHERE p.path='dag' AND p.adopted=1 AND o.observed_tokens IS NULL
+                                  """)) {
+                        assertThat(row.next()).isTrue();
+                        var lease =
+                            new SqliteDelegationLedger.Lease(
+                                new SqliteDelegationLedger.Scope(
+                                    row.getString(5), row.getString(6), row.getString(7)),
+                                row.getString(2),
+                                row.getString(8),
+                                row.getLong(3));
+                        String operation = row.getString(1);
+                        String reference = row.getString(4);
+                        return (Runnable)
+                            () ->
+                                new SqliteDelegationLedger(fixture.db)
+                                    .observeTerminal(
+                                        lease, operation, reference, 23L, java.time.Instant.now());
+                      }
+                    });
+                observation.run();
+                observation.run();
+                assertThat(
+                        fixture.count(
+                            "SELECT sum(observed_tokens) FROM delegation_operations WHERE attempt_id IN (SELECT attempt FROM delegation_parent_admissions WHERE path='dag')"))
+                    .isEqualTo(23);
+                assertThat(graph.execute().integrity()).as("late usage").isEqualTo("MATCHED");
+                fixture
+                    .c
+                    .sql("UPDATE checkpoint_parent_commands SET slot='foreign' WHERE call_id='a'")
+                    .update();
+                assertThat(graph.execute().integrity()).isEqualTo("INCONSISTENT");
+                output.getBuffer().setLength(0);
+                assertThat(
+                        shell.execute(
+                            "activation", "show", result.progress().root(), "--format", "json"))
+                    .as(output.toString())
+                    .isZero();
+                assertThat(
+                        JSON.readTree(output.toString())
+                            .path("data")
+                            .path("admissionIntegrity")
+                            .asString())
+                    .isEqualTo("INCONSISTENT");
+                assertThat(wire).hasSize(2 + issued);
+                fixture
+                    .c
+                    .sql(
+                        "UPDATE checkpoint_parent_commands SET slot='dag/v1/0/a' WHERE call_id='a'")
+                    .update();
+                assertThat(graph.execute().integrity()).isEqualTo("MATCHED");
+                fixture.db.transaction(c -> {
+                  try (var st = c.createStatement()) {
+                    assertThat(
+                            st.executeUpdate(
+                                """
+                                UPDATE delegation_operations SET validated_ref=NULL WHERE attempt_id IN
+                                (SELECT attempt FROM delegation_parent_admissions WHERE path='dag' AND adopted=1)
+                                """))
+                        .isOne();
+                    return null;
+                  }
+                });
+                assertThat(graph.execute().integrity()).isEqualTo("INCONSISTENT");
+                assertThat(wire).hasSize(2 + issued);
+              }
+              if (dagMode.equals("disconnect"))
+                assertThat(
+                        fixture.count(
+                            "SELECT count(*) FROM delegation_operations WHERE state='POSSIBLE'"))
+                    .isOne();
+            }
+            return;
+          }
           if (goalMode != null) {
             var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
             beans.registerSingleton("standingPlanDispatch", fixedPlans);

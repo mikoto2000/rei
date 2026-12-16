@@ -1,5 +1,9 @@
 # 8-C　Caller ごとの接続
 
+単独 DAG の [Local のデータ依存と外部の順序依存](implementation-progress/review-r78-r82.md#r78) および [wave と枝の停止](implementation-progress/review-r78-r82.md#r79) を適用する。
+
+8-C2 の適用範囲は[単独 DAG の限定 Host](implementation-progress/phase-08-c2.md)。C2・A1・B2・CX、R77 の試験と適用外の組合せは[統合と検証](implementation-progress/phase-08-c2-verification.md)を参照。
+
 C1 の提供範囲は [R74](implementation-progress/review-r73-r77.md#r74)、Goal 配下の node 起票と依存解放の境界は [R77](implementation-progress/review-r73-r77.md#r77) に従う。
 
 [R72 の接続境界](implementation-progress/review-r68-r72.md#r72)に従い、各起票者の永続キーと元の root・使用版を引き継ぐ。再評価や再配送で共有残枠を取り直さない。[現在の上限検査](implementation-progress/review-r68-r72.md#r71)を全発行に適用する。

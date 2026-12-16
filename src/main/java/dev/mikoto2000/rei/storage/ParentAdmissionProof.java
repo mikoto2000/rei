@@ -10,11 +10,31 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Bounded read of the original S records. Never reserves, adopts, issues or publishes a result. */
-final class GoalAdmissionProof {
-  private GoalAdmissionProof() {}
+final class ParentAdmissionProof {
+  private ParentAdmissionProof() {}
 
   static List<ParentOrigin.Evidence> read(
       StorageDatabase db, Key k, java.util.Set<String> verifyScopes) {
+    return read(db, k, verifyScopes, "goal", null);
+  }
+
+  static void verifyDag(StorageDatabase db, Key k, java.util.Set<String> scopes) {
+    read(db, k, scopes, "dag", null);
+  }
+
+  static String dag(StorageDatabase db, Key k, java.util.function.Consumer<String> witness) {
+    var references = new ArrayList<Object>();
+    var evidence = read(db, k, null, "dag", references);
+    for (var item : evidence) witness.accept(item.receipt());
+    return ParentActivation.digest(List.of(k, evidence, references));
+  }
+
+  private static List<ParentOrigin.Evidence> read(
+      StorageDatabase db,
+      Key k,
+      java.util.Set<String> verifyScopes,
+      String path,
+      List<Object> references) {
     return db.read(c -> {
       var admissions = new ArrayList<ParentOrigin.Evidence>();
       try (var s =
@@ -26,7 +46,7 @@ final class GoalAdmissionProof {
                   FROM delegation_parent_admissions a
                   LEFT JOIN delegation_shell_activations s ON s.attempt=a.attempt
                   LEFT JOIN delegation_attempts t ON t.id=a.attempt AND t.admission=a.child AND t.project=? AND t.session=? AND t.principal=?
-                  WHERE a.root=? LIMIT 17
+                  WHERE a.root=? ORDER BY a.slot LIMIT 17
                   """,
                   k.project(),
                   k.session(),
@@ -38,12 +58,27 @@ final class GoalAdmissionProof {
           var slot = r.getString("slot");
           require(
               admissions.size() < 16
-                  && "goal".equals(r.getString("path"))
-                  && receipt.equals(ParentActivation.digest(List.of(k.root(), "goal", slot))));
+                  && path.equals(r.getString("path"))
+                  && receipt.equals(ParentActivation.digest(List.of(k.root(), path, slot))));
           var attempt = r.getString("attempt");
           var plan = r.getString("plan");
           boolean adopted = r.getInt("adopted") == 1;
           int held = r.getInt("held");
+          if (references != null)
+            references.add(
+                java.util.Arrays.asList(
+                    receipt,
+                    r.getString("child"),
+                    r.getString("agent"),
+                    r.getString("profile"),
+                    r.getString("lineage"),
+                    r.getString("grant_digest"),
+                    r.getString("scope"),
+                    r.getInt("local_calls"),
+                    r.getInt("adopted"),
+                    r.getInt("version"),
+                    r.getString("response"),
+                    r.getString("digest")));
           if (attempt == null) {
             attempt = r.getString("child");
             plan =
@@ -64,12 +99,29 @@ final class GoalAdmissionProof {
             try (var q =
                     statement(
                         c,
-                        "SELECT id FROM delegation_operations WHERE attempt_id=? LIMIT 17",
+                        "SELECT id,ordinal,epoch,payload_digest,intent_at,state,result_ref,validated_ref FROM delegation_operations WHERE attempt_id=? ORDER BY id LIMIT 17",
                         attempt);
                 var rows = q.executeQuery()) {
               while (rows.next()) {
                 require(++operations <= r.getInt("calls") && held == 1);
                 witness.requireIssued(rows.getString(1));
+                if (references != null) {
+                  references.add(
+                      List.of(
+                          attempt,
+                          rows.getString(1),
+                          rows.getString(2),
+                          rows.getString(3),
+                          rows.getString(4),
+                          rows.getString(5)));
+                  // Late usage is appendable even after adoption. GrantProof owns its accounting.
+                  if (adopted) {
+                    require("TERMINAL".equals(rows.getString(6)));
+                    references.add(
+                        java.util.Arrays.asList(
+                            rows.getString(6), rows.getString(7), rows.getString(8)));
+                  }
+                }
               }
             }
             require(!adopted || operations > 0);

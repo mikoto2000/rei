@@ -1231,4 +1231,162 @@ class GrantBookTest {
       gate.close();
     }
   }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"manual", "dag", "policy", "claimed", "late"})
+  void dagAndConcurrentCallersCannotSplitTheLastSharedSlot(String race) throws Exception {
+    var grant = activate(A, "first", 2, 2);
+    var prior = reserve(pending("spent", null));
+    var operation = ledger.claim(prior, 1, PAYLOAD, NOW);
+    ledger.observeTerminal(prior, operation.id(), "evidence", null, NOW);
+    ledger.stop(A, prior.attempt());
+    var data =
+        new org.springframework.jdbc.datasource.DriverManagerDataSource(
+            "jdbc:sqlite:" + base.resolve("checkpoint.db"));
+    var repo =
+        new dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository(
+            data, new dev.mikoto2000.rei.checkpoint.CheckpointProperties());
+    var sql = org.springframework.jdbc.core.simple.JdbcClient.create(data);
+    var start = new java.util.concurrent.CyclicBarrier(2);
+    var sent = new java.util.concurrent.atomic.AtomicInteger();
+    var parent = dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(2, 2, 0);
+    try (var boot =
+            new ParentBoot(
+                db,
+                repo.parentOrigin(),
+                java.nio.file.Files.createDirectory(base.resolve("proof")));
+        var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var roots = new java.util.ArrayList<ParentActivation>();
+      var closing = new java.util.concurrent.atomic.AtomicBoolean();
+      for (int i = 0; i < (race.equals("dag") ? 2 : 1); i++) {
+        var task = "task" + i;
+        var run = "run" + i;
+        sql.sql("INSERT INTO checkpoint_heads(project,task,revision) VALUES('a',?,1)")
+            .param(task)
+            .update();
+        sql.sql(
+                "INSERT INTO checkpoint_revisions(project,task,revision,event,snapshot,created) VALUES('a',?,1,'start',?,'now')")
+            .params(
+                task,
+                "{\"sessionId\":\"s\",\"runId\":\""
+                    + run
+                    + "\",\"originalRunId\":\""
+                    + run
+                    + "\",\"status\":\"RUNNING\"}")
+            .update();
+        assertThat(repo.acquire("a", task, run)).isTrue();
+        var graph =
+            boot.openDag(
+                "a",
+                "s",
+                run,
+                task,
+                "graph" + i,
+                "revision",
+                () -> {
+                  if (closing.get())
+                    throw new java.util.concurrent.CancellationException("closing");
+                });
+        graph.registerNodes(
+            java.util.List.of(
+                new dev.mikoto2000.rei.toolcontract.ParentCommands.Call(
+                    "node",
+                    "delegateTask",
+                    """
+                    {"backendId":"chatgpt-plan","agent":"agent","task":"first","accountRef":"default","modelId":"model","sourceRefs":["a"],"expectedOutput":"ok"}
+                    """)));
+        roots.add(graph);
+      }
+      java.util.function.Supplier<String> compete =
+          () -> {
+            var child = ParentActivation.current();
+            var attempt = child == null ? pending("manual", null) : pending(child.child(), grant);
+            try {
+              start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+              var lease = reserve(attempt, parent);
+              if (race.equals("claimed")) {
+                var checks = new java.util.concurrent.atomic.AtomicInteger();
+                assertThatThrownBy(() ->
+                        ledger
+                            .forParent(child)
+                            .handoff(
+                                lease,
+                                1,
+                                PAYLOAD,
+                                java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC),
+                                () -> {
+                                  if (checks.incrementAndGet() == 2) closing.set(true);
+                                },
+                                sent::incrementAndGet))
+                    .isInstanceOf(java.util.concurrent.CancellationException.class);
+                assertThat(checks).hasValue(2);
+                roots.getFirst().stop();
+              } else if (race.equals("policy")) {
+                start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                assertThatThrownBy(() -> sendOnce(lease)).isInstanceOf(RuntimeException.class);
+              } else {
+                sendOnce(lease);
+                sent.incrementAndGet();
+                if (race.equals("late")) {
+                  roots.getFirst().stop();
+                  var id = scalar("SELECT id FROM delegation_operations WHERE state='POSSIBLE'");
+                  ledger.observeTerminal(lease, id, "late", 17L, NOW);
+                  assertThat(scalar("SELECT sum(observed_tokens) FROM delegation_operations"))
+                      .isEqualTo("17");
+                  assertThatThrownBy(child::adopt).isInstanceOf(RuntimeException.class);
+                }
+              }
+            } catch (dev.mikoto2000.rei.toolcontract.DelegationProblem denied) {
+              if (race.equals("policy")) throw denied;
+            } catch (Exception error) {
+              throw new AssertionError(error);
+            }
+            throw new java.util.concurrent.CancellationException("stop at handoff");
+          };
+      var workers =
+          java.util.List.of(0, 1).stream()
+              .map(i ->
+                  pool.submit(() -> {
+                    try {
+                      if (i < roots.size()) roots.get(i).invoke(0, compete);
+                      else if (race.equals("manual")) compete.get();
+                      else {
+                        start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                        if (!race.equals("policy")) return null;
+                        start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                        boot.change(() -> {
+                          new GrantBook(db).publishPolicy(PAYER, 2, 0, NOW);
+                          return null;
+                        });
+                        start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                      }
+                    } catch (java.util.concurrent.CancellationException expected) {
+                      return null;
+                    }
+                    return null;
+                  }))
+              .toList();
+      for (var worker : workers) worker.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      boolean stopped = race.equals("policy");
+      assertThat(sent).hasValue(stopped || race.equals("claimed") ? 0 : 1);
+      if (race.equals("claimed"))
+        assertThat(scalar("SELECT count(*) FROM delegation_operations WHERE state='POSSIBLE'"))
+            .isEqualTo("1");
+      assertThat(
+              scalar(
+                  "SELECT count(*) FROM delegation_parent_admissions WHERE adopted=1 OR version=1"))
+          .isEqualTo("0");
+      assertThat(parent.remaining()).isOne();
+      assertThat(scalar("SELECT count(*) FROM delegation_operations"))
+          .isEqualTo(stopped ? "1" : "2");
+      assertThat(scalar("SELECT count(*) FROM delegation_grant_debits"))
+          .isEqualTo(
+              scalar(
+                  "SELECT count(*) FROM delegation_parent_admissions a JOIN delegation_operations o ON a.attempt=o.attempt_id WHERE a.path='dag'"));
+      assertThat(scalar("SELECT count(*) FROM delegation_shell_activations WHERE reserved<>0"))
+          .isEqualTo("2");
+    }
+  }
 }

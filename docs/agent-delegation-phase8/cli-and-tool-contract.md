@@ -1,5 +1,7 @@
 # 利用者操作と Tool の境界
 
+管理 DAG は [履歴照合と公開範囲](implementation-progress/review-r78-r82.md#r81) に従う。汎用の子取得から v2 の元行は取得できない。
+
 [Goal の残枠と移管明細](implementation-progress/review-r73-r77.md#r75)、[受領の整合性と照合手順](implementation-progress/review-r73-r77.md#r76) を参照。進捗の内容一致と業務達成を区別する。
 
 実装済みの 8-C1 の操作と利用制限は [Goal の手順](implementation-progress/phase-08-c1.md)を参照。通常配布での選択は無効。

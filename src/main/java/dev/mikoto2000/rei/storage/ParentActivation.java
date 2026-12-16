@@ -19,7 +19,7 @@ import java.util.function.Supplier;
 /**
  * Per-run authority. Only the ordered, individually dispatched callback receives the capability.
  */
-public final class ParentActivation implements ParentCommands {
+public final class ParentActivation implements ParentCommands.Dag {
   private static final ScopedValue<Command> CURRENT = ScopedValue.newInstance();
   private final ParentBoot boot;
   private final Key key;
@@ -28,6 +28,26 @@ public final class ParentActivation implements ParentCommands {
   private final java.util.concurrent.ConcurrentHashMap<String, Runnable> permissions =
       new java.util.concurrent.ConcurrentHashMap<>();
   private volatile boolean stopped;
+  private volatile boolean transferPending;
+  private volatile boolean usageFailed;
+
+  public boolean transferPending() {
+    return transferPending || usageFailed;
+  }
+
+  private final java.util.Set<String> cancelled = new java.util.HashSet<>();
+  private final java.util.Map<String, String> claimed = new java.util.HashMap<>();
+  private final java.util.Map<String, ParentOrigin.GraphEntry> graphEntries =
+      new java.util.LinkedHashMap<>();
+  private final java.util.Map<String, Saved> versions = new java.util.HashMap<>();
+
+  private record Admission(
+      String agent, String profile, String plan, String attempt, String lineage, String grant) {}
+
+  private final java.util.Map<String, Admission> admissions = new java.util.HashMap<>();
+  private final java.util.Set<String> reserved = new java.util.HashSet<>();
+  private final java.util.Set<String> subscribed = new java.util.HashSet<>();
+  private final java.util.Set<String> adopted = new java.util.HashSet<>();
   private long step;
   private List<Slot> slots = List.of();
 
@@ -90,7 +110,72 @@ public final class ParentActivation implements ParentCommands {
   }
 
   private <T> T guard(Supplier<T> work) {
-    return boot.guard(key, authority, work);
+    return boot.guard(
+        key,
+        authority,
+        () -> {
+          if (dag() && !slots.isEmpty()) {
+            require(!transferPending());
+            verifyNodes();
+          }
+          return work.get();
+        });
+  }
+
+  // Compare to the original batch, not just the number of rows in a possibly restored DB.
+  private void verifyNodes() {
+    require(
+        boot.origin.graphEntries(key, digest(slots)).equals(List.copyOf(graphEntries.values())));
+    for (var e : graphEntries.values())
+      if (e.admission() != null) boot.childWitness(key, e.admission());
+    boot.db.read(c -> {
+      int count = 0;
+      try (var query =
+              statement(
+                  c,
+                  """
+                  SELECT a.receipt,a.slot,a.input,a.child,a.version,a.response,a.digest,a.adopted,
+                       a.agent,a.profile,a.plan,a.attempt,a.lineage,a.grant_digest,
+                       coalesce(s.reserved,a.local_reserved) held,a.local_calls
+                    FROM delegation_parent_admissions a LEFT JOIN delegation_shell_activations s ON s.attempt=a.attempt
+                    WHERE a.root=? AND a.path='dag'
+                  """,
+                  root());
+          var r = query.executeQuery()) {
+        while (r.next()) {
+          var id = r.getString(1);
+          var entry = graphEntries.get(id);
+          require(
+              entry != null
+                  && id.equals(entry.admission())
+                  && entry.slot().key().equals(r.getString(2))
+                  && entry.slot().input().equals(r.getString(3))
+                  && r.getString(4).equals(claimed.get(id)));
+          require(
+              new Admission(
+                          r.getString("agent"),
+                          r.getString("profile"),
+                          r.getString("plan"),
+                          r.getString("attempt"),
+                          r.getString("lineage"),
+                          r.getString("grant_digest"))
+                      .equals(admissions.get(id))
+                  && r.getInt("held") == (reserved.contains(id) ? 1 : 0)
+                  && r.getInt("local_calls") == (subscribed.contains(id) ? 1 : 0)
+                  && r.getInt("adopted") == (adopted.contains(id) ? 1 : 0));
+          var saved = versions.get(id);
+          require(
+              saved == null
+                  ? r.getInt(5) == 0
+                  : r.getInt(5) == 1
+                      && r.getInt(8) == 1
+                      && saved.equals(new Saved(r.getString(6), r.getString(7))));
+          count++;
+        }
+      }
+      require(count == graphEntries.values().stream().filter(e -> e.admission() != null).count());
+      return null;
+    });
   }
 
   private <T> T write(StorageDatabase.Work<T> work) {
@@ -107,6 +192,11 @@ public final class ParentActivation implements ParentCommands {
 
   @Override
   public void beforeModel() {
+    require(!dag());
+    begin();
+  }
+
+  private void begin() {
     guard(() -> {
       boot.db.transaction(c -> {
         touch(c);
@@ -166,6 +256,58 @@ public final class ParentActivation implements ParentCommands {
 
   @Override
   public void accept(String reference, List<Call> calls, List<String> completed) {
+    require(!dag());
+    register(reference, calls, completed);
+  }
+
+  private boolean dag() {
+    return key.authority().startsWith("dag/v1/");
+  }
+
+  public void registerNodes(List<Call> calls) {
+    require(dag() && step == 0 && calls.size() <= 16);
+    begin();
+    register(key.authority(), calls, List.of());
+  }
+
+  public String receipt(int index) {
+    require(dag());
+    return slots.get(index).receipt();
+  }
+
+  public void seal(String memoryDigest) {
+    require(dag());
+    boot.requireScope(key, authority);
+    boot.sealDag(key, memoryDigest);
+  }
+
+  public void locked(Runnable action) {
+    require(dag());
+    guard(() -> {
+      writeHeld(c -> null);
+      action.run();
+      return null;
+    });
+  }
+
+  public void stopNodes(Supplier<List<Integer>> close) {
+    require(dag());
+    var stopped =
+        guard(() -> {
+          writeHeld(c -> null);
+          var receipts = close.get().stream().map(this::receipt).toList();
+          cancelled.addAll(receipts);
+          return receipts;
+        });
+    // No ledger cancellation or handle delivery under the parent fence.
+    for (String receipt : stopped) boot.stopChild(key, receipt);
+  }
+
+  private void available(Slot slot) {
+    require(!cancelled.contains(slot.receipt()));
+  }
+
+  private void register(String reference, List<Call> calls, List<String> completed) {
     require(
         step > 0
             && reference != null
@@ -181,14 +323,22 @@ public final class ParentActivation implements ParentCommands {
     var ids = new java.util.HashSet<String>();
     for (var call : calls) {
       require(ids.add(call.id()));
-      String slot = "v1:" + step + ":" + batch.size();
-      String receipt = digest(List.of(root(), source == null ? "parent" : "goal", slot));
+      String slot =
+          dag()
+              ? ParentCommands.Dag.slot(batch.size(), call.id())
+              : "v1:" + step + ":" + batch.size();
+      String receipt =
+          digest(List.of(root(), dag() ? "dag" : source == null ? "parent" : "goal", slot));
       batch.add(
           new Slot(slot, receipt, digest(List.of(key, "delegateTask/v1", input(call))), call.id()));
     }
     guard(() -> {
       boot.origin.accept(key, step, reference, digest(batch), batch);
       slots = List.copyOf(batch);
+      if (dag())
+        for (var entry : slots)
+          graphEntries.put(
+              entry.receipt(), new ParentOrigin.GraphEntry(entry, "READY", null, null, null));
       return null;
     });
     for (int i = 0; i < completed.size(); i++)
@@ -212,9 +362,19 @@ public final class ParentActivation implements ParentCommands {
     }
   }
 
+  public void project(int index, java.util.function.Consumer<Projection> receive) {
+    require(dag());
+    replay(slots.get(index), receive);
+  }
+
   private String replay(Slot s) {
+    return replay(s, null);
+  }
+
+  private String replay(Slot s, java.util.function.Consumer<Projection> receive) {
     var result =
         write(c -> {
+          available(s);
           checkProjection(c, s.receipt());
           try (var query =
                   statement(
@@ -242,13 +402,27 @@ public final class ParentActivation implements ParentCommands {
       boot.childWitness(key, s.receipt());
       java.util.Objects.requireNonNull(permissions.get(s.receipt()), "Unverified projection").run();
       if (source != null) boot.checkGoal(key);
+      available(s);
       boot.origin.response(key, s, ref.encoded(), digest(value));
+      if (dag())
+        graphEntries.put(
+            s.receipt(),
+            new ParentOrigin.GraphEntry(s, "SAVED", s.receipt(), ref.encoded(), digest(value)));
+      if (receive != null)
+        receive.accept(
+            new Projection(
+                s.receipt(),
+                java.util.Objects.requireNonNull(claimed.get(s.receipt())),
+                ref.encoded(),
+                ref.sha256(),
+                value));
       return value;
     });
   }
 
   @Override
   public void waitForApproval(int ordinal) {
+    require(!dag());
     guard(() -> {
       var slot = slots.get(ordinal);
       require(boot.unissued(slot.receipt()));
@@ -260,18 +434,27 @@ public final class ParentActivation implements ParentCommands {
   @Override
   public String invoke(int ordinal, Supplier<String> callback) {
     var slot = slots.get(ordinal);
+    var command = new Command(slot);
     if (!guard(
         () -> {
           if (source != null) boot.checkGoal(key);
-          return boot.origin.claim(key, slot);
+          available(slot);
+          if (dag() && claimed.containsKey(slot.receipt())) return false;
+          if (!boot.origin.claim(key, slot)) return false;
+          if (dag()) {
+            claimed.put(slot.receipt(), command.child());
+            graphEntries.put(
+                slot.receipt(), new ParentOrigin.GraphEntry(slot, "CLAIMED", null, null, null));
+          }
+          return true;
         })) return replay(slot);
-    var command = new Command(slot);
     String value = ScopedValue.where(CURRENT, command).call(callback::get);
     var ref =
         snapshots.save(
             new SqliteDelegationLedger.Scope(key.project(), key.session(), key.principal()),
             value.getBytes(StandardCharsets.UTF_8));
     write(c -> {
+      available(slot);
       require(
           update(
                   c,
@@ -284,6 +467,7 @@ public final class ParentActivation implements ParentCommands {
                   root(),
                   command.child)
               == 1);
+      if (dag()) versions.put(slot.receipt(), new Saved(ref.id(), ref.sha256()));
       return null;
     });
     return replay(slot);
@@ -291,7 +475,7 @@ public final class ParentActivation implements ParentCommands {
 
   @Override
   public void checkpoint(List<String> responses, Runnable save) {
-    require(responses.size() == slots.size() && !slots.isEmpty());
+    require(!dag() && responses.size() == slots.size() && !slots.isEmpty());
     var ack =
         new ParentOrigin.Ack(
             root(),
@@ -336,6 +520,16 @@ public final class ParentActivation implements ParentCommands {
     private String budgetAttempt;
     private String budgetPlan;
 
+    // Only changed inside the root's outer fence. Any exceptional exit between
+    // intent and acknowledgement must block the next guard, including another slot.
+    void transferring(boolean pending) {
+      requireScope();
+      if (dag()) {
+        if (!pending) require(reserved.add(slot.receipt()));
+        transferPending = pending;
+      }
+    }
+
     boolean reserve(int ordinal, java.util.function.BooleanSupplier parent) {
       return source == null
           ? parent.getAsBoolean()
@@ -360,7 +554,7 @@ public final class ParentActivation implements ParentCommands {
     }
 
     public String subject() {
-      return source == null ? "parent-run" : "goal";
+      return dag() ? "dag" : source == null ? "parent-run" : "goal";
     }
 
     public String rootId() {
@@ -376,6 +570,13 @@ public final class ParentActivation implements ParentCommands {
 
     <T> T fenced(Supplier<T> start) {
       return guard(start);
+    }
+
+    private <T> T guard(Supplier<T> work) {
+      return ParentActivation.this.guard(() -> {
+        available(slot);
+        return work.get();
+      });
     }
 
     public void cancelWith(Runnable cancel) {
@@ -426,7 +627,7 @@ public final class ParentActivation implements ParentCommands {
                   """,
                   slot.receipt(),
                   root(),
-                  source == null ? "parent" : "goal",
+                  dag() ? "dag" : source == null ? "parent" : "goal",
                   slot.key(),
                   slot.input(),
                   agent,
@@ -437,6 +638,11 @@ public final class ParentActivation implements ParentCommands {
                   lineage,
                   grant)
               == 1);
+      if (dag())
+        require(
+            admissions.putIfAbsent(
+                    slot.receipt(), new Admission(agent, profile, plan, attempt, lineage, grant))
+                == null);
       budgetAttempt = attempt == null ? child : attempt;
       budgetPlan = attempt == null ? digest(List.of(slot.input(), agent, profile, plan)) : plan;
     }
@@ -460,7 +666,8 @@ public final class ParentActivation implements ParentCommands {
     // Claim is durable. Recheck the live Goal without recursively entering the root fence.
     void beforeHandoff() {
       requireScope();
-      if (source != null) {
+      if (source != null || dag()) {
+        available(slot);
         authority.run();
         boot.verify();
       }
@@ -476,6 +683,10 @@ public final class ParentActivation implements ParentCommands {
 
     void bound() {
       boot.origin.bind(key, slot);
+      if (dag())
+        graphEntries.put(
+            slot.receipt(),
+            new ParentOrigin.GraphEntry(slot, "CLAIMED", slot.receipt(), null, null));
     }
 
     public void local(String agent, String profile, String plan) {
@@ -504,15 +715,25 @@ public final class ParentActivation implements ParentCommands {
                   == 1);
           return null;
         });
+        if (dag()) require(subscribed.add(slot.receipt()));
         beforeHandoff();
         subscribe.run();
         return null;
       });
     }
 
+    private void recordUsage(StorageDatabase.Work<Void> write) {
+      try {
+        boot.db.transaction(write);
+      } catch (RuntimeException | Error problem) {
+        if (dag()) usageFailed = true;
+        throw problem;
+      }
+    }
+
     public void usage(Integer tokens) {
       if (tokens != null && tokens >= 0)
-        boot.db.transaction(c -> {
+        recordUsage(c -> {
           require(
               update(
                       c,
@@ -533,7 +754,7 @@ public final class ParentActivation implements ParentCommands {
     }
 
     public void confirmUsage(int total) {
-      boot.db.transaction(c -> {
+      recordUsage(c -> {
         require(
             update(
                     c,
@@ -556,8 +777,10 @@ public final class ParentActivation implements ParentCommands {
       require(permissions.putIfAbsent(slot.receipt(), check) == null);
     }
 
-    public boolean reserveLocal(java.util.function.BooleanSupplier reserve) {
+    public boolean reserveLocal(
+        java.util.function.BooleanSupplier available, java.util.function.BooleanSupplier reserve) {
       return guard(() -> {
+        if (dag() && !available.getAsBoolean()) return false;
         boot.childWitness(key, slot.receipt());
         boot.db.transaction(c -> {
           touch(c);
@@ -568,6 +791,7 @@ public final class ParentActivation implements ParentCommands {
                       slot.receipt(),
                       child)
                   == 1);
+          transferring(true);
           return null;
         });
         if (!reserve(1, reserve)) return false;
@@ -582,6 +806,7 @@ public final class ParentActivation implements ParentCommands {
                   == 1);
           return null;
         });
+        transferring(false);
         return true;
       });
     }
@@ -591,6 +816,11 @@ public final class ParentActivation implements ParentCommands {
         adoptHeld();
         return null;
       });
+    }
+
+    @Override
+    public boolean requiresSuccess() {
+      return dag();
     }
 
     @Override
@@ -621,6 +851,7 @@ public final class ParentActivation implements ParentCommands {
                 == 1);
         return null;
       });
+      if (dag()) require(adopted.add(slot.receipt()));
     }
   }
 }

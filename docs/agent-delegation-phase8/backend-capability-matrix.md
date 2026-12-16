@@ -1,5 +1,7 @@
 # 上位機能から見た六つの Backend
 
+C2 の [依存入力](implementation-progress/review-r78-r82.md#r78) は後続 Local のみ。後続 Plan HTTP は順序制御に限定する。
+
 Goal 行は [R74 の限定能力](implementation-progress/review-r73-r77.md#r74) に従う。固定 1〜16 件の逐次実行に限り、別 Run の追加発行、並列、Strict token は対象外。
 
 [発行経路と writer の一覧](implementation-progress/review-r68-r72.md#writer-対応表)を参照。複数 Standing Grant は管理 Plan HTTP 固定レビューだけに対応する。手動の別 Backend でも同じ原資に属する限り共有上限と発行停止を引き継ぐ。

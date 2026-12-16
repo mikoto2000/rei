@@ -21,6 +21,19 @@ public interface ParentCommands {
     Runnable goalReceipts(
         String project, String session, String goal, String root, int expected, boolean decision);
 
+    String inspectDag(String project, String session, String root, String memoryDigest);
+
+    String dagRoot(String project, String session, String parent, String task, String graph);
+
+    Dag openDag(
+        String project,
+        String session,
+        String parent,
+        String task,
+        String graph,
+        String revision,
+        Runnable current);
+
     ParentCommands openGoal(
         String project, String session, String parent, String task, Origin origin, Runnable active);
 
@@ -48,6 +61,31 @@ public interface ParentCommands {
 
     void receive(long step);
   }
+
+  /** A single, immutable graph on the checkpoint owner. Only a trusted Host can select it. */
+  interface Dag extends ParentCommands {
+    static String slot(int position, String node) {
+      return "dag/v1/" + position + "/" + node;
+    }
+
+    String root();
+
+    void registerNodes(List<Call> calls);
+
+    String receipt(int index);
+
+    void stopNodes(Supplier<List<Integer>> close);
+
+    void seal(String memoryDigest);
+
+    boolean transferPending();
+
+    void locked(Runnable action);
+
+    void project(int index, java.util.function.Consumer<Projection> receive);
+  }
+
+  record Projection(String receipt, String child, String reference, String digest, String value) {}
 
   record Call(String id, String name, String arguments) {}
 
@@ -96,7 +134,16 @@ public interface ParentCommands {
 
     void requireProjection(Runnable check);
 
-    boolean reserveLocal(java.util.function.BooleanSupplier reserve);
+    default boolean reserveLocal(java.util.function.BooleanSupplier reserve) {
+      return reserveLocal(() -> true, reserve);
+    }
+
+    boolean reserveLocal(
+        java.util.function.BooleanSupplier available, java.util.function.BooleanSupplier reserve);
+
+    default boolean requiresSuccess() {
+      return false;
+    }
 
     void adoptLocal(Object configuration, Runnable check);
   }

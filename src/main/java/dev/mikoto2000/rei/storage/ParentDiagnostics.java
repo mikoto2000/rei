@@ -26,6 +26,9 @@ public final class ParentDiagnostics {
         result.put("recovery", "PENDING_STOP_RECONCILE_ONLY");
       }
       if (boot != null) {
+        if (result.containsKey("admissionIntegrity"))
+          result.put(
+              "admissionIntegrity", boot.inspectDag(scope.project(), scope.session(), root, null));
         try {
           result.put("commands", boot.origin.commands(root));
         } catch (RuntimeException unavailable) {
@@ -49,7 +52,7 @@ public final class ParentDiagnostics {
               statement(
                   c,
                   """
-                  SELECT r.root,r.parent,r.owner,r.state,r.epoch,r.stop_version,t.request,t.committed
+                  SELECT r.root,r.parent,r.owner,r.state,r.epoch,r.stop_version,t.request,t.committed,r.authority
                   FROM delegation_parent_roots r LEFT JOIN delegation_parent_stops t ON r.root=t.root
                   WHERE r.project=? AND r.session=? AND r.principal=? AND (r.root=? OR r.parent=? OR
                    EXISTS(SELECT 1 FROM delegation_parent_admissions a WHERE a.root=r.root AND a.receipt=?))
@@ -63,6 +66,7 @@ public final class ParentDiagnostics {
           var row = s.executeQuery()) {
         if (!row.next()) throw new DelegationProblem(DelegationProblem.Code.EXECUTION_OWNER_DENIED);
         root = row.getString(1);
+        if (row.getString(9).startsWith("dag/v1/")) result.put("admissionIntegrity", "UNVERIFIED");
         result.put("activation", root);
         result.put("parent", row.getString(2));
         result.put("taskId", row.getString(3));
@@ -107,13 +111,13 @@ public final class ParentDiagnostics {
                   "version",
                   "delivery",
                   "reserved")) child.put(name, row.getObject(name));
-          if ("goal".equals(row.getString("path"))) {
-            child.put("caller", "goal");
+          if (java.util.Set.of("goal", "dag").contains(row.getString("path"))) {
+            child.put("caller", row.getString("path"));
             child.put("lineage", row.getString("lineage"));
             child.put("grantRevision", row.getString("grant_digest"));
           }
           boolean local = row.getString("attempt") == null;
-          if ("goal".equals(row.getString("path")))
+          if (java.util.Set.of("goal", "dag").contains(row.getString("path")))
             child.put("backend", local ? "rei-local" : "chatgpt-plan");
           child.put(
               "state",

@@ -145,7 +145,7 @@ public final class OutputLimitRunBudget {
 
     /** The admitted Local stream owns usage. BoundedToolLoop must not also debit its aggregate. */
     static LlmCallReservation localStream(
-        LlmCallReservation delegate,
+        dev.mikoto2000.rei.modeloptions.ModelCallReservation delegate,
         java.util.function.Function<java.util.function.BooleanSupplier, Boolean> fence) {
       return new LlmCallReservation() {
         public boolean tryReserve() {
