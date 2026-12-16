@@ -39,6 +39,14 @@ public final class ParentActivation implements ParentCommands.Dag {
   private final java.util.Map<String, ParentOrigin.GraphEntry> graphEntries =
       new java.util.LinkedHashMap<>();
   private final java.util.Map<String, Saved> versions = new java.util.HashMap<>();
+
+  private record Admission(
+      String agent, String profile, String plan, String attempt, String lineage, String grant) {}
+
+  private final java.util.Map<String, Admission> admissions = new java.util.HashMap<>();
+  private final java.util.Set<String> reserved = new java.util.HashSet<>();
+  private final java.util.Set<String> subscribed = new java.util.HashSet<>();
+  private final java.util.Set<String> adopted = new java.util.HashSet<>();
   private long step;
   private List<Slot> slots = List.of();
 
@@ -125,8 +133,11 @@ public final class ParentActivation implements ParentCommands.Dag {
               statement(
                   c,
                   """
-                  SELECT receipt,slot,input,child,version,response,digest,adopted FROM delegation_parent_admissions
-                  WHERE root=? AND path='dag'
+                  SELECT a.receipt,a.slot,a.input,a.child,a.version,a.response,a.digest,a.adopted,
+                       a.agent,a.profile,a.plan,a.attempt,a.lineage,a.grant_digest,
+                       coalesce(s.reserved,a.local_reserved) held,a.local_calls
+                    FROM delegation_parent_admissions a LEFT JOIN delegation_shell_activations s ON s.attempt=a.attempt
+                    WHERE a.root=? AND a.path='dag'
                   """,
                   root());
           var r = query.executeQuery()) {
@@ -139,6 +150,18 @@ public final class ParentActivation implements ParentCommands.Dag {
                   && entry.slot().key().equals(r.getString(2))
                   && entry.slot().input().equals(r.getString(3))
                   && r.getString(4).equals(claimed.get(id)));
+          require(
+              new Admission(
+                          r.getString("agent"),
+                          r.getString("profile"),
+                          r.getString("plan"),
+                          r.getString("attempt"),
+                          r.getString("lineage"),
+                          r.getString("grant_digest"))
+                      .equals(admissions.get(id))
+                  && r.getInt("held") == (reserved.contains(id) ? 1 : 0)
+                  && r.getInt("local_calls") == (subscribed.contains(id) ? 1 : 0)
+                  && r.getInt("adopted") == (adopted.contains(id) ? 1 : 0));
           var saved = versions.get(id);
           require(
               saved == null
@@ -500,7 +523,10 @@ public final class ParentActivation implements ParentCommands.Dag {
     // intent and acknowledgement must block the next guard, including another slot.
     void transferring(boolean pending) {
       requireScope();
-      if (dag()) transferPending = pending;
+      if (dag()) {
+        if (!pending) require(reserved.add(slot.receipt()));
+        transferPending = pending;
+      }
     }
 
     boolean reserve(int ordinal, java.util.function.BooleanSupplier parent) {
@@ -611,6 +637,11 @@ public final class ParentActivation implements ParentCommands.Dag {
                   lineage,
                   grant)
               == 1);
+      if (dag())
+        require(
+            admissions.putIfAbsent(
+                    slot.receipt(), new Admission(agent, profile, plan, attempt, lineage, grant))
+                == null);
       budgetAttempt = attempt == null ? child : attempt;
       budgetPlan = attempt == null ? digest(List.of(slot.input(), agent, profile, plan)) : plan;
     }
@@ -683,6 +714,7 @@ public final class ParentActivation implements ParentCommands.Dag {
                   == 1);
           return null;
         });
+        if (dag()) require(subscribed.add(slot.receipt()));
         beforeHandoff();
         subscribe.run();
         return null;
@@ -809,6 +841,7 @@ public final class ParentActivation implements ParentCommands.Dag {
                 == 1);
         return null;
       });
+      if (dag()) require(adopted.add(slot.receipt()));
     }
   }
 }

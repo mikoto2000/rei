@@ -255,13 +255,20 @@ public final class DagDelegation {
               var row = child(id);
               if (row.status().equals("QUEUED"))
                 memory.claimGraphRow(owner, row.id(), row.revision(), active.receipt(i));
-              else if (!row.status().equals("RUNNING")) continue;
+              else if (row.status().equals("UNKNOWN") && pendingProjection.contains(id)) {
+                targets.add(i);
+                continue;
+              } else if (!row.status().equals("RUNNING")) continue;
               memory.complete(row.id(), active.receipt(i), "CANCELLED", null);
               targets.add(i);
             }
             return targets;
           });
-      for (int i : stopped) remember(plan.children().get(calls.get(i).id()));
+      for (int i : stopped) {
+        String id = calls.get(i).id();
+        pendingProjection.remove(id);
+        remember(plan.children().get(id));
+      }
       return stopped;
     });
   }
@@ -371,7 +378,10 @@ public final class DagDelegation {
 
   ParallelSubAgentDelegator.Batch wave(
       List<ParallelSubAgentDelegator.Request> requests,
-      java.util.function.Supplier<ParallelSubAgentDelegator.Batch> start) {
+      java.util.function.Function<
+              List<ParallelSubAgentDelegator.Request>, ParallelSubAgentDelegator.Batch>
+          start) {
+    var selected = new ArrayList<ParallelSubAgentDelegator.Request>();
     var values = new LinkedHashMap<String, String>();
     for (var request : requests) {
       for (String dep : spec.nodes().get(index(request.id())).dependencies())
@@ -382,6 +392,9 @@ public final class DagDelegation {
       wave++;
       memory.atomic(() -> {
         for (var request : requests) {
+          var row = child(request.id());
+          if (row.status().equals("CANCELLED")) continue;
+          selected.add(request);
           int i = index(request.id());
           var node = spec.nodes().get(i);
           var required = dependencies(node);
@@ -390,23 +403,31 @@ public final class DagDelegation {
             var task = localInput(node, required, values);
             require(localTasks.putIfAbsent(node.id(), task) == null);
           }
-          var row = child(request.id());
           require(row.status().equals("QUEUED"));
           memory.claimGraphRow(owner, row.id(), row.revision(), commands.receipt(i));
         }
         return null;
       });
-      for (var request : requests) remember(plan.children().get(request.id()));
+      for (var request : selected) remember(plan.children().get(request.id()));
     });
-    var batch = start.get();
+    if (selected.isEmpty())
+      return new ParallelSubAgentDelegator.Batch(
+          ParallelSubAgentDelegator.Status.PARTIAL, List.of());
+    var batch = start.apply(List.copyOf(selected));
     // A saved S response can outlive the M write. Retry only that projection, under all
     // original guards, while the graph is still live. No callback or budget entry here.
     if (!closing()
         && !uncertain()
         && batch.status() != ParallelSubAgentDelegator.Status.TIMEOUT
         && batch.status() != ParallelSubAgentDelegator.Status.CANCELLED)
-      for (var request : requests)
-        if (pendingProjection.contains(request.id())) project(request.id());
+      for (var request : selected)
+        if (pendingProjection.contains(request.id())) {
+          try {
+            project(request.id());
+          } catch (IllegalStateException stopped) {
+            if (pendingProjection.contains(request.id())) throw stopped;
+          }
+        }
     return batch;
   }
 

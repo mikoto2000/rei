@@ -631,7 +631,7 @@ class DelegationShellIntegrationTest {
       assertThat(f.count("SELECT sum(local_reserved) FROM delegation_parent_admissions")).isOne();
       return;
     }
-    if ("projection".equals(graphMode)) {
+    if (graphMode.startsWith("projection")) {
       f.m
           .sql(
               """
@@ -650,7 +650,7 @@ class DelegationShellIntegrationTest {
       var future = pool.submit(graph::execute);
       try {
         assertThat(both.await(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-        if ("projection".equals(graphMode)) {
+        if (graphMode.startsWith("projection")) {
           org.awaitility.Awaitility.await()
               .atMost(java.time.Duration.ofSeconds(10))
               .until(() ->
@@ -668,7 +668,7 @@ class DelegationShellIntegrationTest {
                     .query(Integer.class)
                     .single())
             .isEqualTo(4);
-        if (!"projection".equals(graphMode))
+        if (!graphMode.startsWith("projection"))
           org.awaitility.Awaitility.await()
               .atMost(java.time.Duration.ofSeconds(10))
               .until(() ->
@@ -690,6 +690,24 @@ class DelegationShellIntegrationTest {
                       WHERE json_extract(snapshot,'$.status')='COMPLETED'
                       """)
                   .update();
+          case "projection-stop" -> graph.stopNode("B");
+          case "plan", "reservation", "call", "profile" -> {
+            var change =
+                switch (graphMode) {
+                  case "plan" -> "plan='swapped'";
+                  case "profile" -> "profile='foreign'";
+                  case "reservation" -> "local_reserved=0";
+                  default -> "local_calls=0";
+                };
+            f.db.transaction(c -> {
+              try (var st = c.createStatement()) {
+                return st.executeUpdate(
+                    "UPDATE delegation_parent_admissions SET "
+                        + change
+                        + " WHERE slot='dag/v1/1/B'");
+              }
+            });
+          }
           case "graph" -> graph.stop();
           case "parent" -> f.run.cancel();
           case "expired" -> revoked.set(true);
@@ -715,6 +733,10 @@ class DelegationShellIntegrationTest {
       }
       if (Set.of(
               "owner",
+              "plan",
+              "reservation",
+              "call",
+              "profile",
               "bad-hash",
               "expired",
               "graph",
@@ -735,6 +757,16 @@ class DelegationShellIntegrationTest {
         return;
       }
       var outcome = future.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      if ("projection-stop".equals(graphMode)) {
+        assertThat(outcome.nodes().stream().map(n -> n.status()).toList())
+            .containsExactly("COMPLETED", "UNKNOWN", "COMPLETED", "BLOCKED");
+        assertThat(
+                f.count(
+                    "SELECT count(*) FROM delegation_parent_admissions WHERE version=1 AND adopted=1"))
+            .isEqualTo(3);
+        assertThat(calls).hasValue(3);
+        return;
+      }
       if ("branch".equals(graphMode)) {
         assertThat(outcome.nodes().stream().map(n -> n.status()).toList())
             .containsExactly("COMPLETED", "COMPLETED", "COMPLETED", "CANCELLED");
@@ -839,6 +871,14 @@ class DelegationShellIntegrationTest {
   @Test
   void graphHistoryRequiresCurrentEvidenceAcrossAllThreeStores() throws Exception {
     graphMode = "history";
+    exercise(true, true);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"plan", "profile", "reservation", "call", "projection-stop"})
+  void graphGuardsTheOriginalAdmissionBeforeReleasingDependencies(String damage) throws Exception {
+    graphMode = damage;
     exercise(true, true);
   }
 }

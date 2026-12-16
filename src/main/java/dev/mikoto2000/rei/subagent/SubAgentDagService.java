@@ -146,9 +146,9 @@ public final class SubAgentDagService {
                     ? wave.dispatch()
                         .wave(
                             wave.requests(),
-                            () ->
+                            selected ->
                                 parallel.managed(
-                                    wave.requests(),
+                                    selected,
                                     budget,
                                     wave.dispatch(),
                                     wave.timeout(),
