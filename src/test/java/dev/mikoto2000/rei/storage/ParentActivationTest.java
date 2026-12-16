@@ -1222,4 +1222,65 @@ class ParentActivationTest {
       assertThat(calls).isZero();
     }
   }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"reserve", "start", "adopt", "receipt"})
+  void dagStopPrecedesDelayedWorkerEvenWhenItIgnoresInterrupt(String point) throws Exception {
+    try (var boot =
+            new ParentBoot(db, origin, java.nio.file.Files.createDirectory(base.resolve("late")));
+        var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var run = boot.openDag("project", "session", "parent", "task", "g", "fixed", () -> {});
+      run.registerNodes(java.util.List.of(local("A")));
+      var paused = new java.util.concurrent.CountDownLatch(1);
+      var gate = new java.util.concurrent.CountDownLatch(1);
+      var starts = new java.util.concurrent.atomic.AtomicInteger();
+      var result =
+          pool.submit(() ->
+              run.invoke(
+                  0,
+                  () -> {
+                    var cmd = ParentActivation.current();
+                    cmd.local("review", "local", "usage-v2/fixed");
+                    cmd.requireProjection(() -> {});
+                    java.util.function.Consumer<String> waitAt =
+                        name -> {
+                          if (!point.equals(name)) return;
+                          paused.countDown();
+                          try {
+                            if (!gate.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                              throw new AssertionError();
+                          } catch (InterruptedException ignored) {
+                            Thread.interrupted();
+                          }
+                        };
+                    waitAt.accept("reserve");
+                    assertThat(cmd.reserveLocal(() -> true)).isTrue();
+                    waitAt.accept("start");
+                    cmd.startLocal(starts::incrementAndGet);
+                    waitAt.accept("adopt");
+                    if ("adopt".equals(point)) cmd.usage(17);
+                    cmd.adopt();
+                    waitAt.accept("receipt");
+                    return "response";
+                  }));
+      try {
+        assertThat(paused.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        run.stop();
+      } finally {
+        gate.countDown();
+      }
+      assertThatThrownBy(() -> result.get(10, java.util.concurrent.TimeUnit.SECONDS))
+          .isInstanceOf(java.util.concurrent.ExecutionException.class)
+          .hasCauseInstanceOf(IllegalStateException.class);
+      assertThat(starts).hasValue(java.util.Set.of("reserve", "start").contains(point) ? 0 : 1);
+      assertThat(number("SELECT local_reserved FROM delegation_parent_admissions"))
+          .isEqualTo("reserve".equals(point) ? 0 : 1);
+      assertThat(number("SELECT adopted FROM delegation_parent_admissions"))
+          .isEqualTo("receipt".equals(point) ? 1 : 0);
+      assertThat(number("SELECT version FROM delegation_parent_admissions")).isZero();
+      assertThat(number("SELECT count(*) FROM delegation_operations")).isZero();
+      if ("adopt".equals(point))
+        assertThat(number("SELECT local_tokens FROM delegation_parent_admissions")).isEqualTo(17);
+    }
+  }
 }

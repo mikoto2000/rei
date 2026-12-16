@@ -162,21 +162,29 @@ public final class ParallelSubAgentDelegator implements AutoCloseable {
   /** 受付。 */
   private final Semaphore admission = new Semaphore(1);
 
-  /** 実行先。 */
-  private final ThreadPoolExecutor executor =
-      new ThreadPoolExecutor(
-          2,
-          2,
-          0,
-          TimeUnit.SECONDS,
-          new ArrayBlockingQueue<>(8),
-          r -> {
-            var thread = new Thread(r, "parallel-subagent");
-            thread.setDaemon(true);
-            return thread;
-          });
+  private final java.util.concurrent.atomic.AtomicReference<Runnable> activeBatch =
+      new java.util.concurrent.atomic.AtomicReference<>();
+  private final AtomicBoolean closing = new AtomicBoolean();
 
-  /** 補助エージェントへの委譲を利用するため、指定を補って共通の初期化へ引き渡す。 */
+  /** 実行先。 */
+  private final ThreadPoolExecutor executor;
+
+  private static ThreadPoolExecutor pool() {
+    return new ThreadPoolExecutor(
+        2,
+        2,
+        0,
+        TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(8),
+        r -> {
+          var thread = new Thread(r, "parallel-subagent");
+          thread.setDaemon(true);
+          return thread;
+        });
+
+    /** 補助エージェントへの委譲を利用するため、指定を補って共通の初期化へ引き渡す。 */
+  }
+
   @org.springframework.beans.factory.annotation.Autowired
   public ParallelSubAgentDelegator(
       SubAgentRunner runner, SubAgentRegistry registry, CommandCancellationService cancellation) {
@@ -189,6 +197,16 @@ public final class ParallelSubAgentDelegator implements AutoCloseable {
       SubAgentRegistry registry,
       CommandCancellationService cancellation,
       Duration timeout) {
+    this(runner, registry, cancellation, timeout, pool());
+  }
+
+  ParallelSubAgentDelegator(
+      SubAgentRunner runner,
+      SubAgentRegistry registry,
+      CommandCancellationService cancellation,
+      Duration timeout,
+      ThreadPoolExecutor executor) {
+    this.executor = executor;
     this.runner = runner;
     this.registry = registry;
     this.cancellation = cancellation;
@@ -238,7 +256,7 @@ public final class ParallelSubAgentDelegator implements AutoCloseable {
           child,
       Duration deadlineLimit,
       boolean failFast) {
-    return batch(input, reservation, child, deadlineLimit, failFast, false);
+    return batch(input, reservation, child, deadlineLimit, failFast, null);
   }
 
   Batch managed(
@@ -247,7 +265,7 @@ public final class ParallelSubAgentDelegator implements AutoCloseable {
       DagDelegation dispatch,
       Duration deadlineLimit,
       boolean failFast) {
-    return batch(input, reservation, dispatch::dispatch, deadlineLimit, failFast, true);
+    return batch(input, reservation, dispatch::dispatch, deadlineLimit, failFast, dispatch::stop);
   }
 
   private Batch batch(
@@ -260,7 +278,7 @@ public final class ParallelSubAgentDelegator implements AutoCloseable {
           child,
       Duration deadlineLimit,
       boolean failFast,
-      boolean managed) {
+      Runnable fence) {
     Duration maximum = child == null ? batchDeadline(input) : timeout;
     if (deadlineLimit == null
         || deadlineLimit.isNegative()
@@ -282,7 +300,7 @@ public final class ParallelSubAgentDelegator implements AutoCloseable {
           || !request.id().matches("[A-Za-z0-9_-]{1,64}")
           || !ids.add(request.id())
           || request.agent() == null
-          || !managed && registry.findById(request.agent()).isEmpty()
+          || fence == null && registry.findById(request.agent()).isEmpty()
           || request.task() == null
           || request.task().isBlank()
           || request.task().length() > 16384
@@ -315,13 +333,24 @@ public final class ParallelSubAgentDelegator implements AutoCloseable {
     Runnable cancel =
         () -> {
           stopped.set(true);
-          for (var future : futures) future.cancel(true);
-          executor.purge();
+          // A Future can be cancelled while its worker is still issuing requests.
+          // Close the root before asking any worker to interrupt or return.
+          boolean interrupted = Thread.interrupted();
+          try {
+            if (fence != null) fence.run();
+          } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+            for (var future : futures) future.cancel(true);
+            executor.purge();
+          }
         };
-    var registration = cancellation.onCancel(parent == null ? null : parent.runId(), cancel);
+    activeBatch.set(cancel);
+    reactor.core.Disposable registration = null;
     long deadline = System.nanoTime() + deadlineLimit.toNanos();
     Status terminal = null;
     try {
+      registration = cancellation.onCancel(parent == null ? null : parent.runId(), cancel);
+      if (closing.get() || stopped.get()) cancel.run();
       for (var request : requests) {
         var future =
             new FutureTask<Item>(() -> {
@@ -478,9 +507,13 @@ public final class ParallelSubAgentDelegator implements AutoCloseable {
               : null;
       return new Batch(terminal, results, comparison);
     } finally {
-      cancel.run();
-      registration.dispose();
-      admission.release();
+      try {
+        if (futures.stream().anyMatch(f -> !f.isDone())) cancel.run();
+      } finally {
+        activeBatch.compareAndSet(cancel, null);
+        if (registration != null) registration.dispose();
+        admission.release();
+      }
     }
   }
 
@@ -497,6 +530,9 @@ public final class ParallelSubAgentDelegator implements AutoCloseable {
   /** 補助エージェントへの委譲で利用した資源や登録を解放し、利用を終了する。 */
   @Override
   public void close() {
+    closing.set(true);
+    var cancel = activeBatch.get();
+    if (cancel != null) cancel.run();
     for (var pending : executor.shutdownNow())
       if (pending instanceof Future<?> future) future.cancel(true);
   }

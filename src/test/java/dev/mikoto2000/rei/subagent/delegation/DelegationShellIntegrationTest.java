@@ -85,6 +85,7 @@ class DelegationShellIntegrationTest {
         "rejected",
         "branch",
         "before",
+        "publishing",
         "bad-hash",
         "owner",
         "closed",
@@ -507,6 +508,10 @@ class DelegationShellIntegrationTest {
                 : dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT,
             "serial".equals(graphMode) ? 1 : 2);
     var revoked = new java.util.concurrent.atomic.AtomicBoolean();
+    var selected =
+        new java.util.concurrent.atomic.AtomicReference<
+            dev.mikoto2000.rei.subagent.DagDelegation>();
+    var openings = new AtomicInteger();
     var graph =
         f.graphs.select(
             f.run,
@@ -518,7 +523,19 @@ class DelegationShellIntegrationTest {
             Map.of(),
             () -> {
               if (revoked.get()) throw new IllegalStateException("expired");
+              if ("publishing".equals(graphMode) && openings.incrementAndGet() == 3)
+                selected.get().stop();
             });
+    if ("publishing".equals(graphMode)) {
+      selected.set(graph);
+      org.assertj.core.api.Assertions.assertThatThrownBy(graph::execute)
+          .isInstanceOf(IllegalStateException.class);
+      assertThat(calls).hasValue(0);
+      assertThat(f.count("SELECT count(*) FROM delegation_parent_admissions")).isZero();
+      assertThat(f.count("SELECT count(*) FROM delegation_parent_roots WHERE stop_version=1"))
+          .isOne();
+      return;
+    }
     if ("before".equals(graphMode)) {
       graph.stop();
       org.assertj.core.api.Assertions.assertThatThrownBy(graph::execute)

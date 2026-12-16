@@ -290,7 +290,11 @@ public final class SubAgentDagService {
     var current = results(owner, manifest, true);
     if (graph.result() == null)
       return new Outcome(
-          id, graph.status(), results(owner, manifest, false), graph.revision(), progress);
+          id,
+          graph.status(),
+          results(owner, manifest, manifest.version() == 2 && !"RUNNING".equals(graph.status())),
+          graph.revision(),
+          progress);
     try {
       var saved = json.readValue(graph.result(), Outcome.class);
       if (manifest.version() == 2 && !saved.nodes().equals(current)
@@ -436,6 +440,10 @@ public final class SubAgentDagService {
                           Duration.ofNanos(Math.min(left, Duration.ofSeconds(120).toNanos())),
                           plan.spec().failurePolicy() == SubAgentDagSpec.FailurePolicy.FAIL_FAST,
                           dispatch));
+          if (dispatch != null && dispatch.closing()) {
+            repository.ownerLost(saved.id(), execution);
+            return get(owner, saved.id());
+          }
           if (batch.status() == ParallelSubAgentDelegator.Status.REJECTED) {
             forced = "BUSY";
             break;

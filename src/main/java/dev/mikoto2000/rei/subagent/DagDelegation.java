@@ -209,6 +209,10 @@ public final class DagDelegation {
     }
   }
 
+  boolean closing() {
+    return closing.get();
+  }
+
   public void stop() {
     closing.set(true);
     var active = commands;
@@ -282,7 +286,7 @@ public final class DagDelegation {
             revision,
             this::current);
     commands = active;
-    require(active.root().equals(binding.root()));
+    require(!closing() && active.root().equals(binding.root()));
     host.bind().accept(active);
     active.registerNodes(calls);
   }
@@ -385,7 +389,8 @@ public final class DagDelegation {
     var batch = start.get();
     // A saved S response can outlive the M write. Retry only that projection, under all
     // original guards, while the graph is still live. No callback or budget entry here.
-    if (batch.status() != ParallelSubAgentDelegator.Status.TIMEOUT
+    if (!closing()
+        && batch.status() != ParallelSubAgentDelegator.Status.TIMEOUT
         && batch.status() != ParallelSubAgentDelegator.Status.CANCELLED)
       for (var request : requests)
         if (pendingProjection.contains(request.id())) project(request.id());
