@@ -1,6 +1,6 @@
 package dev.mikoto2000.rei.subagent.delegation;
 
-import dev.mikoto2000.rei.llm.OutputLimitRunBudget;
+import dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget;
 import dev.mikoto2000.rei.toolcontract.ParentCommands;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.util.Map;
@@ -11,24 +11,7 @@ public final class ScheduledReview {
 
   /** One root and one physical reservation. S retains the intent even if the callback fails. */
   public static dev.mikoto2000.rei.modeloptions.ModelCallReservation budget() {
-    var parent = new OutputLimitRunBudget(0, 1);
-    return new dev.mikoto2000.rei.modeloptions.ModelCallReservation() {
-      public int remaining() {
-        return parent.remainingLlmCalls();
-      }
-
-      public boolean tryReserve() {
-        return parent.tryConsumeLlmCall();
-      }
-
-      public void recordTotalTokens(Integer total) {
-        parent.recordTotalTokens(total);
-      }
-
-      public void recordLocalTokens(Integer amount) {
-        parent.recordLocalTokens(amount);
-      }
-    };
+    return StandaloneSubAgentBudget.forFixedPlan(1, 1, 0);
   }
 
   public static ParentCommands.Review local(

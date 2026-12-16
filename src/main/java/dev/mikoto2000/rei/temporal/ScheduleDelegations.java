@@ -3,11 +3,10 @@ package dev.mikoto2000.rei.temporal;
 import static dev.mikoto2000.rei.temporal.ScheduleReceipts.hash;
 import static dev.mikoto2000.rei.temporal.ScheduleReceipts.require;
 
-import dev.mikoto2000.rei.core.chat.AgentRunContext;
-import dev.mikoto2000.rei.core.chat.AgentRunScope;
 import dev.mikoto2000.rei.temporal.PersistentAgentScheduler.Entry;
 import dev.mikoto2000.rei.temporal.ScheduleReceipts.Definition;
 import dev.mikoto2000.rei.toolcontract.ParentCommands;
+import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -26,11 +25,11 @@ public final class ScheduleDelegations {
    */
   @FunctionalInterface
   public interface Authority {
-    void check(AgentRunContext delegator, String service, String policy);
+    void check(ReadingRun delegator, String service, String policy);
   }
 
   private record Permit(
-      AgentRunContext owner,
+      ReadingRun owner,
       ParentCommands.Installation installation,
       ParentCommands.Review review,
       String id,
@@ -51,7 +50,7 @@ public final class ScheduleDelegations {
 
   private final History recordHistory;
   private final ScheduleReceipts c;
-  private final Supplier<AgentRunContext> authenticatedShell;
+  private final Supplier<? extends ReadingRun> authenticatedShell;
   private final Authority authority;
   private final Executor executor;
   private volatile ParentCommands.Installation reader;
@@ -61,7 +60,7 @@ public final class ScheduleDelegations {
   public ScheduleDelegations(
       PersistentAgentScheduler timers,
       ParentCommands.Installation installation,
-      Supplier<AgentRunContext> authenticatedShell,
+      Supplier<? extends ReadingRun> authenticatedShell,
       Authority authority,
       Executor executor) {
     transition = timers::transition;
@@ -81,13 +80,13 @@ public final class ScheduleDelegations {
     reader = next;
   }
 
-  private AgentRunContext viewer() {
+  private ReadingRun viewer() {
     var owner = authenticatedShell.get();
     require(
-        AgentRunScope.current() == null
+        PersistentAgentScheduler.outsideRun()
             && owner != null
-            && owner.requestSource() == AgentRunContext.RequestSource.SHELL
-            && owner.mode() == AgentRunContext.Mode.EXCLUSIVE
+            && "SHELL".equals(owner.sourceName())
+            && "EXCLUSIVE".equals(owner.modeName())
             && !owner.conversationId().startsWith("subagent:"));
     return owner;
   }
@@ -167,10 +166,10 @@ public final class ScheduleDelegations {
                 review.binding());
     var e =
         c.tx.execute(status -> {
-          ScheduledAgentTask task;
-          try (var scope = AgentRunScope.open(owner)) {
-            task = ScopedValue.where(c.registering, true).call(() -> create.apply(action));
-          }
+          var task =
+              PersistentAgentScheduler.inRun(
+                  owner,
+                  () -> ScopedValue.where(c.registering, true).call(() -> create.apply(action)));
           var entry = c.entry(owner.projectId(), task.id());
           require(
               entry.status().equals("PENDING")
@@ -588,13 +587,7 @@ public final class ScheduleDelegations {
             require("COMPLETED".equals(prior.state()) && "MATCHED".equals(integrity(entry, prior)));
         }
         var review = permit.review();
-        var run =
-            new AgentRunContext(
-                entry.runId(),
-                entry.task().conversationId(),
-                permit.owner().projectRoot(),
-                entry.projectId(),
-                AgentRunContext.RequestSource.WEB);
+        var run = AgentScheduleDispatcher.managedRun(entry, permit.owner().projectRoot());
         ParentCommands.Batch root;
         synchronized (this) {
           current();
@@ -616,11 +609,14 @@ public final class ScheduleDelegations {
                       this::current);
           parent = root;
         }
-        try (var scope = AgentRunScope.open(run)) {
-          root.registerNodes(List.of(review.input()));
-          root.invoke(0, () -> review.execute().run(run, root.childCommand(), this::current));
-          root.project(0, output -> receive(root, output));
-        }
+        PersistentAgentScheduler.inRun(
+            run,
+            () -> {
+              root.registerNodes(List.of(review.input()));
+              root.invoke(0, () -> review.execute().run(run, root.childCommand(), this::current));
+              root.project(0, output -> receive(root, output));
+              return null;
+            });
       } finally {
         stop();
         var result = firing(id, entry.runId());

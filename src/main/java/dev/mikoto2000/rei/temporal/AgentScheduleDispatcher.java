@@ -377,4 +377,14 @@ public class AgentScheduleDispatcher {
   private synchronized void release(PersistentAgentScheduler.Entry owned) {
     if (currentClaim.compareAndSet(owned, null)) busy.set(false);
   }
+
+  static dev.mikoto2000.rei.tooldelivery.ReadingRun managedRun(
+      PersistentAgentScheduler.Entry claim, java.nio.file.Path root) {
+    return new AgentRunContext(
+        claim.runId(),
+        claim.task().conversationId(),
+        root,
+        claim.projectId(),
+        AgentRunContext.RequestSource.WEB);
+  }
 }

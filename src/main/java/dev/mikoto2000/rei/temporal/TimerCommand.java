@@ -164,7 +164,7 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
   }
 
   private int managed(CommandOutput writer) {
-    dev.mikoto2000.rei.subagent.DelegationCliResult result;
+    dev.mikoto2000.rei.toolcontract.DelegationStatus.Result result;
     try {
       var service = managedService.get();
       if (service == null) throw new DelegationProblem(Code.EXECUTION_DISABLED);
@@ -172,7 +172,7 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
       if (!List.of("json", "text").contains(format))
         throw new DelegationProblem(Code.INVALID_FORMAT);
       if ("list".equals(action)) {
-        result = dev.mikoto2000.rei.subagent.DelegationCliResult.status(Code.OK, service.list());
+        result = dev.mikoto2000.rei.toolcontract.DelegationStatus.status(Code.OK, service.list());
       } else {
         var timer = requiredId();
         if (("stop".equals(action) || "reconcile".equals(action))
@@ -191,13 +191,13 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
         }
         var data = service.show(timer);
         result =
-            dev.mikoto2000.rei.subagent.DelegationCliResult.status(
+            dev.mikoto2000.rei.toolcontract.DelegationStatus.status(
                 Boolean.TRUE.equals(data.get("held")) ? Code.OUTCOME_UNKNOWN : Code.OK, data);
       }
     } catch (RuntimeException error) {
       var problem = DelegationProblem.find(error);
       result =
-          dev.mikoto2000.rei.subagent.DelegationCliResult.status(
+          dev.mikoto2000.rei.toolcontract.DelegationStatus.status(
               problem == null ? Code.CONFLICT : problem.code(), java.util.Map.of());
     }
     writer.println(

@@ -92,6 +92,19 @@ public class PersistentAgentScheduler
   final ScheduleReceipts receipts;
   private volatile ScheduleDelegations managed;
 
+  static boolean outsideRun() {
+    return AgentRunScope.current() == null;
+  }
+
+  static <T> T inRun(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner, java.util.function.Supplier<T> work) {
+    if (!(owner instanceof dev.mikoto2000.rei.core.chat.AgentRunContext run))
+      throw new IllegalArgumentException("Expected a trusted scheduler run");
+    try (var scope = AgentRunScope.open(run)) {
+      return work.get();
+    }
+  }
+
   ScheduleDelegations managedService() {
     return managed;
   }
