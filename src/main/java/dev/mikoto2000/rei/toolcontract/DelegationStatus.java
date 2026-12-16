@@ -6,6 +6,10 @@ import java.util.Map;
 
 /** R23 presentation shared by commands without depending on a particular backend. */
 public record DelegationStatus(String message, List<String> actions) {
+  public DelegationStatus {
+    actions = List.copyOf(actions);
+  }
+
   public static final String VERSION = "rei.delegation/v1";
 
   public static DelegationStatus of(Code classification) {
@@ -32,7 +36,11 @@ public record DelegationStatus(String message, List<String> actions) {
     return new DelegationStatus(message, action.isEmpty() ? List.of() : List.of(action));
   }
 
-  public record Result(int exitCode, Map<String, Object> envelope) {}
+  public record Result(int exitCode, Map<String, Object> envelope) {
+    public Result {
+      envelope = Map.copyOf(envelope);
+    }
+  }
 
   public static Result status(Code code, Object data) {
     var status = of(code);
