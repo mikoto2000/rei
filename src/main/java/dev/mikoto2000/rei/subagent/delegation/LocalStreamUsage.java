@@ -81,7 +81,7 @@ final class LocalStreamUsage {
       boolean forward = !transferFailed && increment > 0;
       transferFailed = true;
       if (forward) parent.recordLocalTokens(increment);
-      throw failure;
+      throw new IllegalStateException("Cannot persist Local usage", failure);
     }
     subtotal = current;
     // S is the evidence owner. Never replay an increment after an ambiguous parent write.

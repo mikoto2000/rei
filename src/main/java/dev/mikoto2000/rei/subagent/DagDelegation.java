@@ -595,21 +595,25 @@ public final class DagDelegation {
     private boolean incomplete;
     private boolean flushed;
 
-    public synchronized void recordTotalTokens(Integer total) {
+    public void recordTotalTokens(Integer total) {
       sample(() -> {
-        samples.add(total);
-        host.parent().recordTotalTokens(total);
+        synchronized (this) {
+          samples.add(total);
+          host.parent().recordTotalTokens(total);
+        }
       });
     }
 
-    public synchronized void recordLocalTokens(Integer amount) {
+    public void recordLocalTokens(Integer amount) {
       sample(() -> {
-        if (amount == null) incomplete = true;
-        else {
-          local = Math.addExact(local, amount);
-          known = true;
+        synchronized (this) {
+          if (amount == null) incomplete = true;
+          else {
+            local = Math.addExact(local, amount);
+            known = true;
+          }
+          host.parent().recordLocalTokens(amount);
         }
-        host.parent().recordLocalTokens(amount);
       });
     }
 
