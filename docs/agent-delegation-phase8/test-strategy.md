@@ -1,5 +1,7 @@
 # Phase 8 受け入れ試験
 
+C3・A2・B3・CX の [製品経路、競合と障害注入](implementation-progress/phase-08-c3-verification.md#受け入れ試験) は元発火の累積数と再配送による増分を区別する。
+
 C2・A1・B2・CX は [反例と実測](implementation-progress/review-r78-r82-verification.md)、長期性能は [R82](implementation-progress/review-r78-r82.md#r82) を参照。
 
 8-C2 の適用範囲は[単独 DAG の限定 Host](implementation-progress/phase-08-c2.md)。C2・A1・B2・CX、R77 の試験と適用外の組合せは[統合と検証](implementation-progress/phase-08-c2-verification.md)を参照。

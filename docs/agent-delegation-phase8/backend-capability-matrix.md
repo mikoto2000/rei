@@ -17,7 +17,7 @@ Goal 行は [R74 の限定能力](implementation-progress/review-r73-r77.md#r74)
 | Standing Grant | 外部用は不要 | 一系統済、B | 無 | 無 | 無 | 10-E 要審査 |
 | Goal | C1 | B＋C1 | 無 | 無 | 無 | 未 |
 | DAG | C2 | B＋C2 | 無 | 無 | 無 | 未 |
-| Scheduler | C3 | B＋C3 | 無 | 無 | 無 | 未 |
+| [Scheduler](implementation-progress/phase-08-c3.md) | 試・固定1購読 | 試・管理 Grant、固定資料1枠 | 無 | 無 | 無 | 無 |
 | Dot / 固定 Job | C4 | B＋C4 | 無 | 無 | 無 | 未 |
 | 固定 Snapshot | host 入力、外部契約対象外 | 済・試 HTTP | 済・試 RPC | 済・試 stdin | 済・試 stdin | 済・試 SDK |
 | ホスト Tool | 済・許可制 | 無 | 現行禁、D 候補 | 禁 | 禁 | 禁、10-D |

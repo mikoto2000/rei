@@ -1,5 +1,7 @@
 # Phase 8-C4 実装依頼　Dot の依頼・固定メンバー・結果受領
 
+[C3 の引き継ぎ](../implementation-progress/phase-08-c3.md#後続への引き継ぎ)に従い、元世代と受理の再配送、現在の権限、停止、部分確定と履歴照合を Dot の正規 writer で検証する。既存の再開予約は独立に維持する。
+
 Dot の固定 Job 更新でも [原資別の実行上限](../implementation-progress/review-r68-r72.md#r71) と [Caller の責務](../implementation-progress/review-r68-r72.md#r72) を維持してください。権限縮小、旧受付の再提示、同じ原資の競合を試験してください。
 
 れいの Phase 8-C4 だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../goal-dag-scheduler-dot-integration.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。

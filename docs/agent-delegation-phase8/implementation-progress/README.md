@@ -13,4 +13,5 @@
 | R73〜R77 | C1 の開始・予算・復元を補強。[PR #698](https://github.com/mikoto2000/rei/pull/698) で C1 とともに main 統合 | [対応と提供範囲](review-r73-r77.md)・[再検証](review-r73-r77-verification.md) |
 | 8-C2 | 単独 DAG、Local 並列、限定 Plan HTTP。実環境は NOT READY | [実装と復旧](phase-08-c2.md)・[統合と検証](phase-08-c2-verification.md) |
 | R78〜R82 | Local 依存データ、並列停止・予約、履歴照合と性能評価 | [対応](review-r78-r82.md)・[再検証](review-r78-r82-verification.md) |
-| 8-C3 以降 | 未着手 | [分割計画](../implementation-roadmap.md) |
+| 8-C3 | [PR #700](https://github.com/mikoto2000/rei/pull/700) 後の Scheduler。限定 Host、独立レビュー待ち、実環境 NOT READY | [実装と利用手順](phase-08-c3.md)・[受け入れと検証](phase-08-c3-verification.md) |
+| 8-C4 以降 | 未着手 | [分割計画](../implementation-roadmap.md) |

@@ -1,5 +1,7 @@
 # 永続する一回限り continuation
 
+以下は通常予約の扱い。8-C3 の [管理対象の定期レビュー](agent-delegation-phase8/implementation-progress/phase-08-c3.md#利用手順) は専用 Host が登録する。本人の `/timer list --managed` で確認し、将来分の cancel と実行中の stop を区別する。一般の予約作成 Tool や既存の Dot 再開予約から自動委譲は許可されない。実環境は NOT READY。
+
 既存の `scheduleAfter` / `scheduleAt` は、メモリだけの登録から SQLite への永続登録に変わりました。
 Reminder・Feed・Topic の個別 timer はそのままです。繰り返しスケジュールは追加しません。
 

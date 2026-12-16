@@ -1,5 +1,7 @@
 # 親 Run を選択する Host の接続契約（R67）
 
+8-C3 は [Host の責任](implementation-progress/phase-08-c3.md#host-の責任) に従う。本人のシェル、委任されたサービス、実行 worker を区別し、選択と現在性検査を既存の親の排他に接続する。
+
 単独 DAG の [取消と発行の直列化](implementation-progress/review-r78-r82.md#r79)、[予約・会計の確定順](implementation-progress/review-r78-r82.md#r80) は他 Caller に権限を追加しない。
 
 Goal Host の起票・停止は [R73](implementation-progress/review-r73-r77.md#r73)、予算移管の部分確定は [R75](implementation-progress/review-r73-r77.md#r75)、別 Caller との責務分担は [R77](implementation-progress/review-r73-r77.md#r77) を参照。

@@ -1,5 +1,7 @@
 # 永続化・発行順序・復旧
 
+8-C3 の [保存順序](implementation-progress/phase-08-c3.md#発火と保存の順序) と [復元](implementation-progress/phase-08-c3.md#db-と切り戻し) を参照。C に定義・発火の二表を追加する。S は schema 38 と既存の独立保管域を使う。
+
 管理 DAG は [部分確定時の正本](implementation-progress/review-r78-r82.md#r80) と [履歴と現在証明](implementation-progress/review-r78-r82.md#r81) を区別する。schema 38 を維持し、独立保管域の .dag を復元対象に含める。
 
 [C1 受領の復元条件](implementation-progress/review-r73-r77.md#r76) を適用する。新規 Goal の ACK 版は通常の履歴整理でも保護し、旧版の不足証拠は補完しない。

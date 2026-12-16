@@ -32,7 +32,7 @@
 | A〜F `backend route activate / suspend / rollback`、safety、config | 管理、人の Shell、profile・対象・revision | 配備確認と停止管理。入口ごとの受付を閉じる案。承認・原資移行を代替しない | 現行状態か不一致 6。証拠不足 4。validate / offline は静的 |
 | C1 既存 `/goal run / progress / verify / cancel / reconcile` | 本人または正規継続、goal ID・claim | 目標の進行と検証。外部は Goal 明示 Grant。照合は人のみ | 元開始と保存 step。進捗・保留、失効 3 / 未知 6 |
 | C2 `delegateTaskGraph / getSubAgentGraph / resumeSubAgentGraph` | 親、仕様 / graph ID / revision。resume は既存の正確な人間要求 | graph 保存、状態、残 node。外部は DAG 明示 Grant | node receipt と結果 hash、依存保留 6。新しい slash command は不要 |
-| C3 既存 `/timer list / show / history / activate / cancel / reconcile` | 本人、timer ID。予定作成は既存 Tool | 人の有効化と発火時の Grant を別に照合。実行中の子停止は attempt stop | due と世代、実開始、履歴。発火未確定 6 |
+| C3 [管理対象の /timer](implementation-progress/phase-08-c3.md#shell) | 本人・Project・Session。新経路の登録は Host、一覧は list --managed | 人の有効化と自動 Grant を別に確認。cancel は将来分、stop は元 run を指定。LLM に管理機能を渡さない | show・history・reconcile で元 due、世代、実開始、停止、使用量、採否、照合結果。保留 6 |
 | C4 既存 `/dot request / requests / status / result / cancel / verify / resume` | 本人、request ID と検証対象。親は許可された依頼だけ | 人の検証・再開と自主実行の許可を分離。polling 側は従来の MCP 権限のみ | request / submission receipt、検証・再開状態、権限 3 / 重複内容差 6 |
 | D `/subagent attempt disclosure` 拡張案 | 本人、attempt と開示 ID、期待版 | 加工済み内容・宛先・費用影響を確認。追加決定は既存 Approval、拒否・期限で送らない | 同じ送信権一つ。許可不足 3、待機不能 4 |
 
