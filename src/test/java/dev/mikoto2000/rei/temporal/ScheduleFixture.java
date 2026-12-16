@@ -132,7 +132,29 @@ public final class ScheduleFixture implements AutoCloseable {
     }
   }
 
+  private void checkShell(String run){
+    var projects=org.mockito.Mockito.mock(dev.mikoto2000.rei.core.project.ProjectService.class);
+    org.mockito.Mockito.when(projects.currentContext()).thenReturn(new dev.mikoto2000.rei.core.project.ProjectContext(owner.projectId(),"test",owner.projectRoot()));
+    org.mockito.Mockito.when(projects.currentSessionId()).thenReturn(owner.conversationId());
+    var text=new java.io.StringWriter();
+    var shell=new picocli.CommandLine(new TimerCommand(timers,projects,dispatcher)).setOut(new java.io.PrintWriter(text,true));
+    assertThat(shell.execute("show",id,"--format","json")).isZero();
+    assertThat(text.toString()).contains("rei.delegation/v1","MATCHED",run).doesNotContain("Inspect","summary");
+    text.getBuffer().setLength(0);
+    org.mockito.Mockito.when(projects.currentSessionId()).thenReturn("other");
+    assertThat(shell.execute("history",id,"--format","json")).isEqualTo(3);
+    assertThat(text.toString()).doesNotContain(run,"MATCHED");
+  }
+
   private void localScenario(String mode,AtomicInteger calls) throws Exception {
+    if(mode.equals("budget")){
+      db.transaction(connection->{
+        try(var cmd=connection.createStatement()){
+          cmd.execute("CREATE TRIGGER lost BEFORE UPDATE OF local_reserved ON delegation_parent_admissions WHEN NEW.local_reserved=1 BEGIN SELECT RAISE(ABORT,'reserve failed'); END");
+        }
+        return null;
+      });
+    }
     if(mode.equals("claim")||mode.equals("finish"))
       c.sql("CREATE TRIGGER fail BEFORE INSERT ON agent_schedule_history WHEN NEW.status='"
         +(mode.equals("claim")?"RUNNING":"COMPLETED")+"' BEGIN SELECT RAISE(ABORT,'fault'); END").update();
@@ -150,6 +172,14 @@ public final class ScheduleFixture implements AutoCloseable {
       dispatcher.tick();
     }
     var run=c.sql(RUN).query(String.class).single();
+    if(mode.equals("budget")){
+      assertThat(calls).hasValue(0);
+      assertThat(count(CHILDREN+" AND local_reserved=2 AND local_calls=0")).isOne();
+      assertThat(service.reconcile(id,run).toString()).contains("UNKNOWN");
+      dispatcher.tick();
+      assertThat(count(CHILDREN)).isOne();
+      return;
+    }
     if(mode.equals("missing")||mode.equals("policy")){
       assertThat(calls).hasValue(0);
       assertThat(count(ROOTS)).isZero();
@@ -181,10 +211,11 @@ public final class ScheduleFixture implements AutoCloseable {
       service.attach(boot);
       assertThat(service.show(id).toString()).contains("MATCHED");
     }
+    if(mode.equals("ok")) checkShell(run);
     if(mode.equals("stop")) service.cancel(id);
     now=now.plusSeconds(61);
     dispatcher.tick();
-    boolean again=java.util.Set.of("ok","finish","claim","budget").contains(mode);
+    boolean again=java.util.Set.of("ok","finish","claim").contains(mode);
     if(mode.equals("restore")||mode.equals("witness"))assertThat(service.show(id).toString()).contains("INCONSISTENT");
     assertThat(calls).hasValue(again?2:1);
     assertThat(count(CHILDREN)).isEqualTo(again?2:1);

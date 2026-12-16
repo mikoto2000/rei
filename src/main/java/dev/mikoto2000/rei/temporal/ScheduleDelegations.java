@@ -63,8 +63,29 @@ public final class ScheduleDelegations {
     return owner;
   }
 
+  void verifyShell(String project,String session) {
+    var caller=viewer();
+    if(!caller.projectId().equals(project) || !caller.conversationId().equals(session))
+      throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+          dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.EXECUTION_OWNER_DENIED);
+  }
+
+  public List<String> list() {
+    var caller=viewer();
+    return c.db.sql("""
+        SELECT a.id FROM agent_schedules a JOIN agent_schedule_bindings b USING(id)
+        WHERE a.project=? AND a.session=? AND a.root=? AND b.delegator='local-shell'
+        ORDER BY a.created DESC,a.id LIMIT 256
+        """).params(caller.projectId(),caller.conversationId(),caller.projectRoot().toString()).query(String.class).list();
+  }
+
   private Entry owned(String id) {
     var owner=viewer();
+    if(c.db.sql("""
+        SELECT count(*) FROM agent_schedules WHERE id=? AND project=? AND session=? AND root=?
+        """).params(id,owner.projectId(),owner.conversationId(),owner.projectRoot().toString()).query(Integer.class).single()!=1)
+      throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+          dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.EXECUTION_OWNER_DENIED);
     var e=c.entry(owner.projectId(),id);
     require(e.task().conversationId().equals(owner.conversationId()) && e.projectRoot().equals(owner.projectRoot().toString())
         && "local-shell".equals(c.binding(id).delegator()));
@@ -184,7 +205,8 @@ public final class ScheduleDelegations {
       }
       rows.add(item);
     }
-    return Map.of("timer",id,"status",entry.status(),"due",def.due(),"zone",def.zone(),
+    boolean held=rows.stream().anyMatch(row->!"MATCHED".equals(row.get("integrity")) || !"COMPLETED".equals(row.get("status")));
+    return Map.of("held",held,"timer",id,"status",entry.status(),"due",def.due(),"zone",def.zone(),
         "service",def.service(),"delegator",def.delegator(),"revision",def.revision(),
         "firings",rows,"recovery","RECONCILE_ONLY");
   }

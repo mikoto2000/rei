@@ -2,6 +2,8 @@ package dev.mikoto2000.rei.temporal;
 
 import dev.mikoto2000.rei.core.project.ProjectService;
 import dev.mikoto2000.rei.output.CommandOutput;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
@@ -25,6 +27,14 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
 
   /** プロジェクト一覧。 */
   private final Supplier<String> currentProjectId;
+  private final Supplier<String> currentSession;
+  private final Supplier<ScheduleDelegations> managedService;
+
+  @Option(names="--managed",description="本人の管理対象予定を照会・操作します")
+  boolean managed;
+
+  @Option(names="--format",defaultValue="text",description="管理対象予定の出力形式 text / json")
+  String format;
 
   /** 実行先の振り分け。 */
   @FunctionalInterface
@@ -43,7 +53,7 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
       index = "0",
       arity = "0..1",
       defaultValue = "list",
-      paramLabel = "list|show|activate|cancel|history|reconcile",
+      paramLabel = "list|show|activate|cancel|history|reconcile|stop",
       completionCandidates = ActionCandidates.class)
   String action;
 
@@ -80,6 +90,8 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
       PersistentAgentScheduler scheduler,
       ProjectService projects,
       AgentScheduleDispatcher dispatcher) {
+    this.currentSession=()->projects.currentSessionId();
+    this.managedService=()->scheduler.managedService();
     this.listSchedules = project -> scheduler.list(project);
     this.describeSchedule =
         (project, id) ->
@@ -110,6 +122,8 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
   public Integer call() {
     var writer = output == null ? CommandOutput.from(spec.commandLine().getOut()) : output;
     try {
+      if(managed || id!=null && ScheduleReceipts.managed(id))return managed(writer);
+      if(!"text".equals(format))throw new IllegalArgumentException("Use --managed for structured delegation diagnostics");
       String project = currentProjectId.get();
       Object result =
           switch (action) {
@@ -135,7 +149,7 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
             }
             default ->
                 throw new IllegalArgumentException(
-                    "Use /timer list|show|activate|cancel|history|reconcile [timerId]");
+                    "Use /timer list|show|activate|cancel|history|reconcile|stop [timerId]");
           };
       writer.println(dev.mikoto2000.rei.event.CredentialRedactor.redact(String.valueOf(result)));
       return 0;
@@ -148,6 +162,41 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
   }
 
   /** 時刻と期間の解釈で用いる必須識別子を返す。 */
+  private int managed(CommandOutput writer) {
+    dev.mikoto2000.rei.subagent.DelegationCliResult result;
+    try {
+      var service=managedService.get();
+      if(service==null)throw new DelegationProblem(Code.EXECUTION_DISABLED);
+      service.verifyShell(currentProjectId.get(),currentSession.get());
+      if(!List.of("json","text").contains(format))throw new DelegationProblem(Code.INVALID_FORMAT);
+      if("list".equals(action)){
+        result=dev.mikoto2000.rei.subagent.DelegationCliResult.status(Code.OK,service.list());
+      } else {
+        var timer=requiredId();
+        if(("stop".equals(action)||"reconcile".equals(action)) && (expectedRunId==null || expectedRunId.isBlank()))
+          throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+        switch(action) {
+          case "activate" -> service.activate(timer);
+          case "cancel" -> service.cancel(timer);
+          case "stop" -> service.stop(timer,expectedRunId);
+          case "reconcile" -> service.reconcile(timer,expectedRunId);
+          case "show","history" -> { }
+          default -> throw new DelegationProblem(Code.INVALID_ARGUMENTS);
+        }
+        var data=service.show(timer);
+        result=dev.mikoto2000.rei.subagent.DelegationCliResult.status(
+          Boolean.TRUE.equals(data.get("held")) ? Code.OUTCOME_UNKNOWN : Code.OK,data);
+      }
+    } catch(RuntimeException error) {
+      var problem=DelegationProblem.find(error);
+      result=dev.mikoto2000.rei.subagent.DelegationCliResult.status(problem==null?Code.CONFLICT:problem.code(),java.util.Map.of());
+    }
+    writer.println("json".equals(format)
+        ? tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(result.envelope())
+        : dev.mikoto2000.rei.event.CredentialRedactor.redact(result.envelope().toString()));
+    return result.exitCode();
+  }
+
   private String requiredId() {
     if (id == null || id.isBlank()) throw new IllegalArgumentException("timerId is required");
     return id;
@@ -158,7 +207,7 @@ public class TimerCommand implements java.util.concurrent.Callable<Integer> {
       extends dev.mikoto2000.rei.core.completion.FirstArgumentCandidates {
     /** 既定の状態でActionCandidatesを初期化する。 */
     public ActionCandidates() {
-      super("list", "show", "activate", "cancel", "history", "reconcile");
+      super("list", "show", "activate", "cancel", "history", "reconcile", "stop");
     }
   }
 }

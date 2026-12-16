@@ -92,6 +92,10 @@ public class PersistentAgentScheduler
   final ScheduleReceipts receipts;
   private volatile ScheduleDelegations managed;
 
+  ScheduleDelegations managedService() {
+    return managed;
+  }
+
   synchronized void install(ScheduleDelegations selected) {
     if(managed!=null) throw new IllegalStateException("Schedule Host already installed");
     managed=selected;
