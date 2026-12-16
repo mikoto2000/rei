@@ -64,6 +64,15 @@ class DelegationShellIntegrationTest {
     exercise(true, true);
   }
 
+  private String scheduleMode;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"ok","finish","stop","witness","policy","claim","restore","boot","budget","missing"})
+  void scheduledLocalUsesTheOriginalReceipt(String mode) throws Exception {
+    scheduleMode=mode;
+    exercise(true,false);
+  }
+
   private boolean incomplete;
   private boolean streamFailure;
 
@@ -370,6 +379,10 @@ class DelegationShellIntegrationTest {
       var owner =
           new dev.mikoto2000.rei.core.chat.AgentRunContext(
               "parent", "session", root, projectService.currentContext().id());
+      if (scheduleMode!=null) {
+        dev.mikoto2000.rei.temporal.ScheduleFixture.local(root,db,owner,administration,calls,scheduleMode);
+        return;
+      }
       if (goalCase) {
         dev.mikoto2000.rei.core.chat.GoalParentFixture.dispatch(
             root,

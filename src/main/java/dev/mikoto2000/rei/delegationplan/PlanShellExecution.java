@@ -15,6 +15,7 @@ import dev.mikoto2000.rei.toolcontract.DelegationProblem;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import dev.mikoto2000.rei.toolcontract.FixedPlanPermissions;
 import dev.mikoto2000.rei.toolcontract.FixedPlanShell;
+import dev.mikoto2000.rei.toolcontract.ParentCommands;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.time.Clock;
 import java.time.Duration;
@@ -239,11 +240,19 @@ public final class PlanShellExecution
       String expectedResult,
       boolean parent) {
     var resolved = administration.external(agent, profileId);
+    var profile=binding(resolved,owner);
+    var frozen=freeze(owner,resolved,profile,task,paths,expectedResult,parent ? parentSubject() : "manual");
+    return offer(owner,resolved,profile,frozen,null);
+  }
+
+  private PlanDisclosure.Frozen freeze(ReadingRun owner,DelegationAdministration.External resolved,
+      PlanDisclosure.Profile profile,String task,List<String> paths,String expectedResult,String subject) {
+    boolean parent=!"manual".equals(subject);
+    String agent=resolved.agent();
     if (parent
         && (!resolved.snapshot().agents().get(agent).autoSelect()
             || resolved.policy().grants().isEmpty()))
       throw new DelegationProblem(Code.PROFILE_DENIED);
-    var profile = binding(resolved, owner);
     ledger.requireAdmission(PlanDisclosure.scope(owner), profile.billingScope());
     var role = resolved.role();
     String instructions =
@@ -266,10 +275,9 @@ public final class PlanShellExecution
       if (!parent) instructions += "\nExact expected result conditions: " + expectedResult;
     }
     permissions.recheckPlan(tool(resolved), profile.model(), owner);
-    var frozen =
-        disclosure.freeze(
+    return disclosure.freeze(
             owner,
-            parent ? parentSubject() : "manual",
+            subject,
             profile,
             agent,
             instructions,
@@ -289,7 +297,6 @@ public final class PlanShellExecution
               permissions.authorizeSource(tool, input, owner);
             },
             expectedResult);
-    return offer(owner, resolved, profile, frozen, null);
   }
 
   @Override
@@ -1011,6 +1018,67 @@ public final class PlanShellExecution
     return administration.ownsPlanDefault(agent);
   }
 
+  /** Pin the human decision, immutable disclosure and host slot before arming a timer. */
+  public ParentCommands.Review scheduled(ReadingRun owner,ParentCommands.Installation boot,
+      dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.Input input) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    administration.registerParentAuthority(boot);
+    var target=administration.external(input.agent(),null);
+    automatic.check(input.account(),input.model());
+    if(!"plan-http".equals(target.profile().type()) || !target.profile().account().equals(input.account())
+        || !target.profile().model().equals(input.model()) || input.expected()==null)
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var profile=binding(target,owner);
+    var frozen=freeze(owner,target,profile,input.task(),input.sources(),input.expected(),"scheduler");
+    var doc=disclosure.restore(owner,frozen.reference());
+    if(rules(target,doc).slots().size()!=1)throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    var grant=grants.matching(owner,target,profile,doc);
+    grants.withFence(grant,()->{});
+    String arguments;
+    try {
+      arguments=StorageDatabase.JSON.writeValueAsString(Map.of("agent",input.agent(),"task",input.task(),
+          "backendId","chatgpt-plan","accountRef",input.account(),"modelId",input.model(),
+          "sourceRefs",input.sources(),"expectedOutput",input.expected()));
+    } catch(java.io.IOException error) {
+      throw new IllegalArgumentException(error);
+    }
+    String binding=String.join("/",frozen.reference().encoded(),grant.lineage(),grant.digest(),grant.decision());
+    return new ParentCommands.Review(owner,new ParentCommands.Call("review","delegateTask",arguments),binding,
+      ()->{
+        if(!boot.installed() || !target.snapshot().revision().equals(administration.safetyRevision(false)))
+          throw new DelegationProblem(Code.PROFILE_REVOKED);
+      },(run,child,current)->{
+        SubAgentRunner.requireStandingParent(run);
+        var command=dev.mikoto2000.rei.storage.ParentActivation.current();
+        if(command==null || child!=command || !"scheduler".equals(command.subject())
+            || !owner.projectId().equals(run.projectId()) || !owner.conversationId().equals(run.conversationId())
+            || !owner.projectRoot().equals(run.projectRoot()))throw new DelegationProblem(Code.PROFILE_DENIED);
+        command.verify(run.runId(),run.projectId(),run.conversationId());
+        current.run();
+        automatic.check(input.account(),input.model());
+        administration.requireExternal(target);
+        if(!profile.equals(binding(target,run)))throw new DelegationProblem(Code.PROFILE_REVOKED);
+        var saved=disclosure.restore(run,frozen.reference());
+        var now=grants.matching(run,target,profile,saved);
+        if(!grant.lineage().equals(now.lineage()) || !grant.digest().equals(now.digest()) || !grant.decision().equals(now.decision()))
+          throw new DelegationProblem(Code.PROFILE_REVOKED);
+        grants.withFence(grant,()->{});
+        var selected=SubAgentRunner.standingChild(run,command.child());
+        var copy=new PlanDisclosure.Document(saved.root(),selected.runId(),"scheduler",profile,saved.agent(),
+            saved.instructions(),saved.task(),saved.sources(),saved.expectedResult());
+        var review=offer(selected,target,profile,disclosure.save(selected,copy),null);
+        var budget=dev.mikoto2000.rei.subagent.delegation.ScheduledReview.budget();
+        var result=execute(selected,review.plan(),budget,current,run);
+        if(!(result instanceof Map<?,?> response) || !"COMPLETED".equals(response.get("state")) || budget.remaining()!=0)
+          throw new DelegationProblem(Code.CONFLICT);
+        try {
+          return StorageDatabase.JSON.writeValueAsString(result);
+        } catch(java.io.IOException error){
+          throw new IllegalStateException(error);
+        }
+      });
+  }
+
   @Override
   public Object dispatch(
       ReadingRun parent,
@@ -1020,6 +1088,7 @@ public final class PlanShellExecution
     SubAgentRunner.requireStandingParent(parent);
     var command = dev.mikoto2000.rei.storage.ParentActivation.current();
     if (command != null) {
+      if("scheduler".equals(command.subject()))throw new DelegationProblem(Code.PROFILE_DENIED);
       command.verify(parent.runId(), parent.projectId(), parent.conversationId());
       administration.registerParentAuthority(command.authority());
     }
@@ -1068,7 +1137,7 @@ public final class PlanShellExecution
         disclosure.restore(
             owner, new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
     if ((parentBudget == null
-            ? java.util.Set.of("parent-run", "goal", "dag").contains(frozen.goal())
+            ? java.util.Set.of("parent-run", "goal", "dag", "scheduler").contains(frozen.goal())
             : !frozen.goal().equals(parentSubject()))
         || !frozen.run().equals(owner.runId())
         || !frozen.agent().equals(activation.agent())
