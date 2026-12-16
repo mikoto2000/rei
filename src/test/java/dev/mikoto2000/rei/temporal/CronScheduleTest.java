@@ -65,6 +65,39 @@ class CronScheduleTest {
 
   /** 時刻と期間の解釈で、異常条件を所定の失敗として扱い、結果を呼び出し元へ伝えることを確認する。 */
   @Test
+  void idleClaimsDoNotDependOnUnrelatedHistory() {
+    var timer = scheduler(now);
+    var sql = timer.receipts.db;
+    sql.sql(
+            """
+            WITH RECURSIVE timers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM timers WHERE n<256)
+            INSERT INTO agent_schedules(id,created,due,action,session,project,root,status)
+              SELECT 'timer-'||n,0,?,'task','s','p','root','SCHEDULED' FROM timers
+            """)
+        .param(now.plusSeconds(3600).toEpochMilli())
+        .update();
+    sql.sql(
+            """
+            WITH RECURSIVE history(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<10000)
+            INSERT INTO agent_schedule_history(id,status,timestamp,detail)
+              SELECT 'timer-'||(n%256+1),'COMPLETED',n,'x' FROM history
+            """)
+        .update();
+    var samples = new long[50];
+    for (int i = 0; i < samples.length; i++) {
+      long start = System.nanoTime();
+      assertTrue(timer.claimDue().isEmpty());
+      samples[i] = (System.nanoTime() - start) / 1000;
+    }
+    java.util.Arrays.sort(samples);
+    org.slf4j.LoggerFactory.getLogger(getClass())
+        .info("Idle claim microseconds, n=50 p50={} p95={}", samples[24], samples[47]);
+    assertEquals(
+        10000,
+        sql.sql("SELECT count(*) FROM agent_schedule_history").query(Integer.class).single());
+  }
+
+  @Test
   void invalidConfigurationLeavesNoPartialSchedule() {
     var scheduler = scheduler(now);
     for (String cron : new String[] {"bad", "* * * * * *", "0 0 0 31 2 *"})
