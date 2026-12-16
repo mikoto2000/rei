@@ -48,7 +48,7 @@ var review = plans.scheduled(owner, boot, new StandingPlanDispatch.Input(
 
 ### Shell
 
-本人の Project と Session に切り替えて確認する。以下では ID を `<id>`、発火の run を `<run>` と表記する。最初に表示された本人の ID を使う。通常 timer の有効化、予定の有効化、Grant の承認は別の判断。
+本人の Project と Session に切り替えて確認する。以下では ID を `<id>`、発火の run を `<run>` と表記する。最初に表示された本人の ID を使う。通常 timer の有効化、管理予約の有効化、Grant の承認は別の判断。管理専用の `stop` は通常の `/timer` 補完には出ない。
 
 ```text
 /timer list --managed --format json
