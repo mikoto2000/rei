@@ -146,7 +146,7 @@ final class DagFixture implements AutoCloseable {
                                 List.of(
                                     new org.springframework.ai.chat.model.Generation(
                                         new org.springframework.ai.chat.messages.AssistantMessage(
-                                            "{\"status\":\"SUCCESS\",\"summary\":\"done\",\"result\":{},\"warnings\":[]}")))));
+                                            "{\"status\":\"SUCCESS\",\"summary\":\"LOCAL-ONLY-716\",\"result\":{},\"warnings\":[]}")))));
                       }
                     },
                 ignored ->

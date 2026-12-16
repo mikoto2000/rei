@@ -337,4 +337,28 @@ class SubAgentDagServiceTest {
         4, outcome.nodes().stream().map(SubAgentDagService.NodeResult::childId).distinct().count());
     assertEquals(3, prompts.size());
   }
+
+  @Test
+  void managedFanInIsOrderedBoundedAndRejectsSubstitutedContent() {
+    var node = new SubAgentDagSpec.Node("c", "review", "merge", null, List.of("b", "a"));
+    String large = "x".repeat(2047) + "\uD83D\uDE80" + "discarded";
+    var hashes =
+        java.util.Map.of(
+            "a",
+            DurableSubAgentRepository.hash(large),
+            "b",
+            DurableSubAgentRepository.hash("second"));
+    var values = java.util.Map.of("a", large, "b", "second", "foreign", "hidden");
+    String input = DagDelegation.localInput(node, hashes, values);
+    assertTrue(input.contains("second") && input.contains("x".repeat(2047)));
+    assertTrue(
+        !input.contains("discarded")
+            && !input.contains("hidden")
+            && input.contains("\"truncated\":true"));
+    assertTrue(input.indexOf("second") < input.indexOf("xxx"));
+    assertEquals(input, DagDelegation.localInput(node, hashes, new java.util.TreeMap<>(values)));
+    assertThrows(
+        IllegalStateException.class,
+        () -> DagDelegation.localInput(node, hashes, java.util.Map.of("a", "second", "b", large)));
+  }
 }

@@ -388,6 +388,7 @@ class PlanShellExecutionTest {
         "lifetime",
         "activation",
         "mixed",
+        "mixed-order",
         "mixed-lost",
         "stop"
       })
@@ -1922,7 +1923,9 @@ class PlanShellExecutionTest {
               var spec =
                   new dev.mikoto2000.rei.subagent.SubAgentDagSpec(
                       List.of(
-                          DagFixture.node("a", "inspect", "review"),
+                          dagMode.equals("mixed-order")
+                              ? DagFixture.node("a", "inspect", "review", "b")
+                              : DagFixture.node("a", "inspect", "review"),
                           DagFixture.node("b", mixed ? "near" : "inspect", "review")),
                       dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy
                           .CONTINUE_INDEPENDENT,
@@ -1946,6 +1949,15 @@ class PlanShellExecutionTest {
                       : issued;
               if (mixed) accepted++;
               assertThat(wire).as(dagMode).hasSize(2 + issued);
+              if (dagMode.equals("mixed-order")) {
+                assertThat(result.progress().nodes().get("a").required())
+                    .containsEntry("b", result.progress().nodes().get("b").digest());
+                assertThat(wire.get(2))
+                    .doesNotContain(
+                        "LOCAL-ONLY-716",
+                        "Dependency digests",
+                        result.progress().nodes().get("b").digest());
+              }
               assertThat(graph.execute()).isEqualTo(result);
               assertThat(wire).hasSize(2 + issued);
               assertThat(
