@@ -2416,7 +2416,9 @@
       { "name" : "acknowledgeUncertain" },
       { "name" : "action" },
       { "name" : "expectedRunId" },
+      { "name" : "format" },
       { "name" : "id" },
+      { "name" : "managed" },
       { "name" : "spec" }
     ]
   },

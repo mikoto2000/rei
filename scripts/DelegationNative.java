@@ -63,10 +63,11 @@ public class DelegationNative {
     int fields = 0;
     boolean models = false;
     try (var files = Files.list(Path.of("target/classes/dev/mikoto2000/rei/subagent"))) {
-      for (var file : files.toList()) {
-        var simple = file.getFileName().toString();
-        if (!simple.matches("(DelegationCommands|SubAgentCommand)([$].*)?[.]class")) continue;
-        var name = PREFIX + "subagent." + simple.substring(0, simple.length() - 6);
+      var names = files.map(file -> file.getFileName().toString())
+          .filter(simple -> simple.matches("(DelegationCommands|SubAgentCommand)([$].*)?[.]class"))
+          .map(simple -> PREFIX + "subagent." + simple.substring(0, simple.length() - 6));
+      for (var name : java.util.stream.Stream.concat(names,
+          java.util.stream.Stream.of(PREFIX + "temporal.TimerCommand")).toList()) {
         var type = Class.forName(name, false, loader);
         var annotated = Arrays.stream(type.getDeclaredFields()).filter(field ->
             Arrays.stream(field.getDeclaredAnnotations()).anyMatch(annotation ->
