@@ -25,6 +25,11 @@ public interface ParentCommands {
 
     String dagRoot(String project, String session, String parent, String task, String graph);
 
+    Batch openFiring(String project, String session, String parent, String receipt,
+        String authority, Runnable current);
+
+    String inspectFiring(String project, String session, String root, String digest);
+
     Dag openDag(
         String project,
         String session,
@@ -62,19 +67,31 @@ public interface ParentCommands {
     void receive(long step);
   }
 
+  /** Selected only by the installing Host. The binding includes the pinned configuration and disclosure. */
+  record Review(dev.mikoto2000.rei.tooldelivery.ReadingRun owner, Call input, String binding,
+      Runnable current, Execute execute) {}
+
+  @FunctionalInterface
+  interface Execute {
+    String run(dev.mikoto2000.rei.tooldelivery.ReadingRun owner, Child child, Runnable current);
+  }
+
   /** A single, immutable graph on the checkpoint owner. Only a trusted Host can select it. */
-  interface Dag extends ParentCommands {
+  interface Dag extends Batch {
     static String slot(int position, String node) {
       return "dag/v1/" + position + "/" + node;
     }
 
+    void stopNodes(Supplier<List<Integer>> close);
+  }
+
+  /** One ordered, frozen set of host slots, independent of any model loop. */
+  interface Batch extends ParentCommands {
     String root();
 
     void registerNodes(List<Call> calls);
 
     String receipt(int index);
-
-    void stopNodes(Supplier<List<Integer>> close);
 
     void seal(String memoryDigest);
 

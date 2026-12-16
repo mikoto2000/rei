@@ -281,7 +281,7 @@ public final class ParentBoot
       Runnable current) {
     var root =
         ParentActivation.digest(java.util.List.of("parent/v1", project, session, task, parent));
-    require(!authority.startsWith("dag/"));
+    require(!authority.startsWith("dag/") && !authority.startsWith("scheduler/"));
     var k = new Key(root, project, session, "local-shell", parent, task, authority);
     return openRoot(k, current, null);
   }
@@ -296,6 +296,14 @@ public final class ParentBoot
   public String dagRoot(String project, String session, String parent, String task, String graph) {
     return ParentActivation.digest(
         java.util.List.of("dag/v1", project, session, parent, task, graph));
+  }
+
+  @Override
+  public ParentActivation openFiring(String project, String session, String parent, String receipt,
+      String authority, Runnable current) {
+    require(receipt.matches("[0-9a-f]{64}") && authority.matches("scheduler/v1/[0-9a-f]{64}"));
+    // The owner of snapshots and grants remains the delegator. The service is bound in C and authority.
+    return openRoot(new Key(receipt,project,session,"local-shell",parent,receipt,authority),current,null);
   }
 
   @Override
@@ -493,7 +501,7 @@ public final class ParentBoot
     var scopes = new java.util.HashSet<String>();
     for (Key k : roots) {
       expected.add(name(k));
-      if (k.authority().startsWith("dag/v1/")) {
+      if (k.authority().startsWith("dag/v1/") || ParentAdmissionProof.scheduled(k)) {
         ParentAdmissionProof.verifyDag(db, k, scopes);
         if (Files.exists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS))
           requireStop(k);
@@ -698,7 +706,7 @@ public final class ParentBoot
 
   void sealDag(Key k, String memoryDigest) {
     require(inside() && k == checked && memoryDigest.matches("[0-9a-f]{64}"));
-    record(name(k) + ".dag", memoryDigest + "." + dagDigest(k));
+    record(name(k) + (ParentAdmissionProof.scheduled(k) ? ".schedule" : ".dag"), memoryDigest + "." + dagDigest(k));
   }
 
   private String dagDigest(Key k) {
@@ -724,6 +732,15 @@ public final class ParentBoot
   // This read does not acquire a live lease, issue a witness or scan unrelated Grant histories.
   @Override
   public String inspectDag(String project, String session, String root, String memoryDigest) {
+    return inspectBatch(project,session,root,memoryDigest,"dag/v1/");
+  }
+
+  @Override
+  public String inspectFiring(String project,String session,String root,String digest) {
+    return inspectBatch(project,session,root,java.util.Objects.requireNonNull(digest),"scheduler/v1/");
+  }
+
+  private String inspectBatch(String project,String session,String root,String memoryDigest,String prefix) {
     synchronized (mutex) {
       if (!installed() || changing || failed) return "UNVERIFIED";
       try {
@@ -741,7 +758,7 @@ public final class ParentBoot
                           project,
                           session);
                   var row = query.executeQuery()) {
-                require(row.next() && row.getString(3).startsWith("dag/v1/"));
+                require(row.next() && row.getString(3).startsWith(prefix));
                 return new Key(
                     root,
                     project,
@@ -752,7 +769,7 @@ public final class ParentBoot
                     row.getString(3));
               }
             });
-        var file = directory.resolve(name(k) + ".dag");
+        var file = directory.resolve(name(k) + (ParentAdmissionProof.scheduled(k) ? ".schedule" : ".dag"));
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS) || live.containsKey(k))
           return "UNVERIFIED";
         requireStop(k);

@@ -24,9 +24,7 @@ final class GrantReservations {
     enforce(storage, c, scope, attempt, false);
     // One pending dispatch already owns the possible exposure, even before its first
     // Operation exists. Do not charge another DAG sibling in this interval.
-    if ("dag"
-        .equals(
-            text(c, "SELECT path FROM delegation_parent_admissions WHERE attempt=?", attempt))) {
+    if (count(c,"SELECT count(*) FROM delegation_parent_admissions WHERE attempt=? AND path IN ('dag','scheduler')",attempt)>0) {
       available(
           count(
                   c,
