@@ -62,6 +62,8 @@ public final class DotHost {
     volatile long revision;
     boolean confirmed;
     boolean booking;
+    volatile String timer;
+    volatile boolean revoked;
     volatile ParentCommands.Batch root;
 
     Permit(Member member, DotJob job, String policy, ReadingRun owner) {
@@ -504,6 +506,8 @@ public final class DotHost {
               job.check(boot, resumes);
               if (job.reviews().history().contains(decision.key())) return false;
               probe.accept("reviewReady");
+              service.human(project, job.owner().session());
+              resumes.awaiting(job.owner());
               live(job, true);
               inspect(job);
               var change = job.reviews().append(job, boot, decision);
@@ -535,11 +539,15 @@ public final class DotHost {
                     && decision.key().equals(job.reviews().history().getLast()));
             if (!resumes.refusalNotified(job.owner())) {
               live(job, true);
+              resumes.awaiting(job.owner());
               boot.requireDotAbsent(id, "negative");
               resumes.notifyParent(project, id, decision.status(), job.owner());
               require(resumes.refusalNotified(job.owner()));
-              boot.dotWitness(id, "negative", job.reviewed(), true);
-            } else boot.dotWitness(id, "negative", job.reviewed(), false);
+              boot.dotWitness(
+                  id, "negative", resumes.notification(job.owner(), job.reviewed()), true);
+            } else
+              boot.dotWitness(
+                  id, "negative", resumes.notification(job.owner(), job.reviewed()), false);
             permits.remove(id);
             return null;
           });
@@ -553,6 +561,7 @@ public final class DotHost {
                 live(job, true);
                 require("VERIFIED".equals(job.owner().status()) && job.reviewed() != null);
                 if (job.adopted() != null) return false;
+                resumes.awaiting(job.owner());
                 job.mark(repo, boot, false);
                 return true;
               });
@@ -565,14 +574,20 @@ public final class DotHost {
                 live(job, true);
                 require(job.adopted() != null);
                 if (job.notified() != null && resumes.notified(job.owner())) {
-                  boot.dotWitness(id, "completion", job.notified(), false);
+                  boot.dotWitness(
+                      id, "completion", resumes.notification(job.owner(), job.notified()), false);
                   return false;
                 }
+                resumes.awaiting(job.owner());
                 boot.requireDotAbsent(id, "completion");
                 if (job.notified() == null) job.mark(repo, boot, true);
                 resumes.notifyParent(project, id, "VERIFIED", job.owner());
                 require(resumes.notified(job.owner()));
-                boot.dotWitness(id, "completion", DotJob.read(repo, project, id).notified(), true);
+                boot.dotWitness(
+                    id,
+                    "completion",
+                    resumes.notification(job.owner(), DotJob.read(repo, project, id).notified()),
+                    true);
                 return true;
               });
       if (notified) probe.accept("notified");
@@ -580,8 +595,17 @@ public final class DotHost {
     return status(project, id);
   }
 
+  void cancelTimer(String id, String timer) {
+    var permit = permits.get(id);
+    if (permit != null && timer.equals(permit.timer)) permit.revoked = true;
+  }
+
   private DotResumption inspect(DotJob job) {
-    return DotResumption.inspect(job, repo, resumes, boot);
+    var state = DotResumption.inspect(job, repo, resumes, boot);
+    var permit = permits.get(job.owner().id());
+    if (permit != null && permit.revoked)
+      require(state.timer() != null && "CANCELLED".equals(state.timer().state()));
+    return state;
   }
 
   private DotResumption continuing(DotJob job) {
@@ -637,6 +661,7 @@ public final class DotHost {
               require(!permit.booking);
               permit.booking = true;
               String schedule = resumes.reserve(job.owner());
+              permit.timer = schedule;
               var timer = java.util.Objects.requireNonNull(resumes.timer(job.owner()));
               require(schedule.equals(timer.id()) && "PENDING".equals(timer.state()));
               boot.dotWitness(id, "timer", DotResumption.reservation(job, timer), true);

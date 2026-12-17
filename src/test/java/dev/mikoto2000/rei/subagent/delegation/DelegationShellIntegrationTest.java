@@ -203,6 +203,20 @@ class DelegationShellIntegrationTest {
     dotFixedReview(mode);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "cancelSilentRestore",
+        "notificationReason",
+        "dependencyEnded",
+        "approvalOwner",
+        "reviewEpoch",
+        "changedHead"
+      })
+  void dotContinuity(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest

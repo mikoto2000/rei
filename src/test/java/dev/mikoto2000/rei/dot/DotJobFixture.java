@@ -283,6 +283,8 @@ public final class DotJobFixture {
                     throw new IllegalStateException("simulated crash");
                   if (mode.equals(stage + "Loss") && !lost.getAndSet(true))
                     throw new IllegalStateException("commit response lost");
+                  if (mode.equals("approvalOwner") && stage.equals("reviewReady"))
+                    when(f.projects.currentSessionId()).thenReturn("wrong-owner");
                   if (mode.equals("partialRevoked") && stage.equals("reviewReady"))
                     f.runs.transition(owner.runId(), RunStatus.CANCELLED, null);
                   if (mode.equals(stage)) {
@@ -802,6 +804,14 @@ public final class DotJobFixture {
       decisions(db, verified);
       return;
     }
+    if (mode.equals("dependencyEnded") || mode.equals("approvalOwner")) {
+      if (mode.equals("dependencyEnded"))
+        changeC("UPDATE agent_dependencies SET state='CANCELLED',reason='user_cancelled'");
+      assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+      assertEquals(0, rows(db, "dot_audit WHERE operation='VERIFY'"));
+      assertEquals(0, rows(db, "dot_members WHERE adopted IS NOT NULL"));
+      return;
+    }
     if (mode.equals("notifyExpired")) {
       clock.now = clock.now.plusSeconds(86401);
       assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
@@ -893,6 +903,17 @@ public final class DotJobFixture {
       }
     } else service.verify(project, id, verified);
     assertEquals("MATCHED", service.status(project, id).get("integrity"));
+    if (Set.of("notificationReason", "reviewEpoch", "changedHead").contains(mode)) {
+      if (mode.equals("notificationReason"))
+        changeC("UPDATE agent_dependencies SET reason='unrelated'");
+      if (mode.equals("reviewEpoch")) changeC("UPDATE agent_dependencies SET version=version+1");
+      if (mode.equals("changedHead")) changeC("UPDATE checkpoint_heads SET revision=revision+1");
+      assertEquals("INCONSISTENT", service.status(project, id).get("integrity"));
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      assertEquals(1, rows(db, "dot_resume_intents WHERE status='NOT_REQUESTED'"));
+      assertTrue(queue.isEmpty());
+      return;
+    }
     if (mode.equals("notified")) {
       assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
       assertEquals(0, rows(db, "dot_resume_intents WHERE schedule IS NOT NULL"));
@@ -952,10 +973,11 @@ public final class DotJobFixture {
             .getFirst()
             .task()
             .id();
-    if (mode.equals("timerCancelled") || mode.equals("cancelRestore")) {
+    if (Set.of("timerCancelled", "cancelRestore", "cancelSilentRestore").contains(mode)) {
       scheduler.cancel(project, timerId);
-      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
-      if (mode.equals("cancelRestore")) {
+      if (!mode.equals("cancelSilentRestore"))
+        assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      if (!mode.equals("timerCancelled")) {
         writer.sql("UPDATE agent_schedules SET status='SCHEDULED'").update();
         writer.sql("DELETE FROM agent_schedule_history WHERE status='CANCELLED'").update();
         var restored = scheduler.claimDue().orElseThrow();

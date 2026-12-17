@@ -92,6 +92,14 @@ public class PersistentAgentScheduler
   final ScheduleReceipts receipts;
   private volatile ScheduleDelegations managed;
 
+  private volatile java.util.function.Consumer<Entry> revocation;
+
+  /** Local invalidation only. The observer must not acquire a Host lock or access a database. */
+  public synchronized void observeCancellation(java.util.function.Consumer<Entry> observer) {
+    if (revocation != null) throw new IllegalStateException("Timer revocation already installed");
+    revocation = java.util.Objects.requireNonNull(observer);
+  }
+
   static boolean outsideRun() {
     return AgentRunScope.current() == null;
   }
@@ -773,7 +781,7 @@ public class PersistentAgentScheduler
   /** 対象の実行をキャンセルする。 */
   private void cancel(String project, String id, Long expectedRevision) {
     transaction.executeWithoutResult(status -> {
-      get(project, id);
+      var entry = get(project, id);
       if (db.sql(
                   "UPDATE agent_schedules SET status='CANCELLED' WHERE project=:project AND id=:id AND status IN ('PENDING','SCHEDULED','WAITING_EVENT') AND (:revision IS NULL OR (SELECT COUNT(*) FROM agent_schedule_history WHERE id=:id)=:revision)")
               .param("project", project)
@@ -787,6 +795,8 @@ public class PersistentAgentScheduler
             "Only unclaimed schedules can be cancelled; stop a running Run separately");
       }
       history(id, "CANCELLED", "");
+      var observer = revocation;
+      if (observer != null) observer.accept(entry);
     });
   }
 
@@ -927,16 +937,17 @@ public class PersistentAgentScheduler
     return transaction.execute(tx -> {
       var id = expected.task().id();
       String project = expected.projectId();
-      if (!get(project, id).equals(expected)
-          || db.sql(
-                  """
-                  SELECT EXISTS(SELECT id FROM agent_schedule_events WHERE id=?
-                  UNION ALL SELECT id FROM agent_schedule_intervals WHERE id=?
-                  UNION ALL SELECT id FROM agent_schedule_crons WHERE id=?)
-                  """)
-              .params(id, id, id)
-              .query(Boolean.class)
-              .single()) throw new IllegalStateException("Timer changed");
+      if (!get(project, id).equals(expected))
+        throw new java.util.ConcurrentModificationException("Timer advanced");
+      if (db.sql(
+              """
+              SELECT EXISTS(SELECT id FROM agent_schedule_events WHERE id=?
+              UNION ALL SELECT id FROM agent_schedule_intervals WHERE id=?
+              UNION ALL SELECT id FROM agent_schedule_crons WHERE id=?)
+              """)
+          .params(id, id, id)
+          .query(Boolean.class)
+          .single()) throw new IllegalStateException("Timer changed");
       var events = history(project, id);
       var states = new java.util.ArrayList<>(List.of("PENDING"));
       boolean fired = expected.runId() != null;

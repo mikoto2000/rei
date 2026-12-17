@@ -65,7 +65,12 @@ public final class DotResumeService {
 
   record Timer(String id, long created, long due, String state, String run, List<Long> history) {}
 
-  private final PersistentCheckpointRepository revisions;
+  @FunctionalInterface
+  private interface Revision {
+    String read(String project, String task, long revision, boolean head);
+  }
+
+  private final Revision revisions;
 
   private final java.util.function.Function<DotRequestRepository.Owner, List<Timer>> timers;
   private final BiConsumer<String, String> activateSchedule;
@@ -97,7 +102,12 @@ public final class DotResumeService {
       dev.mikoto2000.rei.core.policy.ToolPermissionProperties permissions,
       Clock clock) {
     this.dependencies = dependencies;
-    this.revisions = checkpoints;
+    this.revisions = checkpoints::revisionDigest;
+    schedules.observeCancellation(entry -> {
+      if (handles(entry))
+        delegation.cancelTimer(
+            entry.task().action().substring("dot-resume:".length()), entry.task().id());
+    });
     this.repo = repo;
     this.delegation = delegation;
     this.findCheckpoint = (project, task) -> checkpoints.get(project, task);
@@ -180,6 +190,23 @@ public final class DotResumeService {
     return new DotReviews.Decision(status, indices, note);
   }
 
+  void awaiting(DotRequestRepository.Owner owner) {
+    var state = ownedDependency(owner).state();
+    DotJob.require(Set.of("WAITING", "BLOCKED", "RUNNING").contains(state.name()));
+  }
+
+  String notification(DotRequestRepository.Owner owner, String proof) {
+    var saved = ownedDependency(owner);
+    return DotJob.hash(
+        proof,
+        owner.dependency(),
+        saved.createdAt().toEpochMilli(),
+        saved.deadline().toEpochMilli(),
+        saved.state().name(),
+        saved.reason(),
+        saved.version());
+  }
+
   boolean refusalNotified(DotRequestRepository.Owner owner) {
     var dependency = ownedDependency(owner);
     return dependency.state() == dev.mikoto2000.rei.core.dependency.DependencyState.FAILED
@@ -187,8 +214,9 @@ public final class DotResumeService {
   }
 
   boolean notified(DotRequestRepository.Owner owner) {
-    return ownedDependency(owner).state()
-        == dev.mikoto2000.rei.core.dependency.DependencyState.COMPLETED;
+    var dependency = ownedDependency(owner);
+    return dependency.state() == dev.mikoto2000.rei.core.dependency.DependencyState.COMPLETED
+        && "dot_verified".equals(dependency.reason());
   }
 
   void notifyParent(String project, String id, String status, DotRequestRepository.Owner owner) {
@@ -256,7 +284,7 @@ public final class DotResumeService {
   }
 
   String snapshot(DotRequestRepository.Owner owner, long version, boolean head) {
-    return revisions.revisionDigest(owner.project(), owner.task(), version, head);
+    return revisions.read(owner.project(), owner.task(), version, head);
   }
 
   boolean queued(DotRequestRepository.Owner owner, String run) {
@@ -377,7 +405,13 @@ public final class DotResumeService {
   }
 
   Timer timer(DotRequestRepository.Owner owner) {
-    var matching = timers.apply(owner);
+    List<Timer> matching;
+    try {
+      matching = timers.apply(owner);
+    } catch (java.util.ConcurrentModificationException advanced) {
+      // One transition can legitimately race the worker (RUNNING to COMPLETED).
+      matching = timers.apply(owner);
+    }
     DotJob.require(matching.size() <= 1);
     return matching.isEmpty() ? null : matching.getFirst();
   }

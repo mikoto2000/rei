@@ -46,11 +46,12 @@ record DotResumption(
     var timer = service.timer(owner);
     if (job.notified() != null) {
       require(service.notified(owner));
-      boot.dotWitness(id, "completion", job.notified(), false);
+      boot.dotWitness(id, "completion", service.notification(owner, job.notified()), false);
     } else boot.requireDotAbsent(id, "completion");
     boolean negative = Set.of("REJECTED", "FAILED").contains(owner.validation());
     boolean waiting = negative && !service.refusalNotified(owner);
-    if (negative && !waiting) boot.dotWitness(id, "negative", job.reviewed(), false);
+    if (negative && !waiting)
+      boot.dotWitness(id, "negative", service.notification(owner, job.reviewed()), false);
     else boot.requireDotAbsent(id, "negative");
     if (revision == 0) {
       require(

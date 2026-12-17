@@ -53,6 +53,11 @@ public class DotDelegationService {
         .orElseThrow(() -> new DotException("NOT_FOUND"));
   }
 
+  void cancelTimer(String id, String timer) {
+    var selected = host;
+    if (selected != null) selected.cancelTimer(id, timer);
+  }
+
   void dispatched(DotRequestRepository.Owner owner, String timer, String run) {
     java.util.Objects.requireNonNull(host).dispatched(owner, timer, run);
   }
