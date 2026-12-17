@@ -482,6 +482,8 @@ dev/mikoto2000/rei/subagent/SubAgentSemanticValidationTest.java
 dev/mikoto2000/rei/subagent/SubAgentSharedRunBudgetTest.java
 dev/mikoto2000/rei/subagent/SubAgentToolOutcomeTest.java
 dev/mikoto2000/rei/subagent/SubAgentToolsTest.java
+dev/mikoto2000/rei/subagent/delegation/DelegationShellIntegrationTest.java
+dev/mikoto2000/rei/subagent/delegation/PlanShellExecutionTest.java
 dev/mikoto2000/rei/summarize/SummarizeDependencyTest.java
 dev/mikoto2000/rei/summarize/SummaryToolsTest.java
 dev/mikoto2000/rei/summarize/WebPageContentExtractorTest.java

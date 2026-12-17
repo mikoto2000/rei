@@ -281,7 +281,7 @@ public final class ParentBoot
       Runnable current) {
     var root =
         ParentActivation.digest(java.util.List.of("parent/v1", project, session, task, parent));
-    require(!authority.startsWith("dag/"));
+    require(!authority.startsWith("dag/") && !authority.startsWith("scheduler/"));
     var k = new Key(root, project, session, "local-shell", parent, task, authority);
     return openRoot(k, current, null);
   }
@@ -296,6 +296,75 @@ public final class ParentBoot
   public String dagRoot(String project, String session, String parent, String task, String graph) {
     return ParentActivation.digest(
         java.util.List.of("dag/v1", project, session, parent, task, graph));
+  }
+
+  @Override
+  public void rejectUnopenedFiring(String receipt, String run, Runnable reject) {
+    require(!inside());
+    synchronized (mutex) {
+      // A config freeze forbids opening a parent. Proving its absence creates no authority.
+      require(installed() && receipt.matches("[0-9a-f]{64}"));
+      verify();
+      requireUnopenedFiring(receipt, run);
+      verify();
+      reject.run();
+    }
+  }
+
+  private void requireUnopenedFiring(String receipt, String run) {
+    require(live.keySet().stream().noneMatch(k -> k.root().equals(receipt)));
+    var child = ParentActivation.digest(java.util.List.of(receipt, "scheduler", "scheduler/v1/0"));
+    String root = "root-" + ParentActivation.digest(receipt);
+    for (var suffix : java.util.List.of("", ".pending", ".done", ".schedule"))
+      require(Files.notExists(directory.resolve(root + suffix), LinkOption.NOFOLLOW_LINKS));
+    require(Files.notExists(directory.resolve("child-" + child), LinkOption.NOFOLLOW_LINKS));
+    origin.requireUnopenedFiring(receipt, run, child);
+    require(
+        db.read(c -> {
+          try (var query =
+                  statement(
+                      c,
+                      """
+                      SELECT EXISTS(SELECT 1 FROM delegation_parent_roots WHERE root=? OR parent=?)
+                        OR EXISTS(SELECT 1 FROM delegation_parent_admissions WHERE root=? OR receipt=?)
+                        OR EXISTS(SELECT 1 FROM delegation_parent_stops WHERE root=?)
+                        OR EXISTS(SELECT 1 FROM delegation_parent_delivery WHERE receipt=?)
+                        OR EXISTS(SELECT 1 FROM delegation_attempts WHERE activation=?)
+                        OR EXISTS(SELECT 1 FROM delegation_grant_debits WHERE activation=?)
+                        OR EXISTS(SELECT 1 FROM delegation_grant_uses WHERE activation=?)
+                        OR EXISTS(SELECT 1 FROM delegation_parent_usage WHERE activation=?)
+                      """,
+                      receipt,
+                      run,
+                      receipt,
+                      child,
+                      receipt,
+                      child,
+                      receipt,
+                      receipt,
+                      receipt,
+                      receipt);
+              var row = query.executeQuery()) {
+            return row.next() && row.getInt(1) == 0;
+          }
+        }));
+  }
+
+  @Override
+  public ParentActivation openFiring(
+      String project,
+      String session,
+      String parent,
+      String receipt,
+      String authority,
+      Runnable current) {
+    require(receipt.matches("[0-9a-f]{64}") && authority.matches("scheduler/v1/[0-9a-f]{64}"));
+    // The owner of snapshots and grants remains the delegator. The service is bound in C and
+    // authority.
+    return openRoot(
+        new Key(receipt, project, session, "local-shell", parent, receipt, authority),
+        current,
+        null);
   }
 
   @Override
@@ -350,6 +419,7 @@ public final class ParentBoot
       require(!changing && installed());
       current.run();
       verify();
+      if (ParentAdmissionProof.scheduled(k)) requireUnopenedFiring(k.root(), k.parent());
       require(Files.notExists(directory.resolve(name(k))));
       record(name(k), ParentActivation.digest(k));
       try {
@@ -493,8 +563,8 @@ public final class ParentBoot
     var scopes = new java.util.HashSet<String>();
     for (Key k : roots) {
       expected.add(name(k));
-      if (k.authority().startsWith("dag/v1/")) {
-        ParentAdmissionProof.verifyDag(db, k, scopes);
+      if (k.authority().startsWith("dag/v1/") || ParentAdmissionProof.scheduled(k)) {
+        ParentAdmissionProof.verifyBatch(db, k, scopes);
         if (Files.exists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS))
           requireStop(k);
         else if (db.read(
@@ -696,18 +766,61 @@ public final class ParentBoot
     }
   }
 
-  void sealDag(Key k, String memoryDigest) {
+  void sealBatch(Key k, String memoryDigest) {
     require(inside() && k == checked && memoryDigest.matches("[0-9a-f]{64}"));
-    record(name(k) + ".dag", memoryDigest + "." + dagDigest(k));
+    var batch = batchDigest(k);
+    if (ParentAdmissionProof.scheduled(k)) {
+      var usage = scheduleUsage(k);
+      record(
+          name(k) + ".schedule",
+          memoryDigest + "." + usage.seal(batch, usage.observed()) + "." + usage.observed());
+    } else record(name(k) + ".dag", memoryDigest + "." + batch);
   }
 
-  private String dagDigest(Key k) {
+  private record ScheduleUsage(long observed, long reflected) {
+    String seal(String batch, long minimum) {
+      return ParentActivation.digest(
+          java.util.List.of("scheduler-proof/v2", batch, minimum, reflected));
+    }
+  }
+
+  // One physical slot. Preserve unknown (-1) and allow later accounting only above the sealed
+  // floor.
+  private ScheduleUsage scheduleUsage(Key key) {
+    return db.read(c -> {
+      try (var query =
+              statement(
+                  c,
+                  """
+                  SELECT CASE WHEN a.attempt IS NULL THEN a.local_tokens ELSE o.observed_tokens END, COALESCE(u.tokens,-1)
+                  FROM delegation_parent_admissions a LEFT JOIN delegation_operations o ON o.attempt_id=a.attempt
+                  LEFT JOIN delegation_parent_usage u ON u.operation=o.id AND u.activation=a.child
+                  WHERE a.root=? AND a.path='scheduler' AND a.adopted=1 AND a.version=1
+                    AND (a.attempt IS NULL OR (o.state='TERMINAL' AND u.operation IS NOT NULL))
+                  """,
+                  key.root());
+          var row = query.executeQuery()) {
+        require(row.next());
+        long amount = row.getLong(1);
+        boolean missing = row.wasNull();
+        long reflected = row.getLong(2);
+        long observed = missing ? -1L : amount;
+        require(amount >= 0 && reflected <= observed && !row.next());
+        return new ScheduleUsage(observed, reflected);
+      }
+    });
+  }
+
+  private String batchDigest(Key k) {
     var hash = ParentActivation.digest(k);
     checkFile(name(k), hash);
     var admissions =
-        ParentAdmissionProof.dag(db, k, receipt -> checkFile("child-" + receipt, hash));
+        ParentAdmissionProof.batch(db, k, receipt -> checkFile("child-" + receipt, hash));
     return ParentActivation.digest(
-        java.util.List.of("dag-proof/v1", origin.dagHistory(k), admissions));
+        java.util.List.of(
+            ParentAdmissionProof.scheduled(k) ? "scheduler-proof/v1" : "dag-proof/v1",
+            origin.dagHistory(k),
+            admissions));
   }
 
   private void checkFile(String name, String value) {
@@ -724,8 +837,21 @@ public final class ParentBoot
   // This read does not acquire a live lease, issue a witness or scan unrelated Grant histories.
   @Override
   public String inspectDag(String project, String session, String root, String memoryDigest) {
+    return inspectBatch(project, session, root, memoryDigest, "dag/v1/");
+  }
+
+  @Override
+  public String inspectFiring(String project, String session, String root, String digest) {
+    return inspectBatch(
+        project, session, root, java.util.Objects.requireNonNull(digest), "scheduler/v1/");
+  }
+
+  private String inspectBatch(
+      String project, String session, String root, String memoryDigest, String prefix) {
+    // Only a nested read of a closed schedule under the rejection fence is needed while frozen.
+    boolean rejectionRead = inside() && prefix.equals("scheduler/v1/") && checked == null;
     synchronized (mutex) {
-      if (!installed() || changing || failed) return "UNVERIFIED";
+      if (!installed() || (changing && !rejectionRead) || failed) return "UNVERIFIED";
       try {
         verify();
         var k =
@@ -741,7 +867,7 @@ public final class ParentBoot
                           project,
                           session);
                   var row = query.executeQuery()) {
-                require(row.next() && row.getString(3).startsWith("dag/v1/"));
+                require(row.next() && row.getString(3).startsWith(prefix));
                 return new Key(
                     root,
                     project,
@@ -752,16 +878,27 @@ public final class ParentBoot
                     row.getString(3));
               }
             });
-        var file = directory.resolve(name(k) + ".dag");
+        var file =
+            directory.resolve(name(k) + (ParentAdmissionProof.scheduled(k) ? ".schedule" : ".dag"));
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS) || live.containsKey(k))
           return "UNVERIFIED";
         requireStop(k);
         require(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS));
         String sealed = Files.readString(file);
-        require(
-            sealed.matches("[0-9a-f]{64}[.][0-9a-f]{64}")
-                && (memoryDigest == null || sealed.substring(0, 64).equals(memoryDigest))
-                && sealed.substring(65).equals(dagDigest(k)));
+        require(memoryDigest == null || sealed.startsWith(memoryDigest + "."));
+        var batch = batchDigest(k);
+        if (ParentAdmissionProof.scheduled(k)
+            && sealed.matches("[0-9a-f]{64}[.][0-9a-f]{64}[.](-1|[0-9]{1,19})")) {
+          var usage = scheduleUsage(k);
+          long minimum = Long.parseLong(sealed.substring(130));
+          require(
+              sealed.substring(65, 129).equals(usage.seal(batch, minimum))
+                  && usage.observed() >= minimum);
+        } else {
+          // Existing v1 files and DAG evidence are never rewritten.
+          require(
+              sealed.matches("[0-9a-f]{64}[.][0-9a-f]{64}") && sealed.substring(65).equals(batch));
+        }
         return "MATCHED";
       } catch (RuntimeException | IOException unavailable) {
         return "INCONSISTENT";

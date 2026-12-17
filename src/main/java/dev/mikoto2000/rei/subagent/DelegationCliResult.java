@@ -78,34 +78,16 @@ public record DelegationCliResult(int exitCode, Envelope envelope) {
       Object data,
       List<DelegationConfiguration.Problem> diagnostics,
       String correlationId) {
-    String message =
-        switch (classification.exitCode()) {
-          case 0 ->
-              classification == Code.ACCEPTED ? "Operation accepted." : "Operation completed.";
-          case 2 -> "The request or configuration is invalid.";
-          case 3 -> "The operation is outside the effective authorization.";
-          case 4 -> "The required capability is unavailable or unverified.";
-          case 5 -> "The operation is currently unavailable.";
-          case 6 -> "The operation conflicts with existing work or needs reconciliation.";
-          default -> "The operation failed.";
-        };
-    String action =
-        switch (classification.exitCode()) {
-          case 0 -> "";
-          case 2 -> "/subagent config validate";
-          case 3, 4, 5 -> "/subagent backend status <profile>";
-          case 6 -> "/runs";
-          default -> "/doctor";
-        };
+    var status = dev.mikoto2000.rei.toolcontract.DelegationStatus.of(classification);
     return new DelegationCliResult(
         classification.exitCode(),
         new Envelope(
-            "rei.delegation/v1",
+            dev.mikoto2000.rei.toolcontract.DelegationStatus.VERSION,
             code,
-            message,
+            status.message(),
             data == null ? Map.of() : data,
             diagnostics,
-            action.isEmpty() ? List.of() : List.of(action),
+            status.actions(),
             correlationId == null ? UUID.randomUUID().toString() : correlationId));
   }
 }

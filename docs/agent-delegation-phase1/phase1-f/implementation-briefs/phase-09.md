@@ -1,5 +1,9 @@
 # Phase 9 実装依頼書 — 新規受付切替と旧データ保全
 
+[R83 の C writer 世代と復旧](../../../agent-delegation-phase8/implementation-progress/review-r83-r87.md#r83-保存と配備)を移行判定に含める。旧接続の停止、S と独立保管域の一致、取消・不明の保全を確認し、永続予定から実行権を再構成しない。
+
+[8-C3 の移行境界](../../../agent-delegation-phase8/implementation-progress/phase-08-c3.md#db-と切り戻し)も対象とする。管理予約を旧経路の SCHEDULED に変換しない。発火世代、旧履歴、消費、部分確定、未確認曝露、停止版、独立証拠を保持する。
+
 れいのエージェント委譲基盤で、Phase 9 の範囲を実装してください。依頼開始時に Git を fetch し、承認済みの前段成果を基準にした専用ブランチ・Worktree を用意してください。起点 SHA と対象入口を記録してください。
 
 | 項目 | 条件 |

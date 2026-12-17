@@ -151,7 +151,33 @@ final class CheckpointParentOrigin implements ParentOrigin {
     });
   }
 
+  @Override
+  public void requireUnopenedFiring(String root, String run, String receipt) {
+    require(
+        !db.sql(
+                """
+                SELECT EXISTS(SELECT 1 FROM checkpoint_parent_origins WHERE root=? OR task=? OR parent=?)
+                  OR EXISTS(SELECT 1 FROM checkpoint_parent_steps WHERE root=?)
+                  OR EXISTS(SELECT 1 FROM checkpoint_parent_commands WHERE root=? OR receipt=?)
+                """)
+            .params(root, root, run, root, root, receipt)
+            .query(Boolean.class)
+            .single());
+  }
+
   private long head(Key k) {
+    if (k.authority().startsWith("scheduler/v1/"))
+      return db.sql(
+              """
+              SELECT f.generation FROM agent_schedule_firings f JOIN agent_schedule_bindings b USING(id)
+              JOIN agent_schedules a USING(id)
+              WHERE f.receipt=? AND f.run=? AND f.state='DISPATCHING' AND f.generation=b.generation
+                AND f.revision=b.revision AND f.due=b.due AND a.due=f.due AND a.run=f.run AND a.status='RUNNING'
+                AND a.project=? AND a.session=? AND b.delegator=? AND b.service='rei-scheduler'
+              """)
+          .params(k.task(), k.parent(), k.project(), k.session(), k.principal())
+          .query(Long.class)
+          .single();
     return db.sql(
             """
             SELECT h.revision FROM checkpoint_heads h JOIN checkpoint_revisions r USING(project,task,revision)
@@ -273,6 +299,18 @@ final class CheckpointParentOrigin implements ParentOrigin {
               .param(k.root())
               .query(Long.class)
               .single();
+      if (k.authority().startsWith("scheduler/v1/")) {
+        require(step == 1);
+        db.sql("INSERT INTO checkpoint_parent_steps(root,step,head,lease,event) VALUES(?,?,?,?,?)")
+            .params(
+                k.root(),
+                step,
+                expected,
+                PersistentCheckpointRepository.OWNER,
+                "schedule:" + k.task())
+            .update();
+        return step;
+      }
       require(
           db.sql(
                       """

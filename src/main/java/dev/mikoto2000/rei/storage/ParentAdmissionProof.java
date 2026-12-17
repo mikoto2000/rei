@@ -18,13 +18,21 @@ final class ParentAdmissionProof {
     return read(db, k, verifyScopes, "goal", null);
   }
 
-  static void verifyDag(StorageDatabase db, Key k, java.util.Set<String> scopes) {
-    read(db, k, scopes, "dag", null);
+  static boolean scheduled(Key k) {
+    return k.authority().startsWith("scheduler/v1/");
   }
 
-  static String dag(StorageDatabase db, Key k, java.util.function.Consumer<String> witness) {
+  private static String path(Key k) {
+    return scheduled(k) ? "scheduler" : "dag";
+  }
+
+  static void verifyBatch(StorageDatabase db, Key k, java.util.Set<String> scopes) {
+    read(db, k, scopes, path(k), null);
+  }
+
+  static String batch(StorageDatabase db, Key k, java.util.function.Consumer<String> witness) {
     var references = new ArrayList<Object>();
-    var evidence = read(db, k, null, "dag", references);
+    var evidence = read(db, k, null, path(k), references);
     for (var item : evidence) witness.accept(item.receipt());
     return ParentActivation.digest(List.of(k, evidence, references));
   }

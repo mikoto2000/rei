@@ -1,5 +1,7 @@
 # 上位機能から見た六つの Backend
 
+[Scheduler の限定経路](implementation-progress/review-r83-r87.md) は同一の明示選択と有限の各1枠に限定。別 boot による既存予定の発行権復元は全 Backend で無効。
+
 C2 の [依存入力](implementation-progress/review-r78-r82.md#r78) は後続 Local のみ。後続 Plan HTTP は順序制御に限定する。
 
 Goal 行は [R74 の限定能力](implementation-progress/review-r73-r77.md#r74) に従う。固定 1〜16 件の逐次実行に限り、別 Run の追加発行、並列、Strict token は対象外。
@@ -17,7 +19,7 @@ Goal 行は [R74 の限定能力](implementation-progress/review-r73-r77.md#r74)
 | Standing Grant | 外部用は不要 | 一系統済、B | 無 | 無 | 無 | 10-E 要審査 |
 | Goal | C1 | B＋C1 | 無 | 無 | 無 | 未 |
 | DAG | C2 | B＋C2 | 無 | 無 | 無 | 未 |
-| Scheduler | C3 | B＋C3 | 無 | 無 | 無 | 未 |
+| [Scheduler](implementation-progress/phase-08-c3.md) | 試・固定1購読 | 試・管理 Grant、固定資料1枠 | 無 | 無 | 無 | 無 |
 | Dot / 固定 Job | C4 | B＋C4 | 無 | 無 | 無 | 未 |
 | 固定 Snapshot | host 入力、外部契約対象外 | 済・試 HTTP | 済・試 RPC | 済・試 stdin | 済・試 stdin | 済・試 SDK |
 | ホスト Tool | 済・許可制 | 無 | 現行禁、D 候補 | 禁 | 禁 | 禁、10-D |

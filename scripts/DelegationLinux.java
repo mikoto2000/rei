@@ -10,6 +10,13 @@ public class DelegationLinux {
     var request = LauncherDiscoveryRequestBuilder.request()
         .filters(EngineFilter.includeEngines("junit-jupiter"));
     for (String test : java.util.List.of(
+        "temporal.PersistentAgentSchedulerTest",
+        "temporal.ScheduleWriterTest",
+        "temporal.AgentScheduleDispatcherTest",
+        "temporal.CronScheduleTest",
+        "temporal.ScheduleRecoveryTest",
+        "temporal.SchedulerToolsTest",
+        "subagent.delegation.PlanShellExecutionTest#scheduledPlanPinsApprovedContentAndGrant(java.lang.String)",
         "subagent.SubAgentDagServiceTest",
         "subagent.SubAgentDagSpecTest",
         "subagent.ParallelSubAgentDelegatorTest",
@@ -23,6 +30,7 @@ public class DelegationLinux {
         "goal.GoalStageLoopTest",
         "goal.GoalResumeOwnershipTest",
         "goal.GoalWaitIntegrationTest",
+        "subagent.delegation.PlanShellExecutionTest#goalAndTimerShareTheLastSlot",
         "subagent.delegation.PlanShellExecutionTest#goalNeedsExplicitSubjectAndOneDebit(java.lang.String)",
         "subagent.delegation.PlanShellExecutionTest#goalReservesOneOrdinalPerGroupAndRepair",
         "subagent.delegation.PlanShellExecutionTest#unmetGoalCanVerifyLaterWithoutAnotherDebit",

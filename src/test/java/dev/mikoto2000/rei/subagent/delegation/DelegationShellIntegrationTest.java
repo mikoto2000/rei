@@ -64,6 +64,93 @@ class DelegationShellIntegrationTest {
     exercise(true, true);
   }
 
+  private String scheduleMode;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "ok",
+        "finish",
+        "stop",
+        "witness",
+        "policy",
+        "claim",
+        "restore",
+        "boot",
+        "budget",
+        "missing",
+        "race",
+        "early",
+        "active",
+        "history",
+        "usage",
+        "storage",
+        "edited",
+        "expired",
+        "receipt",
+        "lost",
+        "root",
+        "cron",
+        "ack",
+        "commit",
+        "unsealed",
+        "future",
+        "denied",
+        "reply",
+        "publish",
+        "cancelPublish",
+        "expirePublish",
+        "revokePublish",
+        "bootPublish",
+        "proofPublish",
+        "prior",
+        "priorSeal",
+        "priorUsage",
+        "priorStop",
+        "priorStart",
+        "priorAck",
+        "priorReceipt",
+        "priorVersion",
+        "priorOrigin",
+        "priorBinding",
+        "dstGap",
+        "dstOverlap",
+        "competing",
+        "missed",
+        "rollback",
+        "cOnly",
+        "sOnly",
+        "rootReply",
+        "witnessOnly",
+        "missingPermit",
+        "badService",
+        "badDelegator",
+        "closedHost",
+        "closedClaim",
+        "nestedRegistration",
+        "nestedDispatch",
+        "showChain",
+        "showDue",
+        "showRemaining",
+        "upgrade",
+        "afterSubscription",
+        "cancelInFlight",
+        "cancelLoss",
+        "restoredRoot",
+        "changing",
+        "changingNext",
+        "badPolicy"
+      })
+  void scheduledLocalUsesTheOriginalReceipt(String mode) throws Exception {
+    scheduleMode = mode;
+    exercise(true, false);
+  }
+
+  @org.junit.jupiter.api.Test
+  void lostStartHistoryBlocksTheOriginalFiring() throws Exception {
+    scheduledLocalUsesTheOriginalReceipt("origin");
+  }
+
   private boolean incomplete;
   private boolean streamFailure;
 
@@ -213,6 +300,7 @@ class DelegationShellIntegrationTest {
             bus::publish,
             clock);
     var calls = new AtomicInteger();
+    var duringStream = new java.util.concurrent.atomic.AtomicReference<Runnable>();
     var delayed =
         new java.util.concurrent.atomic.AtomicReference<
             java.util.function.Supplier<ChatResponse>>();
@@ -238,6 +326,8 @@ class DelegationShellIntegrationTest {
               @Override
               public Flux<ChatResponse> stream(Prompt request) {
                 calls.incrementAndGet();
+                var hook = duringStream.getAndSet(null);
+                if (hook != null) hook.run();
                 assertThat(request.getOptions().getModel()).isEqualTo("fixture-model");
                 var next = delayed.getAndSet(null);
                 if (next != null) return Flux.defer(() -> Flux.just(next.get()));
@@ -370,6 +460,11 @@ class DelegationShellIntegrationTest {
       var owner =
           new dev.mikoto2000.rei.core.chat.AgentRunContext(
               "parent", "session", root, projectService.currentContext().id());
+      if (scheduleMode != null) {
+        dev.mikoto2000.rei.temporal.ScheduleFixture.local(
+            root, db, owner, administration, calls, scheduleMode, duringStream);
+        return;
+      }
       if (goalCase) {
         dev.mikoto2000.rei.core.chat.GoalParentFixture.dispatch(
             root,
