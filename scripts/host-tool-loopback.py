@@ -15,6 +15,8 @@ binary = Path('target/codex.exe').resolve(strict=True)
 if hashlib.sha256(binary.read_bytes()).hexdigest() != 'dd13bdb162a184fa04039488b234a8258ef9b76f84e926c505d5742b19249a6a':
     raise RuntimeError('unverified binary')
 mode = sys.argv[1]
+if mode not in ('reply','lost','stop','duplicate','invalid','eof') or not 0 < float(sys.argv[2]) <= 60:
+    raise ValueError('unknown probe or wait')
 calls = []
 class Peer(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -37,11 +39,19 @@ class Peer(http.server.BaseHTTPRequestHandler):
         resp = dict(id='resp_'+str(n),object='response',model='gpt-5.4')
         emit('created',response=dict(**resp,status='in_progress'))
         item = dict(type='function_call',id='fc_1',name='rei_read_source',call_id='call_1',arguments='{"sourceId":"source-1"}')
+        if n==1 and mode=='invalid':
+            item['arguments']='{"path":"other"}'
         if n>1:
-            item = dict(type='message',id='msg_2',role='assistant',content=[dict(type='output_text',text='ok')])
+            item = dict(type='message',id='msg_2',role='assistant',phase='final_answer',content=[dict(type='output_text',text='ok')])
         emit('output_item.added',output_index=0,item=item)
         emit('output_item.done',output_index=0,item=item)
-        emit('completed',response=dict(**resp,status='completed',output=[item],usage=dict(input_tokens=20,output_tokens=10,total_tokens=30)))
+        items=[item]
+        if mode=='duplicate' and n==1:
+            another=dict(item,id='fc_2')
+            emit('output_item.added',output_index=1,item=another)
+            emit('output_item.done',output_index=1,item=another)
+            items.append(another)
+        emit('completed',response=dict(**resp,status='completed',output=items,usage=dict(input_tokens=20,output_tokens=10,total_tokens=30)))
 
 def run(server,home):
     env={k:os.environ[k] for k in ['SystemRoot','SystemDrive','WINDIR','ProgramFiles','ProgramFiles(x86)','ProgramW6432','ProgramData','ALLUSERSPROFILE','ComSpec'] if k in os.environ}
@@ -90,23 +100,35 @@ def run(server,home):
             assert msg['params']['callId']=='call_1'
             t=time.monotonic()
             try:
-                expect(lambda m:m.get('method') in ('turn/completed','serverRequest/resolved','item/tool/call'),float(sys.argv[2]))
-                raise AssertionError('response no longer owned')
+                event=expect(lambda m:m.get('method') in ('turn/completed','serverRequest/resolved','item/tool/call'),float(sys.argv[2]))
+                if mode!='duplicate' or event['method']!='item/tool/call':
+                    raise AssertionError('response no longer owned')
+                print('second request',event['id'],event['params']['callId'])
             except Empty:
                 print('waiting',round(time.monotonic()-t,3),len(calls))
             assert len(calls)==1
+            if mode=='eof':
+                proc.stdin.close()
+                try:
+                    print('stdio exit',proc.wait(timeout=6))
+                except subprocess.TimeoutExpired:
+                    print('still running after EOF')
+                    proc.kill()
+                    proc.wait(timeout=5)
+                assert len(calls)==1
+                return
             if mode=='lost':
                 proc.kill()
                 proc.wait(timeout=8)
                 return
-            if mode=='stop':
+            if mode in ('stop','invalid','duplicate'):
                 send(id=5,method='turn/interrupt',params=dict(threadId=thread,turnId=turn))
             else:
                 send(id=msg['id'],result=dict(success=True,contentItems=[dict(type='inputText',text='MASKED')]))
             done=expect(lambda m:m.get('method')=='turn/completed')
-            assert done['params']['turn']['status']==('interrupted' if mode=='stop' else 'completed')
-            assert len(calls)==(1 if mode=='stop' else 2)
-            if mode!='stop':
+            assert done['params']['turn']['status']==('interrupted' if mode in ('stop','invalid','duplicate') else 'completed')
+            assert len(calls)==(1 if mode in ('stop','invalid','duplicate') else 2)
+            if mode=='reply':
                 assert 'MASKED' in str(calls[1]['input'])
         finally:
             if proc.poll() is None:
