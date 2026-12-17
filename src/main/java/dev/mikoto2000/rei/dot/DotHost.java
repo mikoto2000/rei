@@ -184,6 +184,15 @@ public final class DotHost {
     require("CLAIMED".equals(job.owner().status()) && live(job, false) == permit);
   }
 
+  private boolean noClaim(String id) {
+    try {
+      boot.requireDotAbsent(id, "claim");
+      return true;
+    } catch (RuntimeException uncertain) {
+      return false;
+    }
+  }
+
   private void rejectUnopened(DotJob job, Permit permit) {
     var owner = job.owner();
     if (!job.waiting()
@@ -199,7 +208,7 @@ public final class DotHost {
       require(
           update(
                   c,
-                  "UPDATE dot_requests SET status=? WHERE id=? AND delivery='HOST' AND status='PENDING' AND published=2 AND claim IS NULL",
+                  "UPDATE dot_requests SET status=? WHERE id=? AND delivery='HOST' AND status IN ('PENDING','EXPIRED') AND published=2 AND claim IS NULL",
                   outcome,
                   owner.id())
               == 1);
@@ -221,6 +230,10 @@ public final class DotHost {
             boot,
             () -> {
               var job = DotJob.read(repo, project, id);
+              if ("EXPIRED".equals(job.owner().status())) {
+                rejectUnopened(job, permit);
+                throw new DotException("REQUEST_EXPIRED");
+              }
               if (!job.owner().status().equals("PENDING")) return false;
               try {
                 live(job, true);
@@ -229,24 +242,46 @@ public final class DotHost {
                 throw new DotException("MEMBER_DENIED");
               }
               long revision = resumes.revision(job.owner(), false);
-              boot.dotWitness(id, "claim", hash(job.identity(), revision), true);
-              hosted(id, () -> repo.claim(project, id, job.fixed().receipt()));
-              repo.transaction(c -> {
-                require(
-                    update(
-                            c,
-                            "UPDATE dot_members SET checkpoint=? WHERE request=? AND stopped=0 AND checkpoint IS NULL",
+              probe.accept("claimReady");
+              try {
+                hosted(
+                    id,
+                    () ->
+                        repo.claim(
+                            project,
+                            id,
+                            job.fixed().receipt(),
                             revision,
+                            () -> {
+                              boot.dotWitness(id, "claim", hash(job.identity(), revision), true);
+                              probe.accept("claimWitness");
+                            }));
+                probe.accept("claimCommit");
+              } catch (RuntimeException failure) {
+                var saved = DotJob.read(repo, project, id);
+                // A known rollback with no independent claim can still close the parent.
+                if ("PENDING".equals(saved.owner().status()) && noClaim(id)) {
+                  rejectUnopened(saved, permit);
+                } else {
+                  repo.transaction(c -> {
+                    if (update(
+                            c,
+                            "UPDATE dot_requests SET status='UNKNOWN' WHERE id=? AND delivery='HOST' AND status IN ('CLAIMED','PENDING')",
                             id)
-                        == 1);
-                return null;
-              });
+                        == 1) repo.audit(c, id, project, "rei-dot", "CLAIM", "HELD");
+                    return null;
+                  });
+                  permits.remove(id, permit);
+                }
+                throw new DotException("CLAIM_UNCONFIRMED");
+              }
               permit.revision = revision;
               return true;
             });
     if (claimed) {
       try {
         probe.accept("claimed");
+        current(id, permit);
         var job = DotJob.read(repo, project, id);
         var review = member.review();
         Runnable active = () -> current(id, permit);
@@ -305,6 +340,7 @@ public final class DotHost {
           repo.audit(c, id, project, "rei-dot", "DELIVERY", "HELD");
           return null;
         });
+        if (repo.clock.millis() >= permit.expires) permits.remove(id, permit);
         throw new DotException("DELIVERY_UNCONFIRMED");
       }
     }

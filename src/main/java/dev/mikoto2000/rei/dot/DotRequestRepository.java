@@ -468,6 +468,12 @@ public class DotRequestRepository {
   /** 対象を処理する担当を決めるため、状態表示要求保存と検索の窓口の利用権を確保する。 */
   public Map<String, Object> claim(String project, String id, String claim) {
     maintain();
+    return claim(project, id, claim, 0, null);
+  }
+
+  Map<String, Object> claim(String project, String id, String claim, long revision, Runnable seal) {
+    DotJob.require(managed(id) == (seal != null));
+
     return db.transaction(c -> {
       var o = owner(c, project, id);
       try (var s = c.prepareStatement("SELECT claim,claim_json FROM dot_requests WHERE id=?")) {
@@ -515,6 +521,19 @@ public class DotRequestRepository {
               id)
           != 1) throw new DotException("CLAIM_CONFLICT");
       audit(c, id, project, managed(id) ? "rei-dot" : "local-mcp", "CLAIM", "CLAIMED");
+      if (seal != null) {
+        DotJob.require(
+            revision > 0
+                && update(
+                        c,
+                        "UPDATE dot_members SET checkpoint=? WHERE request=? AND receipt=? AND stopped=0 AND checkpoint IS NULL",
+                        revision,
+                        id,
+                        claim)
+                    == 1);
+        // Write the independent fence last, still before SQL commit and publication.
+        seal.run();
+      }
       return response;
     });
   }

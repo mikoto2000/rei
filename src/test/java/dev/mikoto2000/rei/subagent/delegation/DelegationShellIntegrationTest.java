@@ -112,6 +112,21 @@ class DelegationShellIntegrationTest {
     dotFixedReview(mode);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "slotFull",
+        "slotRace",
+        "claimRollback",
+        "claimWitnessLoss",
+        "claimCommitLoss",
+        "claimExpired",
+        "expiredMaintained"
+      })
+  void dotAdmission(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest

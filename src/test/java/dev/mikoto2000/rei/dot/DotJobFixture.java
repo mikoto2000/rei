@@ -267,6 +267,18 @@ public final class DotJobFixture {
                 f.service,
                 boot,
                 stage -> {
+                  if (mode.equals("claimExpired") && stage.equals("claimed"))
+                    f.clock.now = f.clock.now.plusSeconds(86401);
+                  if (mode.equals("slotRace") && stage.equals("claimReady")) {
+                    try (var pool =
+                        java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                      try {
+                        pool.submit(f::occupySlot).get(10, java.util.concurrent.TimeUnit.SECONDS);
+                      } catch (Exception error) {
+                        throw new AssertionError(error);
+                      }
+                    }
+                  }
                   if (mode.equals(stage + "Loss") && !lost.getAndSet(true))
                     throw new IllegalStateException("commit response lost");
                   if (mode.equals(stage)) {
@@ -332,6 +344,19 @@ public final class DotJobFixture {
         if (mode.equals("policy")) policy.run();
         if (mode.equals("sent")) hook.set(() -> f.delegation.cancel(owner.projectId(), f.id));
         long begin = System.nanoTime();
+        if (Set.of(
+                "slotFull",
+                "slotRace",
+                "claimRollback",
+                "claimWitnessLoss",
+                "claimCommitLoss",
+                "claimExpired",
+                "expiredMaintained")
+            .contains(mode)) {
+          f.claimFailure(db, host, member);
+          assertEquals(before, calls.getAsInt());
+          return;
+        }
         f.check(db, host, member, mode, external);
         if (mode.equals("ok"))
           org.slf4j.LoggerFactory.getLogger(DotJobFixture.class)
@@ -379,6 +404,72 @@ public final class DotJobFixture {
   }
 
   private String mode;
+  private String poll;
+
+  private void occupySlot() {
+    var second = new DotRequestRepository(data, clock);
+    single(second);
+    second.claim(owner.projectId(), poll, "poller");
+  }
+
+  private static void single(DotRequestRepository repository) {
+    repository.limits(
+        1,
+        8,
+        java.time.Duration.ofHours(1),
+        java.time.Duration.ofDays(7),
+        java.time.Duration.ofDays(90));
+  }
+
+  private void claimFailure(StorageDatabase db, DotHost host, ParentCommands.Member member) {
+    String project = owner.projectId();
+    if (mode.startsWith("slot")) {
+      single(repo);
+      poll =
+          (String)
+              repo.create(
+                      project,
+                      null,
+                      null,
+                      owner.projectRoot().toString(),
+                      Map.of("instruction", "poll"),
+                      java.time.Duration.ofHours(1))
+                  .get("request_id");
+      if (mode.equals("slotFull")) occupySlot();
+    }
+    if (mode.equals("claimRollback"))
+      execute(
+          db,
+          "CREATE TRIGGER fail_checkpoint BEFORE UPDATE OF checkpoint ON dot_members BEGIN SELECT RAISE(ABORT,'claim rollback'); END");
+    if (mode.equals("expiredMaintained")) {
+      clock.now = clock.now.plusSeconds(86401);
+      repo.maintain();
+    }
+    assertThrows(RuntimeException.class, () -> host.deliver(id, member));
+    boolean held = Set.of("claimWitnessLoss", "claimCommitLoss", "claimExpired").contains(mode);
+    String expected = held ? "UNKNOWN" : mode.equals("expiredMaintained") ? "EXPIRED" : "REJECTED";
+    assertEquals(1, rows(db, "dot_requests WHERE delivery='HOST' AND status='" + expected + "'"));
+    if (!held) {
+      assertEquals(1, rows(db, "dot_audit WHERE operation='UNOPENED'"));
+      assertEquals(
+          "FAILED",
+          dependencies
+              .get(
+                  project,
+                  DotRequestRepository.hosted(id, () -> repo.owner(project, id)).dependency())
+              .state()
+              .name());
+    }
+    if (mode.startsWith("slot"))
+      assertEquals(1, rows(db, "dot_requests WHERE delivery='POLL' AND status='CLAIMED'"));
+    assertThrows(RuntimeException.class, () -> host.deliver(id, member));
+    assertEquals(0, rows(db, "delegation_parent_roots"));
+    assertEquals(0, rows(db, "delegation_parent_admissions"));
+    assertEquals(0, rows(db, "dot_receipts"));
+    assertEquals(
+        held && !mode.equals("claimWitnessLoss") ? 1 : 0,
+        rows(db, "dot_members WHERE checkpoint IS NOT NULL"));
+  }
 
   void start(DotHost host, ParentCommands.Member member) {
     var policy =
