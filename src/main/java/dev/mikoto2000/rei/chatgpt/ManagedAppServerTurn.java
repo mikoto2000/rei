@@ -37,7 +37,9 @@ public final class ManagedAppServerTurn {
       var runtime = new AtomicReference<PlanAppServerClient.Started>();
       var secureJournal =
           new PlanAppServerRpc.Journal() {
-            public HostToolRequest.Handler disclosure(){return journal.disclosure();}
+            public HostToolRequest.Handler disclosure() {
+              return journal.disclosure();
+            }
 
             public void submit(String method, Runnable send) {
               journal.submit(

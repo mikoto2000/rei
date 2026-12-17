@@ -366,14 +366,87 @@ class PlanShellExecutionTest {
   }
 
   @ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"pre","repeat","unauthorized","invalid","limit","disconnect","human","refuse","revoke","no-disclosure","oversize","changed-frame","wrong-viewer"})
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "pre",
+        "repeat",
+        "unauthorized",
+        "invalid",
+        "limit",
+        "disconnect",
+        "human",
+        "refuse",
+        "revoke",
+        "no-disclosure",
+        "oversize",
+        "changed-frame",
+        "wrong-viewer"
+      })
   void oneFixedSource(String mode) throws Exception {
-    try{scenario(false,false,false,"source-"+mode);}
-    finally{if(sourceHost!=null) sourceHost.close();}
+    try {
+      scenario(false, false, false, "source-" + mode);
+    } finally {
+      if (sourceHost != null) sourceHost.close();
+    }
   }
+
   @ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"parent-stop","claim-stop","after-stop","pre-stop","shrink","revoke-p","rpc-gone","timed","rollback-clock","lease","lost","swapped","foreign-turn","channel","same-id","turn-end","expired","denied-issue","no-wait"})
-  void sourceStops(String mode)throws Exception{oneFixedSource(mode);}
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "parent-stop",
+        "claim-stop",
+        "after-stop",
+        "pre-stop",
+        "shrink",
+        "revoke-p",
+        "rpc-gone",
+        "timed",
+        "rollback-clock",
+        "lease",
+        "lost",
+        "swapped",
+        "foreign-turn",
+        "channel",
+        "same-id",
+        "turn-end",
+        "expired",
+        "denied-issue",
+        "no-wait"
+      })
+  void sourceStops(String mode) throws Exception {
+    oneFixedSource(mode);
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "only-p",
+        "only-d",
+        "neither",
+        "no-tokens",
+        "rollback",
+        "store-fail",
+        "approval-lost",
+        "claim-lost",
+        "proof-missing",
+        "restore",
+        "receipt-fail",
+        "frame-fail",
+        "usage-fail",
+        "terminal-fail",
+        "written-lost",
+        "new-boot",
+        "bad-subtotal",
+        "receive-again",
+        "tool-after",
+        "denied-request",
+        "clock-edge",
+        "pending-exit"
+      })
+  void sourceAccounting(String mode) throws Exception {
+    oneFixedSource(mode);
+  }
+
   private dev.mikoto2000.rei.delegationplan.SourceFixture sourceHost;
 
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
@@ -815,8 +888,10 @@ class PlanShellExecutionTest {
       var source =
           Files.writeString(
               project.resolve("docs/a.md"), grouped ? "original" + "a ".repeat(17000) : "original");
-        if("source-human".equals(appMode)) Files.writeString(source,"original sk-fixtureexample123456789");
-        if("source-oversize".equals(appMode)) Files.writeString(source,"original "+"a ".repeat(33000));
+      if ("source-human".equals(appMode))
+        Files.writeString(source, "original sk-fixtureexample123456789");
+      if ("source-oversize".equals(appMode))
+        Files.writeString(source, "original " + "a ".repeat(33000));
       boolean pressure =
           cliMode && appMode.startsWith("cli-pressure-")
               || claudeMode && appMode.startsWith("claude-pressure-");
@@ -870,8 +945,9 @@ class PlanShellExecutionTest {
                     true),
                 new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
                     true, Set.of("default"), Set.of("allowed")));
-        if(appMode!=null && appMode.startsWith("source-"))
-          sourceHost=new dev.mikoto2000.rei.delegationplan.SourceFixture(root,db,clock,appMode);
+        if (appMode != null && appMode.startsWith("source-"))
+          sourceHost =
+              new dev.mikoto2000.rei.delegationplan.SourceFixture(root, db, clock, appMode);
         if (cliMode || claudeMode) {
           var sourceMeta = JSON.createObjectNode();
           sourceMeta.put("path", "docs/a.md");
@@ -925,7 +1001,7 @@ class PlanShellExecutionTest {
                           "allowed",
                           "b".repeat(64)))),
               java.util.Optional.of(launcher));
-          if(sourceHost!=null)sourceHost.install(fixedPlans,launcher);
+          if (sourceHost != null) sourceHost.install(fixedPlans, launcher);
         }
         command.configureFixedPlans(fixedPlans);
         var output = new StringWriter();
@@ -1099,12 +1175,12 @@ class PlanShellExecutionTest {
             .as(output.toString())
             .isZero();
         output.getBuffer().setLength(0);
-        if("source-no-wait".equals(appMode)){
+        if ("source-no-wait".equals(appMode)) {
           assertThat(shell.execute(plan)).as(output.toString()).isEqualTo(4);
           assertThat(wire).isEmpty();
           return;
         }
-        if("source-limit".equals(appMode)){
+        if ("source-limit".equals(appMode)) {
           assertThat(shell.execute(plan)).as(output.toString()).isEqualTo(3);
           assertThat(wire).isEmpty();
           return;
@@ -1127,12 +1203,19 @@ class PlanShellExecutionTest {
         approval.setShellOutput(new PrintWriter(new StringWriter()));
         assertThat(new CommandLine(approval).execute("approve", data.path("approval").asString()))
             .isZero();
-        if(sourceHost!=null && sourceHost.preapproved()){
-           output.getBuffer().setLength(0);
-           assertThat(shell.execute("attempt","disclosure",id,"--source","response","--format","json")).as(output.toString()).isZero();
-           var response=JSON.readTree(output.toString()).path("data");
-           assertThat(response.path("content").asString()).contains("original");
-           assertThat(new CommandLine(approval).execute("approve",response.path("approval").asString())).isZero();
+        if (sourceHost != null && sourceHost.preapproved()) {
+          output.getBuffer().setLength(0);
+          assertThat(
+                  shell.execute(
+                      "attempt", "disclosure", id, "--source", "response", "--format", "json"))
+              .as(output.toString())
+              .isZero();
+          var response = JSON.readTree(output.toString()).path("data");
+          assertThat(response.path("content").asString()).contains("original");
+          assertThat(
+                  new CommandLine(approval)
+                      .execute("approve", response.path("approval").asString()))
+              .isZero();
         }
         var restoredRoot = root.resolve("restored");
         if (!grouped && disconnect) {
@@ -1143,33 +1226,48 @@ class PlanShellExecutionTest {
         var stoppingOwner =
             dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
                 "stop", "test-shell", project, projects.currentContext().id());
-        if(sourceHost!=null){
-          var clientMode=appMode;
-          sourceHost.stopWith(()->ledger.stop(new SqliteDelegationLedger.Scope(stoppingOwner.projectId(),"test-shell","local-shell"),id),
-               ()->clock.advance(Duration.ofSeconds(30)),data.path("approval").asString());
-          sourceHost.onHuman(()->{
-           try(var human=projects.newClient().open()){
-             projects.selectSession("test-shell");
-             var view=fixedPlans.disclosure(stoppingOwner,id,"response");
-             var selectedFrame=JSON.valueToTree(view);
-             String more=selectedFrame.path("approval").asString();
-             assertThat(selectedFrame.path("kind").asString()).isEqualTo("final-frame");
-             assertThat(more).isNotEqualTo(data.path("approval").asString());
-             var frame=selectedFrame.path("content").asString();
-             assertThat(frame).contains("original").doesNotContain("replacement","fixtureexample");
-             if(clientMode.equals("source-human"))assertThat(frame).contains("[REDACTED]");
-             if(clientMode.equals("source-parent-stop"))return "";
-             if(clientMode.equals("source-wrong-viewer")){
-               var stranger=dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner("stop","another-session",project,projects.currentContext().id());
-               org.assertj.core.api.Assertions.assertThatThrownBy(()->fixedPlans.disclosure(stranger,id,"response")).isInstanceOf(RuntimeException.class);
-               return "";
-             }
-             var decision=new ApprovalCommand(approvals,projects);
-             decision.setShellOutput(new PrintWriter(new StringWriter()));
-             assertThat(new CommandLine(decision).execute(clientMode.equals("source-refuse")?"deny":"approve",more)).isZero();
-             sourceHost.received(frame,more);
-             return more;
-           }
+        if (sourceHost != null) {
+          var clientMode = appMode;
+          sourceHost.stopWith(
+              () ->
+                  ledger.stop(
+                      new SqliteDelegationLedger.Scope(
+                          stoppingOwner.projectId(), "test-shell", "local-shell"),
+                      id),
+              () -> clock.advance(Duration.ofSeconds(30)),
+              data.path("approval").asString());
+          sourceHost.onHuman(() -> {
+            try (var human = projects.newClient().open()) {
+              projects.selectSession("test-shell");
+              var view = fixedPlans.disclosure(stoppingOwner, id, "response");
+              var selectedFrame = JSON.valueToTree(view);
+              String more = selectedFrame.path("approval").asString();
+              assertThat(selectedFrame.path("kind").asString()).isEqualTo("final-frame");
+              assertThat(more).isNotEqualTo(data.path("approval").asString());
+              var frame = selectedFrame.path("content").asString();
+              assertThat(frame)
+                  .contains("original")
+                  .doesNotContain("replacement", "fixtureexample");
+              if (clientMode.equals("source-human")) assertThat(frame).contains("[REDACTED]");
+              if (clientMode.equals("source-parent-stop")) return "";
+              if (clientMode.equals("source-wrong-viewer")) {
+                var stranger =
+                    dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
+                        "stop", "another-session", project, projects.currentContext().id());
+                org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> fixedPlans.disclosure(stranger, id, "response"))
+                    .isInstanceOf(RuntimeException.class);
+                return "";
+              }
+              var decision = new ApprovalCommand(approvals, projects);
+              decision.setShellOutput(new PrintWriter(new StringWriter()));
+              assertThat(
+                      new CommandLine(decision)
+                          .execute(clientMode.equals("source-refuse") ? "deny" : "approve", more))
+                  .isZero();
+              sourceHost.received(frame, more);
+              return more;
+            }
           });
         }
         if (window != null) {
@@ -1337,23 +1435,63 @@ class PlanShellExecutionTest {
           if (waitRace != null) waitRace.releaseResponse();
         }
         changing.get(12, java.util.concurrent.TimeUnit.SECONDS);
-        if(appMode!=null && appMode.startsWith("source-")){
+        if (appMode != null && appMode.startsWith("source-")) {
           assertThat(wire).allSatisfy(frame -> assertThat(frame).doesNotContain("original"));
           sourceHost.checkHuman();
-          boolean success=Set.of("source-pre","source-repeat","source-human").contains(appMode);
-          assertThat(exit==0).as(output.toString()).isEqualTo(success);
-          assertThat(wire).hasSize(appMode.equals("source-limit")?0:1);
-          assertThat(ledger.inspect(new SqliteDelegationLedger.Scope(stoppingOwner.projectId(),"test-shell","local-shell"),id).orElseThrow().operations()).hasSize(success||Set.of("source-disconnect","source-claim-stop","source-after-stop").contains(appMode)?2:1);
+          boolean success =
+              Set.of(
+                      "source-pre",
+                      "source-repeat",
+                      "source-human",
+                      "source-no-tokens",
+                      "source-new-boot",
+                      "source-receive-again",
+                      "source-clock-edge")
+                  .contains(appMode);
+          assertThat(exit == 0).as(output.toString()).isEqualTo(success);
+          assertThat(wire).hasSize(appMode.equals("source-limit") ? 0 : 1);
+          assertThat(
+                  ledger
+                      .inspect(
+                          new SqliteDelegationLedger.Scope(
+                              stoppingOwner.projectId(), "test-shell", "local-shell"),
+                          id)
+                      .orElseThrow()
+                      .operations())
+              .hasSize(success || sourceHost.claimed() ? 2 : 1);
           sourceHost.verifyStop();
-          if("source-refuse".equals(appMode))assertThat(exit).isEqualTo(3);
-          if(Set.of("source-expired","source-timed","source-rollback-clock").contains(appMode))assertThat(exit).isEqualTo(5);
-          var scope=new SqliteDelegationLedger.Scope(stoppingOwner.projectId(),"test-shell","local-shell");
-          var seen=ledger.appSession(scope,id).orElseThrow();
-          if(Set.of("source-claim-stop","source-pre-stop","source-parent-stop","source-timed","source-after-stop").contains(appMode)){
+          var after =
+              JSON.valueToTree(
+                  fixedPlans.budget(stoppingOwner, "usage", id, null, null, null, null));
+          sourceHost.verifyAccounting(after.toString(), id, success);
+          assertThat(shell.execute(run)).isNotZero();
+          assertThat(wire).hasSize(1);
+          assertThat(
+                  JSON.valueToTree(
+                          fixedPlans.budget(stoppingOwner, "exposure", id, null, null, null, null))
+                      .toString())
+              .isEqualTo(after.toString());
+          if ("source-refuse".equals(appMode)) assertThat(exit).isEqualTo(3);
+          if (Set.of("source-expired", "source-timed", "source-rollback-clock").contains(appMode))
+            assertThat(exit).isEqualTo(5);
+          var scope =
+              new SqliteDelegationLedger.Scope(
+                  stoppingOwner.projectId(), "test-shell", "local-shell");
+          var seen = ledger.appSession(scope, id).orElseThrow();
+          if (Set.of(
+                  "source-claim-stop",
+                  "source-pre-stop",
+                  "source-parent-stop",
+                  "source-timed",
+                  "source-after-stop")
+              .contains(appMode)) {
             assertThat(seen.interruptRequested()).isTrue();
-            assertThat(seen.observedTokens()).isEqualTo(appMode.equals("source-after-stop")?70:17);
+            assertThat(seen.observedTokens())
+                .isEqualTo(appMode.equals("source-after-stop") ? 70 : 17);
           }
-          org.assertj.core.api.Assertions.assertThatThrownBy(()->fixedPlans.disclosure(stoppingOwner,id,"response")).isInstanceOf(RuntimeException.class);
+          org.assertj.core.api.Assertions.assertThatThrownBy(
+                  () -> fixedPlans.disclosure(stoppingOwner, id, "response"))
+              .isInstanceOf(RuntimeException.class);
           return;
         }
         if (claudeMode) {

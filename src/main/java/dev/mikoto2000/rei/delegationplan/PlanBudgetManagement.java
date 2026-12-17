@@ -64,6 +64,19 @@ final class PlanBudgetManagement {
           || request.unit() != null
           || request.limit() != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
       var report = status(scope, target, nativeTurn);
+      if (planRef.startsWith("app-v1:source:")) {
+        var host = ledger.hostStatus(scope, target.id());
+        report.put("host", host);
+        report.put("unknownUsage", target.operations().isEmpty() ? 0 : 1);
+        report.put("observedTokens", null);
+        report.put("confirmedCostUsd", null);
+        report.put(
+            "observedTokenSubtotal",
+            ledger
+                .appSession(scope, target.id())
+                .map(SqliteDelegationLedger.AppSession::observedTokens)
+                .orElse(null));
+      }
       if (planRef.startsWith("cli-v1:") || planRef.startsWith("claude-v1:")) {
         var process = ledger.cliProcess(scope, target.id());
         var subtotal = process.get("subtotal");
@@ -75,6 +88,7 @@ final class PlanBudgetManagement {
       }
       return report;
     }
+    if (planRef.startsWith("app-v1:source:")) throw new DelegationProblem(Code.PROFILE_DENIED);
     if (request.reason() == null
         || request.reason().isBlank()
         || request.reason().length() > 256

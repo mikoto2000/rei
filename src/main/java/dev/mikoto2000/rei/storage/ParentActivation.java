@@ -89,20 +89,30 @@ public final class ParentActivation implements ParentCommands.Dag {
     }
   }
 
-  public boolean disclosureOwner(ParentBoot expected,String plan){
-    return boot==expected&&key.authority().equals("source/v1/"+plan);
+  public boolean disclosureOwner(ParentBoot expected, String plan) {
+    return boot == expected && key.authority().equals("source/v1/" + plan);
   }
 
-  public void checkDisclosure(){
+  public void checkDisclosure() {
     require(key.authority().startsWith("source/v1/"));
-    if(boot.inside())boot.requireScope(key,authority);
-    else guard(()->null);
+    if (boot.inside()) boot.requireScope(key, authority);
+    else guard(() -> null);
   }
-  ParentBoot sourceBoot(){return boot;}
 
-  <T> T disclosure(SqliteDelegationLedger.Scope scope,Supplier<T> work){
-    require(key.authority().startsWith("source/v1/")&&scope.project().equals(key.project())&&scope.session().equals(key.session())&&scope.principal().equals(key.principal()));
-    return guard(()->{writeHeld(c->null);return work.get();});
+  ParentBoot sourceBoot() {
+    return boot;
+  }
+
+  <T> T disclosure(SqliteDelegationLedger.Scope scope, Supplier<T> work) {
+    require(
+        key.authority().startsWith("source/v1/")
+            && scope.project().equals(key.project())
+            && scope.session().equals(key.session())
+            && scope.principal().equals(key.principal()));
+    return guard(() -> {
+      writeHeld(c -> null);
+      return work.get();
+    });
   }
 
   private void touch(Connection db) throws SQLException {

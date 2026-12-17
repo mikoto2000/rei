@@ -59,16 +59,23 @@ public final class PlanShellExecution
   }
 
   private SourceDisclosure.Authority sourceHost;
-  private final java.util.concurrent.ConcurrentMap<String,SourceDisclosure> responses=new java.util.concurrent.ConcurrentHashMap<>();
+  private final java.util.concurrent.ConcurrentMap<String, SourceDisclosure> responses =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
   // Only the isolated composition root can select this managed channel. No YAML/CLI opt-in.
-  void installSource(SourceDisclosure.Authority trusted){
-    SourceDisclosure.require(sourceHost==null&&runtime.orElseThrow()==trusted.launcher()&&"0.162.1".equals(trusted.launcher().version()));
+  void installSource(SourceDisclosure.Authority trusted) {
+    SourceDisclosure.require(
+        sourceHost == null
+            && runtime.orElseThrow() == trusted.launcher()
+            && "0.162.1".equals(trusted.launcher().version()));
     administration.registerParentAuthority(trusted.authority());
-    sourceHost=trusted;
+    sourceHost = trusted;
   }
-  private boolean limited(DelegationDefinitions.Profile yaml){
-    if(sourceHost==null||!sourceHost.profile().equals(yaml.id()))return false;
-    SourceDisclosure.require("codex-app-server".equals(yaml.type())&&sourceHost.launcher()==runtime.orElseThrow());
+
+  private boolean limited(DelegationDefinitions.Profile yaml) {
+    if (sourceHost == null || !sourceHost.profile().equals(yaml.id())) return false;
+    SourceDisclosure.require(
+        "codex-app-server".equals(yaml.type()) && sourceHost.launcher() == runtime.orElseThrow());
     return true;
   }
 
@@ -331,9 +338,9 @@ public final class PlanShellExecution
   public Object disclosure(ReadingRun selected, String id, String sourceId) {
     SubAgentRunner.requireShellDelegationOwner(selected);
     var scope = PlanDisclosure.scope(selected);
-    if("response".equals(sourceId)){
-      var additional=responses.get(id);
-      if(additional==null)throw new DelegationProblem(Code.PROFILE_DENIED);
+    if ("response".equals(sourceId)) {
+      var additional = responses.get(id);
+      if (additional == null) throw new DelegationProblem(Code.PROFILE_DENIED);
       return additional.inspect(selected);
     }
     var old = activations.previous(scope, id);
@@ -548,7 +555,7 @@ public final class PlanShellExecution
               account.billingScope(), account.registration(), yaml.billingRoute());
         else
           activations.activate(account.billingScope(), account.registration(), yaml.billingRoute());
-        if(limited(yaml))ledger.registerResponseScope(account.billingScope());
+        if (limited(yaml)) ledger.registerResponseScope(account.billingScope());
         else ledger.registerExposureLimit(account.billingScope(), 1);
         activeBackend.compute(
             account.billingScope(),
@@ -817,8 +824,8 @@ public final class PlanShellExecution
     boolean nativeTurn = resolved.profile().spawned();
     String payload = nativeTurn ? rules.slots().getFirst() : frozen.payloadDigest();
     boolean workflow = rules.slots().size() > 1;
-    boolean limited=limited(resolved.profile());
-    if(limited)SourceDisclosure.require(predecessor==null&&standing==null);
+    boolean limited = limited(resolved.profile());
+    if (limited) SourceDisclosure.require(predecessor == null && standing == null);
     var plan =
         new SqliteDelegationLedger.Plan(
             owner.runId(),
@@ -827,7 +834,9 @@ public final class PlanShellExecution
                         ? "claude-v1:"
                         : cli(resolved.profile())
                             ? "cli-v1:"
-                            : isCopilot(resolved.profile()) ? "copilot-v1:" : limited?"app-v1:source:":"app-v1:")
+                            : isCopilot(resolved.profile())
+                                ? "copilot-v1:"
+                                : limited ? "app-v1:source:" : "app-v1:")
                     + ref.id()
                 : workflow ? "review-v1:" + ref.id() : ref.id(),
             ref.sha256(),
@@ -867,7 +876,9 @@ public final class PlanShellExecution
                 ? resolved.profile().type() + " / " + resolved.profile().environment()
                 : "Plan HTTP",
             nativeTurn
-                ? limited?"Manifest only. Request and execute one rei_read_source(source-1). One separately approved response only. Two operation slots. Internal calls and billing unknown.":"One isolated process and turn. Internal calls and billing are unobservable. No tools. Usage may be unknown."
+                ? limited
+                    ? "Manifest only. Request and execute one rei_read_source(source-1). One separately approved response only. Two operation slots. Internal calls and billing unknown."
+                    : "One isolated process and turn. Internal calls and billing are unobservable. No tools. Usage may be unknown."
                 : "Maximum "
                     + rules.slots().size()
                     + " strict calls; "
@@ -904,9 +915,20 @@ public final class PlanShellExecution
         new PlanShellActivations.Activation(
             saved.id(), owner.runId(), agent, resolved.profile().id(), approval),
         predecessor);
-    if(limited){
-      var selected=new SourceDisclosure(sourceHost,clock,owner,approvals,saved,plan,snapshots,document,resolved.profile().billingRoute(),execution.maxInputBytes());
-      SourceDisclosure.require(responses.putIfAbsent(saved.id(),selected)==null);
+    if (limited) {
+      var selected =
+          new SourceDisclosure(
+              sourceHost,
+              clock,
+              owner,
+              approvals,
+              saved,
+              plan,
+              snapshots,
+              document,
+              resolved.profile().billingRoute(),
+              execution.maxInputBytes());
+      SourceDisclosure.require(responses.putIfAbsent(saved.id(), selected) == null);
     }
     return new Review(
         saved.id(),
@@ -969,7 +991,10 @@ public final class PlanShellExecution
               doc.profile().registration(),
               doc.profile().billingScope(),
               runtime.orElse(null));
-      String digest = limited(resolved.profile())?SourceDisclosure.commitment(sourceHost,doc,environment,execution.maxInputBytes()):AppServerSnapshot.digest(doc, environment, execution.maxInputBytes());
+      String digest =
+          limited(resolved.profile())
+              ? SourceDisclosure.commitment(sourceHost, doc, environment, execution.maxInputBytes())
+              : AppServerSnapshot.digest(doc, environment, execution.maxInputBytes());
       return new PlanReviewWorkflow.Rules(
           List.of(doc), List.of(digest), 0, execution.maxInputBytes(), execution.maxOutputBytes());
     }
@@ -1273,10 +1298,14 @@ public final class PlanShellExecution
       throw new DelegationProblem(Code.PROFILE_REVOKED);
     var expectedSlots = workflow || nativeTurn ? rules.slots() : List.of(request.payloadDigest());
     if (!plan.payloadDigests().equals(expectedSlots)) throw new DelegationProblem(Code.CONFLICT);
-    var extra=limited(resolved.profile())?responses.get(id):null;
-    if(limited(resolved.profile())||plan.planRef().startsWith("app-v1:source:"))
-       SourceDisclosure.require(extra!=null&&parentBudget==null&&command==null&&plan.planRef().startsWith("app-v1:source:"));
-    int slots=extra==null?expectedSlots.size():2;
+    var extra = limited(resolved.profile()) ? responses.get(id) : null;
+    if (limited(resolved.profile()) || plan.planRef().startsWith("app-v1:source:"))
+      SourceDisclosure.require(
+          extra != null
+              && parentBudget == null
+              && command == null
+              && plan.planRef().startsWith("app-v1:source:"));
+    int slots = extra == null ? expectedSlots.size() : 2;
     var decision = approval(attempt, plan);
     Runnable recheck =
         () -> {
@@ -1390,10 +1419,20 @@ public final class PlanShellExecution
           recheck.run();
           approvals.requirePrepared(owner, decision, activation.approval());
         };
-    if(extra!=null)extra.bind(ledger,lease,attempt.digest(),plan.exposureScope(),remaining,
-     ()->disclosure.restore(owner,new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(),plan.snapshotDigest())),currentPolicy,fence);
+    if (extra != null)
+      extra.bind(
+          ledger,
+          lease,
+          attempt.digest(),
+          plan.exposureScope(),
+          remaining,
+          () ->
+              disclosure.restore(
+                  owner,
+                  new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest())),
+          currentPolicy,
+          fence);
     FixedSnapshotBackend.Operation operation =
-
         claude(resolved.profile())
             ? ClaudeCodeSnapshot.operation(
                 claudeInstall(resolved.profile()),
@@ -1458,7 +1497,8 @@ public final class PlanShellExecution
                                 execution.maxOutputBytes(),
                                 ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
                             fence,
-                            currentPolicy,extra)
+                            currentPolicy,
+                            extra)
                         : workflow
                             ? new PlanReviewWorkflow(
                                 client,
@@ -1541,7 +1581,7 @@ public final class PlanShellExecution
     } catch (java.util.concurrent.ExecutionException failed) {
       var saved = ledger.inspect(scope, id).orElseThrow();
       var cause = DelegationProblem.find(failed);
-      if(extra!=null&&extra.failure()!=null&&saved.operations().size()==1)
+      if (extra != null && extra.failure() != null && saved.operations().size() == 1)
         throw new DelegationProblem(extra.failure());
       throw new DelegationProblem(
           saved.state() == SqliteDelegationLedger.State.UNKNOWN
@@ -1549,9 +1589,9 @@ public final class PlanShellExecution
               : Code.UNAVAILABLE,
           cause == null ? null : cause.reason());
     } finally {
-      if(extra!=null){
+      if (extra != null) {
         extra.close();
-        responses.remove(id,extra);
+        responses.remove(id, extra);
       }
       if (command != null) command.finished();
       if (parentBudget != null)

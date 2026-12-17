@@ -328,12 +328,13 @@ public final class ParentBoot
     } else checkFile(file, proof);
   }
 
-  void sourceProof(String root,int seq,String proof,boolean create){
-    require(inside()&&installed()&&!changing);
-    String file="source-"+root+"."+seq;
-    if(create||proof==null)require(Files.notExists(directory.resolve(file),LinkOption.NOFOLLOW_LINKS));
-    if(create)record(file,proof);
-    else if(proof!=null)checkFile(file,proof);
+  void sourceProof(String root, int seq, String proof, boolean create) {
+    require(inside() && installed() && !changing);
+    String file = "source-" + root + "." + seq;
+    if (create || proof == null)
+      require(Files.notExists(directory.resolve(file), LinkOption.NOFOLLOW_LINKS));
+    if (create) record(file, proof);
+    else if (proof != null) checkFile(file, proof);
   }
 
   public void requireDotAbsent(String request, String stage) {
@@ -647,6 +648,7 @@ public final class ParentBoot
         });
     var expected = new java.util.HashSet<String>();
     var scopes = new java.util.HashSet<String>();
+    HostReceipts.recover(this, expected);
     for (Key k : roots) {
       expected.add(name(k));
       if (k.authority().startsWith("dag/v1/") || ParentAdmissionProof.single(k)) {
@@ -697,8 +699,9 @@ public final class ParentBoot
     try (var files = Files.list(directory)) {
       files
           .map(p -> java.util.Objects.requireNonNull(p.getFileName()).toString())
-          .filter(f -> f.startsWith("child-") || f.startsWith("root-"))
-          .forEach(f -> require(expected.contains(f.split("[.]")[0])));
+          .filter(f -> f.startsWith("child-") || f.startsWith("root-") || f.startsWith("source-"))
+          .forEach(
+              f -> require(expected.contains(f.startsWith("source-") ? f : f.split("[.]")[0])));
     }
     for (Key k : roots) stop(k);
   }
@@ -805,9 +808,15 @@ public final class ParentBoot
   }
 
   private void deliver(Key k, String request) {
-    if(k.authority().startsWith("source/v1/")){
-      String attempt=db.read(c->GrantBook.text(c,"SELECT attempt FROM delegation_host_calls WHERE root=?",k.root()));
-      if(attempt!=null)new SqliteDelegationLedger(db).stop(new SqliteDelegationLedger.Scope(k.project(),k.session(),k.principal()),attempt);
+    if (k.authority().startsWith("source/v1/")) {
+      String attempt =
+          db.read(c ->
+              GrantBook.text(
+                  c, "SELECT attempt FROM delegation_host_calls WHERE root=?", k.root()));
+      if (attempt != null)
+        new SqliteDelegationLedger(db)
+            .stop(
+                new SqliteDelegationLedger.Scope(k.project(), k.session(), k.principal()), attempt);
     }
     var remaining =
         db.transaction(c -> {
@@ -916,7 +925,7 @@ public final class ParentBoot
             admissions));
   }
 
-  private void checkFile(String name, String value) {
+  void checkFile(String name, String value) {
     var file = directory.resolve(name);
     try {
       require(

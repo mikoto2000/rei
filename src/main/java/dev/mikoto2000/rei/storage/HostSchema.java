@@ -25,7 +25,7 @@ final class HostSchema {
         boot TEXT NOT NULL, binding TEXT NOT NULL, payer TEXT NOT NULL REFERENCES delegation_host_limits(scope),
         parent TEXT UNIQUE REFERENCES delegation_operations(id), request TEXT UNIQUE, frame TEXT, decision TEXT UNIQUE,
         child TEXT UNIQUE REFERENCES delegation_operations(id),
-        stage TEXT NOT NULL, until_ms INTEGER NOT NULL)
+        stage TEXT NOT NULL, until_ms INTEGER NOT NULL, included INTEGER CHECK(included>=0), rpc TEXT, wait_until INTEGER)
         """
             .strip());
     ddl.put(

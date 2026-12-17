@@ -12,13 +12,23 @@ public record HostToolRequest(String thread, String turn, String call, String rp
   /** Opt-in by a trusted transport. Ordinary process channels cannot prove request liveness. */
   public interface Channel extends PlanAppServerRpc.Session {
     boolean outstanding(HostToolRequest request);
+
+    /** Independently attributed part of the turn total. Never a second charge. */
+    default Integer includedTokens(String turn, String call) {
+      return null;
+    }
+
     boolean covers(String turn, String call, String effect);
   }
+
   public interface Handler {
     void receive(HostToolRequest request);
+
     boolean advance(Runnable live, java.util.function.Consumer<String> write);
+
     void accepted();
-    void completed(boolean parent, boolean response);
+
+    void completed(boolean parent, boolean response, Integer included);
   }
 
   private static final ObjectMapper JSON = new ObjectMapper();

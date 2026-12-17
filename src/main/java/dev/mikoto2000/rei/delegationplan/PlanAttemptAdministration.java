@@ -67,6 +67,7 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
           if (session.turn() != null) runtime.put("turn", session.turn());
           runtime.put("interruptRequested", Boolean.toString(session.interruptRequested()));
         });
+    runtime.putAll(ledger.hostStatus(scope, attempt));
     runtime.putAll(ledger.copilotSession(scope, attempt));
     runtime.putAll(ledger.cliProcess(scope, attempt));
     return new Report(

@@ -161,7 +161,7 @@ final class PlanRouteWitness {
     mark("retired", "retired");
   }
 
-  private void checkHistory(Connection db, String scope) throws SQLException, IOException {
+  void checkHistory(Connection db, String scope) throws SQLException, IOException {
     try (var entries = Files.newDirectoryStream(directory, "op-*");
         var sql =
             db.prepareStatement(
