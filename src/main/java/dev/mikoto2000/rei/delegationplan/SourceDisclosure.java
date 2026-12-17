@@ -32,7 +32,8 @@ final class SourceDisclosure implements HostToolRequest.Handler {
    boolean preapproved();
    ParentActivation select(ReadingRun owner,String agent,String plan);
    Rights current();
-   default void checkpoint(String point){}
+   default long nanos(){return System.nanoTime();}
+  default void checkpoint(String point){}
  }
  static void require(boolean ok){
  if(!ok)throw new DelegationProblem(DelegationProblem.Code.PROFILE_DENIED);
@@ -85,8 +86,10 @@ final class SourceDisclosure implements HostToolRequest.Handler {
  private volatile boolean closed;
  private boolean approved;
  private String frame;
- private Instant until;
+ private volatile Instant until;
  private long nanoDeadline;
+private long waitingSince;
+private boolean written;
  private Supplier<Duration> remaining;
  private Supplier<PlanDisclosure.Document> read;
  private Runnable current;
@@ -121,6 +124,8 @@ require(host.authority().installed());
  Map<String,Object> inspect(ReadingRun viewer){
  require(PlanDisclosure.scope(owner).equals(PlanDisclosure.scope(viewer))&&owner.projectRoot().equals(viewer.projectRoot())&&approval!=null&&!closed);
  rights(2);
+ root.checkDisclosure();
+ if(current!=null)check();
  var choiceNow=choice;
  return Map.of("approval",approval,"destination",destination,"deadline",choiceNow.deadline().toString(),"decisionDigest",choiceNow.digest(),"content",preview,"slot",1,"kind",pre?"fixed-template":"final-frame");
  }
@@ -145,10 +150,15 @@ require(host.authority().installed());
  }
  SqliteDelegationLedger ledger(){return scoped;}
  void check(){
+ root.checkDisclosure();
  current.run();
  rights(0);
  require(remaining.get().isPositive());
- if(approved){rights(3);}
+ if(key!=null&&!written) {
+ var policy=host.current();
+ require(nanoDeadline-host.nanos()>0&&host.nanos()-waitingSince<Duration.ofMillis(policy.waitMillis()).toNanos());
+}
+if(approved){rights(3);}
 if(approved)approvals.requirePrepared(owner,choice,approval);
  }
  void gated(Runnable work){
@@ -165,10 +175,10 @@ if(approved)approvals.requirePrepared(owner,choice,approval);
  approved=true;
  }
  @Override public void receive(HostToolRequest r){
- long start=System.nanoTime();
+ long start=host.nanos();waitingSince=start;
  var now=rights(0);
  long wait=Math.min(now.waitMillis(),original.waitMillis());
- nanoDeadline=start+Duration.ofMillis(wait).toNanos();
+ nanoDeadline=start+Math.min(Duration.ofMillis(wait).toNanos(),Duration.between(clock.instant(),earlier(until,now.expires())).toNanos());
  until=earlier(earlier(until,now.expires()),clock.instant().plusMillis(wait));
  check();
  key=receipt.receive(r.thread(),r.turn(),r.call(),r.rpc(),hash(List.of(binding,"rei_read_source","source-1",expected)));
@@ -180,6 +190,7 @@ if(approved)approvals.requirePrepared(owner,choice,approval);
  require(expected.equals(hash(body)));
  receipt.step("EXECUTING","STORED",expected);
  host.checkpoint("stored");
+ check();
  rights(2);
  frame=r.frame(body);
  byte[] bytes=frame.getBytes(UTF_8);
@@ -188,7 +199,8 @@ if(approved)approvals.requirePrepared(owner,choice,approval);
  stored=protectedFrame;digest=protectedFrame.sha256();
  receipt.step("STORED","FROZEN",protectedFrame.encoded());
  host.checkpoint("frozen");
- var bound=hash(List.of(binding,key,r.rpc(),expected,protectedFrame.encoded(),bytes.length,until,1));
+ check();rights(2);
+ var bound=hash(List.of(binding,key,r.rpc(),receipt.commitment(),expected,protectedFrame.encoded(),bytes.length,until,1));
  if(!pre){
  preview=frame;
  request(bound);
@@ -198,14 +210,14 @@ if(approved)approvals.requirePrepared(owner,choice,approval);
  }
  private void permitted(Runnable live){
  live.run();check();rights(3);
- require(System.nanoTime()<nanoDeadline);
+ require(nanoDeadline-host.nanos()>0);
  require(java.util.Arrays.equals(frame.getBytes(UTF_8),snapshots.read(PlanDisclosure.scope(owner),stored)));
  }
  private ProtectedDelegationSnapshots.Ref stored;
  
  @Override public boolean advance(Runnable live,Consumer<String> write){
  live.run();check();rights(3);
- require(System.nanoTime()<nanoDeadline);
+ require(nanoDeadline-host.nanos()>0);
  if(!approved){
  if(approvals.pendingFixed(owner,choice,approval))return false;
  prepare();
@@ -214,11 +226,11 @@ if(approved)approvals.requirePrepared(owner,choice,approval);
  permitted(live);
  receipt.step("WAITING","APPROVED",approval,()->gated(()->permitted(live)));
  host.checkpoint("approved");
- receipt.send(scoped,digest,this::gated,()->permitted(live),()->{host.checkpoint("claimed");permitted(live);write.accept(frame);});
+ receipt.send(scoped,digest,this::gated,()->permitted(live),()->{host.checkpoint("claimed");permitted(live);write.accept(frame);written=true;});
  host.checkpoint("written");
  return true;
  }
  @Override public void accepted(){receipt.step("WRITTEN","ACCEPTED",digest);}
  @Override public void completed(boolean p,boolean d){receipt.terminal(scoped,p,d);}
- void close(){closed=true;preview=null;}
+ void close(){closed=true;preview=null;root.stop();}
 }

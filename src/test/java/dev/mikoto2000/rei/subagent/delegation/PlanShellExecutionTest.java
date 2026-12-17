@@ -366,7 +366,7 @@ class PlanShellExecutionTest {
   }
 
   @ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"pre","repeat","unauthorized","invalid","limit","disconnect"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"pre","repeat","unauthorized","invalid","limit","disconnect","human","refuse","revoke","no-disclosure","oversize","changed-frame","wrong-viewer"})
   void oneFixedSource(String mode) throws Exception {
     try{scenario(false,false,false,"source-"+mode);}
     finally{if(sourceHost!=null) sourceHost.close();}
@@ -812,6 +812,8 @@ class PlanShellExecutionTest {
       var source =
           Files.writeString(
               project.resolve("docs/a.md"), grouped ? "original" + "a ".repeat(17000) : "original");
+        if("source-human".equals(appMode)) Files.writeString(source,"original sk-fixtureexample123456789");
+        if("source-oversize".equals(appMode)) Files.writeString(source,"original "+"a ".repeat(33000));
       boolean pressure =
           cliMode && appMode.startsWith("cli-pressure-")
               || claudeMode && appMode.startsWith("claude-pressure-");
@@ -1133,6 +1135,32 @@ class PlanShellExecutionTest {
         var stoppingOwner =
             dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
                 "stop", "test-shell", project, projects.currentContext().id());
+        if(sourceHost!=null){
+          var clientMode=appMode;
+          sourceHost.onHuman(()->{
+           try(var human=projects.newClient().open()){
+             projects.selectSession("test-shell");
+             var view=fixedPlans.disclosure(stoppingOwner,id,"response");
+             var selectedFrame=JSON.valueToTree(view);
+             String more=selectedFrame.path("approval").asString();
+             assertThat(selectedFrame.path("kind").asString()).isEqualTo("final-frame");
+             assertThat(more).isNotEqualTo(data.path("approval").asString());
+             var frame=selectedFrame.path("content").asString();
+             assertThat(frame).contains("original").doesNotContain("replacement","fixtureexample");
+             if(clientMode.equals("source-human"))assertThat(frame).contains("[REDACTED]");
+             if(clientMode.equals("source-wrong-viewer")){
+               var stranger=dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner("stop","another-session",project,projects.currentContext().id());
+               org.assertj.core.api.Assertions.assertThatThrownBy(()->fixedPlans.disclosure(stranger,id,"response")).isInstanceOf(RuntimeException.class);
+               return "";
+             }
+             var decision=new ApprovalCommand(approvals,projects);
+             decision.setShellOutput(new PrintWriter(new StringWriter()));
+             assertThat(new CommandLine(decision).execute(clientMode.equals("source-refuse")?"deny":"approve",more)).isZero();
+             sourceHost.received(frame,more);
+             return more;
+           }
+          });
+        }
         if (window != null) {
           clock.advance(Duration.ofSeconds(window.planAge()));
           if (window.planAge() > 0)
@@ -1300,10 +1328,12 @@ class PlanShellExecutionTest {
         changing.get(12, java.util.concurrent.TimeUnit.SECONDS);
         if(appMode!=null && appMode.startsWith("source-")){
           assertThat(wire).allSatisfy(frame -> assertThat(frame).doesNotContain("original"));
-          boolean success=Set.of("source-pre","source-repeat").contains(appMode);
+          sourceHost.checkHuman();
+          boolean success=Set.of("source-pre","source-repeat","source-human").contains(appMode);
           assertThat(exit==0).as(output.toString()).isEqualTo(success);
           assertThat(wire).hasSize(appMode.equals("source-limit")?0:1);
           assertThat(ledger.inspect(new SqliteDelegationLedger.Scope(stoppingOwner.projectId(),"test-shell","local-shell"),id).orElseThrow().operations()).hasSize(success||"source-disconnect".equals(appMode)?2:1);
+          org.assertj.core.api.Assertions.assertThatThrownBy(()->fixedPlans.disclosure(stoppingOwner,id,"response")).isInstanceOf(RuntimeException.class);
           return;
         }
         if (claudeMode) {

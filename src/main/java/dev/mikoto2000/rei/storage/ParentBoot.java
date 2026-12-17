@@ -65,7 +65,7 @@ public final class ParentBoot
     require(inside() && checked == key && checkedAuthority == authority && !changing && !failed);
   }
 
-  private boolean inside() {
+  boolean inside() {
     return Thread.holdsLock(mutex);
   }
 

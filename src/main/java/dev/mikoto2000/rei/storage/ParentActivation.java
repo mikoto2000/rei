@@ -93,6 +93,11 @@ public final class ParentActivation implements ParentCommands.Dag {
     return boot==expected&&key.authority().equals("source/v1/"+plan);
   }
 
+  public void checkDisclosure(){
+    require(key.authority().startsWith("source/v1/"));
+    if(boot.inside())boot.requireScope(key,authority);
+    else guard(()->null);
+  }
   ParentBoot sourceBoot(){return boot;}
 
   <T> T disclosure(SqliteDelegationLedger.Scope scope,Supplier<T> work){

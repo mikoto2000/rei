@@ -1547,6 +1547,10 @@ public final class PlanShellExecution
               : Code.UNAVAILABLE,
           cause == null ? null : cause.reason());
     } finally {
+      if(extra!=null){
+        extra.close();
+        responses.remove(id,extra);
+      }
       if (command != null) command.finished();
       if (parentBudget != null)
         activations.reportParentUsage(

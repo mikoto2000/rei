@@ -138,7 +138,8 @@ public final class HostDisclosure {
  if(frame!=null)ProtectedDelegationSnapshots.load(c,lease.scope(),ProtectedDelegationSnapshots.Ref.parse(frame));
  }
 
- public String receive(String threadId,String turnId,String call,String rpc,String args){
+ public String commitment(){return binding;}
+public String receive(String threadId,String turnId,String call,String rpc,String args){
  return guard(()->root.sourceBoot().db.transaction(c->{
  verify(c,"RESERVED");
  parent=text(c,"SELECT id FROM delegation_operations WHERE attempt_id=? AND state='POSSIBLE' AND ordinal=1",id);
