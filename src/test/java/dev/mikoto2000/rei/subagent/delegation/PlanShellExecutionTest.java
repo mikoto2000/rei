@@ -365,6 +365,14 @@ class PlanShellExecutionTest {
         mode);
   }
 
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"pre","repeat","unauthorized","invalid","limit","disconnect"})
+  void oneFixedSource(String mode) throws Exception {
+    try{scenario(false,false,false,"source-"+mode);}
+    finally{if(sourceHost!=null) sourceHost.close();}
+  }
+  private dev.mikoto2000.rei.delegationplan.SourceFixture sourceHost;
+
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
       throws Exception {
     scenario(disconnect, grouped, stopped, appMode, null);
@@ -857,6 +865,8 @@ class PlanShellExecutionTest {
                     true),
                 new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
                     true, Set.of("default"), Set.of("allowed")));
+        if(appMode!=null && appMode.startsWith("source-"))
+          sourceHost=new dev.mikoto2000.rei.delegationplan.SourceFixture(root,db,clock,appMode);
         if (cliMode || claudeMode) {
           var sourceMeta = JSON.createObjectNode();
           sourceMeta.put("path", "docs/a.md");
@@ -910,6 +920,7 @@ class PlanShellExecutionTest {
                           "allowed",
                           "b".repeat(64)))),
               java.util.Optional.of(launcher));
+          if(sourceHost!=null)sourceHost.install(fixedPlans,launcher);
         }
         command.configureFixedPlans(fixedPlans);
         var output = new StringWriter();
@@ -1083,6 +1094,11 @@ class PlanShellExecutionTest {
             .as(output.toString())
             .isZero();
         output.getBuffer().setLength(0);
+        if("source-limit".equals(appMode)){
+          assertThat(shell.execute(plan)).as(output.toString()).isEqualTo(3);
+          assertThat(wire).isEmpty();
+          return;
+        }
         assertThat(shell.execute(plan)).as(output.toString()).isZero();
         var data = JSON.readTree(output.toString()).path("data");
         var id = data.path("plan").asString();
@@ -1101,6 +1117,13 @@ class PlanShellExecutionTest {
         approval.setShellOutput(new PrintWriter(new StringWriter()));
         assertThat(new CommandLine(approval).execute("approve", data.path("approval").asString()))
             .isZero();
+        if(sourceHost!=null && sourceHost.preapproved()){
+           output.getBuffer().setLength(0);
+           assertThat(shell.execute("attempt","disclosure",id,"--source","response","--format","json")).as(output.toString()).isZero();
+           var response=JSON.readTree(output.toString()).path("data");
+           assertThat(response.path("content").asString()).contains("original");
+           assertThat(new CommandLine(approval).execute("approve",response.path("approval").asString())).isZero();
+        }
         var restoredRoot = root.resolve("restored");
         if (!grouped && disconnect) {
           Files.createDirectories(restoredRoot);
@@ -1275,6 +1298,14 @@ class PlanShellExecutionTest {
           if (waitRace != null) waitRace.releaseResponse();
         }
         changing.get(12, java.util.concurrent.TimeUnit.SECONDS);
+        if(appMode!=null && appMode.startsWith("source-")){
+          assertThat(wire).allSatisfy(frame -> assertThat(frame).doesNotContain("original"));
+          boolean success=Set.of("source-pre","source-repeat").contains(appMode);
+          assertThat(exit==0).as(output.toString()).isEqualTo(success);
+          assertThat(wire).hasSize(appMode.equals("source-limit")?0:1);
+          assertThat(ledger.inspect(new SqliteDelegationLedger.Scope(stoppingOwner.projectId(),"test-shell","local-shell"),id).orElseThrow().operations()).hasSize(success||"source-disconnect".equals(appMode)?2:1);
+          return;
+        }
         if (claudeMode) {
           var scope =
               new SqliteDelegationLedger.Scope(

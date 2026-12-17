@@ -11,6 +11,8 @@ public interface DelegationApprovalPort {
 
   String requestFixed(ReadingRun owner, Binding binding, String disclosureSummary);
 
+  default boolean pendingFixed(ReadingRun owner,Binding binding,String approvalId){return false;}
+
   Receipt prepareFixed(ReadingRun owner, Binding binding, String approvalId);
 
   /** Reads the authoritative receipt while a managed turn is waiting. */

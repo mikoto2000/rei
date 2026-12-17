@@ -487,6 +487,14 @@ public class ToolApprovalRepository
   }
 
   @Override
+  public boolean pendingFixed(dev.mikoto2000.rei.tooldelivery.ReadingRun owner,dev.mikoto2000.rei.toolcontract.DelegationApprovalPort.Binding binding,String approvalId){
+   validate(owner);
+   var approved = new DelegationBinding(binding.attempt(), binding.digest(), binding.deadline());
+   return db.sql("SELECT count(*) FROM tool_approvals WHERE id=? AND project=? AND session=? AND run=? AND tool=? AND digest=? AND status='PENDING' AND expires>?")
+     .params(approvalId,owner.projectId(),owner.conversationId(),owner.runId(),DELEGATION_TOOL,actionDigest(delegationInput(approved), owner),clock.millis()).query(Integer.class).single()==1;
+  }
+
+  @Override
   public void requirePrepared(
       dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
       dev.mikoto2000.rei.toolcontract.DelegationApprovalPort.Binding binding,

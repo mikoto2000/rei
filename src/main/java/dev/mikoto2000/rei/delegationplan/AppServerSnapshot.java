@@ -56,19 +56,24 @@ final class AppServerSnapshot {
       Supplier<Duration> remaining,
       int receiveLimit,
       Consumer<Runnable> fence,
-      Runnable currentPolicy) {
-    String instance = UUID.randomUUID().toString();
+      Runnable currentPolicy,SourceDisclosure extra) {
+    return managed(client,launcher,extra==null?ledger:extra.ledger(),lease,doc,digest,outcomes,clock,remaining,receiveLimit,extra==null?fence:extra::gated,extra==null?currentPolicy:extra::check,extra);
+  }
+  private static FixedSnapshotOperation managed(PlanClient client, PlanAppServerClient.Launcher launcher, SqliteDelegationLedger ledger,SqliteDelegationLedger.Lease lease,PlanDisclosure.Document doc,String digest,FixedSnapshotOperation.Outcomes outcomes,Clock clock,Supplier<Duration> remaining,int receiveLimit,Consumer<Runnable> fence,Runnable currentPolicy,SourceDisclosure extra){
+    String instance = extra==null?UUID.randomUUID().toString():extra.instance;
     var journal =
         new PlanAppServerRpc.Journal() {
+          public dev.mikoto2000.rei.chatgpt.HostToolRequest.Handler disclosure(){return extra;}
           public void submit(String method, Runnable send) {
             // Launch runs inside the durable common claim and its approval transaction.
-            ledger.appHandoff(
+            Runnable issue=()->ledger.appHandoff(
                 lease,
                 instance,
                 method,
                 clock,
                 "launch".equals(method) ? Runnable::run : fence,
                 send);
+            if(extra==null||"launch".equals(method))issue.run();else ledger.disclosure().run(issue);
           }
 
           public void accepted(String method, String id) {
@@ -98,7 +103,7 @@ final class AppServerSnapshot {
                     profile.billingScope(),
                     profile.model(),
                     doc.instructions(),
-                    PlanDisclosure.input(doc),
+                    extra==null?PlanDisclosure.input(doc):SourceDisclosure.input(doc),
                     remaining.get(),
                     receiveLimit,
                     () -> {
