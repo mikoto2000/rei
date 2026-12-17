@@ -60,3 +60,7 @@ Goal Host の起票・停止は [R73](implementation-progress/review-r73-r77.md#
 ## 実配備前に残る検証
 
 管理 Host の製品配線、実 OS・FS と保護設定、強制終了・電断からの回収、実資格・利用権・課金経路、実際の Provider の発行と停止、Local の非待機開始・内部 retry・使用量が未確認。共有 FS、別ホスト、複製配備は対象外。Native バイナリ、ARM64、DGX Spark は未検証。確認できない構成は閉じる。実環境の有効化には別の判断を要する。
+
+## Dot の受付と再開
+
+[R88〜R91](implementation-progress/review-r88-r92.md) の順序を適用する。claim の独立保存は定員審査後の S transaction 末尾、実行権の公開は確定後。親の再開は queue、ADMITTED、enter の各境界で照合する。timer 取消の観測は C transaction 内で生存権限の失効だけを行い、Host ロック取得や DB 呼出しを禁止する。

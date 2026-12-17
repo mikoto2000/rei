@@ -15,5 +15,6 @@
 | R78〜R82 | Local 依存データ、並列停止・予約、履歴照合と性能評価 | [対応](review-r78-r82.md)・[再検証](review-r78-r82-verification.md) |
 | 8-C3 | [PR #700](https://github.com/mikoto2000/rei/pull/700) 後の Scheduler。限定 Host、実環境 NOT READY | [実装と利用手順](phase-08-c3.md)・[受け入れと検証](phase-08-c3-verification.md) |
 | R83〜R87 | 旧 writer、発行前拒否、世代更新、証拠照合と性能 | [判断と配備条件](review-r83-r87.md)・[再検証](review-r83-r87-verification.md) |
-| 8-C4 | 固定 Dot Job の限定 Host。独立レビュー待ち、実環境 NOT READY | [実装と四 Caller](phase-08-c4.md)・[受け入れと検証](phase-08-c4-verification.md) |
+| 8-C4 | 固定 Dot Job の限定 Host。R88〜R92 を反映、実環境 NOT READY | [実装と四 Caller](phase-08-c4.md)・[受け入れと検証](phase-08-c4-verification.md) |
+| R88〜R92 | 受付拒否、再開、検証版、所有者、長期評価 | [現行契約と四 Caller](review-r88-r92.md)・[検証と判定](review-r88-r92-verification.md) |
 | 8-D 以降 | 未着手 | [分割計画](../implementation-roadmap.md) |

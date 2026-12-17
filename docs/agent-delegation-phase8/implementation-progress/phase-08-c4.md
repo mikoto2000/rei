@@ -1,5 +1,7 @@
 # Phase 8-C4　固定 Dot Job
 
+[R88〜R92 の現行契約](review-r88-r92.md)・[再検証](review-r88-r92-verification.md) を優先する。以下は初回実装時点の記録。人間による部分検証からの再判定と一回限りの採用を区別する。
+
 ## 着手時の調査と TDD
 
 基準 b870b673c08601cb9566078e68a388137f9c6cd9（#702）。承認 c6fdb8badd922b035fee9832df3f51b828298fe7 の祖先関係を確認し、二ツリーの差分は空。着手時の Dot 44 件成功。
@@ -17,7 +19,7 @@
 
 [正式依頼](../implementation-briefs/phase-08-c4.md)・[受け入れ試験と自己レビュー](phase-08-c4-verification.md)・[旧 Dot の操作](../../dot-polling-delegation.md)
 
-**限定 Host のみ。実環境 NOT READY。** 既存 Dot は依頼、claim、submission、検証、再開が各一系列。今回も固定 **1 member、順序 0、同時 1、1 回のレビュー** とする。Job ID は当該 request の固定定義と世代を束ねる receipt。既存依頼から新しい member や人間承認を推測しない。一つの依頼で人の検証前に親へ内容が流れないことを優先した。複数 member、メンバー間の素材伝播、Goal 付き親、DAG 合成、定期委譲、動的な役割と Tool、他 Backend は対象外。
+**限定 Host のみ。実環境 NOT READY。** 既存 Dot は依頼、claim、submission、検証、再開が各一系列。今回も固定 **1 member、順序 0、同時 1、固定提出 1 件** とする。Job ID は当該 request の固定定義と世代を束ねる receipt。既存依頼から新しい member や人間承認を推測しない。一つの依頼で人の検証前に親へ内容が流れないことを優先した。複数 member、メンバー間の素材伝播、Goal 付き親、DAG 合成、定期委譲、動的な役割と Tool、他 Backend は対象外。
 
 1. 通常の `/dot request` と `requestDotResearch` は引き続き POLL。Host 自動配線、設定からの任意関数呼出し、外部公開の起票オプションはない。検証用の選択手順は [DotJobFixture](../../../src/test/java/dev/mikoto2000/rei/dot/DotJobFixture.java) と [Shell 統合](../../../src/test/java/dev/mikoto2000/rei/subagent/delegation/DelegationShellIntegrationTest.java) にある。
 2. 信頼された組み立て側が同じ S の ParentBoot、DotDelegationService、DotResumeService に DotHost を明示的に一つだけ設置。起票する Shell 本人が現在の Project / Session を選択中で、親が音声でない EXCLUSIVE の実行中 Run であること、人間入力から得た category・期限付き許可、許可 Project、Llm 用 Dot 設定、既存 tool guard、checkpoint、モデル・委譲残数を要求する。Agent 実行スコープから人の判断を呼べない。

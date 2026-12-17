@@ -95,3 +95,9 @@ MCP由来、READ_ONLY、サブエージェント、音声、scheduler生成文�
 
 ## 拡張点
 将来のMCP Eventsは「新しい公開依頼がある」という通知に限定し、このinbox/claim/receipt/intent契約を共用する。lease延長、自動検証・再開、管理Goalとの予算予約統合、tombstoneの容量上限は別課題。
+
+## 限定 Host の診断
+
+固定提出は一件です。人間の部分検証は再判定できます。同じ判断を再提示しても検証版は増えません。REJECTED と FAILED は終端です。review_revision は人間検証の版数、adopted は採用、notified は通知の記録、ADMITTED は親の再開受付、resumed は worker の入場を表します。完了したかは親 Run で確認してください。
+
+UNVERIFIED は確認中または証明不足、INCONSISTENT は記録の矛盾や欠落です。ADMIN_RECONCILIATION_REQUIRED なら依頼や結果を表示せず、停止も許可しません。新規依頼や polling への切替でやり直さず、[管理者照合手順](agent-delegation-phase8/implementation-progress/review-r88-r92.md#r91-部分確定と運用) に従ってください。実環境では引き続き無効です。

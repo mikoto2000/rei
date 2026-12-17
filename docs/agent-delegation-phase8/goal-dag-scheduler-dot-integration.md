@@ -69,3 +69,7 @@ C1〜C4 は DB、再配送の意味、検証可能な終端が異なるため別
 全 Caller が [S の停止確定](persistence-and-recovery.md#r56-停止の確定と排他) と [受付](upper-execution-and-activation.md#r57-親の-tool-要求を固定する位置)を共有する。上の表の元キーを起票元の現在版と同じ transaction で command receipt にし、S で root、枝、slot に一意な admission と固定選択を保存してから子を発行する。Checkpoint がない Caller では元の予約、node、発火、依頼の永続版が step に相当する。同じ元キーで異 digest は競合。証明不能なら照会のみ。
 
 親全体の停止は元 DB の slot 閉鎖から S root の確定と元 receipt 反映まで共通排他。枝だけの取消は同順序で S に当該枝の閉鎖版も記録し、発行・採用では root と全祖先枝を同じ transaction で検査する。他の枝を進められるのは全体停止がなく依存・予算も許す場合のみ。Goal の pause は可逆な発行凍結、予定取消は未来の発火禁止であり、確定した root 停止を解除できない。Dot が別 connection なら S 内でも片側更新を照合する。C/M への採用版反映は元の destination receipt で一回、閉鎖後の再配送は監査だけとする。
+
+## 8-C の限定範囲
+
+[四 Caller の再評価](implementation-progress/review-r88-r92.md#四-caller-の再評価) に従う。Dot は提出 1 件を人間が部分検証から再判定できる。親が再開できるのは採用と通知を確認した同一依頼に対し、別途人間が確定した READ_ONLY の受付だけ。Scheduler の発火完了で業務上の完了を代用しない。

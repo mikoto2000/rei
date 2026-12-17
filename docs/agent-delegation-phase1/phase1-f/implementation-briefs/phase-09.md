@@ -71,3 +71,7 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 ## 管理 DAG の履歴移行
 
 [R78〜R82](../../../agent-delegation-phase8/implementation-progress/review-r78-r82.md) に従う。M・C・S と独立保管域の片側復元、版違い、旧履歴を区別する。移行で権限や欠落証跡を再生成せず、使用済み枠、未確認曝露、固定受領を保持する。
+
+## R88〜R92 からの移行条件
+
+[部分確定と管理者手順](../../../agent-delegation-phase8/implementation-progress/review-r88-r92.md#r91-部分確定と運用) を実配備で検証する。全 Host・旧 writer・保持済み接続の停止と配備排他、Shell 本人性、S / C / 独立領域の整合バックアップと復元が必要。証明不能なら管理者照合を案内し、機密を開示せず停止権限を新設しない。旧系列は既消費・未確認曝露・判断履歴を保全した正規の手続きでのみ解消する。保持期限前後の保留診断と [長期性能評価 #704](https://github.com/mikoto2000/rei/issues/704) を含める。

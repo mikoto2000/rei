@@ -133,3 +133,7 @@ S 内の論理名には delegation_ を付与する案。ID はホスト発行�
 | [R61・R62](isolated-implementation-workflow-design.md#r61-選定と実効モデルの再照合) | C で U(request,rev,artifact,評価版) に候補版・主体・実装と評価のモデル証拠参照・比較・Policy 版・理由、固定承認 digest を保存。S 受付に結合し、C で評価 Attempt と基準別根拠・結果を一意に追記。受領 CAS 後、commit と merge の claim・独立証跡・ref 更新・結果補記を別々に実行 | 評価後も元 artifact と証拠を再照合。失効・不一致時は保留。未解消 Git claim、旧 Worktree・Session・評価をバックアップ manifest に含め、切替や自動削除を禁止 |
 
 専用枠が B より先に必要なら D の migration で同じ予約キーと writer をその単位に限って導入し、後発側が再利用する。未採用の複数 Grant や第二の残高管理に依存させない。
+
+## 固定 Dot の保存境界
+
+[R91 の保存点と照合手順](implementation-progress/review-r88-r92.md#r91-部分確定と運用) と [R89 の対応表](implementation-progress/review-r88-r92.md#許容する対応) を使う。schema 39 の既存列を使い、旧版の独立証跡が欠ける行を再構成しない。保持期限が過ぎても未確認の発行を解放しない。
