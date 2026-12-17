@@ -914,6 +914,10 @@ public final class ScheduleFixture implements AutoCloseable {
       raw.sql("DROP TRIGGER " + name).update();
     }
     raw.sql("DROP TABLE agent_schedule_writer").update();
+    // A surviving second-generation marker is evidence of damage, not an old installation.
+    assertThatThrownBy(() -> new PersistentAgentScheduler(copy, timers.receipts.clock))
+        .isInstanceOf(IllegalStateException.class);
+    raw.sql("DROP TABLE agent_schedule_dot_writer").update();
     var restored = new PersistentAgentScheduler(copy, timers.receipts.clock);
     assertThat(restored.receipts.binding(id)).isEqualTo(timers.receipts.binding(id));
     for (var table :
