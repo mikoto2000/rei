@@ -1313,6 +1313,7 @@ public final class PlanShellExecution
           if (!frozen.goal().startsWith("manual-retry-"))
             ledger.requireAdmission(scope, frozen.profile().billingScope());
           administration.requireExternal(resolved);
+          if (extra != null) SourceDisclosure.require(limited(resolved.profile()));
           if (tokenCeiling.getAsLong() > 0
               || (callCeiling.getAsInt() > 0 && callCeiling.getAsInt() < slots))
             throw new DelegationProblem(Code.PROFILE_DENIED);
@@ -1356,6 +1357,7 @@ public final class PlanShellExecution
       if (!PlanDisclosure.PRINCIPAL.equals(receipt.approver()))
         throw new DelegationProblem(Code.APPROVAL_REQUIRED);
       if (receipt.deadline().isBefore(authorizedUntil)) authorizedUntil = receipt.deadline();
+      if (extra != null) extra.beforeReservation();
       String reservation = activations.reserve(activation, slots, counters);
       ledger.approveProtected(
           scope,
@@ -1419,19 +1421,34 @@ public final class PlanShellExecution
           recheck.run();
           approvals.requirePrepared(owner, decision, activation.approval());
         };
-    if (extra != null)
-      extra.bind(
-          ledger,
-          lease,
-          attempt.digest(),
-          plan.exposureScope(),
-          remaining,
-          () ->
-              disclosure.restore(
-                  owner,
-                  new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest())),
-          currentPolicy,
-          fence);
+    if (extra != null) {
+      boolean ready = false;
+      try {
+        extra.bind(
+            ledger,
+            lease,
+            attempt.digest(),
+            plan.exposureScope(),
+            remaining,
+            () ->
+                disclosure.restore(
+                    owner,
+                    new ProtectedDelegationSnapshots.Ref(
+                        plan.snapshotRef(), plan.snapshotDigest())),
+            currentPolicy,
+            fence);
+        ready = true;
+      } finally {
+        if (!ready) {
+          responses.remove(id, extra);
+          try {
+            ledger.stop(scope, id);
+          } finally {
+            extra.close();
+          }
+        }
+      }
+    }
     FixedSnapshotBackend.Operation operation =
         claude(resolved.profile())
             ? ClaudeCodeSnapshot.operation(
@@ -1538,6 +1555,10 @@ public final class PlanShellExecution
           administration.startExternal(
               resolved, frozen.task(), parent == null ? owner : parent, bound, parentBudget);
     } catch (RuntimeException | Error refused) {
+      if (extra != null) {
+        responses.remove(id, extra);
+        extra.close();
+      }
       operation.stop();
       throw refused;
     }

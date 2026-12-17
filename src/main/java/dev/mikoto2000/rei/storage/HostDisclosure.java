@@ -26,6 +26,7 @@ public final class HostDisclosure {
   private final String binding;
   private final String instance;
   private final long until;
+  private final long originalLease;
   private String parent;
   private String request;
   private String child;
@@ -97,10 +98,27 @@ public final class HostDisclosure {
     this.payer = payer;
     this.until = until;
     id = lease.attempt();
+    originalLease =
+        db.read(c ->
+            count(
+                c,
+                "SELECT lease_until FROM delegation_attempts WHERE id=? AND state='ACTIVE' AND worker=? AND epoch=?",
+                id,
+                lease.worker(),
+                lease.epoch()));
+    require(originalLease > clock.millis());
     binding =
         digest(
             List.of(
-                "disclosure-v1", root.root(), root.parent(), lease, instance, payer, plan, until));
+                "disclosure-v1",
+                root.root(),
+                root.parent(),
+                lease,
+                instance,
+                payer,
+                plan,
+                until,
+                originalLease));
     require(db.ownsInstallation(root.sourceBoot()));
     guard(() ->
         db.transaction(c -> {
@@ -225,7 +243,7 @@ public final class HostDisclosure {
                 WHERE h.attempt=? AND h.root=? AND h.boot=? AND h.binding=? AND h.payer=? AND h.stage=? AND h.until_ms=?
                 AND h.included IS ? AND h.rpc IS ? AND h.wait_until IS ? AND h.parent IS ? AND h.request IS ? AND h.frame IS ? AND h.decision IS ? AND h.child IS ?
                 AND e.max_active=2 AND e.denied=0 AND l.ordinary=1
-                AND a.exposure_scope=h.payer AND a.state='ACTIVE' AND a.worker=? AND a.epoch=? AND a.lease_until>?
+                AND a.exposure_scope=h.payer AND a.state='ACTIVE' AND a.worker=? AND a.epoch=? AND a.lease_until>? AND a.lease_until=?
                 AND p.valid_until>? AND p.approval_receipt=a.approval AND s.approval=a.approval AND s.reserved=1 AND s.call_slots=2
                 """,
                 id,
@@ -246,6 +264,7 @@ public final class HostDisclosure {
                 lease.worker(),
                 lease.epoch(),
                 clock.millis(),
+                originalLease,
                 clock.millis())
             == 1);
     String hash = "";

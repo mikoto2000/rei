@@ -874,6 +874,11 @@ public final class SqliteDelegationLedger
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
           requireAllowed(db, row.exposureScope());
+          if (GrantBook.count(
+                  db,
+                  "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",
+                  row.id())
+              != 0) throw refused("Single turn cannot renew its lease");
           if (!current(row, lease, now)) throw refused("Lease is not current");
           requireStillGranted(db, row, now);
           long until = Math.min(now.plus(duration).toEpochMilli(), row.deadline());

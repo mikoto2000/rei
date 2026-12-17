@@ -179,15 +179,15 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     }
   }
 
-  private boolean approved;
+  private volatile boolean approved;
   private String frame;
   private volatile Instant until;
-  private long nanoDeadline;
-  private long waitingSince;
-  private boolean written;
-  private Supplier<Duration> remaining;
+  private volatile long nanoDeadline;
+  private volatile long waitingSince;
+  private volatile boolean written;
+  private volatile Supplier<Duration> remaining;
   private Supplier<PlanDisclosure.Document> read;
-  private Runnable current;
+  private volatile Runnable current;
   private Consumer<Runnable> initial;
   private SqliteDelegationLedger scoped;
   private HostDisclosure receipt;
@@ -214,10 +214,9 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     require(host.authority().installed());
     pre = host.preapproved();
     id = attempt.id();
-    root = host.select(owner, doc.agent(), attempt.digest());
+    root = java.util.Objects.requireNonNull(host.select(owner, doc.agent(), attempt.digest()));
     require(
-        root != null
-            && root.parent().equals(owner.runId())
+        root.parent().equals(owner.runId())
             && root.disclosureOwner(host.authority(), attempt.digest()));
     destination =
         String.join(
@@ -277,6 +276,8 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     root.checkDisclosure();
     if (current != null) check();
     var choiceNow = choice;
+    String visible = preview;
+    require(visible != null && !closed);
     return Map.of(
         "approval",
         approval,
@@ -287,7 +288,12 @@ final class SourceDisclosure implements HostToolRequest.Handler {
         "decisionDigest",
         choiceNow.digest(),
         "content",
-        preview,
+        visible,
+        "sha256",
+        pre
+            ? dev.mikoto2000.rei.externalagent.ImplementationProposal.sha256(
+                visible.getBytes(UTF_8))
+            : digest,
         "slot",
         1,
         "kind",
@@ -296,6 +302,7 @@ final class SourceDisclosure implements HostToolRequest.Handler {
 
   private Rights rights(int level) {
     var now = host.current();
+    require(pre == host.preapproved() && host.authority().installed());
     checkCapacity(original);
     checkCapacity(now);
     require(!closed);
@@ -304,6 +311,16 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     if (level >= 2) require(original.disclose() && now.disclose());
     if (level >= 3) require(original.issue() && now.issue());
     return now;
+  }
+
+  void beforeReservation() {
+    root.checkDisclosure();
+    rights(0);
+    if (pre) {
+      if (approvals.pendingFixed(owner, choice, approval))
+        throw new DelegationProblem(DelegationProblem.Code.APPROVAL_REQUIRED);
+      prepare();
+    }
   }
 
   void bind(
@@ -316,13 +333,13 @@ final class SourceDisclosure implements HostToolRequest.Handler {
       Runnable current,
       Consumer<Runnable> fence) {
     require(lease.attempt().equals(id) && lease.scope().equals(PlanDisclosure.scope(owner)));
-    this.current = current;
     this.initial = fence;
     this.read = read;
     this.remaining = remaining;
+    this.current = current;
     rights(0);
     until = earlier(until, clock.instant().plus(remaining.get()));
-    if (pre) prepare();
+    if (pre) approvals.requirePrepared(owner, choice, approval);
     scoped = ledger.forDisclosure(root, lease, clock, instance, payer, plan, until.toEpochMilli());
     receipt = scoped.disclosure();
   }
@@ -344,8 +361,8 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     }
     if (approved) {
       rights(3);
+      approvals.requirePrepared(owner, choice, approval);
     }
-    if (approved) approvals.requirePrepared(owner, choice, approval);
   }
 
   void gated(Runnable work) {
@@ -392,9 +409,13 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     host.checkpoint("requested");
     receipt.step("RECEIVED", "EXECUTING", key, () -> gated(() -> rights(1)));
     host.checkpoint("executing");
-    check();
-    rights(1);
-    String body = content(read.get());
+    var captured = new java.util.concurrent.atomic.AtomicReference<String>();
+    receipt.run(() ->
+        gated(() -> {
+          rights(1);
+          captured.set(content(read.get()));
+        }));
+    String body = captured.get();
     require(expected.equals(hash(body)));
     receipt.step("EXECUTING", "STORED", expected);
     host.checkpoint("stored");
@@ -449,7 +470,10 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     rights(3);
     onTime(nanoDeadline - host.nanos() > 0);
     if (!approved) {
-      if (approvals.pendingFixed(owner, choice, approval)) return false;
+      if (approvals.pendingFixed(owner, choice, approval)) {
+        host.checkpoint("idle");
+        return false;
+      }
       prepare();
     }
     host.checkpoint("decided");

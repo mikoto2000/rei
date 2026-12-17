@@ -57,6 +57,7 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
   private String original;
   private volatile long time;
   private final dev.mikoto2000.rei.testsupport.AdjustableClock adjustable;
+  private volatile boolean currentActor = true;
   private volatile boolean shrink;
   private volatile boolean issue = true;
   private final java.util.List<String> points = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -92,7 +93,30 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     var host = row.path("host");
     assertThat(row.path("unknownUsage").asInt(-1)).isOne();
     assertThat(row.path("observedTokens").isNull()).isTrue();
-    assertThat(host.path("slots").asInt(-1)).isEqualTo(2);
+    assertThat(host.path("slots").asInt(-1)).isEqualTo(mode.equals("source-no-slot") ? 1 : 2);
+    if (mode.equals("source-no-slot") || mode.equals("source-lease-drift"))
+      assertThat(points).contains("approved").doesNotContain("claimed");
+    if (mode.equals("source-while-waiting"))
+      assertThat(points).containsSubsequence("pending", "idle", "decided", "claimed", "written");
+    if (mode.equals("source-new-actor"))
+      assertThat(points).contains("pending", "old-owner").doesNotContain("claimed");
+    if (mode.equals("source-human")) {
+      int bytes =
+          db.read(c -> {
+            try (var q = c.createStatement();
+                var r =
+                    q.executeQuery(
+                        "SELECT length(body) FROM delegation_snapshots s JOIN delegation_host_calls h ON h.frame=s.id||':'||s.digest")) {
+              r.next();
+              return r.getInt(1);
+            }
+          });
+      System.out.println(
+          "source-metrics frame="
+              + bytes
+              + " database="
+              + java.nio.file.Files.size(path.resolve("data/storage.db")));
+    }
     assertThat(host.path("grantDebits").asInt(-1)).isZero();
     assertThat(host.path("adoptions").asInt(-1)).isEqualTo(success ? 1 : 0);
     assertThat(host.path("writes").asInt(-1)).isEqualTo(points.contains("written") ? 1 : 0);
@@ -238,17 +262,22 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
   }
 
   public boolean preapproved() {
-    return java.util.Set.of("source-pre", "source-repeat", "source-invalid", "source-disconnect")
+    return java.util.Set.of(
+            "source-pre",
+            "source-pre-missing",
+            "source-repeat",
+            "source-invalid",
+            "source-disconnect")
         .contains(mode);
   }
 
   public SourceDisclosure.Rights current() {
     return new SourceDisclosure.Rights(
-        true,
+        !"source-no-request".equals(mode),
         !"source-unauthorized".equals(mode),
         !"source-no-disclosure".equals(mode),
         issue,
-        true,
+        !"source-strict".equals(mode),
         "source-limit".equals(mode) || shrink ? 1 : 2,
         "source-no-wait".equals(mode) ? 0 : 30000,
         end);
@@ -283,14 +312,48 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
         .param(snapshot)
         .update();
     assertThat(repo.acquire(project, "task", parent)).isTrue();
-    activation = boot.open(project, session, parent, "task", "source/v1/" + plan, () -> {});
+    activation =
+        boot.open(
+            project,
+            session,
+            parent,
+            "task",
+            "source/v1/" + plan,
+            () -> {
+              if (!currentActor) {
+                points.add("old-owner");
+                throw new IllegalStateException("parent generation changed");
+              }
+            });
     return activation;
+  }
+
+  public void stopParent() {
+    activation.stop();
   }
 
   public void checkpoint(String point) {
     points.add(point);
     System.out.println(mode + " " + point + " " + System.nanoTime());
     if (point.equals("requested") && mode.equals("source-denied-request")) shrink = true;
+    if (point.equals("approved") && mode.equals("source-lease-drift"))
+      db.transaction(c -> {
+        try (var q = c.createStatement()) {
+          q.executeUpdate("UPDATE delegation_attempts SET lease_until=lease_until+60000");
+          return null;
+        }
+      });
+    if (point.equals("approved") && mode.equals("source-no-slot"))
+      db.transaction(c -> {
+        try (var q = c.createStatement()) {
+          q.executeUpdate("UPDATE delegation_shell_activations SET call_slots=1");
+          return null;
+        }
+      });
+    if (point.equals("pending") && mode.equals("source-new-actor")) {
+      currentActor = false;
+      return;
+    }
     if (point.equals("pending") && mode.equals("source-pending-exit")) {
       activation.stop();
       return;
@@ -337,7 +400,8 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
         default -> {}
       }
     }
-    if (point.equals("pending") && !preapproved()) {
+    if (point.equals("pending") && mode.equals("source-while-waiting")) return;
+    if (point.equals("idle") || point.equals("pending") && !preapproved()) {
       Thread.startVirtualThread(() -> {
         try {
           if (human.call().isEmpty()) activation.stop();

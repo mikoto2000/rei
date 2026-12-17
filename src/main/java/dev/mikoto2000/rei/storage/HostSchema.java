@@ -79,7 +79,10 @@ final class HostSchema {
   static void migrate(Connection c) throws SQLException {
     try (var st = c.createStatement()) {
       for (var sql : OBJECTS.values())
-        st.execute(sql.replaceFirst("^CREATE (TABLE|TRIGGER) ", "CREATE $1 IF NOT EXISTS "));
+        if (sql.startsWith("CREATE TABLE "))
+          st.execute("CREATE TABLE IF NOT EXISTS " + sql.substring("CREATE TABLE ".length()));
+        else
+          st.execute("CREATE TRIGGER IF NOT EXISTS " + sql.substring("CREATE TRIGGER ".length()));
     }
     verify(c);
   }

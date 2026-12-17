@@ -441,7 +441,17 @@ class PlanShellExecutionTest {
         "tool-after",
         "denied-request",
         "clock-edge",
-        "pending-exit"
+        "pending-exit",
+        "pre-missing",
+        "no-request",
+        "strict",
+        "while-waiting",
+        "late",
+        "no-slot",
+        "lease-drift",
+        "duplicate-key",
+        "new-model",
+        "new-actor"
       })
   void sourceAccounting(String mode) throws Exception {
     oneFixedSource(mode);
@@ -1175,12 +1185,12 @@ class PlanShellExecutionTest {
             .as(output.toString())
             .isZero();
         output.getBuffer().setLength(0);
-        if ("source-no-wait".equals(appMode)) {
+        if ("source-no-wait".equals(appMode) || "source-strict".equals(appMode)) {
           assertThat(shell.execute(plan)).as(output.toString()).isEqualTo(4);
           assertThat(wire).isEmpty();
           return;
         }
-        if ("source-limit".equals(appMode)) {
+        if ("source-limit".equals(appMode) || "source-no-request".equals(appMode)) {
           assertThat(shell.execute(plan)).as(output.toString()).isEqualTo(3);
           assertThat(wire).isEmpty();
           return;
@@ -1203,6 +1213,10 @@ class PlanShellExecutionTest {
         approval.setShellOutput(new PrintWriter(new StringWriter()));
         assertThat(new CommandLine(approval).execute("approve", data.path("approval").asString()))
             .isZero();
+        if ("source-pre-missing".equals(appMode)) {
+          assertThat(shell.execute(run)).isEqualTo(3);
+          assertThat(wire).isEmpty();
+        }
         if (sourceHost != null && sourceHost.preapproved()) {
           output.getBuffer().setLength(0);
           assertThat(
@@ -1245,6 +1259,12 @@ class PlanShellExecutionTest {
               assertThat(selectedFrame.path("kind").asString()).isEqualTo("final-frame");
               assertThat(more).isNotEqualTo(data.path("approval").asString());
               var frame = selectedFrame.path("content").asString();
+              assertThat(selectedFrame.path("sha256").asString())
+                  .isEqualTo(
+                      java.util.HexFormat.of()
+                          .formatHex(
+                              java.security.MessageDigest.getInstance("SHA-256")
+                                  .digest(frame.getBytes(StandardCharsets.UTF_8))));
               assertThat(frame)
                   .contains("original")
                   .doesNotContain("replacement", "fixtureexample");
@@ -1259,6 +1279,16 @@ class PlanShellExecutionTest {
                     .isInstanceOf(RuntimeException.class);
                 return "";
               }
+              if (clientMode.equals("source-while-waiting")) {
+                var status =
+                    JSON.valueToTree(
+                        fixedPlans.budget(stoppingOwner, "usage", id, null, null, null, null));
+                assertThat(status.path("host").path("reservedResponse").asInt()).isOne();
+                assertThat(status.path("unconfirmedExternal").asInt()).isOne();
+                assertThat(status.path("host").path("writes").asInt()).isZero();
+                assertThat(status.path("host").path("phase").asString()).isEqualTo("WAITING");
+              }
+              if (clientMode.equals("source-late")) sourceHost.stopParent();
               var decision = new ApprovalCommand(approvals, projects);
               decision.setShellOutput(new PrintWriter(new StringWriter()));
               assertThat(
@@ -1446,7 +1476,9 @@ class PlanShellExecutionTest {
                       "source-no-tokens",
                       "source-new-boot",
                       "source-receive-again",
-                      "source-clock-edge")
+                      "source-clock-edge",
+                      "source-pre-missing",
+                      "source-while-waiting")
                   .contains(appMode);
           assertThat(exit == 0).as(output.toString()).isEqualTo(success);
           assertThat(wire).hasSize(appMode.equals("source-limit") ? 0 : 1);
@@ -1464,6 +1496,18 @@ class PlanShellExecutionTest {
               JSON.valueToTree(
                   fixedPlans.budget(stoppingOwner, "usage", id, null, null, null, null));
           sourceHost.verifyAccounting(after.toString(), id, success);
+          if ("source-while-waiting".equals(appMode)) {
+            output.getBuffer().setLength(0);
+            assertThat(shell.execute("attempt", "show", id, "--format", "json"))
+                .as(output.toString())
+                .isZero();
+            assertThat(output.toString()).contains("ADOPTED").doesNotContain("fixtureexample");
+            output.getBuffer().setLength(0);
+            assertThat(shell.execute("budget", "usage", id, "--format", "json"))
+                .as(output.toString())
+                .isZero();
+            assertThat(output.toString()).contains("includedInTurn", "observedTokenSubtotal");
+          }
           assertThat(shell.execute(run)).isNotZero();
           assertThat(wire).hasSize(1);
           assertThat(
