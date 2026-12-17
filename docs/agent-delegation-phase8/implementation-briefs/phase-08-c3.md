@@ -1,5 +1,7 @@
 # Phase 8-C3 実装依頼　Scheduler の予定発火と再配送
 
+実装後の[追加条件 R83〜R87](../implementation-progress/review-r83-r87.md)と[受け入れ試験](../implementation-progress/review-r83-r87-verification.md)を適用する。同じ S 版の旧 JVM、未確定の親起票、次世代の公開、途中の証跡喪失を回帰対象とする。
+
 [R78〜R82](../implementation-progress/review-r78-r82.md) を引き継ぐ。Scheduler の再配送・停止・履歴参照でも、公開範囲の固定、取消前の停止、部分確定時の発行保留、元証拠照合を弱めない。予定発火に固有の受付と負荷評価を追加する。
 
 Scheduler の再配送でも [原資別の実行上限](../implementation-progress/review-r68-r72.md#r71) と [Caller の責務](../implementation-progress/review-r68-r72.md#r72) を維持してください。権限縮小、旧受付の再提示、同じ原資の競合を試験してください。

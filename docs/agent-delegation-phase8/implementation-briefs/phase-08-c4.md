@@ -1,5 +1,7 @@
 # Phase 8-C4 実装依頼　Dot の依頼・固定メンバー・結果受領
 
+着手時は [R83〜R87 の引き継ぎ](../implementation-progress/review-r83-r87.md#後続への引き継ぎ) に従い、Dot の元受付・実行世代・旧 writer、無副作用の証明、同一所有者による確定後の権限公開、現在性と費用を個別に確認する。
+
 [C3 の引き継ぎ](../implementation-progress/phase-08-c3.md#後続への引き継ぎ)に従い、元世代と受理の再配送、現在の権限、停止、部分確定と履歴照合を Dot の正規 writer で検証する。既存の再開予約は独立に維持する。
 
 Dot の固定 Job 更新でも [原資別の実行上限](../implementation-progress/review-r68-r72.md#r71) と [Caller の責務](../implementation-progress/review-r68-r72.md#r72) を維持してください。権限縮小、旧受付の再提示、同じ原資の競合を試験してください。

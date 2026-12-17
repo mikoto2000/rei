@@ -1,5 +1,7 @@
 # 永続する一回限り continuation
 
+**更新時の注意**　[R83 の配備・復旧手順](agent-delegation-phase8/implementation-progress/review-r83-r87.md#配備と復旧)に従って旧版を停止してください。移行後は旧版から通常の予定も更新できません。管理予定の NOT_ISSUED は親起票前の拒否が確認された状態です。UNKNOWN は再送せず、元の run で証拠を照合してください。
+
 以下は通常予約の扱い。8-C3 の [管理対象の定期レビュー](agent-delegation-phase8/implementation-progress/phase-08-c3.md#利用手順) は専用 Host が登録する。本人の `/timer list --managed` で確認し、将来分の cancel と実行中の stop を区別する。一般の予約作成 Tool や既存の Dot 再開予約から自動委譲は許可されない。実環境は NOT READY。
 
 既存の `scheduleAfter` / `scheduleAt` は、メモリだけの登録から SQLite への永続登録に変わりました。

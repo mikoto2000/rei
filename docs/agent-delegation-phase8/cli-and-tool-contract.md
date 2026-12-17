@@ -1,5 +1,7 @@
 # 利用者操作と Tool の境界
 
+[管理予定の診断](implementation-progress/review-r83-r87.md#r84-拒否と不明)では未起票の証明がある REJECTED は NOT_ISSUED と表示する。先行 receipt、due、残数の不整合は保留 6。Host 不在で通常経路に切り替えない。
+
 管理 DAG は [履歴照合と公開範囲](implementation-progress/review-r78-r82.md#r81) に従う。汎用の子取得から v2 の元行は取得できない。
 
 [Goal の残枠と移管明細](implementation-progress/review-r73-r77.md#r75)、[受領の整合性と照合手順](implementation-progress/review-r73-r77.md#r76) を参照。進捗の内容一致と業務達成を区別する。

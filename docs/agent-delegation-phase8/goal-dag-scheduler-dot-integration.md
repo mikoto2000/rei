@@ -1,5 +1,7 @@
 # 8-C　Caller ごとの接続
 
+管理対象の発火では [未起票と結果不明](implementation-progress/review-r83-r87.md#r84-拒否と不明) を分ける。当回停止と将来分取消を独立に扱い、[各検査点で先行回を照合](implementation-progress/review-r83-r87.md#r86-現在性と時刻)する。
+
 8-C3 の [実装範囲](implementation-progress/phase-08-c3.md#現行動作と差分) に従い、通常の SCHEDULED と管理対象の ARMED を分離する。実行中の将来分取消と [R56 停止・照合](implementation-progress/phase-08-c3.md#停止と照合) を別に扱う。
 
 単独 DAG の [Local のデータ依存と外部の順序依存](implementation-progress/review-r78-r82.md#r78) および [wave と枝の停止](implementation-progress/review-r78-r82.md#r79) を適用する。

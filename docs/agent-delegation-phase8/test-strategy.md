@@ -1,5 +1,7 @@
 # Phase 8 受け入れ試験
 
+8-C3 の [C3・A2・B3・CX の試験対応表](implementation-progress/review-r83-r87-verification.md#受け入れ試験) で通常予約、共通基盤、管理対象の実測を分ける。
+
 C3・A2・B3・CX の [製品経路、競合と障害注入](implementation-progress/phase-08-c3-verification.md#受け入れ試験) は元発火の累積数と再配送による増分を区別する。
 
 C2・A1・B2・CX は [反例と実測](implementation-progress/review-r78-r82-verification.md)、長期性能は [R82](implementation-progress/review-r78-r82.md#r82) を参照。
