@@ -431,27 +431,57 @@ public final class DotHost {
   }
 
   Map<String, Object> review(String project, String id, Map<String, Object> input) {
+    var decision = DotResumeService.decision(input);
     boolean fresh =
         repo.fenced(
             boot,
             () -> {
               var job = human(project, id);
+              require(job.proof() != null && !job.stopped());
+              job.check(boot, resumes);
+              if (job.reviews().history().contains(decision.key())) return false;
+              probe.accept("reviewReady");
               live(job, true);
-              require(job.proof() != null);
-              hosted(id, () -> resumes.verify(project, id, input));
-              if ("VERIFIED".equals(job.owner().validation())) return false;
-              if (java.util.Set.of("FAILED", "REJECTED").contains(input.get("status"))) {
-                resumes.notifyParent(project, id, input.get("status").toString(), job.owner());
-                permits.remove(id);
-              }
-              if ("VERIFIED".equals(input.get("status"))) {
-                var saved = DotJob.read(repo, project, id);
-                boot.dotWitness(id, "review", hash(saved.proof(), saved.reviewed()), true);
-              }
+              inspect(job);
+              var change = job.reviews().append(job, boot, decision);
+              hosted(
+                  id,
+                  () ->
+                      repo.review(
+                          project,
+                          id,
+                          decision.status(),
+                          decision.satisfied(),
+                          decision.note(),
+                          change));
               return true;
             });
-    if (fresh) probe.accept("reviewed");
-    if ("VERIFIED".equals(input.get("status"))) {
+    if (fresh) {
+      probe.accept("reviewed");
+      probe.accept("decisionStop");
+    }
+    if (decision.refused()) {
+      if (fresh) probe.accept("negative");
+      repo.fenced(
+          boot,
+          () -> {
+            var job = human(project, id);
+            job.check(boot, resumes);
+            require(
+                decision.status().equals(job.owner().validation())
+                    && decision.key().equals(job.reviews().history().getLast()));
+            if (!resumes.refusalNotified(job.owner())) {
+              live(job, true);
+              boot.requireDotAbsent(id, "negative");
+              resumes.notifyParent(project, id, decision.status(), job.owner());
+              require(resumes.refusalNotified(job.owner()));
+              boot.dotWitness(id, "negative", job.reviewed(), true);
+            } else boot.dotWitness(id, "negative", job.reviewed(), false);
+            permits.remove(id);
+            return null;
+          });
+    }
+    if ("VERIFIED".equals(decision.status())) {
       boolean adopted =
           repo.fenced(
               boot,
@@ -471,13 +501,15 @@ public final class DotHost {
                 var job = human(project, id);
                 live(job, true);
                 require(job.adopted() != null);
-                if (job.notified() != null) {
-                  if (!resumes.notified(job.owner()))
-                    resumes.notifyParent(project, id, "VERIFIED", job.owner());
+                if (job.notified() != null && resumes.notified(job.owner())) {
+                  boot.dotWitness(id, "completion", job.notified(), false);
                   return false;
                 }
-                job.mark(repo, boot, true);
+                boot.requireDotAbsent(id, "completion");
+                if (job.notified() == null) job.mark(repo, boot, true);
                 resumes.notifyParent(project, id, "VERIFIED", job.owner());
+                require(resumes.notified(job.owner()));
+                boot.dotWitness(id, "completion", DotJob.read(repo, project, id).notified(), true);
                 return true;
               });
       if (notified) probe.accept("notified");

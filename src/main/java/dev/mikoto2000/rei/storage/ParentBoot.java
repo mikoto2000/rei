@@ -319,7 +319,7 @@ public final class ParentBoot
         inside()
             && installed()
             && !changing
-            && stage.matches("[a-z]+")
+            && stage.matches("[a-z]+[0-9]*")
             && proof.matches("[0-9a-f]{64}"));
     String file = "dot-" + ParentActivation.digest(request) + "." + stage;
     if (create) {
@@ -329,7 +329,7 @@ public final class ParentBoot
   }
 
   public void requireDotAbsent(String request, String stage) {
-    require(inside() && installed() && stage.matches("[a-z]+"));
+    require(inside() && installed() && stage.matches("[a-z]+[0-9]*"));
     require(
         Files.notExists(
             directory.resolve("dot-" + ParentActivation.digest(request) + "." + stage),

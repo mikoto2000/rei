@@ -281,6 +281,8 @@ public final class DotJobFixture {
                   }
                   if (mode.equals(stage + "Loss") && !lost.getAndSet(true))
                     throw new IllegalStateException("commit response lost");
+                  if (mode.equals("partialRevoked") && stage.equals("reviewReady"))
+                    f.runs.transition(owner.runId(), RunStatus.CANCELLED, null);
                   if (mode.equals(stage)) {
                     try (var pool =
                         java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
@@ -683,6 +685,25 @@ public final class DotJobFixture {
       assertThrows(DotException.class, () -> service.verify(project, id, verified));
       when(projects.currentSessionId()).thenReturn(owner.conversationId());
     }
+    if (Set.of(
+            "partialReview",
+            "duplicatePartial",
+            "partialTerminal",
+            "negativeRestore",
+            "reviewAltered",
+            "historyMissing",
+            "historyReuse",
+            "negativeLoss",
+            "failedReplay",
+            "negativeNotify",
+            "partialRevoked",
+            "decisionStop",
+            "duplicateAdoption",
+            "refusedRestore")
+        .contains(mode)) {
+      decisions(db, verified);
+      return;
+    }
     if (mode.equals("notifyExpired")) {
       clock.now = clock.now.plusSeconds(86401);
       assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
@@ -988,6 +1009,102 @@ public final class DotJobFixture {
       assertEquals(
           external ? 1 : 0,
           rows(db, table + "(SELECT attempt FROM delegation_parent_admissions WHERE path='dot')"));
+  }
+
+  private void decisions(StorageDatabase db, Map<String, Object> verified) throws Exception {
+    String project = owner.projectId();
+    var partial =
+        Map.<String, Object>of(
+            "confirmed", true, "status", "PARTIALLY_VERIFIED", "note", "first check");
+    var second =
+        Map.<String, Object>of(
+            "confirmed", true, "status", "PARTIALLY_VERIFIED", "note", "second check");
+    var refusal =
+        Map.<String, Object>of(
+            "confirmed",
+            true,
+            "status",
+            mode.equals("failedReplay") ? "FAILED" : "REJECTED",
+            "note",
+            "insufficient");
+    if (mode.equals("partialRevoked")) {
+      assertThrows(RuntimeException.class, () -> service.verify(project, id, partial));
+      assertEquals(0, rows(db, "dot_audit WHERE operation='VERIFY'"));
+      return;
+    }
+    if (mode.equals("duplicateAdoption")) {
+      service.verify(project, id, verified);
+      service.verify(project, id, verified);
+      assertEquals(1, rows(db, "dot_audit WHERE operation='VERIFY'"));
+      assertEquals(1, rows(db, "dot_audit WHERE operation='ADOPT'"));
+      assertEquals(1, rows(db, "dot_audit WHERE operation='NOTIFY'"));
+      assertThrows(RuntimeException.class, () -> service.verify(project, id, refusal));
+      return;
+    }
+    if (mode.equals("negativeNotify"))
+      changeC(
+          "CREATE TRIGGER refuse_notification BEFORE UPDATE OF state ON agent_dependencies BEGIN SELECT RAISE(ABORT,'lost'); END");
+    if (Set.of("negativeNotify", "negativeLoss", "failedReplay", "refusedRestore").contains(mode)) {
+      if (mode.equals("negativeNotify") || mode.equals("negativeLoss"))
+        assertThrows(RuntimeException.class, () -> service.verify(project, id, refusal));
+      if (mode.equals("negativeNotify")) changeC("DROP TRIGGER refuse_notification");
+      service.verify(project, id, refusal);
+      service.verify(project, id, refusal);
+      assertEquals(1, rows(db, "dot_audit WHERE operation='VERIFY'"));
+      assertEquals(1, rows(db, "dot_audit WHERE operation='REVIEW_PARENT'"));
+      assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+      if (!mode.equals("refusedRestore")) return;
+    } else {
+      service.verify(project, id, partial);
+      if (mode.equals("decisionStop")) {
+        assertEquals(1, rows(db, "dot_members WHERE stopped=1"));
+        assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+        return;
+      }
+      if (mode.equals("partialTerminal")) {
+        service.verify(project, id, refusal);
+        assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+        assertEquals(2, rows(db, "dot_audit WHERE operation='VERIFY'"));
+        return;
+      }
+      if (mode.equals("duplicatePartial")) {
+        service.verify(project, id, partial);
+        service.verify(project, id, second);
+        service.verify(project, id, partial);
+        assertEquals(2, rows(db, "dot_audit WHERE operation='VERIFY'"));
+        assertEquals(
+            1, rows(db, "dot_requests WHERE json_extract(review_note,'$.note')='second check'"));
+        return;
+      }
+      if (mode.equals("partialReview")) {
+        service.verify(project, id, second);
+        service.verify(project, id, verified);
+        assertEquals(3, rows(db, "dot_audit WHERE operation='VERIFY'"));
+        assertEquals(1, rows(db, "dot_members WHERE adopted IS NOT NULL AND notified IS NOT NULL"));
+        assertEquals(3, service.status(project, id).get("review_revision"));
+        return;
+      }
+    }
+    if (mode.endsWith("Restore")) {
+      execute(
+          db,
+          "UPDATE dot_requests SET status='RESULT_RECEIVED',validation='PENDING_REVIEW',review_note=NULL");
+      execute(db, "UPDATE dot_members SET reviewed=NULL");
+    }
+    if (mode.equals("reviewAltered"))
+      execute(db, "UPDATE dot_requests SET review_note=json_set(review_note,'$.note','forged')");
+    if (mode.equals("historyMissing"))
+      execute(db, "UPDATE dot_requests SET review_note=json_remove(review_note,'$.history')");
+    if (mode.equals("historyReuse")) {
+      try (var proofs = Files.list(data.getParent().resolve("dot-proof"))) {
+        Files.writeString(
+            proofs.filter(path -> path.toString().endsWith(".review1")).findFirst().orElseThrow(),
+            "b".repeat(64));
+      }
+    }
+    assertEquals("INCONSISTENT", service.status(project, id).get("integrity"));
+    assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+    assertEquals(0, rows(db, "dot_members WHERE adopted IS NOT NULL OR notified IS NOT NULL"));
   }
 
   private javax.sql.DataSource database;

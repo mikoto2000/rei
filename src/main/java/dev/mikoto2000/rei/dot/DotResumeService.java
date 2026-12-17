@@ -151,6 +151,14 @@ public final class DotResumeService {
     delegation.project(project);
     var selected = delegation.selected(project, id);
     if (selected != null) return selected.review(project, id, input);
+    var decision = decision(input);
+    var result = repo.review(project, id, decision.status(), decision.satisfied(), decision.note());
+    var owner = repo.owner(project, id);
+    notifyParent(project, id, decision.status(), owner);
+    return result;
+  }
+
+  static DotReviews.Decision decision(Map<String, Object> input) {
     DotPayload.keys(input, Set.of("confirmed", "status", "note", "satisfied"));
     confirmed(input);
     String status = DotPayload.text(input, "status", true, 40),
@@ -169,10 +177,13 @@ public final class DotResumeService {
     } else if (raw instanceof List<?> list) {
       for (Object n : list) indices.add(DotPayload.integer(n, -1, 0, 15));
     } else throw new DotException("INVALID_ARGUMENT");
-    var result = repo.review(project, id, status, indices, note);
-    var owner = repo.owner(project, id);
-    if (!DotRequestRepository.managed(id)) notifyParent(project, id, status, owner);
-    return result;
+    return new DotReviews.Decision(status, indices, note);
+  }
+
+  boolean refusalNotified(DotRequestRepository.Owner owner) {
+    var dependency = ownedDependency(owner);
+    return dependency.state() == dev.mikoto2000.rei.core.dependency.DependencyState.FAILED
+        && dependency.reason().equals("dot_" + owner.validation().toLowerCase(Locale.ROOT));
   }
 
   boolean notified(DotRequestRepository.Owner owner) {

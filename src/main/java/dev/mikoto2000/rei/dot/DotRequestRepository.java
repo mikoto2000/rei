@@ -791,18 +791,20 @@ public class DotRequestRepository {
   /** 利用者の状態表示で用いるレビューを返す。 */
   public Map<String, Object> review(
       String project, String id, String status, List<Integer> satisfied, String note) {
+    return review(project, id, status, satisfied, note, null);
+  }
+
+  Map<String, Object> review(
+      String project,
+      String id,
+      String status,
+      List<Integer> satisfied,
+      String note,
+      DotReviews.Change change) {
+    DotJob.require(managed(id) == (change != null));
     maintain();
     return db.transaction(c -> {
       var o = owner(c, project, id);
-      if (managed(id) && "VERIFIED".equals(status) && status.equals(o.validation())) {
-        if (count(
-                c,
-                "SELECT count(*) FROM dot_members WHERE request=? AND reviewed=? AND stopped=0",
-                id,
-                DotJob.hash(id, status, DotPayload.safe(note), satisfied))
-            != 1) throw new DotException("REVIEW_CONFLICT");
-        return get(c, project, id);
-      }
       if (!Set.of("VERIFIED", "PARTIALLY_VERIFIED", "REJECTED", "FAILED").contains(status)
           || !Set.of("RESULT_RECEIVED", "PARTIALLY_VERIFIED").contains(o.status()))
         throw new DotException("REVIEW_NOT_ALLOWED");
@@ -822,18 +824,25 @@ public class DotRequestRepository {
           "UPDATE dot_requests SET status=?,validation=?,review_note=? WHERE id=?",
           status,
           status,
-          json(Map.of("note", safe, "satisfied", satisfied)),
+          json(
+              change == null
+                  ? Map.of("note", safe, "satisfied", satisfied)
+                  : Map.of("note", safe, "satisfied", satisfied, "history", change.history())),
           id);
-      if (managed(id)) {
-        if (update(
-                c,
-                "UPDATE dot_members SET reviewed=? WHERE request=? AND stopped=0 AND proof IS NOT NULL AND adopted IS NULL",
-                dev.mikoto2000.rei.conversation.ConversationAdmissionStore.hash(
-                    json(List.of(id, status, safe, satisfied))),
-                id)
-            != 1) throw new DotException("REVIEW_NOT_ALLOWED");
+      if (change != null) {
+        DotJob.require(
+            parentAvailable(c, o)
+                && o.expires() > clock.millis()
+                && update(
+                        c,
+                        "UPDATE dot_members SET reviewed=? WHERE request=? AND stopped=0 AND proof IS NOT NULL AND adopted IS NULL AND reviewed IS ?",
+                        change.key(),
+                        id,
+                        change.expected())
+                    == 1);
       }
       audit(c, id, project, "human", "VERIFY", status);
+      if (change != null) change.seal().run();
       return get(c, project, id);
     });
   }

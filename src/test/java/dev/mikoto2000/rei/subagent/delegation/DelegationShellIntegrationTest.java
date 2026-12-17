@@ -154,6 +154,28 @@ class DelegationShellIntegrationTest {
     dotFixedReview(mode);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "partialReview",
+        "duplicatePartial",
+        "partialTerminal",
+        "negativeRestore",
+        "reviewAltered",
+        "historyMissing",
+        "historyReuse",
+        "negativeLoss",
+        "failedReplay",
+        "negativeNotify",
+        "partialRevoked",
+        "decisionStop",
+        "duplicateAdoption",
+        "refusedRestore"
+      })
+  void dotHumanEvidence(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest

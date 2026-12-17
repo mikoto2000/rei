@@ -44,7 +44,14 @@ record DotResumption(
         run = (String) intent.get("run");
     long revision = ((Number) intent.get("revision")).longValue();
     var timer = service.timer(owner);
-    if (job.notified() != null) require(service.notified(owner));
+    if (job.notified() != null) {
+      require(service.notified(owner));
+      boot.dotWitness(id, "completion", job.notified(), false);
+    } else boot.requireDotAbsent(id, "completion");
+    boolean negative = Set.of("REJECTED", "FAILED").contains(owner.validation());
+    boolean waiting = negative && !service.refusalNotified(owner);
+    if (negative && !waiting) boot.dotWitness(id, "negative", job.reviewed(), false);
+    else boot.requireDotAbsent(id, "negative");
     if (revision == 0) {
       require(
           ("NOT_REQUESTED".equals(status) && !job.stopped()
@@ -112,6 +119,6 @@ record DotResumption(
         revision != 0
             && job.resumed() == null
             && !(timer != null && "SCHEDULED".equals(timer.state()) && "REQUESTED".equals(status));
-    return new DotResumption(status, schedule, run, timer, pending);
+    return new DotResumption(status, schedule, run, timer, pending || waiting);
   }
 }

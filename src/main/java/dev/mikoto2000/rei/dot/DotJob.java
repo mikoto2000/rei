@@ -23,6 +23,7 @@ record DotJob(
     String proof,
     String acknowledgement,
     String reviewed,
+    DotReviews reviews,
     String adopted,
     String notified,
     String resumed,
@@ -124,12 +125,8 @@ record DotJob(
                         id.equals(document(row.getString("acknowledgement")).get("request_id")));
                   }
                   String reviewed = row.getString("reviewed");
-                  if (reviewed != null) {
-                    var note = document(row.getString("review_note"));
-                    require(
-                        reviewed.equals(
-                            hash(id, owner.validation(), note.get("note"), note.get("satisfied"))));
-                  }
+                  var reviews =
+                      DotReviews.read(owner, proof, reviewed, row.getString("review_note"));
                   String adopted = row.getString("adopted"), notified = row.getString("notified");
                   if (adopted != null)
                     require(
@@ -160,6 +157,7 @@ record DotJob(
                           proof,
                           row.getString("acknowledgement"),
                           reviewed,
+                          reviews,
                           adopted,
                           notified,
                           row.getString("resumed"),
@@ -195,9 +193,7 @@ record DotJob(
     else boot.requireDotAbsent(id, "stop");
     if (revision != 0) boot.dotWitness(id, "claim", claim(service, revision), false);
     else boot.requireDotAbsent(id, "claim");
-    if ("VERIFIED".equals(owner.validation()))
-      boot.dotWitness(id, "review", hash(proof, reviewed), false);
-    else boot.requireDotAbsent(id, "review");
+    reviews.check(this, boot);
     if (proof == null) boot.requireDotAbsent(id, "submission");
     if (proof != null) {
       boot.dotWitness(id, "submission", hash(proof, acknowledgement), false);
@@ -267,6 +263,7 @@ record DotJob(
     values.put("validation_status", owner.validation());
     values.put("stopped", stopped);
     values.put("response_version", proof == null ? 0 : 1);
+    values.put("review_revision", reviews.history().size());
     values.put("adopted", adopted != null);
     values.put("notified", notified != null);
     values.put("resumed", resumed != null);
