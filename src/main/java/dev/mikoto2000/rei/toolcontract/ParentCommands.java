@@ -79,6 +79,17 @@ public interface ParentCommands {
    * Selected only by the installing Host. The binding includes the pinned configuration and
    * disclosure.
    */
+  record Member(
+      Installation installation,
+      Review review,
+      String agent,
+      String role,
+      String profile,
+      String backend,
+      String task,
+      String expected,
+      Runnable accepting) {}
+
   record Review(
       dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
       Call input,

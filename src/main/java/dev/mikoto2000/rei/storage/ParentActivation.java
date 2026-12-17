@@ -262,20 +262,20 @@ public final class ParentActivation implements ParentCommands.Dag {
   }
 
   private boolean batch() {
-    return key.authority().startsWith("dag/v1/") || scheduled();
+    return key.authority().startsWith("dag/v1/") || single();
   }
 
-  private boolean scheduled() {
-    return key.authority().startsWith("scheduler/v1/");
+  private boolean single() {
+    return ParentAdmissionProof.single(key);
   }
 
   private String path() {
-    if (scheduled()) return "scheduler";
+    if (single()) return ParentAdmissionProof.path(key);
     return batch() ? "dag" : source == null ? "parent" : "goal";
   }
 
   public void registerNodes(List<Call> calls) {
-    require(batch() && step == 0 && calls.size() <= (scheduled() ? 1 : 16));
+    require(batch() && step == 0 && calls.size() <= (single() ? 1 : 16));
     begin();
     register(key.authority(), calls, List.of());
   }
@@ -301,7 +301,7 @@ public final class ParentActivation implements ParentCommands.Dag {
   }
 
   public void stopNodes(Supplier<List<Integer>> close) {
-    require(batch() && !scheduled());
+    require(batch() && !single());
     var stopped =
         guard(() -> {
           writeHeld(c -> null);
@@ -335,7 +335,7 @@ public final class ParentActivation implements ParentCommands.Dag {
       require(ids.add(call.id()));
       String slot =
           batch()
-              ? scheduled() ? "scheduler/v1/0" : ParentCommands.Dag.slot(batch.size(), call.id())
+              ? single() ? path() + "/v1/0" : ParentCommands.Dag.slot(batch.size(), call.id())
               : "v1:" + step + ":" + batch.size();
       String receipt = digest(List.of(root(), path(), slot));
       batch.add(

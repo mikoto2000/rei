@@ -525,6 +525,10 @@ public final class DelegationAdministration {
     }
   }
 
+  String dotRole(String id) {
+    return requireAgent(config.snapshot(), id).role();
+  }
+
   public DelegationService.Summary plan(String id, String task, String profile, String model) {
     return prepare(config.snapshot(), id, task, profile, model).summary();
   }

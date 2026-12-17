@@ -14,6 +14,21 @@ public final class ScheduledReview {
     return StandaloneSubAgentBudget.forFixedPlan(1, 1, 0);
   }
 
+  public static ParentCommands.Member dot(
+      ReadingRun owner,
+      DelegationAdministration admin,
+      ParentCommands.Installation boot,
+      String agent,
+      String task) {
+    dev.mikoto2000.rei.subagent.SubAgentRunner.requireShellDelegationOwner(owner);
+    var review = local(owner, admin, boot, agent, task);
+    var plan = admin.plan(agent, task, null, null);
+    String role = admin.dotRole(agent);
+    review.current().run();
+    return new ParentCommands.Member(
+        boot, review, agent, role, plan.profile(), "rei", task, "", review.current());
+  }
+
   public static ParentCommands.Review local(
       ReadingRun owner,
       DelegationAdministration admin,

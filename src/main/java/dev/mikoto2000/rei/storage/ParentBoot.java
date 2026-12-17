@@ -272,6 +272,63 @@ public final class ParentBoot
     stop(new Key(root, project, session, "local-shell", parent, task, authority));
   }
 
+  public ParentActivation openDot(
+      String project,
+      String session,
+      String parent,
+      String task,
+      String receipt,
+      String revision,
+      Runnable current) {
+    require(receipt.matches("[0-9a-f]{64}") && revision.matches("[0-9a-f]{64}"));
+    return openRoot(
+        new Key(receipt, project, session, "local-shell", parent, task, "dot/v1/" + revision),
+        current,
+        null);
+  }
+
+  public String inspectDot(String project, String session, String root, String digest) {
+    return inspectBatch(
+        project, session, root, java.util.Objects.requireNonNull(digest), "dot/v1/");
+  }
+
+  /** Serialize bounded Dot transitions with issuance and config revocation. No worker joins. */
+  public <T> T dotFence(StorageDatabase storage, java.util.function.Supplier<T> change) {
+    require(!inside());
+    synchronized (mutex) {
+      require(storage.parentBoot().get() == this && installed() && !changing);
+      verify();
+      return change.get();
+    }
+  }
+
+  public String dotEpoch() {
+    return id;
+  }
+
+  /** A request keeps the same one-way witnesses even if S is restored alone. */
+  public void dotWitness(String request, String stage, String proof, boolean create) {
+    require(
+        inside()
+            && installed()
+            && !changing
+            && stage.matches("[a-z]+")
+            && proof.matches("[0-9a-f]{64}"));
+    String file = "dot-" + ParentActivation.digest(request) + "." + stage;
+    if (create) {
+      require(Files.notExists(directory.resolve(file), LinkOption.NOFOLLOW_LINKS));
+      record(file, proof);
+    } else checkFile(file, proof);
+  }
+
+  public void requireDotAbsent(String request, String stage) {
+    require(inside() && installed() && stage.matches("[a-z]+"));
+    require(
+        Files.notExists(
+            directory.resolve("dot-" + ParentActivation.digest(request) + "." + stage),
+            LinkOption.NOFOLLOW_LINKS));
+  }
+
   public ParentActivation open(
       String project,
       String session,
@@ -281,7 +338,10 @@ public final class ParentBoot
       Runnable current) {
     var root =
         ParentActivation.digest(java.util.List.of("parent/v1", project, session, task, parent));
-    require(!authority.startsWith("dag/") && !authority.startsWith("scheduler/"));
+    require(
+        !authority.startsWith("dag/")
+            && !authority.startsWith("scheduler/")
+            && !authority.startsWith("dot/"));
     var k = new Key(root, project, session, "local-shell", parent, task, authority);
     return openRoot(k, current, null);
   }
@@ -563,7 +623,7 @@ public final class ParentBoot
     var scopes = new java.util.HashSet<String>();
     for (Key k : roots) {
       expected.add(name(k));
-      if (k.authority().startsWith("dag/v1/") || ParentAdmissionProof.scheduled(k)) {
+      if (k.authority().startsWith("dag/v1/") || ParentAdmissionProof.single(k)) {
         ParentAdmissionProof.verifyBatch(db, k, scopes);
         if (Files.exists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS))
           requireStop(k);
@@ -769,10 +829,10 @@ public final class ParentBoot
   void sealBatch(Key k, String memoryDigest) {
     require(inside() && k == checked && memoryDigest.matches("[0-9a-f]{64}"));
     var batch = batchDigest(k);
-    if (ParentAdmissionProof.scheduled(k)) {
+    if (ParentAdmissionProof.single(k)) {
       var usage = scheduleUsage(k);
       record(
-          name(k) + ".schedule",
+          name(k) + (ParentAdmissionProof.dot(k) ? ".dot" : ".schedule"),
           memoryDigest + "." + usage.seal(batch, usage.observed()) + "." + usage.observed());
     } else record(name(k) + ".dag", memoryDigest + "." + batch);
   }
@@ -795,10 +855,11 @@ public final class ParentBoot
                   SELECT CASE WHEN a.attempt IS NULL THEN a.local_tokens ELSE o.observed_tokens END, COALESCE(u.tokens,-1)
                   FROM delegation_parent_admissions a LEFT JOIN delegation_operations o ON o.attempt_id=a.attempt
                   LEFT JOIN delegation_parent_usage u ON u.operation=o.id AND u.activation=a.child
-                  WHERE a.root=? AND a.path='scheduler' AND a.adopted=1 AND a.version=1
+                  WHERE a.root=? AND a.path=? AND a.adopted=1 AND a.version=1
                     AND (a.attempt IS NULL OR (o.state='TERMINAL' AND u.operation IS NOT NULL))
                   """,
-                  key.root());
+                  key.root(),
+                  ParentAdmissionProof.path(key));
           var row = query.executeQuery()) {
         require(row.next());
         long amount = row.getLong(1);
@@ -818,7 +879,9 @@ public final class ParentBoot
         ParentAdmissionProof.batch(db, k, receipt -> checkFile("child-" + receipt, hash));
     return ParentActivation.digest(
         java.util.List.of(
-            ParentAdmissionProof.scheduled(k) ? "scheduler-proof/v1" : "dag-proof/v1",
+            ParentAdmissionProof.dot(k)
+                ? "dot-proof/v1"
+                : ParentAdmissionProof.scheduled(k) ? "scheduler-proof/v1" : "dag-proof/v1",
             origin.dagHistory(k),
             admissions));
   }
@@ -879,15 +942,21 @@ public final class ParentBoot
               }
             });
         var file =
-            directory.resolve(name(k) + (ParentAdmissionProof.scheduled(k) ? ".schedule" : ".dag"));
+            directory.resolve(
+                name(k)
+                    + (ParentAdmissionProof.dot(k)
+                        ? ".dot"
+                        : ParentAdmissionProof.scheduled(k) ? ".schedule" : ".dag"));
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS) || live.containsKey(k))
           return "UNVERIFIED";
         requireStop(k);
         require(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS));
         String sealed = Files.readString(file);
         require(memoryDigest == null || sealed.startsWith(memoryDigest + "."));
+        if (ParentAdmissionProof.dot(k))
+          ParentAdmissionProof.verifyBatch(db, k, new java.util.HashSet<>());
         var batch = batchDigest(k);
-        if (ParentAdmissionProof.scheduled(k)
+        if (ParentAdmissionProof.single(k)
             && sealed.matches("[0-9a-f]{64}[.][0-9a-f]{64}[.](-1|[0-9]{1,19})")) {
           var usage = scheduleUsage(k);
           long minimum = Long.parseLong(sealed.substring(130));
@@ -895,6 +964,7 @@ public final class ParentBoot
               sealed.substring(65, 129).equals(usage.seal(batch, minimum))
                   && usage.observed() >= minimum);
         } else {
+          require(!ParentAdmissionProof.dot(k));
           // Existing v1 files and DAG evidence are never rewritten.
           require(
               sealed.matches("[0-9a-f]{64}[.][0-9a-f]{64}") && sealed.substring(65).equals(batch));

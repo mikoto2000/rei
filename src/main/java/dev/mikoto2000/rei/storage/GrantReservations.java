@@ -26,7 +26,7 @@ final class GrantReservations {
     // Operation exists. Do not charge another DAG sibling in this interval.
     if (count(
             c,
-            "SELECT count(*) FROM delegation_parent_admissions WHERE attempt=? AND path IN ('dag','scheduler')",
+            "SELECT count(*) FROM delegation_parent_admissions WHERE attempt=? AND path IN ('dag','scheduler','dot')",
             attempt)
         > 0) {
       available(

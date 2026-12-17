@@ -111,13 +111,13 @@ public final class ParentDiagnostics {
                   "version",
                   "delivery",
                   "reserved")) child.put(name, row.getObject(name));
-          if (java.util.Set.of("goal", "dag", "scheduler").contains(row.getString("path"))) {
+          if (java.util.Set.of("goal", "dag", "scheduler", "dot").contains(row.getString("path"))) {
             child.put("caller", row.getString("path"));
             child.put("lineage", row.getString("lineage"));
             child.put("grantRevision", row.getString("grant_digest"));
           }
           boolean local = row.getString("attempt") == null;
-          if (java.util.Set.of("goal", "dag", "scheduler").contains(row.getString("path")))
+          if (java.util.Set.of("goal", "dag", "scheduler", "dot").contains(row.getString("path")))
             child.put("backend", local ? "rei-local" : "chatgpt-plan");
           child.put(
               "state",
