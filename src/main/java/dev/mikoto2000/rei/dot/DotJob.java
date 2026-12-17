@@ -17,6 +17,7 @@ record DotJob(
     Owner owner,
     Delivery fixed,
     String identity,
+    boolean published,
     boolean waiting,
     long revision,
     boolean stopped,
@@ -34,6 +35,18 @@ record DotJob(
     boolean usageUnknown,
     String admission,
     String response) {
+
+  static String origin(Owner owner, String receipt) {
+    return hash(
+        "local-shell",
+        owner.id(),
+        owner.project(),
+        owner.session(),
+        owner.root(),
+        owner.run(),
+        owner.expires(),
+        receipt);
+  }
 
   static String ownerKey(Owner owner) {
     return hash(
@@ -146,6 +159,7 @@ record DotJob(
                           owner,
                           delivery,
                           identity,
+                          row.getInt("published") == 2,
                           parentAvailable(c, owner)
                               && row.getInt("published") == 2
                               && (row.getLong("checkpoint") == 0 && row.getString("claim") == null
@@ -184,7 +198,12 @@ record DotJob(
 
   void check(DotInstallation boot, DotResumeService service) {
     String id = owner.id();
+    boot.dotWitness(id, "origin", origin(owner, fixed.receipt()), false);
+    boot.dotWitness(hash("run", owner.run()), "issuance", origin(owner, fixed.receipt()), false);
     boot.dotWitness(id, "request", identity, false);
+    service.binding(owner);
+    if (published) boot.dotWitness(id, "published", identity, false);
+    else boot.requireDotAbsent(id, "published");
     if (revision == 0 && "REJECTED".equals(owner.status()))
       boot.dotWitness(id, "reject", hash(identity, owner.status()), false);
     else if (!"EXPIRED".equals(owner.status())) boot.requireDotAbsent(id, "reject");

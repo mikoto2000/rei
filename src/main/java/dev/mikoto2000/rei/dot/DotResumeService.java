@@ -240,6 +240,10 @@ public final class DotResumeService {
     return waiting(owner, verified).revision();
   }
 
+  void binding(DotRequestRepository.Owner owner) {
+    ownedDependency(owner);
+  }
+
   private PersistentCheckpoint waiting(DotRequestRepository.Owner owner, boolean completed) {
     var state = ownedCheckpoint(owner, completed);
     if (!state.runId().equals(owner.run())

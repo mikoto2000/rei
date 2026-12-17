@@ -121,6 +121,8 @@ public final class DotHost {
             return old.diagnostic("MATCHED");
           }
           boot.requireDotAbsent(id, "request");
+          boot.requireDotAbsent(id, "origin");
+          boot.requireDotAbsent(hash("run", run.runId()), "issuance");
           require(member.accepts());
           String generation = UUID.randomUUID().toString();
           var fixed =
@@ -142,13 +144,51 @@ public final class DotHost {
               job.fixed().equals(fixed)
                   && job.owner().dependency() != null
                   && job.owner().task() != null);
+          probe.accept("openOwner");
           boot.dotWitness(id, "owner", DotJob.ownerKey(job.owner()), true);
+          probe.accept("openRequest");
           boot.dotWitness(id, "request", job.identity(), true);
           long now = repo.clock.millis();
           permits.values().removeIf(old -> old.expires <= now);
+          probe.accept("openPermit");
+          job.check(boot, resumes);
+          require(!job.stopped() && "PENDING".equals(job.owner().status()) && member.accepts());
           require(permits.putIfAbsent(id, new Permit(member, job, policy, run)) == null);
+          probe.accept("openPermitReady");
           probe.accept("requested");
           return job.diagnostic("MATCHED");
+        });
+  }
+
+  void boundary(String stage) {
+    probe.accept(stage);
+  }
+
+  void origin(Owner owner, String receipt) {
+    String key = DotJob.origin(owner, receipt);
+    boot.dotWitness(hash("run", owner.run()), "issuance", key, true);
+    boot.dotWitness(owner.id(), "origin", key, true);
+  }
+
+  boolean publish(String project, String id, java.util.function.Supplier<Boolean> suspend) {
+    return repo.fenced(
+        boot,
+        () -> {
+          var job = DotJob.read(repo, project, id);
+          job.check(boot, resumes);
+          require(
+              !job.published()
+                  && "PENDING".equals(job.owner().status())
+                  && permit(job).member.accepts());
+          boolean accepted = hosted(id, suspend);
+          if (accepted) {
+            probe.accept("openPublish");
+            var saved = DotJob.read(repo, project, id);
+            require(
+                saved.published() && saved.identity().equals(job.identity()) && !saved.stopped());
+            boot.dotWitness(id, "published", job.identity(), true);
+          }
+          return accepted;
         });
   }
 
@@ -355,8 +395,23 @@ public final class DotHost {
   private Owner recipient(String project, String id) {
     var owner = hosted(id, () -> repo.owner(project, id));
     service.human(project, owner.session());
-    boot.dotWitness(id, "owner", DotJob.ownerKey(owner), false);
+    require(service.sameRoot(project, owner.root()));
     return owner;
+  }
+
+  private boolean proven(Owner owner) {
+    try {
+      boot.dotWitness(owner.id(), "owner", DotJob.ownerKey(owner), false);
+      return true;
+    } catch (RuntimeException incomplete) {
+      try {
+        boot.dotWitness(
+            owner.id(), "origin", DotJob.origin(owner, repo.fixedReceipt(owner.id())), false);
+        return true;
+      } catch (RuntimeException unknown) {
+        return false;
+      }
+    }
   }
 
   private boolean stopped(String id) {
@@ -377,6 +432,14 @@ public final class DotHost {
         boot,
         () -> {
           var owner = recipient(project, id);
+          if (!proven(owner))
+            return Map.of(
+                "delivery",
+                "HOST",
+                "integrity",
+                "INCONSISTENT",
+                "diagnosis",
+                "ADMIN_RECONCILIATION_REQUIRED");
           DotJob job;
           try {
             job = DotJob.read(repo, project, id);
@@ -704,8 +767,13 @@ public final class DotHost {
             boot,
             () -> {
               var owner = recipient(project, id);
+              if (!proven(owner)) throw new DotException("ADMIN_RECONCILIATION_REQUIRED");
               if (!stopped(id)) {
-                boot.dotWitness(id, "stop", DotJob.ownerKey(owner), true);
+                try {
+                  boot.dotWitness(id, "stop", DotJob.ownerKey(owner), true);
+                } catch (RuntimeException uncertain) {
+                  boot.dotWitness(id, "stop", DotJob.ownerKey(owner), false);
+                }
                 repo.transaction(c -> {
                   require(
                       update(

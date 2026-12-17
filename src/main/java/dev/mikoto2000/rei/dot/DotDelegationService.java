@@ -38,6 +38,10 @@ public class DotDelegationService {
     return selected;
   }
 
+  boolean sameRoot(String project, String root) {
+    return project(project).root().toString().equals(root);
+  }
+
   void human(String project, String session) {
     if (AgentRunContext.inExecutionScope()
         || !project.equals(shellProject.get())
@@ -316,9 +320,11 @@ public class DotDelegationService {
             snapshot,
             Duration.ofSeconds(timeout),
             request,
-            delivery);
+            delivery,
+            delivery == null ? null : host);
     String id = (String) accepted.get("request_id");
     try {
+      if (delivery != null) host.boundary("openCreated");
       var dependency =
           dependencies.create(
               owner,
@@ -326,6 +332,7 @@ public class DotDelegationService {
                   dev.mikoto2000.rei.core.dependency.DependencySpec.Kind.DOT_REQUEST, id, null),
               Duration.ofDays(properties.resultRetentionDays()),
               List.of());
+      if (delivery != null) host.boundary("openDependency");
       repo.bind(
           id,
           owner.projectId(),
@@ -338,10 +345,11 @@ public class DotDelegationService {
               authorization.fingerprint().get(),
               "human_input_hash",
               permit.inputHash()));
+      if (delivery != null) host.boundary("openBind");
       execution.setDotWait(history ->
           delivery == null
               ? suspend(execution, history)
-              : DotRequestRepository.hosted(id, () -> suspend(execution, history)));
+              : host.publish(owner.projectId(), id, () -> suspend(execution, history)));
       return repo.get(owner.projectId(), id);
     } catch (RuntimeException | Error failure) {
       repo.abandonAdmission(owner.projectId(), id);
@@ -366,6 +374,7 @@ public class DotDelegationService {
       return false;
     if (!ownsActiveRun.test(owner)) throw new DotException("OWNER_CHANGED");
     if (!transitionToWaiting.test(owner.runId())) throw new DotException("WAIT_FAILED");
+    if (DotRequestRepository.managed(request.id())) host.boundary("openWait");
     repo.publish(owner.projectId(), request.id());
     return true;
   }

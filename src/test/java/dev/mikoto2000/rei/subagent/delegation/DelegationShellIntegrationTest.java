@@ -176,6 +176,33 @@ class DelegationShellIntegrationTest {
     dotFixedReview(mode);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "openCreatedLoss",
+        "openDependencyLoss",
+        "openBindLoss",
+        "openOwnerLoss",
+        "openRequestLoss",
+        "openPermitLoss",
+        "openPermitReadyLoss",
+        "openWaitLoss",
+        "openPublishLoss",
+        "openDependencyRollback",
+        "openBindRollback",
+        "openPublishRollback",
+        "openWaitRollback",
+        "openCheckpointRollback",
+        "openCheckpointLoss",
+        "openDamaged",
+        "openRestart",
+        "openSideC",
+        "openSideS"
+      })
+  void dotOpening(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest

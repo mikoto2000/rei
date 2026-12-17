@@ -107,6 +107,18 @@ public class DotRequestRepository {
             == 1);
   }
 
+  String fixedReceipt(String id) {
+    return inspect(c -> {
+      try (var st = c.prepareStatement("SELECT receipt FROM dot_members WHERE request=?")) {
+        st.setString(1, id);
+        try (var row = st.executeQuery()) {
+          DotJob.require(row.next());
+          return row.getString(1);
+        }
+      }
+    });
+  }
+
   private int activeLimit = 2, queueLimit = 8;
 
   /** 利用権／結果保持期間／要求保持期間。 */
@@ -295,7 +307,7 @@ public class DotRequestRepository {
       Map<String, Object> publication,
       Duration timeout,
       String requestId) {
-    return create(project, session, run, root, publication, timeout, requestId, null);
+    return create(project, session, run, root, publication, timeout, requestId, null, null);
   }
 
   Map<String, Object> create(
@@ -306,7 +318,9 @@ public class DotRequestRepository {
       Map<String, Object> publication,
       Duration timeout,
       String requestId,
-      Delivery delivery) {
+      Delivery delivery,
+      DotHost selected) {
+    DotJob.require((selected != null) == (delivery != null));
     if ((delivery != null) != managed(requestId)) throw new DotException("REQUEST_CONFLICT");
     if (timeout == null
         || timeout.compareTo(Duration.ofSeconds(1)) < 0
@@ -371,6 +385,7 @@ public class DotRequestRepository {
             delivery.role(),
             delivery.definition(),
             delivery.epoch());
+        selected.origin(owner(c, project, id), delivery.receipt());
       }
       audit(c, id, project, run == null ? "human" : "parent-llm", "CREATE", "PENDING");
       return get(c, project, id);

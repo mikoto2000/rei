@@ -279,6 +279,8 @@ public final class DotJobFixture {
                       }
                     }
                   }
+                  if (mode.equals("openRestart") && stage.equals("openOwner"))
+                    throw new IllegalStateException("simulated crash");
                   if (mode.equals(stage + "Loss") && !lost.getAndSet(true))
                     throw new IllegalStateException("commit response lost");
                   if (mode.equals("partialRevoked") && stage.equals("reviewReady"))
@@ -331,58 +333,71 @@ public final class DotJobFixture {
           assertEquals(0, rows(db, "dot_requests"));
           return;
         }
-        f.start(host, member);
-        if (mode.equals("requestedLoss")) assertTrue(lost.get());
-        if (mode.equals("claimProof")) {
-          try (var proofs = Files.list(root.resolve("dot-proof"))) {
-            Files.writeString(
-                proofs
-                    .filter(path -> path.toString().endsWith(".request"))
-                    .findFirst()
-                    .orElseThrow(),
-                "broken");
-          }
-        }
-        if (mode.equals("policy")) policy.run();
-        if (mode.equals("sent")) hook.set(() -> f.delegation.cancel(owner.projectId(), f.id));
-        long begin = System.nanoTime();
-        if (Set.of(
-                "slotFull",
-                "slotRace",
-                "claimRollback",
-                "claimWitnessLoss",
-                "claimCommitLoss",
-                "claimExpired",
-                "expiredMaintained")
-            .contains(mode)) {
-          f.claimFailure(db, host, member);
+        if (mode.startsWith("open")) {
+          f.opening(db, host, member);
           assertEquals(before, calls.getAsInt());
-          return;
+          if (!mode.equals("openRestart")) return;
+        } else {
+          f.start(host, member);
+          if (mode.equals("requestedLoss")) assertTrue(lost.get());
+          if (mode.equals("claimProof")) {
+            try (var proofs = Files.list(root.resolve("dot-proof"))) {
+              Files.writeString(
+                  proofs
+                      .filter(path -> path.toString().endsWith(".request"))
+                      .findFirst()
+                      .orElseThrow(),
+                  "broken");
+            }
+          }
+          if (mode.equals("policy")) policy.run();
+          if (mode.equals("sent")) hook.set(() -> f.delegation.cancel(owner.projectId(), f.id));
+          long begin = System.nanoTime();
+          if (Set.of(
+                  "slotFull",
+                  "slotRace",
+                  "claimRollback",
+                  "claimWitnessLoss",
+                  "claimCommitLoss",
+                  "claimExpired",
+                  "expiredMaintained")
+              .contains(mode)) {
+            f.claimFailure(db, host, member);
+            assertEquals(before, calls.getAsInt());
+            return;
+          }
+          f.check(db, host, member, mode, external);
+          if (mode.equals("ok"))
+            org.slf4j.LoggerFactory.getLogger(DotJobFixture.class)
+                .info(
+                    "Dot review external={} hostMillis={} storageBytes={}",
+                    external,
+                    (System.nanoTime() - begin) / 1000000,
+                    Files.size(root.resolve("data/storage.db")));
+          assertEquals(
+              Set.of(
+                          "expired",
+                          "rootRollback",
+                          "partialRoot",
+                          "noEffects",
+                          "policy",
+                          "before",
+                          "claimed",
+                          "registered",
+                          "claimProof",
+                          "parent")
+                      .contains(mode)
+                  ? 0
+                  : 1,
+              calls.getAsInt() - before);
         }
-        f.check(db, host, member, mode, external);
-        if (mode.equals("ok"))
-          org.slf4j.LoggerFactory.getLogger(DotJobFixture.class)
-              .info(
-                  "Dot review external={} hostMillis={} storageBytes={}",
-                  external,
-                  (System.nanoTime() - begin) / 1000000,
-                  Files.size(root.resolve("data/storage.db")));
-        assertEquals(
-            Set.of(
-                        "expired",
-                        "rootRollback",
-                        "partialRoot",
-                        "noEffects",
-                        "policy",
-                        "before",
-                        "claimed",
-                        "registered",
-                        "claimProof",
-                        "parent")
-                    .contains(mode)
-                ? 0
-                : 1,
-            calls.getAsInt() - before);
+      }
+      if (mode.equals("openRestart")) {
+        try (var next =
+            new ParentBoot(db, f.checkpoints.parentOrigin(), root.resolve("dot-proof"))) {
+          new DotHost(f.delegation, f.service, next);
+          assertEquals(true, f.delegation.cancel(owner.projectId(), f.id).get("stopped"));
+        }
       }
       if (mode.equals("reboot")) {
         try (var next =
@@ -403,6 +418,72 @@ public final class DotJobFixture {
       f.checkpointService.close();
       f.admissions.close();
     }
+  }
+
+  private Runnable replay;
+
+  private void opening(StorageDatabase db, DotHost host, ParentCommands.Member member)
+      throws Exception {
+    String project = owner.projectId();
+    if (mode.equals("openDependencyRollback"))
+      changeC(
+          "CREATE TRIGGER fail_create BEFORE INSERT ON agent_dependencies BEGIN SELECT RAISE(ABORT,'dependency'); END");
+    if (mode.equals("openBindRollback"))
+      execute(
+          db,
+          "CREATE TRIGGER fail_bind BEFORE UPDATE OF dependency ON dot_requests BEGIN SELECT RAISE(ABORT,'bind'); END");
+    if (mode.equals("openPublishRollback"))
+      execute(
+          db,
+          "CREATE TRIGGER fail_publish BEFORE UPDATE OF published ON dot_requests WHEN NEW.published=2 BEGIN SELECT RAISE(ABORT,'publish'); END");
+    if (Set.of("openDamaged", "openSideC", "openSideS").contains(mode)) start(host, member);
+    else assertThrows(RuntimeException.class, () -> start(host, member));
+    assertEquals(1, rows(db, "dot_members"));
+    assertEquals(1, rows(db, "dot_requests"));
+    assertEquals(1, rows(db, "dot_audit WHERE operation='CREATE'"));
+    if (mode.equals("openSideC")) changeC("DELETE FROM agent_dependencies");
+    if (mode.equals("openSideS")) execute(db, "UPDATE dot_requests SET published=0");
+    if (mode.equals("openDamaged")) {
+      try (var stream = Files.list(data.getParent().resolve("dot-proof"))) {
+        for (var proof :
+            stream
+                .filter(path ->
+                    path.toString().endsWith(".origin") || path.toString().endsWith(".owner"))
+                .toList()) Files.writeString(proof, "broken");
+      }
+      var status = service.status(project, id);
+      assertEquals("ADMIN_RECONCILIATION_REQUIRED", status.get("diagnosis"));
+      assertEquals(Set.of("integrity", "delivery", "diagnosis"), status.keySet());
+      assertThrows(RuntimeException.class, () -> delegation.cancel(project, id));
+      assertEquals(0, rows(db, "dot_members WHERE stopped=1"));
+      assertThrows(RuntimeException.class, () -> host.deliver(id, member));
+      return;
+    }
+    when(projects.currentSessionId()).thenReturn("other");
+    assertThrows(RuntimeException.class, () -> delegation.cancel(project, id));
+    assertThrows(RuntimeException.class, () -> service.status(project, id));
+    when(projects.currentSessionId()).thenReturn(owner.conversationId());
+    assertThrows(RuntimeException.class, () -> delegation.cancel("other", id));
+    var status = service.status(project, id);
+    assertTrue(Set.of("INCONSISTENT", "UNVERIFIED").contains(status.get("integrity")));
+    assertEquals(id, status.get("request_id"));
+    assertThrows(RuntimeException.class, () -> host.deliver(id, member));
+    assertThrows(RuntimeException.class, () -> delegation.result(project, id));
+    if (mode.equals("openRestart")) return;
+    assertEquals(true, delegation.cancel(project, id).get("stopped"));
+    assertEquals(true, delegation.cancel(project, id).get("stopped"));
+    try {
+      replay.run();
+    } catch (RuntimeException held) {
+      assertTrue(service.status(project, id).containsKey("integrity"));
+    }
+    assertEquals(1, rows(db, "dot_audit WHERE operation='STOP'"));
+    assertEquals(1, rows(db, "dot_requests"));
+    assertEquals(1, rows(db, "dot_audit WHERE operation='CREATE'"));
+    assertEquals(0, rows(db, "delegation_parent_roots"));
+    assertEquals(0, rows(db, "delegation_parent_admissions"));
+    assertEquals(0, rows(db, "dot_receipts"));
+    assertTrue(queue.isEmpty());
   }
 
   private String mode;
@@ -504,6 +585,7 @@ public final class DotJobFixture {
             member.expected(),
             "acceptance_criteria",
             List.of("check source"));
+    replay = () -> delegation.requestHosted(execution, input, id, member);
     if ("requestedLoss".equals(mode))
       assertThrows(
           RuntimeException.class, () -> delegation.requestHosted(execution, input, id, member));
@@ -535,9 +617,25 @@ public final class DotJobFixture {
                         new org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse(
                             "call", "requestDotResearch", "accepted")))
                 .build());
+    if ("openWaitRollback".equals(mode)) runs.transition(owner.runId(), RunStatus.CANCELLED, null);
+    if (Set.of("openWaitLoss", "openPublishLoss", "openWaitRollback", "openPublishRollback")
+        .contains(this.mode == null ? "" : this.mode)) {
+      execution.suspendIfWaiting(history);
+      throw new IllegalStateException("wait not accepted");
+    }
     assertThrows(RunWaitingException.class, () -> execution.suspendIfWaiting(history));
 
+    if ("openCheckpointRollback".equals(mode)) {
+      try {
+        changeC(
+            "CREATE TRIGGER fail_snapshot BEFORE INSERT ON checkpoint_revisions BEGIN SELECT RAISE(ABORT,'no snapshot'); END");
+      } catch (Exception e) {
+        throw new AssertionError(e);
+      }
+    }
     checkpointService.finish(owner, "WAITING");
+    if ("openCheckpointLoss".equals(mode))
+      throw new IllegalStateException("lost checkpoint response");
     admissions.transition(owner.runId(), RunStatus.WAITING);
   }
 

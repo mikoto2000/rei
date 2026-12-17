@@ -199,6 +199,8 @@ public final class DotCommand implements java.util.concurrent.Callable<Integer> 
                         .contains(dot.code)
                 ? Code.EXECUTION_OWNER_DENIED
                 : Code.CONFLICT;
+        if (e instanceof DotException dot && "ADMIN_RECONCILIATION_REQUIRED".equals(dot.code))
+          code = Code.OUTCOME_UNKNOWN;
         var answer = DelegationStatus.status(code, java.util.Map.of());
         out.println(DotRequestRepository.json(answer.envelope()));
         return answer.exitCode();
