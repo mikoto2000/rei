@@ -51,6 +51,7 @@ public final class AppServerTurnFixture {
             String saved;
             boolean sent;
             boolean interrupted;
+            boolean eof;
             boolean waiting;
             final String parameters = "\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",";
             final String tool =
@@ -85,6 +86,7 @@ public final class AppServerTurnFixture {
             boolean turnAccepted;
 
             public void send(String frame) {
+              if (eof) throw new AssertionError("write after EOF");
               try {
                 var rpc = JSON.readTree(frame);
                 switch (rpc.path("method").asText()) {
@@ -133,6 +135,11 @@ public final class AppServerTurnFixture {
                           mode.equals("source-invalid")
                               ? request.replace("source-1", "source-2")
                               : request);
+                      if (mode.equals("source-duplicate-key"))
+                        replies.add(request.replace("\"id\":0", "\"id\":0,\"id\":0"));
+                      if (mode.equals("source-new-model"))
+                        replies.add(
+                            "{\"method\":\"model/rerouted\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\"}}");
                       if (mode.equals("source-repeat")) replies.add(request);
                       if (mode.equals("source-swapped"))
                         replies.add(request.replace("\"id\":0", "\"id\":\"0\""));
@@ -214,6 +221,7 @@ public final class AppServerTurnFixture {
             }
 
             public String poll(Duration wait) {
+              if (eof) throw new AssertionError("poll after EOF");
               if (turnAccepted) {
                 turnAccepted = false;
                 onReceipt.run();
@@ -223,8 +231,10 @@ public final class AppServerTurnFixture {
               if (TURN.equals(reply)) turnAccepted = true;
               if (reply == null && source && !sent && !interrupted) {
                 waiting = true;
-                return mode.equals("source-lost") ? null : "";
+                eof = mode.equals("source-lost");
+                return eof ? null : "";
               }
+              eof = source && reply == null;
               return reply;
             }
 

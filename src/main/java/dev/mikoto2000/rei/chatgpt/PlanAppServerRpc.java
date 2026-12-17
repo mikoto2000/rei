@@ -154,6 +154,7 @@ public final class PlanAppServerRpc {
   private String startedCall;
   private String responseFrame;
   private boolean accepted;
+  private boolean endOfStream;
 
   private void live() {
     check();
@@ -166,7 +167,10 @@ public final class PlanAppServerRpc {
     String line =
         session.poll(
             Duration.ofNanos(Math.max(1, Math.min(20000000L, deadline - nanoTime.getAsLong()))));
-    if (line == null) throw ChatGptException.of(TRANSPORT);
+    if (line == null) {
+      endOfStream = true;
+      throw ChatGptException.of(TRANSPORT);
+    }
     if (!line.isEmpty()) {
       pendingTurnFrames.addLast(decode(line));
       return;
@@ -561,6 +565,10 @@ public final class PlanAppServerRpc {
     } catch (JsonProcessingException | RuntimeException failure) {
       var e = failure instanceof ChatGptException typed ? typed : ChatGptException.of(PROTOCOL);
       if (!dispatched) throw e;
+      // The original reply target and its evidence stream end together. Never poll or
+      // write another frame after EOF, including an interrupt to a stale turn.
+      if (disclosure != null && endOfStream)
+        return outcome(PlanSseAssembler.State.OUTCOME_UNKNOWN, "", TRANSPORT);
       interrupt();
       if ((disclosure != null
               || e.code() == CANCELLED
@@ -717,7 +725,10 @@ public final class PlanAppServerRpc {
   }
 
   private JsonNode decode(String line) {
-    if (line == null) throw ChatGptException.of(TRANSPORT);
+    if (line == null) {
+      endOfStream = true;
+      throw ChatGptException.of(TRANSPORT);
+    }
     bytes = Math.addExact(bytes, line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
     if (bytes > limit || ++events > 4096) throw ChatGptException.of(RECEIVE_LIMIT);
     try {
