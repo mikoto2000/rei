@@ -379,10 +379,20 @@ public final class ParentBoot
   }
 
   private void requireUnopenedFiring(String receipt, String run) {
+    requireUnopened(receipt, run, "scheduler");
+  }
+
+  @Override
+  public void requireUnopenedDot(String receipt, String run) {
+    require(inside() && installed() && !changing);
+    requireUnopened(receipt, run, "dot");
+  }
+
+  private void requireUnopened(String receipt, String run, String path) {
     require(live.keySet().stream().noneMatch(k -> k.root().equals(receipt)));
-    var child = ParentActivation.digest(java.util.List.of(receipt, "scheduler", "scheduler/v1/0"));
+    var child = ParentActivation.digest(java.util.List.of(receipt, path, path + "/v1/0"));
     String root = "root-" + ParentActivation.digest(receipt);
-    for (var suffix : java.util.List.of("", ".pending", ".done", ".schedule"))
+    for (var suffix : java.util.List.of("", ".pending", ".done", ".schedule", ".dot"))
       require(Files.notExists(directory.resolve(root + suffix), LinkOption.NOFOLLOW_LINKS));
     require(Files.notExists(directory.resolve("child-" + child), LinkOption.NOFOLLOW_LINKS));
     origin.requireUnopenedFiring(receipt, run, child);
@@ -487,6 +497,7 @@ public final class ParentBoot
       current.run();
       verify();
       if (ParentAdmissionProof.scheduled(k)) requireUnopenedFiring(k.root(), k.parent());
+      if (ParentAdmissionProof.dot(k)) requireUnopenedDot(k.root(), k.parent());
       require(Files.notExists(directory.resolve(name(k))));
       record(name(k), ParentActivation.digest(k));
       try {

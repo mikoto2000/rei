@@ -1150,7 +1150,7 @@ public final class PlanShellExecution
                 throw new IllegalStateException(error);
               }
             });
-    return new ParentCommands.Member(
+    return ParentCommands.Member.fixed(
         boot,
         selectedReview,
         input.agent(),

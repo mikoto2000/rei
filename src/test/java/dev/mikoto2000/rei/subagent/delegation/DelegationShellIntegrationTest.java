@@ -71,6 +71,29 @@ class DelegationShellIntegrationTest {
     dotFixedReview(mode);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "requestRollback",
+        "reserveRollback",
+        "submitRollback",
+        "reviewRollback",
+        "intentRollback",
+        "intent",
+        "timer",
+        "timerRestore",
+        "workerRestore",
+        "reboot",
+        "forged",
+        "noEffects",
+        "rejected",
+        "reviewTamper",
+        "parentCancel"
+      })
+  void dotFaults(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest

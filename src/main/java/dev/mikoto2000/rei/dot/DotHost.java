@@ -58,6 +58,7 @@ public final class DotHost {
     final String identity;
     final String policy;
     final ReadingRun owner;
+    final long expires;
     volatile long revision;
     boolean confirmed;
     boolean booking;
@@ -66,6 +67,7 @@ public final class DotHost {
     Permit(Member member, DotJob job, String policy, ReadingRun owner) {
       this.member = member;
       identity = job.identity();
+      expires = job.owner().expires();
       this.policy = policy;
       this.owner = owner;
     }
@@ -119,7 +121,7 @@ public final class DotHost {
             return old.diagnostic("MATCHED");
           }
           boot.requireDotAbsent(id, "request");
-          member.accepting().run();
+          require(member.accepts());
           String generation = UUID.randomUUID().toString();
           var fixed =
               new Delivery(
@@ -141,6 +143,8 @@ public final class DotHost {
                   && job.owner().dependency() != null
                   && job.owner().task() != null);
           boot.dotWitness(id, "request", job.identity(), true);
+          long now = repo.clock.millis();
+          permits.values().removeIf(old -> old.expires <= now);
           require(permits.putIfAbsent(id, new Permit(member, job, policy, run)) == null);
           probe.accept("requested");
           return job.diagnostic("MATCHED");
@@ -168,7 +172,7 @@ public final class DotHost {
     require(permit.revision == 0 || checkpoint == permit.revision);
     if (decision) {
       job.check(boot);
-      permit.member.accepting().run();
+      require(permit.member.accepts());
     }
     return permit;
   }
@@ -177,6 +181,32 @@ public final class DotHost {
     boot.checkDotClaim(id, permit.identity, hash(permit.identity, permit.revision));
     var job = DotJob.read(repo, permit.owner.projectId(), id);
     require("CLAIMED".equals(job.owner().status()) && live(job, false) == permit);
+  }
+
+  private void rejectUnopened(DotJob job, Permit permit) {
+    var owner = job.owner();
+    if (!job.waiting()
+        || job.stopped()
+        || job.revision() != 0
+        || permit.revision != 0
+        || !permit.identity.equals(job.identity())) return;
+    job.check(boot);
+    boot.requireUnopenedDot(job.fixed().receipt(), owner.run());
+    String outcome = owner.expires() <= repo.clock.millis() ? "EXPIRED" : "REJECTED";
+    boot.dotWitness(owner.id(), "reject", hash(job.identity(), outcome), true);
+    repo.transaction(c -> {
+      require(
+          update(
+                  c,
+                  "UPDATE dot_requests SET status=? WHERE id=? AND delivery='HOST' AND status='PENDING' AND published=2 AND claim IS NULL",
+                  outcome,
+                  owner.id())
+              == 1);
+      repo.audit(c, owner.id(), owner.project(), "rei-dot", "UNOPENED", outcome);
+      return null;
+    });
+    permits.remove(owner.id(), permit);
+    resumes.notifyParent(owner.project(), owner.id(), "FAILED", owner);
   }
 
   /** Duplicate deliveries are history reads. Never derive a capability from a DB row. */
@@ -191,11 +221,16 @@ public final class DotHost {
             () -> {
               var job = DotJob.read(repo, project, id);
               if (!job.owner().status().equals("PENDING")) return false;
-              live(job, true);
+              try {
+                live(job, true);
+              } catch (RuntimeException denied) {
+                rejectUnopened(job, permit);
+                throw new DotException("MEMBER_DENIED");
+              }
               long revision = resumes.revision(job.owner(), false);
               boot.dotWitness(id, "claim", hash(job.identity(), revision), true);
               hosted(id, () -> repo.claim(project, id, job.fixed().receipt()));
-              repo.write(c -> {
+              repo.transaction(c -> {
                 require(
                     update(
                             c,
@@ -264,7 +299,7 @@ public final class DotHost {
           root.stop();
         }
       } catch (RuntimeException error) {
-        repo.write(c -> {
+        repo.transaction(c -> {
           update(c, "UPDATE dot_requests SET status='UNKNOWN' WHERE id=? AND status='CLAIMED'", id);
           repo.audit(c, id, project, "rei-dot", "DELIVERY", "HELD");
           return null;
@@ -334,6 +369,10 @@ public final class DotHost {
               require(job.proof() != null);
               hosted(id, () -> resumes.verify(project, id, input));
               if ("VERIFIED".equals(job.owner().validation())) return false;
+              if (java.util.Set.of("FAILED", "REJECTED").contains(input.get("status"))) {
+                resumes.notifyParent(project, id, input.get("status").toString(), job.owner());
+                permits.remove(id);
+              }
               if ("VERIFIED".equals(input.get("status"))) {
                 var saved = DotJob.read(repo, project, id);
                 boot.dotWitness(id, "review", hash(saved.proof(), saved.reviewed()), true);
@@ -510,7 +549,7 @@ public final class DotHost {
           var permit = permit(job);
           require(job.waiting() && job.notified() != null);
           job.check(boot);
-          permit.member.accepting().run();
+          require(permit.member.accepts());
           require(permit.booking && job.revision() == permit.revision);
           var saved = intent(job);
           resumes.entering(owner, run, job.revision());
@@ -519,7 +558,7 @@ public final class DotHost {
                   && saved.get("schedule") != null
                   && timer(job, saved) != null);
           boot.dotWitness(id, "enter", hash(job.notified(), run), true);
-          repo.write(c -> {
+          repo.transaction(c -> {
             require(
                 parentAvailable(c, owner)
                     && update(
@@ -532,6 +571,7 @@ public final class DotHost {
                         == 1);
             return null;
           });
+          permits.remove(id, permit);
           return null;
         });
   }
@@ -544,7 +584,7 @@ public final class DotHost {
               var job = human(project, id);
               if (!job.stopped()) {
                 boot.dotWitness(id, "stop", job.identity(), true);
-                repo.write(c -> {
+                repo.transaction(c -> {
                   require(
                       update(
                               c,

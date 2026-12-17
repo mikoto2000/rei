@@ -38,7 +38,7 @@ public class DotRequestRepository {
     return read(work::run);
   }
 
-  <T> T write(JobWork<T> work) {
+  <T> T transaction(JobWork<T> work) {
     return db.transaction(work::run);
   }
 

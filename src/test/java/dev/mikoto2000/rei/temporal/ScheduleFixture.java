@@ -23,6 +23,14 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 public final class ScheduleFixture implements AutoCloseable {
+  public static void restoreWithoutTimer(javax.sql.DataSource source) {
+    org.junit.jupiter.api.Assertions.assertEquals(
+        1,
+        ScheduleWriter.client(source)
+            .sql("DELETE FROM agent_schedules WHERE action LIKE 'dot-resume:%'")
+            .update());
+  }
+
   final StorageDatabase db;
   final AgentRunContext owner;
   final Path proof;

@@ -25,7 +25,7 @@ public final class ScheduledReview {
     var plan = admin.plan(agent, task, null, null);
     String role = admin.dotRole(agent);
     review.current().run();
-    return new ParentCommands.Member(
+    return ParentCommands.Member.fixed(
         boot, review, agent, role, plan.profile(), "rei", task, "", review.current());
   }
 

@@ -21,6 +21,8 @@ public interface ParentCommands {
 
     void dotWitness(String request, String stage, String proof, boolean create);
 
+    void requireUnopenedDot(String receipt, String run);
+
     void requireDotAbsent(String request, String stage);
 
     void checkDotClaim(String request, String identity, String claim);
@@ -112,7 +114,44 @@ public interface ParentCommands {
       String backend,
       String task,
       String expected,
-      Runnable accepting) {}
+      java.util.function.Predicate<Member> accepting) {
+    public static Member fixed(
+        Installation installation,
+        Review review,
+        String agent,
+        String role,
+        String profile,
+        String backend,
+        String task,
+        String expected,
+        Runnable current) {
+      return new Member(
+          installation,
+          review,
+          agent,
+          role,
+          profile,
+          backend,
+          task,
+          expected,
+          member -> {
+            if (member.installation() != installation
+                || member.review() != review
+                || !agent.equals(member.agent())
+                || !role.equals(member.role())
+                || !profile.equals(member.profile())
+                || !backend.equals(member.backend())
+                || !task.equals(member.task())
+                || !expected.equals(member.expected())) return false;
+            current.run();
+            return true;
+          });
+    }
+
+    public boolean accepts() {
+      return accepting.test(this);
+    }
+  }
 
   record Review(
       dev.mikoto2000.rei.tooldelivery.ReadingRun owner,

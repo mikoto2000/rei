@@ -130,6 +130,7 @@ public final class DotJobFixture {
       throws Exception {
     owner = caller;
     var settings = new CheckpointProperties();
+    database = source;
     checkpoints = new PersistentCheckpointRepository(source, settings);
     scheduler = new PersistentAgentScheduler(source, clock);
     dependencies =
@@ -255,66 +256,120 @@ public final class DotJobFixture {
       throws Exception {
     var f = new DotJobFixture();
     f.init(root, owner);
-    try (var boot =
-        new ParentBoot(
-            db, f.checkpoints.parentOrigin(), Files.createDirectory(root.resolve("dot-proof")))) {
-      var lost = new java.util.concurrent.atomic.AtomicBoolean();
-      var host =
-          new DotHost(
-              f.delegation,
-              f.service,
-              boot,
-              stage -> {
-                if (mode.equals(stage + "Loss") && !lost.getAndSet(true))
-                  throw new IllegalStateException("commit response lost");
-                if (mode.equals(stage)) {
-                  try (var pool =
-                      java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
-                    try {
-                      pool.submit(() -> f.delegation.cancel(owner.projectId(), f.id))
-                          .get(10, java.util.concurrent.TimeUnit.SECONDS);
-                    } catch (Exception error) {
-                      throw new AssertionError(error);
+    try {
+      try (var boot =
+          new ParentBoot(
+              db, f.checkpoints.parentOrigin(), Files.createDirectory(root.resolve("dot-proof")))) {
+        var lost = new java.util.concurrent.atomic.AtomicBoolean();
+        var host =
+            new DotHost(
+                f.delegation,
+                f.service,
+                boot,
+                stage -> {
+                  if (mode.equals(stage + "Loss") && !lost.getAndSet(true))
+                    throw new IllegalStateException("commit response lost");
+                  if (mode.equals(stage)) {
+                    try (var pool =
+                        java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                      try {
+                        pool.submit(() -> f.delegation.cancel(owner.projectId(), f.id))
+                            .get(10, java.util.concurrent.TimeUnit.SECONDS);
+                      } catch (Exception error) {
+                        throw new AssertionError(error);
+                      }
                     }
                   }
-                }
-              });
-      if (mode.equals("wrong")) {
-        assertThrows(RuntimeException.class, () -> select.apply(boot));
-        assertEquals(0, rows(db, "dot_requests"));
-        return;
+                });
+        if (mode.equals("wrong")) {
+          assertThrows(RuntimeException.class, () -> select.apply(boot));
+          assertEquals(0, rows(db, "dot_requests"));
+          return;
+        }
+        var member = select.apply(boot);
+        if (external)
+          Files.writeString(owner.projectRoot().resolve("docs/a.md"), "changed after selection");
+        int before = calls.getAsInt();
+        f.mode = mode;
+        if (mode.equals("requestRollback")) {
+          execute(
+              db,
+              "CREATE TRIGGER fail_create BEFORE INSERT ON dot_members BEGIN SELECT RAISE(ABORT,'request rollback'); END");
+          assertThrows(RuntimeException.class, () -> f.start(host, member));
+          assertEquals(0, rows(db, "dot_requests"));
+          assertEquals(0, rows(db, "dot_members"));
+          assertEquals(before, calls.getAsInt());
+          return;
+        }
+        if (mode.equals("forged")) {
+          var forged =
+              new ParentCommands.Member(
+                  member.installation(),
+                  member.review(),
+                  member.agent(),
+                  "wrong-role",
+                  member.profile(),
+                  member.backend(),
+                  member.task(),
+                  member.expected(),
+                  member.accepting());
+          assertThrows(DotException.class, () -> f.start(host, forged));
+          assertEquals(0, rows(db, "dot_requests"));
+          return;
+        }
+        f.start(host, member);
+        if (mode.equals("requestedLoss")) assertTrue(lost.get());
+        if (mode.equals("claimProof")) {
+          try (var proofs = Files.list(root.resolve("dot-proof"))) {
+            Files.writeString(
+                proofs
+                    .filter(path -> path.toString().endsWith(".request"))
+                    .findFirst()
+                    .orElseThrow(),
+                "broken");
+          }
+        }
+        if (mode.equals("policy")) policy.run();
+        if (mode.equals("sent")) hook.set(() -> f.delegation.cancel(owner.projectId(), f.id));
+        long begin = System.nanoTime();
+        f.check(db, host, member, mode, external);
+        if (mode.equals("ok"))
+          org.slf4j.LoggerFactory.getLogger(DotJobFixture.class)
+              .info(
+                  "Dot review external={} hostMillis={} storageBytes={}",
+                  external,
+                  (System.nanoTime() - begin) / 1000000,
+                  Files.size(root.resolve("data/storage.db")));
+        assertEquals(
+            Set.of(
+                        "expired",
+                        "noEffects",
+                        "policy",
+                        "before",
+                        "claimed",
+                        "registered",
+                        "claimProof",
+                        "parent")
+                    .contains(mode)
+                ? 0
+                : 1,
+            calls.getAsInt() - before);
       }
-      var member = select.apply(boot);
-      if (external)
-        Files.writeString(owner.projectRoot().resolve("docs/a.md"), "changed after selection");
-      int before = calls.getAsInt();
-      f.mode = mode;
-      f.start(host, member);
-      if (mode.equals("requestedLoss")) assertTrue(lost.get());
-      if (mode.equals("claimProof")) {
-        try (var proofs = Files.list(root.resolve("dot-proof"))) {
-          Files.writeString(
-              proofs.filter(path -> path.toString().endsWith(".request")).findFirst().orElseThrow(),
-              "broken");
+      if (mode.equals("reboot")) {
+        try (var next =
+            new ParentBoot(db, f.checkpoints.parentOrigin(), root.resolve("dot-proof"))) {
+          var restarted = new DotHost(f.delegation, f.service, next);
+          assertEquals("MATCHED", f.service.status(owner.projectId(), f.id).get("integrity"));
+          var captured = f.scheduler.claimDue().orElseThrow();
+          assertThrows(RuntimeException.class, () -> f.service.dispatch(captured));
+          assertThrows(
+              RuntimeException.class,
+              () -> f.service.resume(owner.projectId(), f.id, Map.of("confirmed", true)));
+          assertTrue(f.queue.isEmpty());
+          assertTrue(restarted.installed());
+          assertEquals(1, rows(db, "dot_resume_intents WHERE status='REQUESTED'"));
         }
       }
-      if (mode.equals("policy")) policy.run();
-      if (mode.equals("sent")) hook.set(() -> f.delegation.cancel(owner.projectId(), f.id));
-      long begin = System.nanoTime();
-      f.check(db, host, member, mode, external);
-      if (mode.equals("ok"))
-        org.slf4j.LoggerFactory.getLogger(DotJobFixture.class)
-            .info(
-                "Dot review external={} hostMillis={} storageBytes={}",
-                external,
-                (System.nanoTime() - begin) / 1000000,
-                Files.size(root.resolve("data/storage.db")));
-      assertEquals(
-          Set.of("expired", "policy", "before", "claimed", "registered", "claimProof", "parent")
-                  .contains(mode)
-              ? 0
-              : 1,
-          calls.getAsInt() - before);
     } finally {
       f.checkpointService.close();
       f.admissions.close();
@@ -406,6 +461,25 @@ public final class DotJobFixture {
         Map.<String, Object>of(
             "confirmed", true, "status", "VERIFIED", "note", "checked", "satisfied", List.of(0));
     var yes = Map.<String, Object>of("confirmed", true);
+    if (mode.equals("noEffects")) {
+      runs.transition(owner.runId(), RunStatus.CANCELLED, null);
+      assertThrows(RuntimeException.class, () -> host.deliver(id, member));
+      assertEquals(1, rows(db, "dot_requests WHERE status='REJECTED'"));
+      assertEquals(0, rows(db, "delegation_parent_roots"));
+      assertEquals(0, rows(db, "delegation_parent_admissions"));
+      return;
+    }
+    if (mode.equals("submitRollback")) {
+      execute(
+          db,
+          "CREATE TRIGGER fail_submit BEFORE INSERT ON dot_receipts BEGIN SELECT RAISE(ABORT,'submit rollback'); END");
+      assertThrows(RuntimeException.class, () -> host.deliver(id, member));
+      assertEquals(1, rows(db, "dot_requests WHERE status='UNKNOWN'"));
+      assertEquals(0, rows(db, "dot_receipts"));
+      assertEquals(1, rows(db, "delegation_parent_admissions WHERE path='dot' AND local_calls=1"));
+      host.deliver(id, member);
+      return;
+    }
     if (mode.equals("before")) delegation.cancel(project, id);
     if (mode.equals("expired")) clock.now = clock.now.plusSeconds(86401);
     if (mode.equals("parent")) runs.transition(owner.runId(), RunStatus.CANCELLED, null);
@@ -485,6 +559,23 @@ public final class DotJobFixture {
       assertThrows(DotException.class, () -> service.verify(project, id, verified));
       when(projects.currentSessionId()).thenReturn(owner.conversationId());
     }
+    if (mode.equals("reviewRollback")) {
+      execute(
+          db,
+          "CREATE TRIGGER fail_review BEFORE UPDATE OF reviewed ON dot_members BEGIN SELECT RAISE(ABORT,'review rollback'); END");
+      assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+      assertEquals(1, rows(db, "dot_requests WHERE validation='PENDING_REVIEW'"));
+      assertEquals(0, rows(db, "dot_members WHERE adopted IS NOT NULL"));
+      return;
+    }
+    if (mode.equals("rejected")) {
+      service.verify(
+          project, id, Map.of("confirmed", true, "status", "REJECTED", "note", "not supported"));
+      assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      assertEquals(1, rows(db, "dot_members WHERE adopted IS NULL AND notified IS NULL"));
+      return;
+    }
     if (mode.equals("after")) delegation.cancel(project, id);
     if (mode.equals("restored"))
       execute(db, "UPDATE delegation_parent_roots SET stop_version=0 WHERE state='CLOSED'");
@@ -519,6 +610,26 @@ public final class DotJobFixture {
       assertEquals(0, rows(db, "dot_resume_intents WHERE schedule IS NOT NULL"));
       return;
     }
+    if (mode.equals("reviewTamper")) {
+      execute(db, "UPDATE dot_requests SET review_note='{}'");
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      assertTrue(queue.isEmpty());
+      return;
+    }
+    if (mode.equals("intentRollback"))
+      execute(
+          db,
+          "CREATE TRIGGER fail_intent BEFORE UPDATE OF revision ON dot_resume_intents BEGIN SELECT RAISE(ABORT,'intent rollback'); END");
+    if (mode.equals("reserveRollback"))
+      changeC(
+          "CREATE TRIGGER fail_timer BEFORE INSERT ON agent_schedules BEGIN SELECT RAISE(ABORT,'timer rollback'); END");
+    if (Set.of("intentRollback", "reserveRollback", "intent", "timer").contains(mode)) {
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      assertEquals(0, rows(db, "dot_resume_intents WHERE schedule IS NOT NULL"));
+      assertTrue(queue.isEmpty());
+      return;
+    }
     if (Set.of("timerLoss", "intentLoss").contains(mode))
       assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
     service.resume(project, id, yes);
@@ -530,6 +641,14 @@ public final class DotJobFixture {
             .size());
     service.resume(project, id, yes);
     advance();
+    if (mode.equals("reboot")) return;
+    if (mode.equals("timerRestore")) {
+      dev.mikoto2000.rei.temporal.ScheduleFixture.restoreWithoutTimer(database);
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      assertEquals("INCONSISTENT", service.status(project, id).get("integrity"));
+      assertTrue(scheduler.claimDue().isEmpty());
+      return;
+    }
     var entry = scheduler.claimDue().orElseThrow();
     if (mode.equals("reserved")) {
       delegation.cancel(project, id);
@@ -545,6 +664,14 @@ public final class DotJobFixture {
     }
     assertTrue(service.dispatch(entry).success());
     assertEquals(1, queue.size());
+    if (mode.equals("workerRestore") || mode.equals("parentCancel")) {
+      if (mode.equals("workerRestore"))
+        execute(db, "UPDATE dot_resume_intents SET revision=revision+1");
+      else runs.transition(owner.runId(), RunStatus.CANCELLED, null);
+      assertThrows(RuntimeException.class, queue.removeFirst()::run);
+      assertTrue(started.isEmpty());
+      return;
+    }
     if (mode.equals("enqueued")) {
       delegation.cancel(project, id);
       assertThrows(DotException.class, queue.removeFirst()::run);
@@ -562,6 +689,13 @@ public final class DotJobFixture {
             "dot_members WHERE adopted IS NOT NULL AND notified IS NOT NULL AND resumed IS NOT NULL"));
     assertEquals(1, rows(db, "dot_receipts"));
     assertEquals(1, rows(db, "dot_resume_intents WHERE status='ADMITTED'"));
+    for (String event : List.of("CLAIM", "VERIFY", "ADOPT", "NOTIFY"))
+      assertEquals(1, rows(db, "dot_audit WHERE operation='" + event + "'"), event);
+    assertEquals(1, rows(db, "dot_requests"));
+    assertEquals(1, rows(db, "dot_members WHERE ordinal=0 AND checkpoint>0"));
+    if (!external)
+      assertEquals(
+          1, rows(db, "delegation_parent_admissions WHERE local_calls=1 AND local_reserved=1"));
     assertEquals(1, rows(db, "delegation_parent_roots WHERE state='CLOSED'"));
     assertEquals(
         1, rows(db, "delegation_parent_admissions WHERE path='dot' AND adopted=1 AND version=1"));
@@ -572,6 +706,15 @@ public final class DotJobFixture {
       assertEquals(
           external ? 1 : 0,
           rows(db, table + "(SELECT attempt FROM delegation_parent_admissions WHERE path='dot')"));
+  }
+
+  private javax.sql.DataSource database;
+
+  private void changeC(String sql) throws Exception {
+    try (var c = database.getConnection();
+        var st = c.createStatement()) {
+      st.execute(sql);
+    }
   }
 
   static void execute(StorageDatabase db, String sql) {

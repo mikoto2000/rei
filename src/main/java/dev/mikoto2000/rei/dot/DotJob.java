@@ -161,6 +161,9 @@ record DotJob(
   void check(DotInstallation boot) {
     String id = owner.id();
     boot.dotWitness(id, "request", identity, false);
+    if (revision == 0 && "REJECTED".equals(owner.status()))
+      boot.dotWitness(id, "reject", hash(identity, owner.status()), false);
+    else if (!"EXPIRED".equals(owner.status())) boot.requireDotAbsent(id, "reject");
     if (stopped) boot.dotWitness(id, "stop", identity, false);
     else boot.requireDotAbsent(id, "stop");
     if (revision != 0) boot.dotWitness(id, "claim", hash(identity, revision), false);
@@ -195,7 +198,7 @@ record DotJob(
               }
             });
     boot.dotWitness(owner.id(), notify ? "notify" : "adopt", value, true);
-    repo.write(c -> {
+    repo.transaction(c -> {
       require(parentAvailable(c, owner) && owner.expires() > repo.clock.millis());
       int changed =
           notify
