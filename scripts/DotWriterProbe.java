@@ -10,6 +10,11 @@ import java.util.*;
 public final class DotWriterProbe {
   static final String ID="0df030f7-68b5-4bc4-9285-b50cf14971a0";
   static final String PROJECT="p";
+  static Connection peer(Path root)throws Exception{
+    var c=DriverManager.getConnection("jdbc:sqlite:"+root.resolve("storage.db"));
+    GrantWriter.connect(c);
+    return c;
+  }
   static void denied(Runnable action) {
     try {action.run(); throw new AssertionError("old writer succeeded");}
     catch(RuntimeException expected){
@@ -27,11 +32,11 @@ public final class DotWriterProbe {
     if(args[1].equals("seed")){
       try(var gate=new StorageMigrationCoordinator(root)){
         var upgrade=gate.prepare();
-        if(upgrade.schemaVersion()!=39)throw new AssertionError();
+        if(upgrade.schemaVersion()!=40)throw new AssertionError();
         var copy=java.nio.file.Files.createDirectory(root.resolve("restore"));
         StorageBackup.restoreToEmptyDirectory(upgrade.backup(),copy);
         try(var restored=new StorageMigrationCoordinator(copy)){
-          if(restored.prepare().schemaVersion()!=39)throw new AssertionError();
+          if(restored.prepare().schemaVersion()!=40)throw new AssertionError();
           var prior=new DotRequestRepository(copy,clock);
           if(prior.list(Set.of(PROJECT),"VERIFIED",null,2).size()!=1)throw new AssertionError();
         }
@@ -52,7 +57,7 @@ public final class DotWriterProbe {
       return;
     }
     try(var gate=new StorageMigrationCoordinator(root)){
-      if(gate.prepare().schemaVersion()!=38)throw new AssertionError("not the C3 peer");
+      if(gate.prepare().schemaVersion()!=Integer.parseInt(args[2]))throw new AssertionError("unexpected peer version");
       var repo=new DotRequestRepository(root,clock);
       var tools=new DotMcpTools(repo,Set.of(PROJECT),true);
       var input=DotPayload.publication(Map.of("instruction","legacy"));
@@ -61,9 +66,9 @@ public final class DotWriterProbe {
       repo.submit(PROJECT,legacy,"old","submitted",Map.of("summary","preserved"),"fp");
       repo.review(PROJECT,legacy,"VERIFIED",List.of(),"human review");
       try(var wal=new StorageDatabase(root).keepWalOpen();
-          var c=DriverManager.getConnection("jdbc:sqlite:"+root.resolve("storage.db"));
+          var c=peer(root);
           var held=c.prepareStatement("UPDATE dot_requests SET status='CLAIMED' WHERE id=?")){
-        GrantWriter.connect(c);
+
         held.setString(1,ID);
         if(held.executeUpdate()!=0)throw new AssertionError();
         gate.close();
@@ -86,19 +91,21 @@ public final class DotWriterProbe {
           catch(IllegalStateException expected){if(expected.getCause()==null)throw expected;}
         }
         try{held.executeUpdate();throw new AssertionError();}
-        catch(SQLException e){if(!e.getMessage().contains("rei_grant_writer_39"))throw e;}
+        catch(SQLException e){if(!e.getMessage().contains("rei_grant_writer_39") && !e.getMessage().contains("rei_host_writer_40"))throw e;}
         try(var st=c.createStatement()){
           for(String table:List.of("dot_requests","dot_members","dot_receipts","dot_resume_intents","dot_audit","delegation_parent_roots","delegation_operations","delegation_grant_debits")){
             try{st.execute("DELETE FROM "+table);throw new AssertionError(table);}
-            catch(SQLException e){if(!e.getMessage().contains("rei_grant_writer_39"))throw e;}
+            catch(SQLException e){if(!e.getMessage().contains("rei_grant_writer_39") && !e.getMessage().contains("rei_host_writer_40"))throw e;}
           }
         }
+        if(args[2].equals("38")){
         String key=timer.list(PROJECT).getFirst().task().id();
         try{timer.cancel(PROJECT,key);throw new AssertionError("old timer writer accepted");}
         catch(RuntimeException denied){
           Throwable e=denied;
           while(e.getCause()!=null)e=e.getCause();
           if(!e.getMessage().contains("rei_schedule_writer"))throw denied;
+        }
         }
         System.out.println("DENIED");
       }

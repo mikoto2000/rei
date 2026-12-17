@@ -49,6 +49,7 @@ final class GrantWriter {
 
   static void connect(Connection c) throws SQLException {
     DotWriter.connect(c);
+    HostSchema.connect(c);
     // Instrumented JDBC connections may wrap the native SQLite handle.
     org.sqlite.Function.create(
         c.unwrap(org.sqlite.SQLiteConnection.class),
