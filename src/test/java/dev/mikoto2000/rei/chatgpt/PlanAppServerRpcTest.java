@@ -133,6 +133,41 @@ class PlanAppServerRpcTest {
   }
 
   @Test
+  void zeroReadBudgetDoesNotDeclareOrServeEvenWellFormedDynamicTool() {
+    var s =
+        new Fake(
+            """
+            {"id":0,"method":"item/tool/call","params":{"threadId":"thread-1","turnId":"turn-1","callId":"call_1","tool":"rei_read_source","arguments":{"sourceId":"source-1"}}}
+            """);
+    var result =
+        new PlanAppServerRpc("0.154.0", "linux")
+            .execute(
+                s,
+                "/isolated/workspace",
+                "model",
+                "instructions",
+                List.of(),
+                Duration.ofSeconds(3),
+                4096,
+                () -> false,
+                () -> {},
+                path -> fail("no-tools must never read"),
+                0,
+                tokens -> {});
+    assertTrue(
+        s.sent.stream()
+            .filter(n -> "thread/start".equals(n.path("method").asText()))
+            .findFirst()
+            .orElseThrow()
+            .path("params")
+            .path("dynamicTools")
+            .isEmpty());
+    assertEquals(0, result.trace().sourceReads());
+    assertTrue(result.trace().interruptRequested());
+    assertFalse(s.sent.stream().anyMatch(n -> n.path("result").path("success").asBoolean()));
+  }
+
+  @Test
   void terminalAndUsageArrivingBeforeTurnReplyAreCorrelatedAfterAcceptance() {
     var session = new Fake();
     session.incoming.remove(TURN);
