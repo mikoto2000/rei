@@ -1,5 +1,7 @@
 # 親 Run を選択する Host の接続契約（R67）
 
+明示設置、元 owner での待機、停止と再開権限の公開順は[8-C4 の実装記録](implementation-progress/phase-08-c4.md#保存順序と停止)を参照。実環境 NOT READY。
+
 [管理予定の次回許可](implementation-progress/review-r83-r87.md#r85-次回の実行許可)は生存中の同一選択に限定する。管理対象の登録・配送を外側の transaction で包まない。
 
 8-C3 は [Host の責任](implementation-progress/phase-08-c3.md#host-の責任) に従う。本人のシェル、委任されたサービス、実行 worker を区別し、選択と現在性検査を既存の親の排他に接続する。

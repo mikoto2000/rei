@@ -1,5 +1,7 @@
 # 上位機能から見た六つの Backend
 
+Dot の限定対象は固定一名の Tool なし Local と固定資料 Plan HTTP。[8-C4 の実装記録](implementation-progress/phase-08-c4.md#依頼と会計)を参照。実環境 NOT READY。
+
 [Scheduler の限定経路](implementation-progress/review-r83-r87.md) は同一の明示選択と有限の各1枠に限定。別 boot による既存予定の発行権復元は全 Backend で無効。
 
 C2 の [依存入力](implementation-progress/review-r78-r82.md#r78) は後続 Local のみ。後続 Plan HTTP は順序制御に限定する。

@@ -1,5 +1,7 @@
 # Phase 8 受け入れ試験
 
+8-C4 の [C4・A3・B3・CX の対応表](implementation-progress/phase-08-c4-verification.md#受け入れ試験) で製品経路と既存共通試験の範囲を区別する。
+
 8-C3 の [C3・A2・B3・CX の試験対応表](implementation-progress/review-r83-r87-verification.md#受け入れ試験) で通常予約、共通基盤、管理対象の実測を分ける。
 
 C3・A2・B3・CX の [製品経路、競合と障害注入](implementation-progress/phase-08-c3-verification.md#受け入れ試験) は元発火の累積数と再配送による増分を区別する。

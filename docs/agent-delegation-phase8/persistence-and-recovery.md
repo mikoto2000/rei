@@ -1,5 +1,7 @@
 # 永続化・発行順序・復旧
 
+schema 39 の配送・旧 writer 保護と C 側の世代は[8-C4 の実装記録](implementation-progress/phase-08-c4.md#移行と復旧)を参照。実環境 NOT READY。
+
 予約の C writer は [R83 の世代1](implementation-progress/review-r83-r87.md#r83-保存と配備) を使用する。S が同じ版でも旧 JVM と混在させない。静止点を揃えた保全と新しい boot での照合が必要。
 
 8-C3 の [保存順序](implementation-progress/phase-08-c3.md#発火と保存の順序) と [復元](implementation-progress/phase-08-c3.md#db-と切り戻し) を参照。C に定義・発火の二表を追加する。S は schema 38 と既存の独立保管域を使う。

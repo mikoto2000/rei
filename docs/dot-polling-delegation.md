@@ -1,5 +1,7 @@
 # Dotポーリング委譲MVP
 
+通常の依頼は従来どおり外部 polling で扱います。Phase 8-C4 の [固定 Dot Job](agent-delegation-phase8/implementation-progress/phase-08-c4.md#適用範囲と操作) は信頼された Host が明示選択した限定経路です。通常配布では無効です。既存 MCP や Web から取得・変更できません。両方式の切替や失敗時の自動再送は行いません。更新前には [バックアップと旧版の停止条件](agent-delegation-phase8/implementation-progress/phase-08-c4.md#移行と復旧) を確認してください。
+
 ## 責務と既存基盤
 ポーリングはてんてん側の責務、依頼管理と結果保存はれい側の責務。れいはMCPクライアントを定期実行しない。外部の1分周期実行、Secure MCP Tunnel、OAuth2、MCP Events、Webhook、新Backend JVMは追加・変更しない。
 
