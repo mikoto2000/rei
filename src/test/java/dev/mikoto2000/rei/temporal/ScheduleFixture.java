@@ -325,6 +325,28 @@ public final class ScheduleFixture implements AutoCloseable {
         assertThat(f.count(CHILDREN + " AND adopted=1")).isOne();
         return;
       }
+      if (mode.equals("cancelInFlight")) {
+        f.schedule(
+            new dev.mikoto2000.rei.toolcontract.ParentCommands.Review(
+                review.owner(),
+                review.input(),
+                review.binding(),
+                review.current(),
+                (run, child, current) -> {
+                  f.cancelDuringCheck(current);
+                  return review.execute().run(run, child, current);
+                }));
+        f.dispatcher.tick();
+        f.now = f.now.plusSeconds(120);
+        f.dispatcher.tick();
+        assertThat(calls).hasValue(1);
+        assertThat(f.count(CHILDREN + " AND adopted=1 AND local_calls=1 AND local_tokens=80"))
+            .isOne();
+        assertThat(f.service.show(f.id))
+            .containsEntry("status", "COMPLETED")
+            .containsEntry("futureCancelled", true);
+        return;
+      }
       if (mode.startsWith("changing")) {
         f.schedule(review);
         int previous = mode.equals("changingNext") ? 1 : 0;
@@ -760,6 +782,35 @@ public final class ScheduleFixture implements AutoCloseable {
                 .query(Integer.class)
                 .single())
         .isEqualTo(2);
+  }
+
+  private void cancelDuringCheck(Runnable current) {
+    var ready = new java.util.concurrent.CompletableFuture<Void>();
+    var resume = new java.util.concurrent.CompletableFuture<Void>();
+    var old = timers.receipts.tx.getTransactionManager();
+    timers.receipts.tx.setTransactionManager(
+        new org.springframework.jdbc.datasource.DataSourceTransactionManager(source) {
+          @Override
+          protected void doCommit(
+              org.springframework.transaction.support.DefaultTransactionStatus status) {
+            ready.complete(null);
+            resume.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
+            super.doCommit(status);
+          }
+        });
+    try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var done =
+          java.util.concurrent.CompletableFuture.runAsync(() -> service.cancel(id), executor);
+      try {
+        ready.orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
+        current.run();
+      } finally {
+        resume.complete(null);
+        done.join();
+      }
+    } finally {
+      timers.receipts.tx.setTransactionManager(old);
+    }
   }
 
   private void measureTick(String mode, int generation) {

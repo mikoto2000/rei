@@ -264,6 +264,13 @@ public final class ScheduleDelegations {
     });
   }
 
+  // A cancellation can still be committing on another C connection. It stops only later runs.
+  // The serialized finish below must also see its durable history before advancing.
+  private boolean permitsCurrentRun(String id, String run) {
+    String cancelled = cancelledRuns.get(id);
+    return cancelled == null || cancelled.equals(run);
+  }
+
   private boolean cancellationMatches(String id, String run) {
     var cancelled = cancelledRuns.get(id);
     return cancelled == null
@@ -602,7 +609,7 @@ public final class ScheduleDelegations {
     var entry = c.entry(old.owner().projectId(), id);
     if (!List.of("ARMED", "RUNNING").contains(entry.status())) return;
     c.check(entry, def);
-    require(cancellationMatches(id, entry.runId()));
+    require(permitsCurrentRun(id, entry.runId()));
     require(
         "COMPLETED".equals(prior.state())
             && prior.equals(firing(id, prior.run()))
@@ -689,7 +696,7 @@ public final class ScheduleDelegations {
               && expected.receipt().equals(expected.root())
               && started(expected));
       c.check(entry, def);
-      require(cancellationMatches(id, entry.runId()));
+      require(permitsCurrentRun(id, entry.runId()));
       authorized(permit, def);
       require(!closing && permit == permits.get(id));
     }

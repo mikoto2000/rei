@@ -134,6 +134,7 @@ class DelegationShellIntegrationTest {
         "showRemaining",
         "upgrade",
         "afterSubscription",
+        "cancelInFlight",
         "cancelLoss",
         "restoredRoot",
         "changing",
