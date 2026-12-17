@@ -43,7 +43,12 @@ final class GrantWriter {
           "grant_versions",
           "grant_uses");
 
+  static List<String> protectedTables() {
+    return PROTECTED;
+  }
+
   static void connect(Connection c) throws SQLException {
+    DotWriter.connect(c);
     // Instrumented JDBC connections may wrap the native SQLite handle.
     org.sqlite.Function.create(
         c.unwrap(org.sqlite.SQLiteConnection.class),
