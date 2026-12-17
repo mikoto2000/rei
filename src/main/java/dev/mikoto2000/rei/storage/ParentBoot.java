@@ -302,7 +302,8 @@ public final class ParentBoot
   public void rejectUnopenedFiring(String receipt, String run, Runnable reject) {
     require(!inside());
     synchronized (mutex) {
-      require(installed() && !changing && receipt.matches("[0-9a-f]{64}"));
+      // A config freeze forbids opening a parent. Proving its absence creates no authority.
+      require(installed() && receipt.matches("[0-9a-f]{64}"));
       verify();
       require(live.keySet().stream().noneMatch(k -> k.root().equals(receipt)));
       var child =
@@ -836,8 +837,10 @@ public final class ParentBoot
 
   private String inspectBatch(
       String project, String session, String root, String memoryDigest, String prefix) {
+    // Only a nested read of a closed schedule under the rejection fence is needed while frozen.
+    boolean rejectionRead=inside() && prefix.equals("scheduler/v1/") && checked==null;
     synchronized (mutex) {
-      if (!installed() || changing || failed) return "UNVERIFIED";
+      if (!installed() || (changing && !rejectionRead) || failed) return "UNVERIFIED";
       try {
         verify();
         var k =
