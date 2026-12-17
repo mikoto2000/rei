@@ -52,7 +52,13 @@ public final class DotResumeService {
   private final java.util.function.Function<ResumeCheckpoint, String> resumeCheckpoint;
 
   private record ResumeCheckpoint(
-      String project, String task, long revision, String run, String previousRun, String summary) {}
+      String project,
+      String task,
+      long revision,
+      String run,
+      String previousRun,
+      String summary,
+      Runnable gate) {}
 
   private final BiFunction<String, String, String> scheduleResume;
   private final BiConsumer<String, String> activateSchedule;
@@ -98,7 +104,8 @@ public final class DotResumeService {
                     request.revision(),
                     request.run(),
                     request.previousRun(),
-                    request.summary())
+                    request.summary(),
+                    request.gate())
                 .runId();
     this.scheduleResume =
         (request, session) ->
@@ -116,6 +123,8 @@ public final class DotResumeService {
   /** 要求された条件を満たすことを確認する。 */
   public Map<String, Object> verify(String project, String id, Map<String, Object> input) {
     delegation.project(project);
+    var selected = delegation.selected(project, id);
+    if (selected != null) return selected.review(project, id, input);
     DotPayload.keys(input, Set.of("confirmed", "status", "note", "satisfied"));
     confirmed(input);
     String status = DotPayload.text(input, "status", true, 40),
@@ -136,6 +145,11 @@ public final class DotResumeService {
     } else throw new DotException("INVALID_ARGUMENT");
     var result = repo.review(project, id, status, indices, note);
     var owner = repo.owner(project, id);
+    if (!DotRequestRepository.managed(id)) notifyParent(project, id, status, owner);
+    return result;
+  }
+
+  void notifyParent(String project, String id, String status, DotRequestRepository.Owner owner) {
     if (owner.run() != null) {
       var dependency = ownedDependency(owner);
       var state =
@@ -147,7 +161,6 @@ public final class DotResumeService {
       dependencies.observe(dependency, state, "dot_" + status.toLowerCase(Locale.ROOT));
       repo.audit(project, id, "human", "REVIEW_PARENT", "MANUAL_REVIEW");
     }
-    return result;
   }
 
   /** 利用者の状態表示に関する確認済みを処理する。 */
@@ -172,6 +185,10 @@ public final class DotResumeService {
 
   /** 利用者の状態表示で用いる確認済みを返す。 */
   private PersistentCheckpoint checked(DotRequestRepository.Owner owner) {
+    return waiting(owner, true);
+  }
+
+  PersistentCheckpoint waiting(DotRequestRepository.Owner owner, boolean completed) {
     var project = delegation.project(owner.project());
     if (!project.root().toString().equals(owner.root()) || !Files.isDirectory(project.root()))
       throw new DotException("OWNER_CHANGED");
@@ -202,8 +219,9 @@ public final class DotResumeService {
         || !previous.context().conversationId().equals(owner.session())
         || !previous.context().projectRoot().toString().equals(owner.root()))
       throw new DotException("PARENT_NOT_WAITING");
-    if (ownedDependency(owner).state()
-        != dev.mikoto2000.rei.core.dependency.DependencyState.COMPLETED)
+    if (completed
+        && ownedDependency(owner).state()
+            != dev.mikoto2000.rei.core.dependency.DependencyState.COMPLETED)
       throw new DotException("DEPENDENCY_NOT_VERIFIED");
     var state = findCheckpoint.apply(owner.project(), owner.task());
     if (!state.runId().equals(owner.run())
@@ -220,6 +238,8 @@ public final class DotResumeService {
   /** 保存された状況を引き継いで、中断した作業を再開する。 */
   public Map<String, Object> resume(String project, String id, Map<String, Object> input) {
     delegation.project(project);
+    var selected = delegation.selected(project, id);
+    if (selected != null) return selected.resume(project, id, input);
     DotPayload.keys(input, Set.of("confirmed"));
     confirmed(input);
     if (!schedulerSettings.enabled() || !permissions.enabled())
@@ -253,6 +273,9 @@ public final class DotResumeService {
 
   /** 利用者の状態表示で用いる実行先への引き渡しを返す。 */
   public ChatExecutionResult dispatch(PersistentAgentScheduler.Entry entry) {
+    String request = entry.task().action().substring("dot-resume:".length());
+    var selected = delegation.selected(entry.projectId(), request);
+    if (selected != null) return selected.dispatch(entry, request);
     try {
       return dispatchChecked(entry);
     } catch (RuntimeException | Error failure) {
@@ -267,7 +290,7 @@ public final class DotResumeService {
   }
 
   /** 利用者の状態表示で用いる実行先への引き渡し確認済みを返す。 */
-  private ChatExecutionResult dispatchChecked(PersistentAgentScheduler.Entry entry) {
+  ChatExecutionResult dispatchChecked(PersistentAgentScheduler.Entry entry) {
     String id = entry.task().action().substring("dot-resume:".length());
     var owner = repo.owner(entry.projectId(), id);
     var intent = repo.intent(entry.projectId(), id);
@@ -293,7 +316,10 @@ public final class DotResumeService {
                   "Untrusted external result (manual acceptance recorded): "
                       + DotPayload.safe(Objects.toString(result.get("summary"), ""))
                       + "; request_id="
-                      + id));
+                      + id,
+                  DotRequestRepository.managed(id)
+                      ? delegation.startGate(owner, entry.runId())
+                      : () -> {}));
       if (!resumedRun.equals(entry.runId())) throw new DotException("RESUME_OWNER_CHANGED");
       repo.finishResume(owner.project(), id, "ADMITTED");
       return ChatExecutionResult.success(
@@ -306,6 +332,8 @@ public final class DotResumeService {
 
   /** 対象の現在の状態を、照会用の情報として返す。 */
   public Map<String, Object> status(String project, String id) {
+    var selected = delegation.selected(project, id);
+    if (selected != null) return selected.status(project, id);
     var out = new LinkedHashMap<String, Object>(delegation.get(project, id));
     try {
       var intent = repo.intent(project, id);

@@ -64,6 +64,15 @@ class DelegationShellIntegrationTest {
     exercise(true, true);
   }
 
+  private String dotMode;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"ok"})
+  void dotFixedReview(String mode) throws Exception {
+    dotMode = mode;
+    exercise(true, false);
+  }
+
   private String scheduleMode;
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -460,6 +469,17 @@ class DelegationShellIntegrationTest {
       var owner =
           new dev.mikoto2000.rei.core.chat.AgentRunContext(
               "parent", "session", root, projectService.currentContext().id());
+      if (dotMode != null) {
+        dev.mikoto2000.rei.dot.DotJobFixture.exercise(
+            root,
+            db,
+            owner,
+            boot -> ScheduledReview.dot(owner, administration, boot, "review", "Inspect"),
+            calls::get,
+            dotMode,
+            false);
+        return;
+      }
       if (scheduleMode != null) {
         dev.mikoto2000.rei.temporal.ScheduleFixture.local(
             root, db, owner, administration, calls, scheduleMode, duringStream);

@@ -489,7 +489,7 @@ public class DotRequestRepository {
               deadline,
               id)
           != 1) throw new DotException("CLAIM_CONFLICT");
-      audit(c, id, project, "local-mcp", "CLAIM", "CLAIMED");
+      audit(c, id, project, managed(id) ? "rei-dot" : "local-mcp", "CLAIM", "CLAIMED");
       return response;
     });
   }
@@ -502,6 +502,19 @@ public class DotRequestRepository {
       String submission,
       Map<String, Object> result,
       String fingerprint) {
+    return submit(project, id, claim, submission, result, fingerprint, null, null);
+  }
+
+  Map<String, Object> submit(
+      String project,
+      String id,
+      String claim,
+      String submission,
+      Map<String, Object> result,
+      String fingerprint,
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Projection output,
+      String proof) {
+    if ((output != null) != managed(id)) throw new DotException("CLAIM_MISMATCH");
     maintain();
     return db.transaction(c -> {
       var o = owner(c, project, id);
@@ -530,6 +543,18 @@ public class DotRequestRepository {
         throw new DotException("LATE_RESULT");
       if (count(c, "SELECT count(*) FROM dot_receipts WHERE submission=?", submission) > 0)
         throw new DotException("SUBMISSION_CONFLICT");
+      if (output != null
+          && update(
+                  c,
+                  "UPDATE dot_members SET admission=?,child=?,response=?,digest=?,proof=? WHERE request=? AND receipt=? AND stopped=0 AND proof IS NULL",
+                  output.receipt(),
+                  output.child(),
+                  output.reference(),
+                  output.digest(),
+                  proof,
+                  id,
+                  claim)
+              != 1) throw new DotException("LATE_RESULT");
       var receipt =
           Map.<String, Object>of(
               "schema_version",

@@ -1,0 +1,225 @@
+package dev.mikoto2000.rei.dot;
+
+import static dev.mikoto2000.rei.dot.DotRequestRepository.*;
+
+import dev.mikoto2000.rei.storage.ParentBoot;
+import dev.mikoto2000.rei.toolcontract.ParentCommands;
+import java.util.Map;
+
+/** Read through the original request, its one fixed member and the original submission. */
+record DotJob(
+    Owner owner,
+    Delivery fixed,
+    String identity,
+    boolean waiting,
+    long revision,
+    boolean stopped,
+    String proof,
+    String reviewed,
+    String adopted,
+    String notified,
+    String resumed,
+    String usage,
+    String exposure,
+    String attempt) {
+
+  static String hash(Object... fields) {
+    return dev.mikoto2000.rei.conversation.ConversationAdmissionStore.hash(
+        json(java.util.Arrays.asList(fields)));
+  }
+
+  static void require(boolean ok) {
+    if (!ok) throw new DotException("DOT_RECEIPT_UNVERIFIED");
+  }
+
+  static String proof(Delivery fixed, ParentCommands.Projection output, String fingerprint) {
+    return hash(
+        fixed, output.receipt(), output.child(), output.reference(), output.digest(), fingerprint);
+  }
+
+  static DotJob read(DotRequestRepository repo, String project, String id) {
+    return hosted(
+        id,
+        () ->
+            repo.db.read(c -> {
+              Owner owner = DotRequestRepository.owner(c, project, id);
+              try (var st =
+                  c.prepareStatement(
+                      """
+                      SELECT q.*,m.*,r.submission,r.fingerprint,r.result,r.receipt AS acknowledgement,
+                      a.attempt,a.local_tokens,o.observed_tokens,o.state AS operation_state,t.state AS attempt_state
+                      FROM dot_requests q JOIN dot_members m ON m.request=q.id
+                      LEFT JOIN dot_receipts r ON r.request=q.id
+                      LEFT JOIN delegation_parent_admissions a ON a.root=m.receipt AND a.path='dot'
+                      LEFT JOIN delegation_attempts t ON t.id=a.attempt
+                      LEFT JOIN delegation_operations o ON o.attempt_id=a.attempt
+                      WHERE q.id=? AND q.project=? AND q.delivery='HOST' AND m.ordinal=0
+                      """)) {
+                st.setString(1, id);
+                st.setString(2, project);
+                try (var row = st.executeQuery()) {
+                  require(row.next());
+                  var delivery =
+                      new Delivery(
+                          row.getString("generation"),
+                          row.getString("receipt"),
+                          row.getString("member"),
+                          row.getString("role"),
+                          row.getString("definition"),
+                          row.getString("epoch"));
+                  String identity =
+                      hash(
+                          id,
+                          project,
+                          owner.session(),
+                          owner.root(),
+                          owner.run(),
+                          owner.task(),
+                          owner.dependency(),
+                          owner.expires(),
+                          row.getString("authority"),
+                          row.getString("creation_fingerprint"),
+                          row.getString("publication"),
+                          delivery);
+                  String proof = row.getString("proof");
+                  if (proof != null) {
+                    require(
+                        row.getString("result") != null
+                            && row.getString("submission").equals(delivery.generation()));
+                    String fingerprint = hash(delivery, row.getString("result"));
+                    require(
+                        fingerprint.equals(row.getString("fingerprint"))
+                            && proof.equals(
+                                hash(
+                                    delivery,
+                                    row.getString("admission"),
+                                    row.getString("child"),
+                                    row.getString("response"),
+                                    row.getString("digest"),
+                                    fingerprint)));
+                    require(
+                        id.equals(document(row.getString("acknowledgement")).get("request_id")));
+                  }
+                  String reviewed = row.getString("reviewed");
+                  if (reviewed != null) {
+                    var note = document(row.getString("review_note"));
+                    require(
+                        reviewed.equals(
+                            hash(id, owner.validation(), note.get("note"), note.get("satisfied"))));
+                  }
+                  String adopted = row.getString("adopted"), notified = row.getString("notified");
+                  if (adopted != null)
+                    require(
+                        reviewed != null
+                            && "VERIFIED".equals(owner.validation())
+                            && adopted.equals(
+                                hash(identity, proof, reviewed, row.getString("acknowledgement"))));
+                  if (notified != null)
+                    require(
+                        adopted != null
+                            && notified.equals(hash(adopted, owner.dependency(), owner.run())));
+                  String attempt = row.getString("attempt");
+                  String observed =
+                      row.getString(attempt == null ? "local_tokens" : "observed_tokens");
+                  var job =
+                      new DotJob(
+                          owner,
+                          delivery,
+                          identity,
+                          parentAvailable(c, owner)
+                              && row.getInt("published") == 2
+                              && (row.getString("claim") == null
+                                  || delivery.receipt().equals(row.getString("claim"))
+                                      && row.getLong("lease") > repo.clock.millis()),
+                          row.getLong("checkpoint"),
+                          row.getInt("stopped") != 0,
+                          proof,
+                          reviewed,
+                          adopted,
+                          notified,
+                          row.getString("resumed"),
+                          observed == null ? "UNKNOWN" : observed,
+                          attempt == null
+                              ? "NONE"
+                              : java.util.Objects.toString(
+                                  row.getString("operation_state"), "UNCONFIRMED"),
+                          attempt);
+                  require(!row.next());
+                  return job;
+                }
+              }
+            }));
+  }
+
+  void check(ParentBoot boot) {
+    String id = owner.id();
+    boot.dotWitness(id, "request", identity, false);
+    if (stopped) boot.dotWitness(id, "stop", identity, false);
+    else boot.requireDotAbsent(id, "stop");
+    if (proof != null) {
+      require(
+          "MATCHED"
+              .equals(boot.inspectDot(owner.project(), owner.session(), fixed.receipt(), proof)));
+    }
+    if (adopted != null) boot.dotWitness(id, "adopt", adopted, false);
+    else boot.requireDotAbsent(id, "adopt");
+    if (notified != null) boot.dotWitness(id, "notify", notified, false);
+    else boot.requireDotAbsent(id, "notify");
+  }
+
+  void mark(DotRequestRepository repo, ParentBoot boot, boolean notify) {
+    String value =
+        notify
+            ? hash(adopted, owner.dependency(), owner.run())
+            : repo.db.read(c -> {
+              try (var q = c.prepareStatement("SELECT receipt FROM dot_receipts WHERE request=?")) {
+                q.setString(1, owner.id());
+                try (var result = q.executeQuery()) {
+                  require(result.next());
+                  return hash(identity, proof, reviewed, result.getString(1));
+                }
+              }
+            });
+    boot.dotWitness(owner.id(), notify ? "notify" : "adopt", value, true);
+    repo.db.transaction(c -> {
+      require(parentAvailable(c, owner) && owner.expires() > repo.clock.millis());
+      require(
+          update(
+                  c,
+                  notify
+                      ? "UPDATE dot_members SET notified=? WHERE request=? AND stopped=0 AND notified IS NULL AND adopted IS NOT NULL"
+                      : "UPDATE dot_members SET adopted=? WHERE request=? AND stopped=0 AND adopted IS NULL AND reviewed IS NOT NULL",
+                  value,
+                  owner.id())
+              == 1);
+      repo.audit(
+          c, owner.id(), owner.project(), "rei-dot", notify ? "NOTIFY" : "ADOPT", "CONFIRMED");
+      return null;
+    });
+  }
+
+  Map<String, Object> diagnostic(String integrity) {
+    var values = new java.util.LinkedHashMap<String, Object>();
+    values.put("schema_version", 1);
+    values.put("project_id", owner.project());
+    values.put("request_id", owner.id());
+    values.put("job", fixed.receipt());
+    values.put("generation", fixed.generation());
+    values.put("delivery", "HOST");
+    values.put("member", fixed.member());
+    values.put("role", fixed.role());
+    values.put("ordinal", 0);
+    values.put("status", owner.status());
+    values.put("validation_status", owner.validation());
+    values.put("stopped", stopped);
+    values.put("response_version", proof == null ? 0 : 1);
+    values.put("adopted", adopted != null);
+    values.put("notified", notified != null);
+    values.put("resumed", resumed != null);
+    values.put("observed_tokens", usage);
+    values.put("operation", exposure);
+    values.put("attempt", attempt);
+    values.put("integrity", integrity);
+    return values;
+  }
+}

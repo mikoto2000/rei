@@ -667,6 +667,17 @@ public class PersistentCheckpointService implements AutoCloseable {
       String run,
       String previousRun,
       String untrustedSummary) {
+    return resumeForDot(project, task, revision, run, previousRun, untrustedSummary, () -> {});
+  }
+
+  public ResumeResult resumeForDot(
+      String project,
+      String task,
+      long revision,
+      String run,
+      String previousRun,
+      String untrustedSummary,
+      Runnable entry) {
     return resumeChecked(
         project,
         task,
@@ -677,7 +688,8 @@ public class PersistentCheckpointService implements AutoCloseable {
         untrustedSummary,
         false,
         false,
-        context -> {});
+        context -> {},
+        entry);
   }
 
   /** 中断した作業を引き継ぐため、確認済みを再開する。 */
@@ -692,6 +704,32 @@ public class PersistentCheckpointService implements AutoCloseable {
       boolean explicitUserResume,
       boolean rebuildInput,
       java.util.function.Consumer<String> beforeSubmit) {
+    return resumeChecked(
+        project,
+        task,
+        source,
+        expectedRevision,
+        assignedRun,
+        expectedPrevious,
+        untrustedSummary,
+        explicitUserResume,
+        rebuildInput,
+        beforeSubmit,
+        () -> {});
+  }
+
+  private ResumeResult resumeChecked(
+      String project,
+      String task,
+      AgentRunContext.RequestSource source,
+      Long expectedRevision,
+      String assignedRun,
+      String expectedPrevious,
+      String untrustedSummary,
+      boolean explicitUserResume,
+      boolean rebuildInput,
+      java.util.function.Consumer<String> beforeSubmit,
+      Runnable entry) {
     if (!checkpointsEnabled.getAsBoolean())
       throw new CheckpointException(
           CheckpointException.Code.DISABLED, "Checkpoint saving is disabled");
@@ -798,6 +836,7 @@ public class PersistentCheckpointService implements AutoCloseable {
                 prompt,
                 work -> {
                   try {
+                    entry.run();
                     if (runner != null) runner.execute(context, work);
                     else work.run();
                   } finally {

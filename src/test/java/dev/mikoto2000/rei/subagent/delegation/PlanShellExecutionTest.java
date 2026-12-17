@@ -376,6 +376,16 @@ class PlanShellExecutionTest {
     scenario(disconnect, grouped, stopped, appMode, window, false);
   }
 
+  private String dotMode;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"ok"})
+  void dotFixedReview(String mode) throws Exception {
+    dotMode = mode;
+    multi = true;
+    scenario(false, false, false, null, null, true);
+  }
+
   private String scheduleMode;
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -1775,6 +1785,11 @@ class PlanShellExecutionTest {
                 standing.replace(
                     "per-activation-attempts: 1, lifetime-attempts: 2",
                     "per-activation-attempts: 2, lifetime-attempts: 3");
+          if (dotMode != null)
+            standing =
+                standing.replace(
+                    "[local-shell, parent-run]",
+                    dotMode.equals("wrong") ? "[local-shell, scheduler]" : "[local-shell, dot]");
           if (scheduleMode != null) {
             standing =
                 standing.replace(
@@ -1960,6 +1975,17 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.dispatch(parent, parentQuota, parentRun::checkActive, input))
               .isInstanceOf(IllegalArgumentException.class);
+          if (dotMode != null) {
+            dev.mikoto2000.rei.dot.DotJobFixture.exercise(
+                root,
+                db,
+                parent,
+                boot -> fixedPlans.dot(parent, boot, input),
+                () -> wire.size() - 2,
+                dotMode,
+                true);
+            return;
+          }
           if (scheduleMode != null) {
             try (var timers = new dev.mikoto2000.rei.temporal.ScheduleFixture(root, db, parent)) {
               timers.http(

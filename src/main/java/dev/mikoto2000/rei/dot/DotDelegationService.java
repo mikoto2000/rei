@@ -22,6 +22,45 @@ public class DotDelegationService {
   /** リポジトリ。 */
   final DotRequestRepository repo;
 
+  private volatile DotHost host;
+  private final Supplier<String> shellProject;
+  private final Supplier<String> shellSession;
+
+  synchronized void install(DotHost selected) {
+    if (host != null && host.installed()) throw new DotException("HOST_ALREADY_INSTALLED");
+    host = selected;
+  }
+
+  DotHost selected(String project, String id) {
+    if (DotRequestRepository.managed(id) || !repo.hostRequest(project, id)) return null;
+    var selected = host;
+    if (selected == null) throw new DotException("HOST_NOT_SELECTED");
+    return selected;
+  }
+
+  void human(String project, String session) {
+    if (AgentRunContext.inExecutionScope()
+        || !project.equals(shellProject.get())
+        || !session.equals(shellSession.get())) throw new DotException("NOT_FOUND");
+    project(project);
+    sessions
+        .findById(session)
+        .filter(s -> project.equals(s.projectId()))
+        .orElseThrow(() -> new DotException("NOT_FOUND"));
+  }
+
+  Runnable startGate(DotRequestRepository.Owner owner, String run) {
+    DotHost selected = java.util.Objects.requireNonNull(host);
+    return () -> selected.enter(owner, run);
+  }
+
+  String policy() {
+    if (authorization == null
+        || !authorization.enforced().getAsBoolean()
+        || !properties.parentLlmEnabled()) throw new DotException("OWNER_CHANGED");
+    return authorization.fingerprint().get();
+  }
+
   /** この機能の動作設定。 */
   final DotProperties properties;
 
@@ -38,6 +77,8 @@ public class DotDelegationService {
       ProjectService projects,
       SessionRepository sessions) {
     this.repo = repo;
+    shellProject = () -> projects.currentContext().id();
+    shellSession = projects::currentSessionId;
     this.properties = properties;
     this.registeredProjects = () -> projects.registeredProjects();
     this.sessions = sessions;
@@ -172,6 +213,14 @@ public class DotDelegationService {
   /** 利用者の状態表示で用いる要求親を返す。 */
   public Map<String, Object> requestParent(
       dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution, Map<String, Object> input) {
+    return requestParent(execution, input, null, null);
+  }
+
+  Map<String, Object> requestParent(
+      dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution,
+      Map<String, Object> input,
+      String request,
+      DotRequestRepository.Delivery delivery) {
     if (!properties.parentLlmEnabled()
         || execution == null
         || ownsActiveRun == null
@@ -232,7 +281,9 @@ public class DotDelegationService {
             owner.runId(),
             owner.projectRoot().toString(),
             snapshot,
-            Duration.ofSeconds(timeout));
+            Duration.ofSeconds(timeout),
+            request,
+            delivery);
     String id = (String) accepted.get("request_id");
     try {
       var dependency =
@@ -254,7 +305,10 @@ public class DotDelegationService {
               authorization.fingerprint().get(),
               "human_input_hash",
               permit.inputHash()));
-      execution.setDotWait(history -> suspend(execution, history));
+      execution.setDotWait(history ->
+          delivery == null
+              ? suspend(execution, history)
+              : DotRequestRepository.hosted(id, () -> suspend(execution, history)));
       return repo.get(owner.projectId(), id);
     } catch (RuntimeException | Error failure) {
       repo.abandonAdmission(owner.projectId(), id);
@@ -327,18 +381,24 @@ public class DotDelegationService {
   /** 指定された対象の情報を、呼び出し元が参照できる形で返す。 */
   public Map<String, Object> get(String project, String id) {
     project(project);
+    var selected = selected(project, id);
+    if (selected != null) return selected.status(project, id);
     return repo.status(project, id);
   }
 
   /** 利用者の状態表示で用いる結果を返す。 */
   public Map<String, Object> result(String project, String id) {
     project(project);
+    var selected = selected(project, id);
+    if (selected != null) return selected.result(project, id);
     return repo.result(project, id);
   }
 
   /** 対象の実行をキャンセルする。 */
   public Map<String, Object> cancel(String project, String id) {
     project(project);
+    var selected = selected(project, id);
+    if (selected != null) return selected.stop(project, id);
     return repo.cancel(project, id);
   }
 }
