@@ -180,7 +180,11 @@ record DotJob(
             }));
   }
 
-  void check(DotInstallation boot) {
+  String claim(DotResumeService service, long version) {
+    return hash(identity, version, service.snapshot(owner, version, false));
+  }
+
+  void check(DotInstallation boot, DotResumeService service) {
     String id = owner.id();
     boot.dotWitness(id, "request", identity, false);
     if (revision == 0 && "REJECTED".equals(owner.status()))
@@ -189,7 +193,7 @@ record DotJob(
     boot.dotWitness(id, "owner", ownerKey(owner), false);
     if (stopped) boot.dotWitness(id, "stop", ownerKey(owner), false);
     else boot.requireDotAbsent(id, "stop");
-    if (revision != 0) boot.dotWitness(id, "claim", hash(identity, revision), false);
+    if (revision != 0) boot.dotWitness(id, "claim", claim(service, revision), false);
     else boot.requireDotAbsent(id, "claim");
     if ("VERIFIED".equals(owner.validation()))
       boot.dotWitness(id, "review", hash(proof, reviewed), false);

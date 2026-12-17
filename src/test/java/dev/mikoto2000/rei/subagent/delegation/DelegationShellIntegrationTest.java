@@ -127,6 +127,33 @@ class DelegationShellIntegrationTest {
     dotFixedReview(mode);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "admittedEarly",
+        "historyRewrite",
+        "receiptRewrite",
+        "timerCancelled",
+        "activatedLoss",
+        "queueState",
+        "runChanged",
+        "timerRewind",
+        "lostDispatch",
+        "oldCheckpoint",
+        "newCheckpoint",
+        "queueCancel",
+        "lostAdmission",
+        "afterEntry",
+        "enterRollback",
+        "dispatchTwice",
+        "timerCompleted",
+        "sameSize",
+        "cancelRestore"
+      })
+  void dotResumeProof(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest

@@ -117,7 +117,7 @@ public final class DotHost {
           if (repo.hostRequest(run.projectId(), id)) {
             var old = DotJob.read(repo, run.projectId(), id);
             require(old.fixed().definition().equals(def));
-            old.check(boot);
+            old.check(boot, resumes);
             return old.diagnostic("MATCHED");
           }
           boot.requireDotAbsent(id, "request");
@@ -172,15 +172,15 @@ public final class DotHost {
     long checkpoint = resumes.revision(job.owner(), false);
     require(permit.revision == 0 || checkpoint == permit.revision);
     if (decision) {
-      job.check(boot);
+      job.check(boot, resumes);
       require(permit.member.accepts());
     }
     return permit;
   }
 
   private void current(String id, Permit permit) {
-    boot.checkDotClaim(id, permit.identity, hash(permit.identity, permit.revision));
     var job = DotJob.read(repo, permit.owner.projectId(), id);
+    boot.checkDotClaim(id, permit.identity, job.claim(resumes, permit.revision));
     require("CLAIMED".equals(job.owner().status()) && live(job, false) == permit);
   }
 
@@ -200,7 +200,7 @@ public final class DotHost {
         || job.revision() != 0
         || permit.revision != 0
         || !permit.identity.equals(job.identity())) return;
-    job.check(boot);
+    job.check(boot, resumes);
     boot.requireUnopenedDot(job.fixed().receipt(), owner.run());
     String outcome = owner.expires() <= repo.clock.millis() ? "EXPIRED" : "REJECTED";
     boot.dotWitness(owner.id(), "reject", hash(job.identity(), outcome), true);
@@ -242,6 +242,7 @@ public final class DotHost {
                 throw new DotException("MEMBER_DENIED");
               }
               long revision = resumes.revision(job.owner(), false);
+              String claim = job.claim(resumes, revision);
               probe.accept("claimReady");
               try {
                 hosted(
@@ -253,7 +254,7 @@ public final class DotHost {
                             job.fixed().receipt(),
                             revision,
                             () -> {
-                              boot.dotWitness(id, "claim", hash(job.identity(), revision), true);
+                              boot.dotWitness(id, "claim", claim, true);
                               probe.accept("claimWitness");
                             }));
                 probe.accept("claimCommit");
@@ -292,7 +293,7 @@ public final class DotHost {
                 permit.owner.runId(),
                 job.owner().task(),
                 job.fixed().receipt(),
-                hash(job.identity(), permit.revision),
+                job.claim(resumes, permit.revision),
                 active);
         permit.root = root;
         try {
@@ -397,16 +398,15 @@ public final class DotHost {
           String integrity;
           var resume = new java.util.LinkedHashMap<String, Object>();
           try {
-            job.check(boot);
+            job.check(boot, resumes);
+            integrity = "UNVERIFIED";
             if (job.proof() != null) {
-              if (job.notified() != null) require(resumes.notified(job.owner()));
-              var state = intent(job);
-              var reservation = timer(job, state);
-              resume.put("resume_status", state.get("status"));
-              resume.put("reservation", reservation == null ? "NONE" : reservation.state());
-              resume.put("resumed_run_id", state.get("run"));
+              var state = inspect(job);
+              resume.put("resume_status", state.status());
+              resume.put("reservation", state.timer() == null ? "NONE" : state.timer().state());
+              resume.put("resumed_run_id", state.run());
+              if (!state.pending()) integrity = "MATCHED";
             }
-            integrity = job.proof() == null ? "UNVERIFIED" : "MATCHED";
           } catch (RuntimeException conflict) {
             integrity = "INCONSISTENT";
           }
@@ -421,10 +421,11 @@ public final class DotHost {
         boot,
         () -> {
           var job = human(project, id);
-          job.check(boot);
+          job.check(boot, resumes);
           require(job.proof() != null);
+          var state = inspect(job);
           var result = hosted(id, () -> repo.result(project, id));
-          result.putAll(job.diagnostic("MATCHED"));
+          result.putAll(job.diagnostic(state.pending() ? "UNVERIFIED" : "MATCHED"));
           return result;
         });
   }
@@ -484,47 +485,21 @@ public final class DotHost {
     return status(project, id);
   }
 
-  private Map<String, Object> intent(DotJob job) {
-    var owner = job.owner();
-    String id = owner.id();
-    var saved = hosted(id, () -> repo.intent(owner.project(), id));
-    long revision = ((Number) saved.get("revision")).longValue();
-    if (revision == 0) {
-      boot.requireDotAbsent(id, "intent");
-      require(saved.get("schedule") == null && saved.get("run") == null);
-    } else {
-      require(job.notified() != null && revision == job.revision());
-      boot.dotWitness(id, "intent", hash(job.notified(), revision), false);
-    }
-    if (saved.get("run") != null) {
-      require(saved.get("schedule") != null);
-      boot.dotWitness(
-          id, "dispatch", hash(job.notified(), saved.get("schedule"), saved.get("run")), false);
-    } else boot.requireDotAbsent(id, "dispatch");
-    if (job.resumed() != null) {
-      require(job.resumed().equals(saved.get("run")));
-      boot.dotWitness(id, "enter", hash(job.notified(), job.resumed()), false);
-    } else boot.requireDotAbsent(id, "enter");
-    return saved;
+  private DotResumption inspect(DotJob job) {
+    return DotResumption.inspect(job, repo, resumes, boot);
   }
 
-  private DotResumeService.Timer timer(DotJob job, Map<String, Object> intent) {
+  private DotResumption continuing(DotJob job) {
+    job.check(boot, resumes);
+    var state = inspect(job);
     String id = job.owner().id();
-    var timer = resumes.timer(job.owner());
-    if (timer == null) {
-      require(intent.get("schedule") == null && intent.get("run") == null);
-      boot.requireDotAbsent(id, "timer");
-      return null;
+    if (state.timer() != null
+        && java.util.Set.of("CANCELLED", "FAILED").contains(state.timer().state())) {
+      boot.dotWitness(id, "closed", DotResumption.reservation(job, state.timer()), true);
+      throw new DotException("TIMER_CLOSED");
     }
-    require(
-        job.notified() != null && ((Number) intent.get("revision")).longValue() == job.revision());
-    require(intent.get("schedule") == null || timer.id().equals(intent.get("schedule")));
-    boot.dotWitness(
-        id,
-        "timer",
-        hash(job.notified(), job.revision(), timer.id(), timer.created(), timer.due()),
-        false);
-    return timer;
+    boot.requireDotAbsent(id, "closed");
+    return state;
   }
 
   private Permit resumable(DotJob job) {
@@ -543,10 +518,8 @@ public final class DotHost {
             () -> {
               var job = human(project, id);
               require(!job.stopped() && job.notified() != null);
-              job.check(boot);
-              var saved = intent(job);
-              timer(job, saved);
-              if (!"NOT_REQUESTED".equals(saved.get("status"))) return false;
+              var saved = continuing(job);
+              if (!"NOT_REQUESTED".equals(saved.status())) return false;
               var permit = resumable(job);
               require(!permit.confirmed);
               boot.dotWitness(id, "intent", hash(job.notified(), job.revision()), true);
@@ -561,21 +534,17 @@ public final class DotHost {
             () -> {
               var job = human(project, id);
               require(!job.stopped());
-              var saved = intent(job);
-              if (!"REQUESTED".equals(saved.get("status"))) return false;
+              var saved = continuing(job);
+              if (!"REQUESTED".equals(saved.status())) return false;
               var permit = resumable(job);
               require(permit.confirmed);
-              if (timer(job, saved) != null) return false;
+              if (saved.timer() != null) return false;
               require(!permit.booking);
               permit.booking = true;
               String schedule = resumes.reserve(job.owner());
               var timer = java.util.Objects.requireNonNull(resumes.timer(job.owner()));
               require(schedule.equals(timer.id()) && "PENDING".equals(timer.state()));
-              boot.dotWitness(
-                  id,
-                  "timer",
-                  hash(job.notified(), job.revision(), timer.id(), timer.created(), timer.due()),
-                  true);
+              boot.dotWitness(id, "timer", DotResumption.reservation(job, timer), true);
               return true;
             });
     if (reserved) probe.accept("timer");
@@ -584,12 +553,13 @@ public final class DotHost {
         () -> {
           var job = human(project, id);
           require(!job.stopped());
-          var saved = intent(job);
-          if (!"REQUESTED".equals(saved.get("status"))) return null;
+          var saved = continuing(job);
+          if (!"REQUESTED".equals(saved.status())) return null;
           require(resumable(job).booking);
-          var timer = java.util.Objects.requireNonNull(timer(job, saved));
-          if (saved.get("schedule") == null) {
+          var timer = java.util.Objects.requireNonNull(saved.timer());
+          if (saved.schedule() == null) {
             require("PENDING".equals(timer.state()));
+            boot.dotWitness(id, "linked", DotResumption.reservation(job, timer), true);
             hosted(
                 id,
                 () -> {
@@ -597,8 +567,15 @@ public final class DotHost {
                   return null;
                 });
           }
-          if ("PENDING".equals(timer.state())) resumes.activate(project, timer.id());
-          else require(java.util.Set.of("SCHEDULED", "RUNNING").contains(timer.state()));
+          if ("PENDING".equals(timer.state())) {
+            resumes.activate(project, timer.id());
+            var active = java.util.Objects.requireNonNull(resumes.timer(job.owner()));
+            require(
+                active.id().equals(timer.id())
+                    && java.util.Set.of("SCHEDULED", "RUNNING").contains(active.state()));
+            boot.dotWitness(id, "activated", DotResumption.activated(job, active), true);
+            probe.accept("activated");
+          } else require(java.util.Set.of("SCHEDULED", "RUNNING").contains(timer.state()));
           return null;
         });
     return status(project, id);
@@ -610,11 +587,12 @@ public final class DotHost {
         () -> {
           var job = DotJob.read(repo, project, id);
           require(resumable(job).booking);
-          var saved = intent(job);
+          var saved = continuing(job);
           require(
-              "REQUESTED".equals(saved.get("status"))
-                  && saved.get("schedule") != null
-                  && timer(job, saved) != null);
+              "REQUESTED".equals(saved.status())
+                  && saved.schedule() != null
+                  && saved.timer() != null
+                  && "RUNNING".equals(saved.timer().state()));
           return hosted(id, work);
         });
   }
@@ -622,7 +600,30 @@ public final class DotHost {
   void dispatched(Owner owner, String timer, String run) {
     var job = DotJob.read(repo, owner.project(), owner.id());
     require(job.notified() != null && !job.stopped());
-    boot.dotWitness(owner.id(), "dispatch", hash(job.notified(), timer, run), true);
+    var active = java.util.Objects.requireNonNull(resumes.timer(owner));
+    require(
+        timer.equals(active.id()) && run.equals(active.run()) && "RUNNING".equals(active.state()));
+    boot.dotWitness(owner.id(), "dispatch", DotResumption.dispatchKey(job, active), true);
+  }
+
+  void queued(Owner owner, String run) {
+    var job = DotJob.read(repo, owner.project(), owner.id());
+    var state = continuing(job);
+    require(
+        "STARTED".equals(state.status())
+            && run.equals(state.run())
+            && permit(job).member.accepts());
+    resumes.entering(owner, run, job.revision());
+    boot.dotWitness(owner.id(), "queue", DotResumption.queueKey(job, state.timer(), resumes), true);
+  }
+
+  void admitted(Owner owner, String run) {
+    var job = DotJob.read(repo, owner.project(), owner.id());
+    var timer = java.util.Objects.requireNonNull(resumes.timer(owner));
+    require(run.equals(timer.run()));
+    String key = DotResumption.queueKey(job, timer, resumes);
+    boot.dotWitness(owner.id(), "queue", key, false);
+    boot.dotWitness(owner.id(), "admitted", hash(key, "ADMITTED"), true);
   }
 
   void enter(Owner owner, String run) {
@@ -633,22 +634,26 @@ public final class DotHost {
           var job = DotJob.read(repo, owner.project(), id);
           var permit = permit(job);
           require(job.waiting() && job.notified() != null);
-          job.check(boot);
           require(permit.member.accepts());
           require(permit.booking && job.revision() == permit.revision);
-          var saved = intent(job);
+          var saved = continuing(job);
           resumes.entering(owner, run, job.revision());
           require(
-              run.equals(saved.get("run"))
-                  && saved.get("schedule") != null
-                  && timer(job, saved) != null);
-          boot.dotWitness(id, "enter", hash(job.notified(), run), true);
+              "ADMITTED".equals(saved.status())
+                  && run.equals(saved.run())
+                  && saved.schedule() != null
+                  && saved.timer() != null);
+          boot.dotWitness(
+              id,
+              "enter",
+              hash(DotResumption.queueKey(job, saved.timer(), resumes), "ENTER"),
+              true);
           repo.transaction(c -> {
             require(
                 parentAvailable(c, owner)
                     && update(
                             c,
-                            "UPDATE dot_members SET resumed=? WHERE request=? AND stopped=0 AND resumed IS NULL AND EXISTS(SELECT 1 FROM dot_resume_intents WHERE request=? AND run=? AND status IN ('STARTED','ADMITTED'))",
+                            "UPDATE dot_members SET resumed=? WHERE request=? AND stopped=0 AND resumed IS NULL AND EXISTS(SELECT 1 FROM dot_resume_intents WHERE request=? AND run=? AND status='ADMITTED')",
                             run,
                             id,
                             id,

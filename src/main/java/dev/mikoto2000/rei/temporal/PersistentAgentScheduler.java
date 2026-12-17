@@ -922,6 +922,47 @@ public class PersistentAgentScheduler
   }
 
   /** 過去の記録を、条件に従って参照できる形で返す。 */
+  /** One-shot timer only. Keep operation history types in the scheduler. */
+  public List<Long> singleFireEvidence(Entry expected) {
+    return transaction.execute(tx -> {
+      var id = expected.task().id();
+      String project = expected.projectId();
+      if (!get(project, id).equals(expected)
+          || db.sql(
+                  """
+                  SELECT EXISTS(SELECT id FROM agent_schedule_events WHERE id=?
+                  UNION ALL SELECT id FROM agent_schedule_intervals WHERE id=?
+                  UNION ALL SELECT id FROM agent_schedule_crons WHERE id=?)
+                  """)
+              .params(id, id, id)
+              .query(Boolean.class)
+              .single()) throw new IllegalStateException("Timer changed");
+      var events = history(project, id);
+      var states = new java.util.ArrayList<>(List.of("PENDING"));
+      boolean fired = expected.runId() != null;
+      if (!"PENDING".equals(expected.status())
+          && !(events.size() == 2 && "CANCELLED".equals(expected.status()) && !fired))
+        states.add("SCHEDULED");
+      if (fired) states.add("RUNNING");
+      if (Set.of("CANCELLED", "FAILED", "COMPLETED").contains(expected.status()))
+        states.add(expected.status());
+      if (!states.getLast().equals(expected.status()) || states.size() != events.size())
+        throw new IllegalStateException("Timer history changed");
+      for (int i = 0; i < states.size(); i++) {
+        var event = events.get(i);
+        String detail =
+            switch (states.get(i)) {
+              case "RUNNING" -> expected.runId();
+              case "FAILED", "COMPLETED", "CANCELLED" -> expected.outcome();
+              default -> "";
+            };
+        if (!event.status().equals(states.get(i)) || !event.detail().equals(detail))
+          throw new IllegalStateException("Timer content changed");
+      }
+      return events.stream().map(e -> e.timestamp().toEpochMilli()).toList();
+    });
+  }
+
   public List<History> history(String project, String id) {
     get(project, id);
     return db.sql("SELECT * FROM agent_schedule_history WHERE id=? ORDER BY sequence")

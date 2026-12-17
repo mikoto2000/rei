@@ -53,6 +53,15 @@ public class DotDelegationService {
     java.util.Objects.requireNonNull(host).dispatched(owner, timer, run);
   }
 
+  Runnable queueGate(DotRequestRepository.Owner owner, String run) {
+    DotHost selected = java.util.Objects.requireNonNull(host);
+    return () -> selected.queued(owner, run);
+  }
+
+  void admitted(DotRequestRepository.Owner owner, String run) {
+    java.util.Objects.requireNonNull(host).admitted(owner, run);
+  }
+
   Runnable startGate(DotRequestRepository.Owner owner, String run) {
     DotHost selected = java.util.Objects.requireNonNull(host);
     return () -> selected.enter(owner, run);

@@ -58,11 +58,14 @@ public final class DotResumeService {
       String run,
       String previousRun,
       String summary,
+      Runnable beforeQueue,
       Runnable gate) {}
 
   private final BiFunction<String, String, String> scheduleResume;
 
-  record Timer(String id, long created, long due, String state, String run) {}
+  record Timer(String id, long created, long due, String state, String run, List<Long> history) {}
+
+  private final PersistentCheckpointRepository revisions;
 
   private final java.util.function.Function<DotRequestRepository.Owner, List<Timer>> timers;
   private final BiConsumer<String, String> activateSchedule;
@@ -94,6 +97,7 @@ public final class DotResumeService {
       dev.mikoto2000.rei.core.policy.ToolPermissionProperties permissions,
       Clock clock) {
     this.dependencies = dependencies;
+    this.revisions = checkpoints;
     this.repo = repo;
     this.delegation = delegation;
     this.findCheckpoint = (project, task) -> checkpoints.get(project, task);
@@ -109,6 +113,7 @@ public final class DotResumeService {
                     request.run(),
                     request.previousRun(),
                     request.summary(),
+                    request.beforeQueue(),
                     request.gate())
                 .runId();
     this.scheduleResume =
@@ -129,7 +134,8 @@ public final class DotResumeService {
                       e.task().createdAt().toEpochMilli(),
                       e.task().executeAt().toEpochMilli(),
                       e.status(),
-                      e.runId()))
+                      e.runId(),
+                      schedules.singleFireEvidence(e)))
               .toList();
         };
     this.activateSchedule = (project, id) -> schedules.activate(project, id);
@@ -234,10 +240,30 @@ public final class DotResumeService {
     return state;
   }
 
+  String snapshot(DotRequestRepository.Owner owner, long version, boolean head) {
+    return revisions.revisionDigest(owner.project(), owner.task(), version, head);
+  }
+
+  boolean queued(DotRequestRepository.Owner owner, String run) {
+    var registry = runs.getIfAvailable();
+    if (registry == null) return false;
+    var saved = registry.get(run);
+    var context = saved.context();
+    DotJob.require(
+        run.equals(context.runId())
+            && owner.project().equals(context.projectId())
+            && owner.session().equals(context.conversationId())
+            && owner.root().equals(context.projectRoot().toString())
+            && context.mode() == AgentRunContext.Mode.READ_ONLY
+            && !context.voiceInput());
+    return saved.status() == RunStatus.QUEUED;
+  }
+
   void entering(DotRequestRepository.Owner owner, String run, long revision) {
     var state = ownedCheckpoint(owner, true);
     DotJob.require(
-        state.runId().equals(run)
+        queued(owner, run)
+            && state.runId().equals(run)
             && owner.run().equals(state.resumedFromRunId())
             && state.resumedFromRevision() == revision
             && state.revision() == revision + 1
@@ -400,10 +426,14 @@ public final class DotResumeService {
                       + "; request_id="
                       + id,
                   DotRequestRepository.managed(id)
+                      ? delegation.queueGate(owner, entry.runId())
+                      : () -> {},
+                  DotRequestRepository.managed(id)
                       ? delegation.startGate(owner, entry.runId())
                       : () -> {}));
       if (!resumedRun.equals(entry.runId())) throw new DotException("RESUME_OWNER_CHANGED");
       repo.finishResume(owner.project(), id, "ADMITTED");
+      if (DotRequestRepository.managed(id)) delegation.admitted(owner, entry.runId());
       return ChatExecutionResult.success(
           "Checkpoint continuation admitted; completion is tracked separately", false);
     } catch (RuntimeException | Error failure) {

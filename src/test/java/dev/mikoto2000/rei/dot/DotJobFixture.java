@@ -799,7 +799,7 @@ public final class DotJobFixture {
       assertTrue(queue.isEmpty());
       return;
     }
-    if (Set.of("timerLoss", "intentLoss").contains(mode))
+    if (Set.of("timerLoss", "intentLoss", "activatedLoss").contains(mode))
       assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
     service.resume(project, id, yes);
     assertEquals(
@@ -825,7 +825,49 @@ public final class DotJobFixture {
       assertTrue(scheduler.claimDue().isEmpty());
       return;
     }
+    var writer = dev.mikoto2000.rei.temporal.ScheduleFixture.writer(database);
+    String timerId =
+        scheduler
+            .createdByRun(
+                project, owner.projectRoot().toString(), owner.conversationId(), owner.runId())
+            .getFirst()
+            .task()
+            .id();
+    if (mode.equals("timerCancelled") || mode.equals("cancelRestore")) {
+      scheduler.cancel(project, timerId);
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      if (mode.equals("cancelRestore")) {
+        writer.sql("UPDATE agent_schedules SET status='SCHEDULED'").update();
+        writer.sql("DELETE FROM agent_schedule_history WHERE status='CANCELLED'").update();
+        var restored = scheduler.claimDue().orElseThrow();
+        assertThrows(RuntimeException.class, () -> service.dispatch(restored));
+      }
+      assertTrue(queue.isEmpty());
+      return;
+    }
+    if (Set.of("admittedEarly", "historyRewrite", "receiptRewrite", "sameSize").contains(mode)) {
+      if (mode.equals("admittedEarly"))
+        execute(db, "UPDATE dot_resume_intents SET status='ADMITTED'");
+      if (mode.equals("historyRewrite"))
+        writer
+            .sql("UPDATE agent_schedule_history SET detail='other' WHERE status='SCHEDULED'")
+            .update();
+      if (mode.equals("sameSize"))
+        writer
+            .sql("UPDATE agent_schedule_history SET timestamp=timestamp+1 WHERE status='PENDING'")
+            .update();
+      if (mode.equals("receiptRewrite"))
+        execute(db, "UPDATE dot_receipts SET receipt=json_set(receipt,'$.receipt_id','other')");
+      assertEquals("INCONSISTENT", service.status(project, id).get("integrity"));
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      assertThrows(
+          RuntimeException.class, () -> service.dispatch(scheduler.claimDue().orElseThrow()));
+      assertTrue(queue.isEmpty());
+      return;
+    }
     var entry = scheduler.claimDue().orElseThrow();
+    if (mode.equals("queueState"))
+      assertEquals("UNVERIFIED", service.status(project, id).get("integrity"));
     if (mode.equals("reserved")) {
       delegation.cancel(project, id);
       assertThrows(RuntimeException.class, () -> service.dispatch(entry));
@@ -840,6 +882,57 @@ public final class DotJobFixture {
     }
     assertTrue(service.dispatch(entry).success());
     assertEquals(1, queue.size());
+    if (mode.equals("dispatchTwice")) {
+      assertThrows(RuntimeException.class, () -> service.dispatch(entry));
+      assertEquals(1, queue.size());
+    }
+    if (mode.equals("timerCompleted")) scheduler.finish(entry, "COMPLETED", "admitted");
+    if (mode.equals("queueState")) {
+      assertEquals("UNVERIFIED", service.status(project, id).get("integrity"));
+      assertEquals(false, service.status(project, id).get("resumed"));
+    }
+    if (Set.of(
+            "runChanged",
+            "timerRewind",
+            "oldCheckpoint",
+            "newCheckpoint",
+            "queueCancel",
+            "lostAdmission",
+            "lostDispatch",
+            "enterRollback")
+        .contains(mode)) {
+      if (mode.equals("timerRewind")) {
+        writer.sql("UPDATE agent_schedules SET status='SCHEDULED',run=NULL").update();
+        writer.sql("DELETE FROM agent_schedule_history WHERE status='RUNNING'").update();
+      }
+      if (mode.equals("runChanged")) {
+        writer.sql("UPDATE agent_schedules SET run='other'").update();
+        writer
+            .sql("UPDATE agent_schedule_history SET detail='other' WHERE status='RUNNING'")
+            .update();
+      }
+      if (mode.equals("lostDispatch"))
+        execute(db, "UPDATE dot_resume_intents SET status='REQUESTED',run=NULL");
+      if (mode.equals("lostAdmission"))
+        execute(db, "UPDATE dot_resume_intents SET status='STARTED'");
+      if (mode.equals("queueCancel")) runs.transition(entry.runId(), RunStatus.CANCELLED, null);
+      if (mode.equals("enterRollback"))
+        execute(
+            db,
+            "CREATE TRIGGER fail_enter BEFORE UPDATE OF resumed ON dot_members BEGIN SELECT RAISE(ABORT,'no entry'); END");
+      if (mode.endsWith("Checkpoint"))
+        changeC(
+            "UPDATE checkpoint_revisions SET snapshot=snapshot||' ' WHERE revision=(SELECT revision FROM checkpoint_heads)-"
+                + (mode.equals("oldCheckpoint") ? "1" : "0"));
+      assertThrows(RuntimeException.class, queue.removeFirst()::run);
+      assertTrue(started.isEmpty());
+      if (!mode.equals("queueCancel"))
+        assertEquals("INCONSISTENT", service.status(project, id).get("integrity"));
+      assertThrows(RuntimeException.class, () -> service.dispatch(entry));
+      assertEquals(0, rows(db, "dot_members WHERE resumed IS NOT NULL"));
+      assertEquals(1, rows(db, "dot_audit WHERE operation='RESUME' AND outcome='ADMITTED'"));
+      return;
+    }
     if (mode.equals("workerRestore") || mode.equals("parentCancel")) {
       if (mode.equals("workerRestore"))
         execute(db, "UPDATE dot_resume_intents SET revision=revision+1");
@@ -856,6 +949,13 @@ public final class DotJobFixture {
     }
     queue.removeFirst().run();
     assertEquals(1, started.size());
+    if (mode.equals("afterEntry")) {
+      assertEquals("MATCHED", service.status(project, id).get("integrity"));
+      execute(db, "UPDATE dot_resume_intents SET status='STARTED'");
+      assertEquals("INCONSISTENT", service.status(project, id).get("integrity"));
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      assertTrue(queue.isEmpty());
+    }
     assertEquals(AgentRunContext.Mode.READ_ONLY, started.getFirst().mode());
     assertTrue(scheduler.claimDue().isEmpty());
     assertEquals(
@@ -864,7 +964,13 @@ public final class DotJobFixture {
             db,
             "dot_members WHERE adopted IS NOT NULL AND notified IS NOT NULL AND resumed IS NOT NULL"));
     assertEquals(1, rows(db, "dot_receipts"));
-    assertEquals(1, rows(db, "dot_resume_intents WHERE status='ADMITTED'"));
+    assertEquals(
+        1,
+        rows(
+            db,
+            "dot_resume_intents WHERE status='"
+                + (mode.equals("afterEntry") ? "STARTED" : "ADMITTED")
+                + "'"));
     for (String event : List.of("CLAIM", "VERIFY", "ADOPT", "NOTIFY"))
       assertEquals(1, rows(db, "dot_audit WHERE operation='" + event + "'"), event);
     assertEquals(1, rows(db, "dot_requests"));

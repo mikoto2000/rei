@@ -206,6 +206,32 @@ public class PersistentCheckpointRepository {
     }
   }
 
+  public String revisionDigest(String project, String task, long revision, boolean head) {
+    // An exact row, never the fallback to an older decodable checkpoint.
+    var saved =
+        db.sql(
+                """
+                SELECT r.event,r.snapshot,r.created FROM checkpoint_revisions r
+                JOIN checkpoint_heads h ON h.project=r.project AND h.task=r.task
+                JOIN checkpoint_event_keys k ON k.project=r.project AND k.task=r.task AND k.event=r.event
+                WHERE r.project=? AND r.task=? AND r.revision=? AND h.revision>=r.revision
+                  AND (?=0 OR h.revision=r.revision)
+                """)
+            .params(project, task, revision, head ? 1 : 0)
+            .query((r, n) -> List.of(r.getString(1), r.getString(2), r.getString(3)))
+            .single();
+    try {
+      var digest = java.security.MessageDigest.getInstance("SHA-256");
+      for (var field : saved) {
+        digest.update(field.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        digest.update((byte) 0);
+      }
+      return java.util.HexFormat.of().formatHex(digest.digest());
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
   public PersistentCheckpoint get(String project, String task) {
     CheckpointException invalid = null;
     try (var rows = rows(project, task)) {

@@ -678,6 +678,19 @@ public class PersistentCheckpointService implements AutoCloseable {
       String previousRun,
       String untrustedSummary,
       Runnable entry) {
+    return resumeForDot(
+        project, task, revision, run, previousRun, untrustedSummary, () -> {}, entry);
+  }
+
+  public ResumeResult resumeForDot(
+      String project,
+      String task,
+      long revision,
+      String run,
+      String previousRun,
+      String untrustedSummary,
+      Runnable beforeQueue,
+      Runnable entry) {
     return resumeChecked(
         project,
         task,
@@ -688,7 +701,7 @@ public class PersistentCheckpointService implements AutoCloseable {
         untrustedSummary,
         false,
         false,
-        context -> {},
+        context -> beforeQueue.run(),
         entry);
   }
 
