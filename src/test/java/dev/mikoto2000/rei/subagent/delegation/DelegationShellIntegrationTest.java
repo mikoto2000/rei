@@ -125,7 +125,7 @@ class DelegationShellIntegrationTest {
         "missingPermit",
         "badService",
         "badDelegator",
-        "badPolicy"
+        "changing","changingNext","badPolicy"
       })
   void scheduledLocalUsesTheOriginalReceipt(String mode) throws Exception {
     scheduleMode = mode;

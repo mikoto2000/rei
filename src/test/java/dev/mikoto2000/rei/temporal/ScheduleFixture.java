@@ -324,6 +324,32 @@ public final class ScheduleFixture implements AutoCloseable {
         assertThat(f.count(CHILDREN + " AND adopted=1")).isOne();
         return;
       }
+      if(mode.startsWith("changing")){
+        f.schedule(review);
+        int previous=mode.equals("changingNext")?1:0;
+        if(previous==1) { f.dispatcher.tick(); f.now=f.now.plusSeconds(60); }
+        var changing=new java.util.concurrent.CountDownLatch(1);
+        var done=new java.util.concurrent.CompletableFuture<Void>();
+        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()){
+          var worker=pool.submit(()->f.boot.change(()->{
+            changing.countDown();
+            done.join();
+            return true;
+          }));
+          try{
+            assertThat(changing.await(15,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            f.dispatcher.tick();
+          }finally{done.complete(null);}
+          assertThat(worker.get(15,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(f.count(ROOTS)).isEqualTo(previous);
+        assertThat(calls).hasValue(previous);
+        assertThat(f.service.show(f.id)).containsEntry("status","FAILED").containsEntry("held",false);
+        f.schedule(review);
+        f.dispatcher.tick();
+        assertThat(calls).hasValue(previous+1);
+        return;
+      }
       f.cron = mode.equals("cron");
       f.schedule(review);
       if (java.util.Set.of(
