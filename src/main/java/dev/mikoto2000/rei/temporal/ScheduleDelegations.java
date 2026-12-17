@@ -55,6 +55,9 @@ public final class ScheduleDelegations {
   private final Executor executor;
   private volatile ParentCommands.Installation reader;
   private final Map<String, Permit> permits = new ConcurrentHashMap<>();
+  // This is an inert proposal, never a permit. It is retained only by the originating live Host.
+  private record Handoff(Permit from,Firing completed,Definition next){}
+  private final Map<String,Handoff> proposed=new ConcurrentHashMap<>();
   private final Map<String, Delivery> active = new ConcurrentHashMap<>();
 
   public ScheduleDelegations(
@@ -77,6 +80,8 @@ public final class ScheduleDelegations {
   /** A replacement boot can only inspect the old receipts. */
   public synchronized void attach(ParentCommands.Installation next) {
     require(next.installed() && next.uses(c.source) && (reader == null || !reader.installed()));
+    proposed.clear();
+    permits.clear();
     reader = next;
   }
 
@@ -236,6 +241,7 @@ public final class ScheduleDelegations {
     require(List.of("PENDING", "ARMED").contains(entry.status()));
     ScopedValue.where(c.internal, true)
         .run(() -> transition.apply(entry.projectId(), id, entry.status(), "CANCELLED"));
+    proposed.remove(id);
     permits.remove(id);
   }
 
@@ -414,7 +420,9 @@ public final class ScheduleDelegations {
     var permit = permits.get(id);
     report.put(
         "selected",
-        permit != null
+        List.of("PENDING","ARMED","RUNNING").contains(entry.status())
+            && permit != null
+            && c.clock.millis()<def.expires()
             && permit.installation() == reader
             && reader.installed()
             && def.equals(permit.expected()));
@@ -429,6 +437,7 @@ public final class ScheduleDelegations {
     var f = firing(id, run);
     if (List.of("RESULT", "ACK").contains(f.state()) && "MATCHED".equals(integrity(entry, f)))
       finish(entry, f);
+    if ("COMPLETED".equals(f.state()) && f.receipt().equals(c.binding(id).previous())) publish(id);
     return show(id);
   }
 
@@ -466,14 +475,17 @@ public final class ScheduleDelegations {
       require(f.equals(firing(id, run)));
       recordHistory.append(id, "FAILED", "uncertain_run_reconciled");
     });
+    proposed.remove(id);
     permits.remove(id);
   }
 
   private void finish(Entry entry, Firing f) {
     require(f.run().equals(entry.runId()) && "MATCHED".equals(integrity(entry, f)));
     var original = c.binding(f.id());
+    var selected=permits.get(f.id());
     var next =
         c.tx.execute(status -> {
+          require(status.isNewTransaction());
           require(
               c.db
                       .sql(
@@ -485,15 +497,44 @@ public final class ScheduleDelegations {
           c.check(entry, original);
           require(firing(f.id(), f.run()).proof().equals(f.proof()));
           ScopedValue.where(c.internal, true).run(() -> completed.accept(entry, f.receipt()));
-          return c.binding(f.id());
+          var candidate=c.binding(f.id());
+          if(selected!=null && selected.expected().equals(original)
+              && selected.installation()==reader && candidate.generation()==original.generation()+1){
+            proposed.put(f.id(),new Handoff(selected,firing(f.id(),f.run()),candidate));
+          }
+          return candidate;
         });
-    // Publish the exact next due and remaining generation only after the writer acknowledged it.
-    permits.computeIfPresent(
-        f.id(),
-        (id, old) ->
-            original.equals(old.expected()) && next.generation() == original.generation() + 1
-                ? new Permit(old.owner(), old.installation(), old.review(), id, next)
-                : null);
+    if(next.equals(original)){
+      if(selected!=null) permits.remove(f.id(),selected);
+    } else publish(f.id());
+  }
+
+  // The finishing worker, reconcile and a racing next delivery use the same comparison.
+  // Never inspect a candidate through the transaction that wrote it.
+  private void publish(String id){
+    var pending=proposed.get(id);
+    if(pending==null) return;
+    var old=pending.from();
+    if(old!=permits.get(id) || old.installation()!=reader || !reader.installed()) return;
+    require(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
+    var def=c.binding(id);
+    if(!pending.next().equals(def)) return;
+    var prior=pending.completed();
+    var entry=c.entry(old.owner().projectId(),id);
+    if(!List.of("ARMED","RUNNING").contains(entry.status())) return;
+    c.check(entry,def);
+    require("COMPLETED".equals(prior.state()) && prior.equals(firing(id,prior.run()))
+        && prior.receipt().equals(def.previous()) && prior.generation()+1==def.generation()
+        && "MATCHED".equals(integrity(entry,prior)));
+    var next=new Permit(old.owner(),old.installation(),old.review(),id,def);
+    try{
+      authorized(next,def);
+    } catch(RuntimeException denied){
+      permits.remove(id,old);
+      proposed.remove(id,pending);
+      return;
+    }
+    if(permits.replace(id,old,next)) proposed.remove(id,pending);
   }
 
   void dispatch(Entry entry, Runnable released) {
@@ -539,7 +580,7 @@ public final class ScheduleDelegations {
   private final class Delivery {
     private final Entry entry;
     private final String id;
-    private final Permit permit;
+    private Permit permit;
     private final Definition def;
     private volatile boolean closing;
     private ParentCommands.Batch parent;
@@ -548,7 +589,6 @@ public final class ScheduleDelegations {
     Delivery(Entry entry) {
       this.entry = entry;
       id = entry.task().id();
-      permit = permits.get(id);
       def = c.binding(id);
       expected = firing(id, entry.runId());
     }
@@ -611,6 +651,7 @@ public final class ScheduleDelegations {
             recordHistory.append(id,"REJECTED",result.receipt());
           });
         });
+        proposed.remove(id);
         permits.remove(id);
         return true;
       } catch(RuntimeException unverified){
@@ -630,6 +671,8 @@ public final class ScheduleDelegations {
           != 1) return;
       try {
         expected = firing(id, entry.runId());
+        publish(id);
+        permit=permits.get(id);
         current();
         verifyHistory();
         var review = permit.review();

@@ -33,9 +33,9 @@ public final class ScheduleFixture implements AutoCloseable {
   final PersistentAgentScheduler timers;
   final AgentScheduleDispatcher dispatcher;
   final ScheduleDelegations service;
-  Instant now = Instant.parse("2026-12-17T00:00:00Z");
+  volatile Instant now = Instant.parse("2026-12-17T00:00:00Z");
   boolean cron;
-  boolean revoked;
+  volatile boolean revoked;
   AgentRunContext viewer;
   String id;
 
@@ -303,6 +303,10 @@ public final class ScheduleFixture implements AutoCloseable {
         assertThat(calls).hasValue(1);
         return;
       }
+      if(mode.equals("publish") || mode.endsWith("Publish")){
+        f.handoffRace(mode,calls);
+        return;
+      }
       if (mode.equals("reply")) {
         var failure = new java.util.concurrent.atomic.AtomicBoolean();
         f.timers.receipts.tx.setTransactionManager(
@@ -310,14 +314,15 @@ public final class ScheduleFixture implements AutoCloseable {
               @Override
               protected void doCommit(
                   org.springframework.transaction.support.DefaultTransactionStatus status) {
-                super.doCommit(status);
-                if (!failure.get()
+                boolean finish = !failure.get()
                     && f.c
                             .sql(
                                 "SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'")
                             .query(Integer.class)
                             .single()
-                        == 1) {
+                        == 1;
+                super.doCommit(status);
+                if (finish) {
                   failure.set(true);
                   throw new IllegalStateException("finish reply lost");
                 }
@@ -337,6 +342,59 @@ public final class ScheduleFixture implements AutoCloseable {
       }
       f.localScenario(mode, calls);
     }
+  }
+
+  private void handoffRace(String mode,AtomicInteger calls) throws Exception{
+    var committed=new java.util.concurrent.CountDownLatch(1);
+    var release=new java.util.concurrent.CompletableFuture<Void>();
+    var first=new java.util.concurrent.atomic.AtomicBoolean(true);
+    timers.receipts.tx.setTransactionManager(new org.springframework.jdbc.datasource.DataSourceTransactionManager(source){
+      @Override protected void doCommit(org.springframework.transaction.support.DefaultTransactionStatus status){
+        boolean finish=first.get() && c.sql("SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'").query(Integer.class).single()==1;
+        super.doCommit(status);
+        if(finish && first.compareAndSet(true,false)){
+          committed.countDown();
+          release.join();
+        }
+      }
+    });
+    try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()){
+      var work=pool.submit(dispatcher::tick);
+      try{
+        assertThat(committed.await(30,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(service.show(id)).containsEntry("selected",false).containsEntry("remaining",1);
+        now=now.plusSeconds(60);
+        switch(mode){
+          case "publish" -> {
+            var second=new PersistentAgentScheduler(source,timers.receipts.clock);
+            second.install(service);
+            new AgentScheduleDispatcher(second,new AgentSchedulerProperties(true),new ToolPermissionProperties(true,null,null,null),
+              (entry,done)->{throw new AssertionError();}).tick();
+            assertThat(calls).hasValue(2);
+          }
+          case "cancelPublish" -> service.cancel(id);
+          case "expirePublish" -> now=now.plusSeconds(3600);
+          case "revokePublish" -> revoked=true;
+          case "proofPublish" -> c.sql("DELETE FROM agent_schedule_history WHERE status='COMPLETED'").update();
+          case "bootPublish" -> {
+            boot.close();
+            boot=new ParentBoot(db,checkpoints.parentOrigin(),proof);
+            service.attach(boot);
+          }
+          default -> throw new AssertionError(mode);
+        }
+      } finally { release.complete(null); }
+      work.get(30,java.util.concurrent.TimeUnit.SECONDS);
+    }
+    var run=c.sql(RUN).query(String.class).single();
+    if(!mode.equals("proofPublish")) service.reconcile(id,run);
+    assertThat(service.show(id)).containsEntry("selected",false);
+    dispatcher.tick();
+    int expected=mode.equals("publish")?2:1;
+    assertThat(calls).hasValue(expected);
+    assertThat(count(ROOTS)).isEqualTo(expected);
+    assertThat(count(CHILDREN+" AND local_calls=1 AND local_reserved=1 AND adopted=1")).isEqualTo(expected);
+    assertThat(timers.receipts.rule(id).remaining()).isEqualTo(2-expected);
   }
 
   private void checkShell(String run) {

@@ -97,6 +97,7 @@ class DelegationShellIntegrationTest {
         "future",
         "denied",
         "reply",
+        "publish", "cancelPublish", "expirePublish", "revokePublish", "bootPublish", "proofPublish",
         "prior"
       })
   void scheduledLocalUsesTheOriginalReceipt(String mode) throws Exception {
