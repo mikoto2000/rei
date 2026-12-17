@@ -29,6 +29,7 @@ import java.util.function.Function;
 public final class PlanAppServerRpc {
   /** Bind only verified identities and put each external mutation behind its host fence. */
   public interface Journal {
+    default HostToolRequest.Handler disclosure(){return null;}
     void submit(String method, Runnable send);
 
     void accepted(String method, String id);
@@ -144,6 +145,69 @@ public final class PlanAppServerRpc {
 
   /** 待機中Refusal。 */
   private Object pendingRefusal;
+  private HostToolRequest.Handler disclosure;
+  private HostToolRequest requested;
+  private String startedCall;
+  private String responseFrame;
+  private boolean accepted;
+
+  private void live(){
+    check();
+    HostToolRequest.check(((HostToolRequest.Channel) session).outstanding(requested));
+  }
+
+  // Keep polling the original connection during human review. Only silence permits handoff.
+  private void pending(){
+    live();
+    String line=session.poll(Duration.ofNanos(Math.max(1,Math.min(20000000L,deadline-nanoTime.getAsLong()))));
+    if(line==null) throw ChatGptException.of(TRANSPORT);
+    if(!line.isEmpty()){
+      pendingTurnFrames.addLast(decode(line));
+      return;
+    }
+    live();
+    boolean wrote=disclosure.advance(this::live,frame->{
+      live();
+      HostToolRequest.check(responseFrame==null);
+      responseFrame=frame;
+      session.send(frame);
+    });
+    HostToolRequest.check(wrote==(responseFrame!=null));
+    if(wrote) readCount++;
+  }
+
+  private void request(JsonNode frame){
+    HostToolRequest parsed=HostToolRequest.read(frame,thread,turn);
+    HostToolRequest.check(parsed.call().equals(startedCall));
+    if(requested!=null){
+      HostToolRequest.check(requested.equals(parsed));
+      return;
+    }
+    requested=parsed;
+    live();
+    disclosure.receive(parsed);
+  }
+
+  private void item(String method,JsonNode p){
+    var item=p.path("item");
+    var type=item.path("type").asText();
+    if(Set.of("userMessage","reasoning","agentMessage").contains(type))return;
+    HostToolRequest.check("dynamicToolCall".equals(type)&&thread.equals(p.path("threadId").textValue())&&turn.equals(p.path("turnId").textValue())&&HostToolRequest.tool(item));
+    String call=id(item.path("id"));
+    if(method.equals("item/started")){
+      HostToolRequest.check((startedCall==null||startedCall.equals(call))&&"inProgress".equals(item.path("status").textValue()));
+      startedCall=call;
+    }else{
+      HostToolRequest.check(requested!=null&&requested.call().equals(call)&&responseFrame!=null
+          &&item.path("success").isBoolean()&&item.path("success").booleanValue()&&"completed".equals(item.path("status").textValue()));
+      try{
+        HostToolRequest.check(json.readTree(responseFrame).at("/result/contentItems").equals(item.path("contentItems")));
+      }catch(java.io.IOException bad){throw ChatGptException.of(PROTOCOL);}
+      if(!accepted) disclosure.accepted();
+      accepted=true;
+    }
+  }
+
 
   /** 要求された処理を実行する。 */
   public Outcome execute(
@@ -186,12 +250,14 @@ public final class PlanAppServerRpc {
       Function<String, String> reader,
       int maxReads,
       java.util.function.IntConsumer onUsage) {
+    disclosure=journal==null?null:journal.disclosure();
     session = channel;
     stop = cancelled;
     limit = receiveLimit;
     deadline = nanoTime.getAsLong() + timeout.toNanos();
     try {
       check();
+      if(disclosure!=null)HostToolRequest.check(session instanceof HostToolRequest.Channel && "0.162.1".equals(version)&&maxReads==0);
       var initialized =
           call(
               1,
@@ -234,7 +300,7 @@ public final class PlanAppServerRpc {
                   "baseInstructions",
                   instructions,
                   "dynamicTools",
-                  maxReads == 0
+                  disclosure!=null?HostToolRequest.declaration():maxReads == 0
                       ? List.of()
                       : List.of(
                           Map.of(
@@ -286,6 +352,10 @@ public final class PlanAppServerRpc {
         throw ChatGptException.of(PROTOCOL);
       if (journal != null) journal.accepted("turn/start", turn);
       for (; ; ) {
+        if (pendingTurnFrames.isEmpty() && requested!=null && responseFrame==null){
+          pending();
+          continue;
+        }
         if (pendingTurnFrames.isEmpty()) pendingTurnFrames.addLast(next());
         // Revocation can race with poll. Retain its frame for evidence-only draining.
         if (journal != null) check();
@@ -297,6 +367,12 @@ public final class PlanAppServerRpc {
           throw ChatGptException.of(PROTOCOL);
         if (p.has("turnId") && !turn.equals(p.path("turnId").asText()))
           throw ChatGptException.of(PROTOCOL);
+        if(disclosure!=null) {
+          if(frame.has("id")){request(frame);continue;}
+          if(method.equals("item/started")||method.equals("item/completed"))item(method,p);
+          if(method.equals("serverRequest/resolved")||method.equals("error")||method.equals("item/tool/call")
+             ||method.equals("turn/started")&&!turn.equals(p.path("turn").path("id").textValue()))throw ChatGptException.of(PROTOCOL);
+        }
         if (frame.has("id")) {
           if ((!frame.path("id").isIntegralNumber() && !frame.path("id").isTextual())
               || !thread.equals(p.path("threadId").asText())
@@ -382,6 +458,11 @@ public final class PlanAppServerRpc {
           if (journal != null && Set.of("completed", "interrupted", "failed").contains(status))
             journal.observe(null, status, null);
           if (status.equals("completed") && denied == 0) {
+            if(disclosure!=null){
+              HostToolRequest.check(accepted&&requested!=null);
+              var endpoint=(HostToolRequest.Channel)session;
+              disclosure.completed(endpoint.covers(turn,requested.call(),"parent"),endpoint.covers(turn,requested.call(),"response"));
+            }
             String answer = null;
             for (var item : terminal.path("items")) {
               if (journal != null
@@ -428,7 +509,7 @@ public final class PlanAppServerRpc {
     } catch (ChatGptException e) {
       if (!dispatched) throw e;
       interrupt();
-      if ((e.code() == CANCELLED || e.code() == TIMEOUT || e.code() == PERMISSION_DENIED)
+      if ((disclosure!=null||e.code() == CANCELLED || e.code() == TIMEOUT || e.code() == PERMISSION_DENIED)
           && turn != null) {
         long until = System.nanoTime() + 500_000_000L;
         while (System.nanoTime() < until)
@@ -437,7 +518,7 @@ public final class PlanAppServerRpc {
             if (!pendingTurnFrames.isEmpty()) {
               n = pendingTurnFrames.removeFirst();
             } else {
-              String line = session.poll(Duration.ofMillis(50));
+              String line = session.poll(Duration.ofNanos(Math.max(1, Math.min(50000000L,until-System.nanoTime()))));
               if (line == null) break;
               if (line.isEmpty()) continue;
               if (line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 65536) break;
@@ -572,6 +653,10 @@ public final class PlanAppServerRpc {
       long remaining = deadline - nanoTime.getAsLong();
       line = session.poll(Duration.ofNanos(Math.max(1, Math.min(50_000_000L, remaining))));
     } while ("".equals(line));
+    return decode(line);
+  }
+
+  private JsonNode decode(String line) {
     if (line == null) throw ChatGptException.of(TRANSPORT);
     bytes = Math.addExact(bytes, line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
     if (bytes > limit || ++events > 4096) throw ChatGptException.of(RECEIVE_LIMIT);

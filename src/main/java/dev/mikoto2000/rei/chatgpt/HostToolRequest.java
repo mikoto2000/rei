@@ -9,6 +9,18 @@ import java.util.Map;
 
 /** IDs are scoped to the owning managed instance. rpc is a typed JSON scalar. */
 public record HostToolRequest(String thread, String turn, String call, String rpc) {
+  /** Opt-in by a trusted transport. Ordinary process channels cannot prove request liveness. */
+  public interface Channel extends PlanAppServerRpc.Session {
+    boolean outstanding(HostToolRequest request);
+    boolean covers(String turn, String call, String effect);
+  }
+  public interface Handler {
+    void receive(HostToolRequest request);
+    boolean advance(Runnable live, java.util.function.Consumer<String> write);
+    void accepted();
+    void completed(boolean parent, boolean response);
+  }
+
   private static final ObjectMapper JSON = new ObjectMapper();
   static final String NAME = "rei_read_source";
 
