@@ -58,7 +58,7 @@ final class HostSchema {
                 + op
                 + " ON "
                 + table
-                + " WHEN rei_host_writer_40() IS NOT 40 BEGIN SELECT RAISE(ABORT,'stale disclosure writer'); END");
+                + " WHEN rei_grant_writer_40() IS NOT 40 BEGIN SELECT RAISE(ABORT,'stale disclosure writer'); END");
       }
     return java.util.Collections.unmodifiableMap(ddl);
   }
@@ -66,7 +66,7 @@ final class HostSchema {
   static void connect(Connection c) throws SQLException {
     org.sqlite.Function.create(
         c.unwrap(org.sqlite.SQLiteConnection.class),
-        "rei_host_writer_40",
+        "rei_grant_writer_40",
         new org.sqlite.Function() {
           @Override
           protected void xFunc() throws SQLException {

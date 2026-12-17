@@ -126,14 +126,41 @@ public final class SqliteDelegationLedger
   }
 
   private final ParentActivation.Command parent;
+  private final HostDisclosure disclosure;
+
+  public void registerResponseScope(String payer){HostDisclosure.configure(database,payer);}
+
+  public SqliteDelegationLedger forDisclosure(ParentActivation root,Lease lease,java.time.Clock clock,String instance,String payer,String digest,long deadline){
+  if(parent!=null||disclosure!=null)throw refused("Cannot delegate a disclosure");
+  return new SqliteDelegationLedger(database,null,new HostDisclosure(database,root,lease,clock,instance,payer,digest,deadline));
+  }
+  public HostDisclosure disclosure(){return java.util.Objects.requireNonNull(disclosure);}
+
+  void claimResponse(HostDisclosure original, Lease lease,String digest,Instant now) {
+    if(disclosure!=original)throw refused("Missing source ownership");
+    attemptHeld(lease.attempt(),c->{
+      var row=owned(c,lease.scope(),lease.attempt());
+      if(!current(row,lease,now)||row.grant()!=null||row.approval()==null||GrantBook.limit(c,row.exposureScope())>0)throw refused("Missing response reservation");
+      GrantReservations.enforce(database,c,row.exposureScope(),row.id(),true);
+      requireManagedReceipts(c,row,now);
+      original.claim(c,digest,now.toEpochMilli());
+      return null;
+    });
+  }
+
 
   public SqliteDelegationLedger(StorageDatabase database) {
     this(database, null);
   }
 
   private SqliteDelegationLedger(StorageDatabase database, ParentActivation.Command parent) {
-    this.database = database;
-    this.parent = parent;
+    this(database,parent,null);
+  }
+
+  private SqliteDelegationLedger(StorageDatabase database,ParentActivation.Command parent, HostDisclosure disclosure){
+    this.database=database;
+    this.parent=parent;
+    this.disclosure=disclosure;
   }
 
   public SqliteDelegationLedger forParent(ParentActivation.Command command) {
@@ -141,6 +168,7 @@ public final class SqliteDelegationLedger
   }
 
   private <T> T startFence(java.util.function.Supplier<T> work) {
+    if(disclosure!=null)return disclosure.guard(()->database.withWriterLock(work));
     return parent == null
         ? database.withWriterLock(work)
         : parent.fenced(() -> database.withWriterLock(work));
@@ -1336,6 +1364,14 @@ public final class SqliteDelegationLedger
           requireStillGranted(db, row, now);
           int cap = requireAllowed(db, row.exposureScope());
           requireManagedReceipts(db, row, now);
+          boolean source=GrantBook.count(db,"SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",row.id())==1;
+          if(source!=(disclosure!=null))throw refused("Disclosure owner required");
+          if(HostDisclosure.dedicated(db,row.exposureScope())){
+            if(!source||ordinal!=1)throw refused("Dedicated route");
+            HostDisclosure.capacity(db,row.exposureScope(),false);
+            disclosure.verify(db,"RESERVED");
+            cap=1;
+          }else if(source)throw refused("Response exposure unavailable");
           var allowed = payloads(row);
           var operations = operations(db, row.id());
           if (ordinal <= 0
@@ -1444,6 +1480,10 @@ public final class SqliteDelegationLedger
     if (tokens != null && tokens < 0) throw new IllegalArgumentException("Negative usage");
     return database.transaction(db -> {
       var row = owned(db, lease.scope(), lease.attempt());
+      if(GrantBook.count(db,"SELECT count(*) FROM delegation_host_calls WHERE attempt=?",row.id())>0){
+        if(disclosure==null)throw refused("Response evidence requires original channel");
+        disclosure.requireEffect(lease,operation);
+      }
       var existing =
           operations(db, row.id()).stream()
               .filter(op -> op.id().equals(operation))
@@ -1555,7 +1595,12 @@ public final class SqliteDelegationLedger
                   row.id(),
                   lease.epoch()));
           var history = operations(db, row.id());
-          if (history.size() == payloads(row).size() && !staged(db, row.id()))
+          boolean source=GrantBook.count(db,"SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",row.id())==1;
+          if(source!=(disclosure!=null))throw refused("Disclosure owner required");
+          if(disclosure!=null){
+            disclosure.adopt(db,operation);
+            fence(db,row,State.COMPLETE);
+          } else if (history.size() == payloads(row).size() && !staged(db, row.id()))
             fence(db, row, State.COMPLETE);
           if (GrantBook.limit(db, row.exposureScope()) > 0)
             GrantBook.append(

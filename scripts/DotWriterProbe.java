@@ -91,11 +91,11 @@ public final class DotWriterProbe {
           catch(IllegalStateException expected){if(expected.getCause()==null)throw expected;}
         }
         try{held.executeUpdate();throw new AssertionError();}
-        catch(SQLException e){if(!e.getMessage().contains("rei_grant_writer_39") && !e.getMessage().contains("rei_host_writer_40"))throw e;}
+        catch(SQLException e){if(!e.getMessage().contains("rei_grant_writer_39") && !e.getMessage().contains("rei_grant_writer_40"))throw e;}
         try(var st=c.createStatement()){
           for(String table:List.of("dot_requests","dot_members","dot_receipts","dot_resume_intents","dot_audit","delegation_parent_roots","delegation_operations","delegation_grant_debits")){
             try{st.execute("DELETE FROM "+table);throw new AssertionError(table);}
-            catch(SQLException e){if(!e.getMessage().contains("rei_grant_writer_39") && !e.getMessage().contains("rei_host_writer_40"))throw e;}
+            catch(SQLException e){if(!e.getMessage().contains("rei_grant_writer_39") && !e.getMessage().contains("rei_grant_writer_40"))throw e;}
           }
         }
         if(args[2].equals("38")){

@@ -328,6 +328,14 @@ public final class ParentBoot
     } else checkFile(file, proof);
   }
 
+  void sourceProof(String root,int seq,String proof,boolean create){
+    require(inside()&&installed()&&!changing);
+    String file="source-"+root+"."+seq;
+    if(create||proof==null)require(Files.notExists(directory.resolve(file),LinkOption.NOFOLLOW_LINKS));
+    if(create)record(file,proof);
+    else if(proof!=null)checkFile(file,proof);
+  }
+
   public void requireDotAbsent(String request, String stage) {
     require(inside() && installed() && stage.matches("[a-z]+[0-9]*"));
     require(
