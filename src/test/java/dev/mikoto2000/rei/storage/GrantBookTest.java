@@ -1245,13 +1245,23 @@ class GrantBookTest {
         "timer-timer",
         "timer-claimed",
         "timer-late",
-        "timer-policy"
+        "timer-policy",
+        "dot-dot",
+        "dot-timer",
+        "dot-manual",
+        "dot-dag",
+        "dot-claimed",
+        "dot-late",
+        "dot-policy"
       })
   void dagAndConcurrentCallersCannotSplitTheLastSharedSlot(String kind) throws Exception {
-    lastSharedSlot(kind.startsWith("timer-"), kind.replace("timer-", ""));
+    lastSharedSlot(
+        kind.startsWith("timer-"),
+        kind.startsWith("dot-"),
+        kind.replace("timer-", "").replace("dot-", ""));
   }
 
-  private void lastSharedSlot(boolean scheduled, String race) throws Exception {
+  private void lastSharedSlot(boolean scheduled, boolean dot, String race) throws Exception {
     var grant = activate(A, "first", 2, 2);
     var second =
         race.equals("timer")
@@ -1280,10 +1290,13 @@ class GrantBookTest {
         var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
       var roots = new java.util.ArrayList<ParentActivation>();
       var closing = new java.util.concurrent.atomic.AtomicBoolean();
-      if (scheduled)
+      if (scheduled || race.equals("timer"))
         new dev.mikoto2000.rei.temporal.PersistentAgentScheduler(
             data, java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC));
-      for (int i = 0; i < (race.equals("dag") || race.equals("timer") ? 2 : 1); i++) {
+      for (int i = 0;
+          i < (race.equals("dag") || race.equals("timer") || race.equals("dot") ? 2 : 1);
+          i++) {
+        boolean fixed = dot && (i == 0 || race.equals("dot"));
         var task = "task" + i;
         var run = "run" + i;
         sql.sql("INSERT INTO checkpoint_heads(project,task,revision) VALUES('a',?,1)")
@@ -1297,23 +1310,37 @@ class GrantBookTest {
                     + run
                     + "\",\"originalRunId\":\""
                     + run
-                    + "\",\"status\":\"RUNNING\"}")
+                    + "\",\"status\":\""
+                    + (fixed ? "WAITING" : "RUNNING")
+                    + "\"}")
             .update();
-        assertThat(repo.acquire("a", task, run)).isTrue();
+        if (!fixed) assertThat(repo.acquire("a", task, run)).isTrue();
         var graph =
-            scheduled && (i == 0 || race.equals("timer"))
-                ? firing(boot, sql, i == 0 ? A : second.owner(), run, closing)
-                : boot.openDag(
+            fixed
+                ? boot.openDot(
                     "a",
                     "s",
                     run,
                     task,
-                    "graph" + i,
-                    "revision",
+                    ParentActivation.digest(task),
+                    ParentActivation.digest(run),
                     () -> {
                       if (closing.get())
                         throw new java.util.concurrent.CancellationException("closing");
-                    });
+                    })
+                : scheduled && i == 0 || race.equals("timer")
+                    ? firing(boot, sql, i == 0 ? A : second.owner(), run, closing)
+                    : boot.openDag(
+                        "a",
+                        "s",
+                        run,
+                        task,
+                        "graph" + i,
+                        "revision",
+                        () -> {
+                          if (closing.get())
+                            throw new java.util.concurrent.CancellationException("closing");
+                        });
         graph.registerNodes(
             java.util.List.of(
                 new dev.mikoto2000.rei.toolcontract.ParentCommands.Call(
@@ -1364,7 +1391,7 @@ class GrantBookTest {
                   roots.getFirst().stop();
                   var id = scalar("SELECT id FROM delegation_operations WHERE state='POSSIBLE'");
                   ledger.observeTerminal(lease, id, "late", 17L, NOW);
-                  if (scheduled) ledger.observeTerminal(lease, id, "late", 17L, NOW);
+                  if (scheduled || dot) ledger.observeTerminal(lease, id, "late", 17L, NOW);
                   assertThat(scalar("SELECT sum(observed_tokens) FROM delegation_operations"))
                       .isEqualTo("17");
                   assertThatThrownBy(child::adopt).isInstanceOf(RuntimeException.class);
@@ -1416,7 +1443,7 @@ class GrantBookTest {
       assertThat(scalar("SELECT count(*) FROM delegation_grant_debits"))
           .isEqualTo(
               scalar(
-                  "SELECT count(*) FROM delegation_parent_admissions a JOIN delegation_operations o ON a.attempt=o.attempt_id WHERE a.path IN ('dag','scheduler')"));
+                  "SELECT count(*) FROM delegation_parent_admissions a JOIN delegation_operations o ON a.attempt=o.attempt_id WHERE a.path IN ('dag','scheduler','dot')"));
       assertThat(scalar("SELECT count(*) FROM delegation_shell_activations WHERE reserved<>0"))
           .isEqualTo("2");
     }
