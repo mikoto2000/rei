@@ -1,5 +1,7 @@
 # Phase 8-D 実装依頼　ホストの限定資料取得と追加開示
 
+8-C4 からの [権限・追加開示・再開の引き継ぎ](../implementation-progress/phase-08-c4.md#後続への引き継ぎ) を参照。固定メンバーの承認だけではホスト Tool や追加資料を許可しない。
+
 れいの Phase 8-D だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../host-tool-and-disclosure-design-r37.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。
 
 ## 開始条件
@@ -36,3 +38,7 @@ A と R37 の対象設計が承認済みで、採用版 App Server の RPC と�
 - **対象外**　任意ファイル、Shell、書込み、ネットワーク、Copilot SDK の機能追加。実アカウント、外部課金、本番 DB、旧経路の撤去を含めません。
 - **提出**　最終検証前と提出前に fetch し、追加変更の影響を反映・再検証してください。試験表の全体品質ゲート（Windows 全体、軽量 CLI、ArchUnit、Spotless、Checkstyle、SpotBugs、package / verify、SQLite、Native 静的検査と可能な WSL2 関連試験）と上記受け入れ条件が揃って合格です。実環境有効化は別判定です。
 - 利用手順、変更ファイル・DB と復元手順、基準・最終コード・HEAD、コミット一覧、再現手順と件数、未達と制限、自己レビュー、10-D に渡す共通 port と個別 protocol の差を提出してください。別途指示がない限り push・PR・merge を行わず、この単位で停止し次の実装へ進まないでください。
+
+## 8-C の完了条件からの引き継ぎ
+
+[四 Caller と Dot の判断](../implementation-progress/review-r88-r92.md) を前提とする。Caller と委譲先の元権限と現在権限の積集合を毎回確認し、能力追加と資料追加開示を個別に許可する。親 LLM、子、worker、MCP は人間承認を代行しない。正規受付と Tool 実行の一意性、用途別 Standing Grant と原資の共有、停止後の発行・採用禁止を試験する。人間の検証版と固定応答、通知と親再開の証跡を結び、部分確定は照合できる元受付だけを扱う。未確認の操作を自動再送しない。

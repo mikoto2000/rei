@@ -92,6 +92,14 @@ public class PersistentAgentScheduler
   final ScheduleReceipts receipts;
   private volatile ScheduleDelegations managed;
 
+  private volatile java.util.function.Consumer<Entry> revocation;
+
+  /** Local invalidation only. The observer must not acquire a Host lock or access a database. */
+  public synchronized void observeCancellation(java.util.function.Consumer<Entry> observer) {
+    if (revocation != null) throw new IllegalStateException("Timer revocation already installed");
+    revocation = java.util.Objects.requireNonNull(observer);
+  }
+
   static boolean outsideRun() {
     return AgentRunScope.current() == null;
   }
@@ -773,7 +781,7 @@ public class PersistentAgentScheduler
   /** 対象の実行をキャンセルする。 */
   private void cancel(String project, String id, Long expectedRevision) {
     transaction.executeWithoutResult(status -> {
-      get(project, id);
+      var entry = get(project, id);
       if (db.sql(
                   "UPDATE agent_schedules SET status='CANCELLED' WHERE project=:project AND id=:id AND status IN ('PENDING','SCHEDULED','WAITING_EVENT') AND (:revision IS NULL OR (SELECT COUNT(*) FROM agent_schedule_history WHERE id=:id)=:revision)")
               .param("project", project)
@@ -787,6 +795,8 @@ public class PersistentAgentScheduler
             "Only unclaimed schedules can be cancelled; stop a running Run separately");
       }
       history(id, "CANCELLED", "");
+      var observer = revocation;
+      if (observer != null) observer.accept(entry);
     });
   }
 
@@ -922,6 +932,48 @@ public class PersistentAgentScheduler
   }
 
   /** 過去の記録を、条件に従って参照できる形で返す。 */
+  /** One-shot timer only. Keep operation history types in the scheduler. */
+  public List<Long> singleFireEvidence(Entry expected) {
+    return transaction.execute(tx -> {
+      var id = expected.task().id();
+      String project = expected.projectId();
+      if (!get(project, id).equals(expected))
+        throw new java.util.ConcurrentModificationException("Timer advanced");
+      if (db.sql(
+              """
+              SELECT EXISTS(SELECT id FROM agent_schedule_events WHERE id=?
+              UNION ALL SELECT id FROM agent_schedule_intervals WHERE id=?
+              UNION ALL SELECT id FROM agent_schedule_crons WHERE id=?)
+              """)
+          .params(id, id, id)
+          .query(Boolean.class)
+          .single()) throw new IllegalStateException("Timer changed");
+      var events = history(project, id);
+      var states = new java.util.ArrayList<>(List.of("PENDING"));
+      boolean fired = expected.runId() != null;
+      if (!"PENDING".equals(expected.status())
+          && !(events.size() == 2 && "CANCELLED".equals(expected.status()) && !fired))
+        states.add("SCHEDULED");
+      if (fired) states.add("RUNNING");
+      if (Set.of("CANCELLED", "FAILED", "COMPLETED").contains(expected.status()))
+        states.add(expected.status());
+      if (!states.getLast().equals(expected.status()) || states.size() != events.size())
+        throw new IllegalStateException("Timer history changed");
+      for (int i = 0; i < states.size(); i++) {
+        var event = events.get(i);
+        String detail =
+            switch (states.get(i)) {
+              case "RUNNING" -> expected.runId();
+              case "FAILED", "COMPLETED", "CANCELLED" -> expected.outcome();
+              default -> "";
+            };
+        if (!event.status().equals(states.get(i)) || !event.detail().equals(detail))
+          throw new IllegalStateException("Timer content changed");
+      }
+      return events.stream().map(e -> e.timestamp().toEpochMilli()).toList();
+    });
+  }
+
   public List<History> history(String project, String id) {
     get(project, id);
     return db.sql("SELECT * FROM agent_schedule_history WHERE id=? ORDER BY sequence")

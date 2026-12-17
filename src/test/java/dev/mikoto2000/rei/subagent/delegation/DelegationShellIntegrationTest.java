@@ -64,6 +64,223 @@ class DelegationShellIntegrationTest {
     exercise(true, true);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"claimProof", "requestedLoss", "timerLoss", "intentLoss", "staleTimer", "cli"})
+  void dotRecovery(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "requestRollback",
+        "reserveRollback",
+        "submitRollback",
+        "reviewRollback",
+        "intentRollback",
+        "intent",
+        "timer",
+        "timerRestore",
+        "workerRestore",
+        "reboot",
+        "forged",
+        "noEffects",
+        "rejected",
+        "reviewTamper",
+        "parentCancel"
+      })
+  void dotFaults(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "notifyExpired",
+        "corruptStop",
+        "cLost",
+        "sLost",
+        "proofLost",
+        "missingIntent",
+        "notifyRollback",
+        "unknownUsage",
+        "partialRoot",
+        "rootRollback"
+      })
+  void dotReceipts(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "slotFull",
+        "slotRace",
+        "claimRollback",
+        "claimWitnessLoss",
+        "claimCommitLoss",
+        "claimExpired",
+        "expiredMaintained"
+      })
+  void dotAdmission(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "admittedEarly",
+        "historyRewrite",
+        "receiptRewrite",
+        "timerCancelled",
+        "activatedLoss",
+        "queueState",
+        "runChanged",
+        "timerRewind",
+        "lostDispatch",
+        "oldCheckpoint",
+        "newCheckpoint",
+        "queueCancel",
+        "lostAdmission",
+        "afterEntry",
+        "enterRollback",
+        "dispatchTwice",
+        "timerCompleted",
+        "sameSize",
+        "cancelRestore"
+      })
+  void dotResumeProof(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "partialReview",
+        "duplicatePartial",
+        "partialTerminal",
+        "negativeRestore",
+        "reviewAltered",
+        "historyMissing",
+        "historyReuse",
+        "negativeLoss",
+        "failedReplay",
+        "negativeNotify",
+        "partialRevoked",
+        "decisionStop",
+        "duplicateAdoption",
+        "refusedRestore"
+      })
+  void dotHumanEvidence(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "openCreatedLoss",
+        "openDependencyLoss",
+        "openBindLoss",
+        "openOwnerLoss",
+        "openRequestLoss",
+        "openPermitLoss",
+        "openPermitReadyLoss",
+        "openWaitLoss",
+        "openPublishLoss",
+        "openDependencyRollback",
+        "openBindRollback",
+        "openPublishRollback",
+        "openWaitRollback",
+        "openCheckpointRollback",
+        "openCheckpointLoss",
+        "openDamaged",
+        "openRestart",
+        "openSideC",
+        "openSideS"
+      })
+  void dotOpening(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "cancelSilentRestore",
+        "notificationReason",
+        "dependencyEnded",
+        "approvalOwner",
+        "reviewEpoch",
+        "changedHead"
+      })
+  void dotContinuity(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"originCancelled", "wrongDelivery", "lateStop"})
+  void dotBoundary(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"orphanWitness", "orphanParent", "orphanRestore"})
+  void dotRouteFence(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"leaseLost", "leaseTransferred", "oldLease"})
+  void dotLease(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "negativeFact",
+        "positiveFact",
+        "lostFact",
+        "replayProofLoss",
+        "prematureFact",
+        "positiveRollback"
+      })
+  void dotFacts(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  private String dotMode;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "ok",
+        "expired",
+        "before",
+        "claimed",
+        "registered",
+        "parent",
+        "candidate",
+        "after",
+        "revoked",
+        "reviewed",
+        "adopted",
+        "notified",
+        "reserved",
+        "enqueued",
+        "corrupt",
+        "reviewedLoss",
+        "adoptedLoss",
+        "notifiedLoss"
+      })
+  void dotFixedReview(String mode) throws Exception {
+    dotMode = mode;
+    exercise(true, false);
+  }
+
   private String scheduleMode;
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -460,6 +677,19 @@ class DelegationShellIntegrationTest {
       var owner =
           new dev.mikoto2000.rei.core.chat.AgentRunContext(
               "parent", "session", root, projectService.currentContext().id());
+      if (dotMode != null) {
+        dev.mikoto2000.rei.dot.DotJobFixture.exercise(
+            root,
+            db,
+            owner,
+            boot -> ScheduledReview.dot(owner, administration, boot, "review", "Inspect"),
+            calls::get,
+            dotMode,
+            false,
+            duringStream,
+            () -> {});
+        return;
+      }
       if (scheduleMode != null) {
         dev.mikoto2000.rei.temporal.ScheduleFixture.local(
             root, db, owner, administration, calls, scheduleMode, duringStream);

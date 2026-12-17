@@ -1,5 +1,7 @@
 # Phase 9 実装依頼書 — 新規受付切替と旧データ保全
 
+8-C4 の [schema 39 と旧 writer、移行時の保全](../../../agent-delegation-phase8/implementation-progress/phase-08-c4.md#移行と復旧) を引き継ぐ。POLL の履歴を HOST の許可に変換せず、旧接続を停止して元の承認・曝露・再開版を照合する。
+
 [R83 の C writer 世代と復旧](../../../agent-delegation-phase8/implementation-progress/review-r83-r87.md#r83-保存と配備)を移行判定に含める。旧接続の停止、S と独立保管域の一致、取消・不明の保全を確認し、永続予定から実行権を再構成しない。
 
 [8-C3 の移行境界](../../../agent-delegation-phase8/implementation-progress/phase-08-c3.md#db-と切り戻し)も対象とする。管理予約を旧経路の SCHEDULED に変換しない。発火世代、旧履歴、消費、部分確定、未確認曝露、停止版、独立証拠を保持する。
@@ -69,3 +71,7 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 ## 管理 DAG の履歴移行
 
 [R78〜R82](../../../agent-delegation-phase8/implementation-progress/review-r78-r82.md) に従う。M・C・S と独立保管域の片側復元、版違い、旧履歴を区別する。移行で権限や欠落証跡を再生成せず、使用済み枠、未確認曝露、固定受領を保持する。
+
+## R88〜R92 からの移行条件
+
+[部分確定と管理者手順](../../../agent-delegation-phase8/implementation-progress/review-r88-r92.md#r91-部分確定と運用) を実配備で検証する。全 Host・旧 writer・保持済み接続の停止と配備排他、Shell 本人性、S / C / 独立領域の整合バックアップと復元が必要。配送切替を禁止する .dot-host-* の保全、元 WAITING と同じ Session の再開受付の競合も検証する。証明不能なら管理者照合を案内し、機密を開示せず停止権限を新設しない。旧系列は既消費・未確認曝露・判断履歴を保全した正規の手続きでのみ解消する。保持期限前後の保留診断と [長期性能評価 #704](https://github.com/mikoto2000/rei/issues/704) を含める。

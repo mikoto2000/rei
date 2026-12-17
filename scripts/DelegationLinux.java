@@ -10,6 +10,23 @@ public class DelegationLinux {
     var request = LauncherDiscoveryRequestBuilder.request()
         .filters(EngineFilter.includeEngines("junit-jupiter"));
     for (String test : java.util.List.of(
+        "dot.DotCapacityTest",
+        "dot.DotCommandRequestTest",
+        "dot.DotCreationReplayTest",
+        "dot.DotHumanServiceTest",
+        "dot.DotMcpToolsTest",
+        "dot.DotParentDelegationTest",
+        "dot.DotParentOwnershipTest",
+        "dot.DotPersistenceConcurrencyTest",
+        "dot.DotPolicyTest",
+        "dot.DotRedactionTest",
+        "dot.DotRequestRepositoryTest",
+        "dot.DotResumeIntegrationTest",
+        "dot.DotReviewTest",
+        "dot.DotSnapshotRetentionTest",
+        "storage.DotMigrationTest",
+        "subagent.delegation.PlanShellExecutionTest#goalAndDotShareTheLastSlot",
+        "subagent.delegation.PlanShellExecutionTest#dotFixedReview(java.lang.String)",
         "temporal.PersistentAgentSchedulerTest",
         "temporal.ScheduleWriterTest",
         "temporal.AgentScheduleDispatcherTest",

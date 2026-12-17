@@ -1,5 +1,7 @@
 # 親 Run を選択する Host の接続契約（R67）
 
+明示設置、元 owner での待機、停止と再開権限の公開順は[8-C4 の実装記録](implementation-progress/phase-08-c4.md#保存順序と停止)を参照。実環境 NOT READY。
+
 [管理予定の次回許可](implementation-progress/review-r83-r87.md#r85-次回の実行許可)は生存中の同一選択に限定する。管理対象の登録・配送を外側の transaction で包まない。
 
 8-C3 は [Host の責任](implementation-progress/phase-08-c3.md#host-の責任) に従う。本人のシェル、委任されたサービス、実行 worker を区別し、選択と現在性検査を既存の親の排他に接続する。
@@ -58,3 +60,7 @@ Goal Host の起票・停止は [R73](implementation-progress/review-r73-r77.md#
 ## 実配備前に残る検証
 
 管理 Host の製品配線、実 OS・FS と保護設定、強制終了・電断からの回収、実資格・利用権・課金経路、実際の Provider の発行と停止、Local の非待機開始・内部 retry・使用量が未確認。共有 FS、別ホスト、複製配備は対象外。Native バイナリ、ARM64、DGX Spark は未検証。確認できない構成は閉じる。実環境の有効化には別の判断を要する。
+
+## Dot の受付と再開
+
+[R88〜R91](implementation-progress/review-r88-r92.md) の順序を適用する。claim の独立保存は定員審査後の S transaction 末尾、実行権の公開は確定後。親の再開は queue、ADMITTED、enter の各境界で照合する。timer 取消の観測は C transaction 内で生存権限の失効だけを行い、Host ロック取得や DB 呼出しを禁止する。

@@ -185,6 +185,10 @@ public class PersistentCheckpointRepository {
       return PersistentCheckpointRepository.this.acquire(project, task, run);
     }
 
+    boolean holds(String project, String task, long revision, String run) {
+      return PersistentCheckpointRepository.this.holds(project, task, revision, run);
+    }
+
     boolean leased(String project, String task) {
       return PersistentCheckpointRepository.this.leased(project, task);
     }
@@ -203,6 +207,33 @@ public class PersistentCheckpointRepository {
 
     CheckpointHistory.Cleanup cleanupHistory(boolean apply, boolean force) {
       return PersistentCheckpointRepository.this.cleanupHistory(apply, force);
+    }
+  }
+
+  public String revisionDigest(
+      String project, String task, long revision, boolean head, String lease) {
+    // An exact row, never the fallback to an older decodable checkpoint.
+    var saved =
+        db.sql(
+                """
+                SELECT r.event,r.snapshot,r.created FROM checkpoint_revisions r
+                JOIN checkpoint_heads h ON h.project=r.project AND h.task=r.task
+                JOIN checkpoint_event_keys k ON k.project=r.project AND k.task=r.task AND k.event=r.event
+                WHERE r.project=? AND r.task=? AND r.revision=? AND h.revision>=r.revision
+                  AND (?=0 OR (h.revision=r.revision AND h.owner IS ? AND h.lease_run IS ?))
+                """)
+            .params(project, task, revision, head ? 1 : 0, lease == null ? null : OWNER, lease)
+            .query((r, n) -> List.of(r.getString(1), r.getString(2), r.getString(3)))
+            .single();
+    try {
+      var digest = java.security.MessageDigest.getInstance("SHA-256");
+      for (var field : saved) {
+        digest.update(field.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        digest.update((byte) 0);
+      }
+      return java.util.HexFormat.of().formatHex(digest.digest());
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
     }
   }
 
@@ -1132,6 +1163,14 @@ public class PersistentCheckpointRepository {
   }
 
   /** 作業の中断と再開において、leasedに該当するか判定する。 */
+  boolean holds(String project, String task, long revision, String run) {
+    return db.sql(
+            "SELECT EXISTS(SELECT 1 FROM checkpoint_heads WHERE project=? AND task=? AND revision=? AND owner=? AND lease_run=?)")
+        .params(project, task, revision, OWNER, run)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean leased(String project, String task) {
     return db.sql("SELECT owner FROM checkpoint_heads WHERE project=? AND task=?")
         .params(project, task)

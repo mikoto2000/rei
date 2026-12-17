@@ -23,6 +23,14 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 public final class ScheduleFixture implements AutoCloseable {
+  public static void restoreWithoutTimer(javax.sql.DataSource source) {
+    org.junit.jupiter.api.Assertions.assertEquals(
+        1,
+        ScheduleWriter.client(source)
+            .sql("DELETE FROM agent_schedules WHERE action LIKE 'dot-resume:%'")
+            .update());
+  }
+
   final StorageDatabase db;
   final AgentRunContext owner;
   final Path proof;
@@ -906,6 +914,10 @@ public final class ScheduleFixture implements AutoCloseable {
       raw.sql("DROP TRIGGER " + name).update();
     }
     raw.sql("DROP TABLE agent_schedule_writer").update();
+    // A surviving second-generation marker is evidence of damage, not an old installation.
+    assertThatThrownBy(() -> new PersistentAgentScheduler(copy, timers.receipts.clock))
+        .isInstanceOf(IllegalStateException.class);
+    raw.sql("DROP TABLE agent_schedule_dot_writer").update();
     var restored = new PersistentAgentScheduler(copy, timers.receipts.clock);
     assertThat(restored.receipts.binding(id)).isEqualTo(timers.receipts.binding(id));
     for (var table :

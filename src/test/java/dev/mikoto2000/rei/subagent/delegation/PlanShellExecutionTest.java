@@ -376,6 +376,17 @@ class PlanShellExecutionTest {
     scenario(disconnect, grouped, stopped, appMode, window, false);
   }
 
+  private String dotMode;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"ok", "wrong", "policy", "sent", "disconnect", "restored", "submittedLoss"})
+  void dotFixedReview(String mode) throws Exception {
+    dotMode = mode;
+    multi = true;
+    scenario(false, false, false, null, null, true);
+  }
+
   private String scheduleMode;
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -421,6 +432,11 @@ class PlanShellExecutionTest {
   }
 
   private String goalMode;
+
+  @org.junit.jupiter.api.Test
+  void goalAndDotShareTheLastSlot() throws Exception {
+    goalNeedsExplicitSubjectAndOneDebit("dot");
+  }
 
   @org.junit.jupiter.api.Test
   void goalAndTimerShareTheLastSlot() throws Exception {
@@ -643,7 +659,8 @@ class PlanShellExecutionTest {
             var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             wire.add(body);
             onReceipt.get().run();
-            if (("disconnect".equals(scheduleMode)
+            if (("disconnect".equals(dotMode)
+                    || "disconnect".equals(scheduleMode)
                     || "disconnect".equals(goalMode)
                     || "disconnect".equals(dagMode)
                     || "mixed-lost".equals(dagMode))
@@ -1775,6 +1792,11 @@ class PlanShellExecutionTest {
                 standing.replace(
                     "per-activation-attempts: 1, lifetime-attempts: 2",
                     "per-activation-attempts: 2, lifetime-attempts: 3");
+          if (dotMode != null)
+            standing =
+                standing.replace(
+                    "[local-shell, parent-run]",
+                    dotMode.equals("wrong") ? "[local-shell, scheduler]" : "[local-shell, dot]");
           if (scheduleMode != null) {
             standing =
                 standing.replace(
@@ -1787,6 +1809,8 @@ class PlanShellExecutionTest {
           }
           if (goalMode != null && !"parent-only".equals(goalMode))
             standing = standing.replace("[local-shell, parent-run]", "[local-shell, goal]");
+          if ("dot".equals(goalMode))
+            standing = standing.replace("[local-shell, goal]", "[local-shell, goal, dot]");
           if ("timer".equals(goalMode))
             standing = standing.replace("[local-shell, goal]", "[local-shell, goal, scheduler]");
           if (dagMode != null && !"parent-only".equals(dagMode)) {
@@ -1960,6 +1984,19 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.dispatch(parent, parentQuota, parentRun::checkActive, input))
               .isInstanceOf(IllegalArgumentException.class);
+          if (dotMode != null) {
+            dev.mikoto2000.rei.dot.DotJobFixture.exercise(
+                root,
+                db,
+                parent,
+                boot -> fixedPlans.dot(parent, boot, input),
+                () -> wire.size() - 2,
+                dotMode,
+                true,
+                onReceipt,
+                () -> fixedPlans.publishGrantPolicy(account.billingScope(), 2, 1));
+            return;
+          }
           if (scheduleMode != null) {
             try (var timers = new dev.mikoto2000.rei.temporal.ScheduleFixture(root, db, parent)) {
               timers.http(
@@ -2166,7 +2203,7 @@ class PlanShellExecutionTest {
                         input.expected()));
             if (goalMode.equals("policy"))
               fixedPlans.publishGrantPolicy(account.billingScope(), 2, 1);
-            if (goalMode.equals("last") || goalMode.equals("timer"))
+            if (goalMode.equals("last") || goalMode.equals("timer") || goalMode.equals("dot"))
               fixedPlans.publishGrantPolicy(account.billingScope(), 2, 3);
             var expiredGoal = new java.util.concurrent.atomic.AtomicBoolean();
             dev.mikoto2000.rei.core.chat.GoalParentFixture.dispatch(
@@ -2184,6 +2221,15 @@ class PlanShellExecutionTest {
                   }
                 },
                 (memory, boot) -> {
+                  if (goalMode.equals("dot")) {
+                    var dot =
+                        dev.mikoto2000.rei.dot.DotJobFixture.competitor(
+                            root, db, parent, memory, boot, fixedPlans.dot(parent, boot, input));
+                    onReceipt.set(() -> {
+                      onReceipt.set(() -> {});
+                      dot.run();
+                    });
+                  }
                   if (goalMode.equals("timer")) {
                     var timer =
                         dev.mikoto2000.rei.temporal.ScheduleFixture.competitor(
@@ -2199,7 +2245,8 @@ class PlanShellExecutionTest {
                     .contains(goalMode);
             boolean goalClaimed = goalSent || goalMode.equals("POSSIBLE");
             boolean delivered =
-                java.util.Set.of("ok", "last", "groups", "unmet", "timer").contains(goalMode);
+                java.util.Set.of("ok", "last", "groups", "unmet", "timer", "dot")
+                    .contains(goalMode);
             boolean adopted = delivered || goalMode.equals("SAVED");
             assertThat(expiredGoal.get()).isEqualTo(Character.isUpperCase(goalMode.charAt(0)));
             assertThat(wire).hasSize(groups ? 5 : goalSent ? 3 : 2);

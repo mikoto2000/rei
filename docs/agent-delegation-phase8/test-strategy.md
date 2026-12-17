@@ -1,5 +1,7 @@
 # Phase 8 受け入れ試験
 
+8-C4 の [C4・A3・B3・CX の対応表](implementation-progress/phase-08-c4-verification.md#受け入れ試験) で製品経路と既存共通試験の範囲を区別する。
+
 8-C3 の [C3・A2・B3・CX の試験対応表](implementation-progress/review-r83-r87-verification.md#受け入れ試験) で通常予約、共通基盤、管理対象の実測を分ける。
 
 C3・A2・B3・CX の [製品経路、競合と障害注入](implementation-progress/phase-08-c3-verification.md#受け入れ試験) は元発火の累積数と再配送による増分を区別する。
@@ -115,3 +117,7 @@ R61b では evaluation 節を丸ごと省略した旧設定でも preferred と�
 | R62a | 一時 repo で Local 提案、テスト、評価、受領、commit、merge、各操作再配送 | 提案と評価各一回、各専用予約・実測別計上、Git claim・期待 OID 各一件 | 採用・人の受領・各 ref 更新各 1、成功 0。実配備・同等性・撤去を別表示 |
 | R62b | 旧二 Adapter の既存 Fixture、従来の review 継続と新しい購読→API 切替要求 | 旧正常提案は各一件・旧枠のみ。切替による追加送信・資格変更 0 | 旧証拠不変、新経路へ転用 0、未代替 HOLD、拒否 3 |
 | R62c | 未受領・未マージ、旧 claim、dirty、owner 不明、復元片落ちの manifest を照合 | 旧要求・判断・Session・Worktree・ref・証拠と全拘束を保全。Git 変更・撤去 0 | 同等性 PARTIAL / UNVERIFIED、撤去 HOLD。照会 0、不整合 6。実切替試験は Phase 9 |
+
+## C4 の追加回帰
+
+[R88〜R92 の検証記録](implementation-progress/review-r88-r92-verification.md) の反例を維持する。件数だけでなく同じ件数の別内容、版の欠落、取消後の片側復元、キューと入場の間、否定的な検証の再配送、POLL と HOST の最終枠を試験する。長期評価は [#704](https://github.com/mikoto2000/rei/issues/704) で追跡する。

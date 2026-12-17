@@ -667,6 +667,30 @@ public class PersistentCheckpointService implements AutoCloseable {
       String run,
       String previousRun,
       String untrustedSummary) {
+    return resumeForDot(project, task, revision, run, previousRun, untrustedSummary, () -> {});
+  }
+
+  public ResumeResult resumeForDot(
+      String project,
+      String task,
+      long revision,
+      String run,
+      String previousRun,
+      String untrustedSummary,
+      Runnable entry) {
+    return resumeForDot(
+        project, task, revision, run, previousRun, untrustedSummary, () -> {}, entry);
+  }
+
+  public ResumeResult resumeForDot(
+      String project,
+      String task,
+      long revision,
+      String run,
+      String previousRun,
+      String untrustedSummary,
+      Runnable beforeQueue,
+      Runnable entry) {
     return resumeChecked(
         project,
         task,
@@ -677,7 +701,8 @@ public class PersistentCheckpointService implements AutoCloseable {
         untrustedSummary,
         false,
         false,
-        context -> {});
+        context -> beforeQueue.run(),
+        entry);
   }
 
   /** 中断した作業を引き継ぐため、確認済みを再開する。 */
@@ -692,6 +717,32 @@ public class PersistentCheckpointService implements AutoCloseable {
       boolean explicitUserResume,
       boolean rebuildInput,
       java.util.function.Consumer<String> beforeSubmit) {
+    return resumeChecked(
+        project,
+        task,
+        source,
+        expectedRevision,
+        assignedRun,
+        expectedPrevious,
+        untrustedSummary,
+        explicitUserResume,
+        rebuildInput,
+        beforeSubmit,
+        () -> {});
+  }
+
+  private ResumeResult resumeChecked(
+      String project,
+      String task,
+      AgentRunContext.RequestSource source,
+      Long expectedRevision,
+      String assignedRun,
+      String expectedPrevious,
+      String untrustedSummary,
+      boolean explicitUserResume,
+      boolean rebuildInput,
+      java.util.function.Consumer<String> beforeSubmit,
+      Runnable entry) {
     if (!checkpointsEnabled.getAsBoolean())
       throw new CheckpointException(
           CheckpointException.Code.DISABLED, "Checkpoint saving is disabled");
@@ -790,6 +841,7 @@ public class PersistentCheckpointService implements AutoCloseable {
       if (next.mode() != AgentRunContext.Mode.EXCLUSIVE) prompt = next.request();
       try {
         if (registry != null) registry.register(context);
+        long queuedRevision = next.revision();
         beforeSubmit.accept(next.sessionId());
         router
             .getObject()
@@ -798,6 +850,13 @@ public class PersistentCheckpointService implements AutoCloseable {
                 prompt,
                 work -> {
                   try {
+                    try {
+                      entry.run();
+                    } catch (RuntimeException | Error denied) {
+                      // A rejected worker does not own terminal cleanup of a replaced checkpoint.
+                      if (!repository.holds(project, task, queuedRevision, run)) active.remove(run);
+                      throw denied;
+                    }
                     if (runner != null) runner.execute(context, work);
                     else work.run();
                   } finally {
