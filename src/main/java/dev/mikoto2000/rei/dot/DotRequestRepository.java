@@ -30,6 +30,31 @@ public class DotRequestRepository {
   /** データベースへのアクセス。 */
   final StorageDatabase db;
 
+  interface JobWork<T> {
+    T run(Connection c) throws SQLException;
+  }
+
+  <T> T inspect(JobWork<T> work) {
+    return read(work::run);
+  }
+
+  <T> T write(JobWork<T> work) {
+    return db.transaction(work::run);
+  }
+
+  <T> T fenced(
+      dev.mikoto2000.rei.toolcontract.ParentCommands.DotInstallation boot,
+      java.util.function.Supplier<T> action) {
+    return boot.dotFence(() -> {
+      DotJob.require(db.ownsInstallation(boot));
+      return action.get();
+    });
+  }
+
+  static String digest(String value) {
+    return dev.mikoto2000.rei.conversation.ConversationAdmissionStore.hash(value);
+  }
+
   /** 期限や記録日時の判定に使う時刻の取得元。 */
   final Clock clock;
 

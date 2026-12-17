@@ -78,7 +78,7 @@ public class DotDelegationService {
       SessionRepository sessions) {
     this.repo = repo;
     shellProject = () -> projects.currentContext().id();
-    shellSession = projects::currentSessionId;
+    shellSession = () -> projects.currentSessionId();
     this.properties = properties;
     this.registeredProjects = () -> projects.registeredProjects();
     this.sessions = sessions;
@@ -211,6 +211,26 @@ public class DotDelegationService {
   }
 
   /** 利用者の状態表示で用いる要求親を返す。 */
+  public Map<String, Object> requestHosted(
+      dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution,
+      Map<String, Object> input,
+      String id,
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Member member) {
+    var selected = host;
+    var run = execution.runContext();
+    DotJob.require(
+        selected != null
+            && run != null
+            && run.equals(member.review().owner())
+            && run.requestSource() == AgentRunContext.RequestSource.SHELL);
+    return java.util.Objects.requireNonNull(selected)
+        .request(input, id, member, fixed -> requestParent(execution, input, id, fixed));
+  }
+
+  static boolean standalone() {
+    return !AgentRunContext.inExecutionScope();
+  }
+
   public Map<String, Object> requestParent(
       dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution, Map<String, Object> input) {
     return requestParent(execution, input, null, null);

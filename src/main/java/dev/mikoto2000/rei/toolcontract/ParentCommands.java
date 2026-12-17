@@ -15,6 +15,30 @@ public interface ParentCommands {
   /** Goal chat always binds its own selection. Empty excludes a generic parent-run Host. */
   ScopedValue<java.util.Optional<Host>> SELECTED = ScopedValue.newInstance();
 
+  /** Dot jobs retain the same execution, storage and revocation boundary as other parents. */
+  interface DotInstallation extends Installation {
+    <T> T dotFence(Supplier<T> action);
+
+    void dotWitness(String request, String stage, String proof, boolean create);
+
+    void requireDotAbsent(String request, String stage);
+
+    void checkDotClaim(String request, String identity, String claim);
+
+    String dotEpoch();
+
+    String inspectDot(String project, String session, String root, String digest);
+
+    Batch openDot(
+        String project,
+        String session,
+        String parent,
+        String task,
+        String receipt,
+        String revision,
+        Runnable current);
+  }
+
   interface Installation extends Authority {
     boolean uses(javax.sql.DataSource source);
 

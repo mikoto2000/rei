@@ -61,6 +61,10 @@ public final class DotResumeService {
       Runnable gate) {}
 
   private final BiFunction<String, String, String> scheduleResume;
+
+  record Timer(String id, long created, long due, String state, String run) {}
+
+  private final java.util.function.Function<DotRequestRepository.Owner, List<Timer>> timers;
   private final BiConsumer<String, String> activateSchedule;
   private final Predicate<PersistentAgentScheduler.Entry> activeClaim;
 
@@ -112,6 +116,22 @@ public final class DotResumeService {
             schedules
                 .scheduleAt(clock.instant().plusSeconds(1), "dot-resume:" + request, session)
                 .id();
+    this.timers =
+        owner -> {
+          var entries =
+              schedules.createdByRun(owner.project(), owner.root(), owner.session(), owner.run());
+          DotJob.require(entries.size() <= 100);
+          return entries.stream()
+              .filter(e -> e.task().action().equals("dot-resume:" + owner.id()))
+              .map(e ->
+                  new Timer(
+                      e.task().id(),
+                      e.task().createdAt().toEpochMilli(),
+                      e.task().executeAt().toEpochMilli(),
+                      e.status(),
+                      e.runId()))
+              .toList();
+        };
     this.activateSchedule = (project, id) -> schedules.activate(project, id);
     this.activeClaim = claim -> schedules.activeClaim(claim);
     this.runs = runs;
@@ -188,7 +208,43 @@ public final class DotResumeService {
     return waiting(owner, true);
   }
 
-  PersistentCheckpoint waiting(DotRequestRepository.Owner owner, boolean completed) {
+  void withOwner(dev.mikoto2000.rei.tooldelivery.ReadingRun owner, Runnable action) {
+    try (var scope = AgentRunScope.open((AgentRunContext) owner)) {
+      action.run();
+    }
+  }
+
+  long revision(DotRequestRepository.Owner owner, boolean verified) {
+    return waiting(owner, verified).revision();
+  }
+
+  private PersistentCheckpoint waiting(DotRequestRepository.Owner owner, boolean completed) {
+    var state = ownedCheckpoint(owner, completed);
+    if (!state.runId().equals(owner.run())
+        || !state.status().equals("WAITING")
+        || state.mode() != AgentRunContext.Mode.EXCLUSIVE)
+      throw new DotException("CHECKPOINT_OWNER_CHANGED");
+    if (!automaticResumeSafe.apply(owner.project(), owner.task()))
+      throw new DotException("RECONCILIATION_REQUIRED");
+    return state;
+  }
+
+  void entering(DotRequestRepository.Owner owner, String run, long revision) {
+    var state = ownedCheckpoint(owner, true);
+    DotJob.require(
+        state.runId().equals(run)
+            && owner.run().equals(state.resumedFromRunId())
+            && state.resumedFromRevision() == revision
+            && state.revision() == revision + 1
+            && "RUNNING".equals(state.status())
+            && state.mode() == AgentRunContext.Mode.READ_ONLY
+            && !state.voiceInput()
+            && schedulerSettings.enabled()
+            && permissions.enabled());
+  }
+
+  private PersistentCheckpoint ownedCheckpoint(
+      DotRequestRepository.Owner owner, boolean completed) {
     var project = delegation.project(owner.project());
     if (!project.root().toString().equals(owner.root()) || !Files.isDirectory(project.root()))
       throw new DotException("OWNER_CHANGED");
@@ -224,14 +280,11 @@ public final class DotResumeService {
             != dev.mikoto2000.rei.core.dependency.DependencyState.COMPLETED)
       throw new DotException("DEPENDENCY_NOT_VERIFIED");
     var state = findCheckpoint.apply(owner.project(), owner.task());
-    if (!state.runId().equals(owner.run())
-        || !state.sessionId().equals(owner.session())
-        || !state.projectRoot().equals(owner.root())
-        || !state.status().equals("WAITING")
-        || state.mode() != AgentRunContext.Mode.EXCLUSIVE)
-      throw new DotException("CHECKPOINT_OWNER_CHANGED");
-    if (!automaticResumeSafe.apply(owner.project(), owner.task()))
-      throw new DotException("RECONCILIATION_REQUIRED");
+    DotJob.require(
+        owner.project().equals(state.projectId())
+            && owner.task().equals(state.taskId())
+            && owner.session().equals(state.sessionId())
+            && owner.root().equals(state.projectRoot()));
     return state;
   }
 
@@ -251,14 +304,9 @@ public final class DotResumeService {
     repo.result(project, id);
     if (!repo.requestResume(project, id, state.revision())) return status(project, id);
     try {
-      var scope =
-          AgentRunScope.open(
-              new AgentRunContext(owner.run(), owner.session(), Path.of(owner.root()), project));
-      try (scope) {
-        var scheduleId = scheduleResume.apply(id, owner.session());
-        repo.attachSchedule(project, id, scheduleId);
-        activateSchedule.accept(project, scheduleId);
-      }
+      String scheduleId = reserve(owner);
+      repo.attachSchedule(project, id, scheduleId);
+      activateSchedule.accept(project, scheduleId);
     } catch (RuntimeException failure) {
       repo.finishResume(project, id, "UNKNOWN");
       throw new DotException("RESUME_ADMISSION_UNKNOWN");
@@ -267,6 +315,32 @@ public final class DotResumeService {
   }
 
   /** 利用者の状態表示において、操作対象一覧に該当するか判定する。 */
+  void enabled() {
+    if (!schedulerSettings.enabled() || !permissions.enabled())
+      throw new DotException("SCHEDULER_PERMISSION_REQUIRED");
+  }
+
+  String reserve(DotRequestRepository.Owner owner) {
+    enabled();
+    try (var scope =
+        AgentRunScope.open(
+            new AgentRunContext(
+                owner.run(), owner.session(), Path.of(owner.root()), owner.project()))) {
+      return scheduleResume.apply(owner.id(), owner.session());
+    }
+  }
+
+  Timer timer(DotRequestRepository.Owner owner) {
+    var matching = timers.apply(owner);
+    DotJob.require(matching.size() <= 1);
+    return matching.isEmpty() ? null : matching.getFirst();
+  }
+
+  void activate(String project, String id) {
+    enabled();
+    activateSchedule.accept(project, id);
+  }
+
   public boolean handles(PersistentAgentScheduler.Entry entry) {
     return entry.task().action().startsWith("dot-resume:");
   }
@@ -275,7 +349,8 @@ public final class DotResumeService {
   public ChatExecutionResult dispatch(PersistentAgentScheduler.Entry entry) {
     String request = entry.task().action().substring("dot-resume:".length());
     var selected = delegation.selected(entry.projectId(), request);
-    if (selected != null) return selected.dispatch(entry, request);
+    if (selected != null)
+      return selected.dispatch(entry.projectId(), request, () -> dispatchChecked(entry));
     try {
       return dispatchChecked(entry);
     } catch (RuntimeException | Error failure) {

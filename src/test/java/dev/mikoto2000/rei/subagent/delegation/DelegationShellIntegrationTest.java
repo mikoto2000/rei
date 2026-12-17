@@ -64,6 +64,13 @@ class DelegationShellIntegrationTest {
     exercise(true, true);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"claimProof", "requestedLoss", "timerLoss", "intentLoss", "staleTimer", "cli"})
+  void dotRecovery(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest

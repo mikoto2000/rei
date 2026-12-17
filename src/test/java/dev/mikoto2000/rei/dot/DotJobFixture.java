@@ -117,12 +117,18 @@ public final class DotJobFixture {
 
   DotDelegationService delegation;
 
+  private ProjectService projects;
   private Path data;
 
   private void init(Path root, AgentRunContext caller) throws Exception {
-    owner = caller;
     var source = new org.sqlite.SQLiteDataSource();
     source.setUrl("jdbc:sqlite:" + root.resolve("dot.db"));
+    init(root, caller, source);
+  }
+
+  private void init(Path root, AgentRunContext caller, javax.sql.DataSource source)
+      throws Exception {
+    owner = caller;
     var settings = new CheckpointProperties();
     checkpoints = new PersistentCheckpointRepository(source, settings);
     scheduler = new PersistentAgentScheduler(source, clock);
@@ -166,7 +172,7 @@ public final class DotJobFixture {
     checkpointService.start(owner, "Original human instruction");
     data = root.resolve("data");
     repo = new DotRequestRepository(data, clock);
-    var projects = mock(ProjectService.class);
+    projects = mock(ProjectService.class);
     when(projects.registeredProjects())
         .thenReturn(List.of(new ProjectContext(owner.projectId(), "project", owner.projectRoot())));
     when(projects.currentContext())
@@ -204,6 +210,38 @@ public final class DotJobFixture {
             clock);
   }
 
+  public static Runnable competitor(
+      Path root,
+      StorageDatabase db,
+      AgentRunContext owner,
+      javax.sql.DataSource source,
+      ParentBoot boot,
+      ParentCommands.Member member) {
+    var f = new DotJobFixture();
+    try {
+      f.init(root, owner, source);
+    } catch (Exception failure) {
+      throw new IllegalStateException(failure);
+    }
+    var host = new DotHost(f.delegation, f.service, boot);
+    f.start(host, member);
+    return () -> {
+      try {
+        assertThrows(RuntimeException.class, () -> host.deliver(f.id, member));
+        assertEquals(1, rows(db, "delegation_parent_roots WHERE authority LIKE 'dot/%'"));
+        assertEquals(
+            0,
+            rows(
+                db,
+                "delegation_operations WHERE attempt_id IN (SELECT attempt FROM delegation_parent_admissions WHERE path='dot')"));
+        assertEquals(0, rows(db, "dot_receipts"));
+      } finally {
+        f.checkpointService.close();
+        f.admissions.close();
+      }
+    };
+  }
+
   public static void exercise(
       Path root,
       StorageDatabase db,
@@ -220,13 +258,14 @@ public final class DotJobFixture {
     try (var boot =
         new ParentBoot(
             db, f.checkpoints.parentOrigin(), Files.createDirectory(root.resolve("dot-proof")))) {
+      var lost = new java.util.concurrent.atomic.AtomicBoolean();
       var host =
           new DotHost(
               f.delegation,
               f.service,
               boot,
               stage -> {
-                if (mode.equals(stage + "Loss"))
+                if (mode.equals(stage + "Loss") && !lost.getAndSet(true))
                   throw new IllegalStateException("commit response lost");
                 if (mode.equals(stage)) {
                   try (var pool =
@@ -249,7 +288,16 @@ public final class DotJobFixture {
       if (external)
         Files.writeString(owner.projectRoot().resolve("docs/a.md"), "changed after selection");
       int before = calls.getAsInt();
+      f.mode = mode;
       f.start(host, member);
+      if (mode.equals("requestedLoss")) assertTrue(lost.get());
+      if (mode.equals("claimProof")) {
+        try (var proofs = Files.list(root.resolve("dot-proof"))) {
+          Files.writeString(
+              proofs.filter(path -> path.toString().endsWith(".request")).findFirst().orElseThrow(),
+              "broken");
+        }
+      }
       if (mode.equals("policy")) policy.run();
       if (mode.equals("sent")) hook.set(() -> f.delegation.cancel(owner.projectId(), f.id));
       long begin = System.nanoTime();
@@ -272,6 +320,8 @@ public final class DotJobFixture {
       f.admissions.close();
     }
   }
+
+  private String mode;
 
   void start(DotHost host, ParentCommands.Member member) {
     var policy =
@@ -304,12 +354,16 @@ public final class DotJobFixture {
             member.expected(),
             "acceptance_criteria",
             List.of("check source"));
-    var first = host.request(execution, input, id, member);
-    assertEquals(first, host.request(execution, input, id, member));
+    if ("requestedLoss".equals(mode))
+      assertThrows(
+          RuntimeException.class, () -> delegation.requestHosted(execution, input, id, member));
+    var first = delegation.requestHosted(execution, input, id, member);
+    assertEquals(first, delegation.requestHosted(execution, input, id, member));
     assertEquals(1, execution.budgetSnapshot().llmCalls());
     var replacement = new java.util.LinkedHashMap<>(input);
     replacement.put("acceptance_criteria", List.of("different"));
-    assertThrows(DotException.class, () -> host.request(execution, replacement, id, member));
+    assertThrows(
+        DotException.class, () -> delegation.requestHosted(execution, replacement, id, member));
     var wrong =
         new ParentCommands.Member(
             member.installation(),
@@ -321,7 +375,7 @@ public final class DotJobFixture {
             member.task(),
             member.expected(),
             member.accepting());
-    assertThrows(DotException.class, () -> host.request(execution, input, id, wrong));
+    assertThrows(DotException.class, () -> delegation.requestHosted(execution, input, id, wrong));
     assertThrows(DotException.class, () -> host.deliver(id, wrong));
     var history =
         List.<org.springframework.ai.chat.messages.Message>of(
@@ -417,6 +471,20 @@ public final class DotJobFixture {
       assertThrows(DotException.class, () -> delegation.result(project, id));
     }
     assertEquals("PENDING_REVIEW", delegation.result(project, id).get("validation_status"));
+    if (mode.equals("cli")) {
+      for (String verb : List.of("status", "result")) {
+        var command = new DotCommand(delegation, projects);
+        command.setResumes(service);
+        var out = new java.io.StringWriter();
+        var cli = new picocli.CommandLine(command).setOut(new java.io.PrintWriter(out, true));
+        assertEquals(0, cli.execute(verb, id));
+        assertTrue(out.toString().contains("rei.delegation/v1"), out.toString());
+      }
+      when(projects.currentSessionId()).thenReturn("unrelated");
+      assertThrows(DotException.class, () -> delegation.result(project, id));
+      assertThrows(DotException.class, () -> service.verify(project, id, verified));
+      when(projects.currentSessionId()).thenReturn(owner.conversationId());
+    }
     if (mode.equals("after")) delegation.cancel(project, id);
     if (mode.equals("restored"))
       execute(db, "UPDATE delegation_parent_roots SET stop_version=0 WHERE state='CLOSED'");
@@ -451,12 +519,26 @@ public final class DotJobFixture {
       assertEquals(0, rows(db, "dot_resume_intents WHERE schedule IS NOT NULL"));
       return;
     }
+    if (Set.of("timerLoss", "intentLoss").contains(mode))
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
     service.resume(project, id, yes);
+    assertEquals(
+        1,
+        scheduler
+            .createdByRun(
+                project, owner.projectRoot().toString(), owner.conversationId(), owner.runId())
+            .size());
     service.resume(project, id, yes);
     advance();
     var entry = scheduler.claimDue().orElseThrow();
     if (mode.equals("reserved")) {
       delegation.cancel(project, id);
+      assertThrows(RuntimeException.class, () -> service.dispatch(entry));
+      assertTrue(queue.isEmpty());
+      return;
+    }
+    if (mode.equals("staleTimer")) {
+      execute(db, "UPDATE dot_resume_intents SET revision=revision+1");
       assertThrows(RuntimeException.class, () -> service.dispatch(entry));
       assertTrue(queue.isEmpty());
       return;

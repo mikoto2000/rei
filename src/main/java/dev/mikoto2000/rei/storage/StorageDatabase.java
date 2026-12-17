@@ -129,6 +129,11 @@ public final class StorageDatabase {
     }
   }
 
+  public boolean ownsInstallation(
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Authority expected) {
+    return expected != null && state.parentBoot.get() == expected;
+  }
+
   java.util.concurrent.atomic.AtomicReference<ParentBoot> parentBoot() {
     return state.parentBoot;
   }

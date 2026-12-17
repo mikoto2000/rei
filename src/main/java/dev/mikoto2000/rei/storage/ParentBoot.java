@@ -19,7 +19,7 @@ import java.util.function.Consumer;
 
 /** Only for an administrator-provisioned private local installation without legacy writers. */
 public final class ParentBoot
-    implements AutoCloseable, dev.mikoto2000.rei.toolcontract.ParentCommands.Installation {
+    implements AutoCloseable, dev.mikoto2000.rei.toolcontract.ParentCommands.DotInstallation {
   final StorageDatabase db;
   final ParentOrigin origin;
   final String id = UUID.randomUUID().toString();
@@ -293,10 +293,10 @@ public final class ParentBoot
   }
 
   /** Serialize bounded Dot transitions with issuance and config revocation. No worker joins. */
-  public <T> T dotFence(StorageDatabase storage, java.util.function.Supplier<T> change) {
+  public <T> T dotFence(java.util.function.Supplier<T> change) {
     require(!inside());
     synchronized (mutex) {
-      require(storage.parentBoot().get() == this && installed() && !changing);
+      require(installed() && !changing);
       verify();
       return change.get();
     }

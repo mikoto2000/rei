@@ -2,16 +2,17 @@ package dev.mikoto2000.rei.dot;
 
 import static dev.mikoto2000.rei.dot.DotJob.hash;
 import static dev.mikoto2000.rei.dot.DotJob.require;
-import static dev.mikoto2000.rei.dot.DotRequestRepository.*;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.Delivery;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.Owner;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.hosted;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.json;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.parentAvailable;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.update;
 
-import dev.mikoto2000.rei.core.chat.AgentRunContext;
-import dev.mikoto2000.rei.core.chat.AgentRunScope;
-import dev.mikoto2000.rei.core.chat.ChatExecutionResult;
-import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
-import dev.mikoto2000.rei.storage.ParentBoot;
-import dev.mikoto2000.rei.temporal.PersistentAgentScheduler;
 import dev.mikoto2000.rei.toolcontract.ParentCommands;
+import dev.mikoto2000.rei.toolcontract.ParentCommands.DotInstallation;
 import dev.mikoto2000.rei.toolcontract.ParentCommands.Member;
+import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -22,26 +23,26 @@ public final class DotHost {
   private final DotDelegationService service;
   private final DotRequestRepository repo;
   private final DotResumeService resumes;
-  private final ParentBoot boot;
+  private final DotInstallation boot;
   private final Map<String, Permit> permits = new ConcurrentHashMap<>();
   private final java.util.function.Consumer<String> probe;
 
-  public DotHost(DotDelegationService service, DotResumeService resumes, ParentBoot boot) {
+  public DotHost(DotDelegationService service, DotResumeService resumes, DotInstallation boot) {
     this(service, resumes, boot, ignored -> {});
   }
 
   DotHost(
       DotDelegationService service,
       DotResumeService resumes,
-      ParentBoot boot,
+      DotInstallation boot,
       java.util.function.Consumer<String> probe) {
     this.service = service;
     this.repo = service.repo;
     this.resumes = resumes;
     this.boot = boot;
     this.probe = probe;
-    boot.dotFence(
-        repo.db,
+    repo.fenced(
+        boot,
         () -> {
           service.install(this);
           return null;
@@ -56,11 +57,13 @@ public final class DotHost {
     final Member member;
     final String identity;
     final String policy;
-    final AgentRunContext owner;
+    final ReadingRun owner;
     volatile long revision;
+    boolean confirmed;
+    boolean booking;
     volatile ParentCommands.Batch root;
 
-    Permit(Member member, DotJob job, String policy, AgentRunContext owner) {
+    Permit(Member member, DotJob job, String policy, ReadingRun owner) {
       this.member = member;
       identity = job.identity();
       this.policy = policy;
@@ -68,14 +71,13 @@ public final class DotHost {
     }
   }
 
-  public Map<String, Object> request(
-      RunExecutionContext execution, Map<String, Object> input, String id, Member member) {
-    var run = execution.runContext();
-    require(
-        run != null
-            && member.installation() == boot
-            && run.equals(member.review().owner())
-            && run.requestSource() == AgentRunContext.RequestSource.SHELL);
+  Map<String, Object> request(
+      Map<String, Object> input,
+      String id,
+      Member member,
+      java.util.function.Consumer<Delivery> create) {
+    var run = member.review().owner();
+    require(member.installation() == boot);
     service.human(run.projectId(), run.conversationId());
     DotPayload.id(Map.of("request_id", id), "request_id");
     var snapshot = DotPayload.publication(input);
@@ -107,8 +109,8 @@ public final class DotHost {
                 hash(snapshot, input.get("timeout")),
                 policy,
                 1));
-    return boot.dotFence(
-        repo.db,
+    return repo.fenced(
+        boot,
         () -> {
           if (repo.hostRequest(run.projectId(), id)) {
             var old = DotJob.read(repo, run.projectId(), id);
@@ -127,7 +129,12 @@ public final class DotHost {
                   member.role(),
                   def,
                   boot.dotEpoch());
-          hosted(id, () -> service.requestParent(execution, input, id, fixed));
+          hosted(
+              id,
+              () -> {
+                create.accept(fixed);
+                return null;
+              });
           var job = DotJob.read(repo, run.projectId(), id);
           require(
               job.fixed().equals(fixed)
@@ -142,9 +149,9 @@ public final class DotHost {
 
   private Permit permit(DotJob job) {
     var permit = permits.get(job.owner().id());
+    if (permit == null) throw new DotException("NO_LIVE_PERMIT");
     require(
-        permit != null
-            && !job.stopped()
+        !job.stopped()
             && installed()
             && job.fixed().epoch().equals(boot.dotEpoch())
             && permit.identity.equals(job.identity())
@@ -157,8 +164,8 @@ public final class DotHost {
   private Permit live(DotJob job, boolean decision) {
     var permit = permit(job);
     require(job.waiting() && permit.revision == job.revision());
-    var checkpoint = resumes.waiting(job.owner(), false);
-    require(permit.revision == 0 || checkpoint.revision() == permit.revision);
+    long checkpoint = resumes.revision(job.owner(), false);
+    require(permit.revision == 0 || checkpoint == permit.revision);
     if (decision) {
       job.check(boot);
       permit.member.accepting().run();
@@ -175,19 +182,20 @@ public final class DotHost {
   /** Duplicate deliveries are history reads. Never derive a capability from a DB row. */
   public Map<String, Object> deliver(String id, Member member) {
     var permit = permits.get(id);
-    require(permit != null && permit.member == member && !AgentRunContext.inExecutionScope());
+    if (permit == null || permit.member != member || !DotDelegationService.standalone())
+      throw new DotException("NO_LIVE_PERMIT");
     var project = permit.owner.projectId();
     boolean claimed =
-        boot.dotFence(
-            repo.db,
+        repo.fenced(
+            boot,
             () -> {
               var job = DotJob.read(repo, project, id);
               if (!job.owner().status().equals("PENDING")) return false;
               live(job, true);
-              long revision = resumes.waiting(job.owner(), false).revision();
+              long revision = resumes.revision(job.owner(), false);
               boot.dotWitness(id, "claim", hash(job.identity(), revision), true);
               hosted(id, () -> repo.claim(project, id, job.fixed().receipt()));
-              repo.db.transaction(c -> {
+              repo.write(c -> {
                 require(
                     update(
                             c,
@@ -216,47 +224,52 @@ public final class DotHost {
                 hash(job.identity(), permit.revision),
                 active);
         permit.root = root;
-        try (var scope = AgentRunScope.open(permit.owner)) {
-          root.registerNodes(List.of(review.input()));
-          probe.accept("registered");
-          root.invoke(0, () -> review.execute().run(permit.owner, root.childCommand(), active));
-          probe.accept("candidate");
-          root.project(
-              0,
-              output -> {
-                require(output.receipt().equals(root.receipt(0)));
-                var result =
-                    DotPayload.result(
-                        Map.of("summary", output.value(), "outcome", "COMPLETED"), List.of());
-                String fingerprint = hash(job.fixed(), json(result));
-                String proof = DotJob.proof(job.fixed(), output, fingerprint);
-                root.seal(proof);
-                hosted(
-                    id,
-                    () ->
-                        repo.submit(
-                            project,
-                            id,
-                            job.fixed().receipt(),
-                            job.fixed().generation(),
-                            result,
-                            fingerprint,
-                            output,
-                            proof));
-                boot.dotWitness(
-                    id, "submission", hash(proof, json(repoReceipt(project, id))), true);
-                probe.accept("submitted");
+        try {
+          resumes.withOwner(
+              permit.owner,
+              () -> {
+                root.registerNodes(List.of(review.input()));
+                probe.accept("registered");
+                root.invoke(
+                    0, () -> review.execute().run(permit.owner, root.childCommand(), active));
+                probe.accept("candidate");
+                root.project(
+                    0,
+                    output -> {
+                      require(output.receipt().equals(root.receipt(0)));
+                      var result =
+                          DotPayload.result(
+                              Map.of("summary", output.value(), "outcome", "COMPLETED"), List.of());
+                      String fingerprint = hash(job.fixed(), json(result));
+                      String proof = DotJob.proof(job.fixed(), output, fingerprint);
+                      root.seal(proof);
+                      hosted(
+                          id,
+                          () ->
+                              repo.submit(
+                                  project,
+                                  id,
+                                  job.fixed().receipt(),
+                                  job.fixed().generation(),
+                                  result,
+                                  fingerprint,
+                                  output,
+                                  proof));
+                      boot.dotWitness(
+                          id, "submission", hash(proof, json(repoReceipt(project, id))), true);
+                      probe.accept("submitted");
+                    });
               });
         } finally {
           root.stop();
         }
       } catch (RuntimeException error) {
-        repo.db.transaction(c -> {
+        repo.write(c -> {
           update(c, "UPDATE dot_requests SET status='UNKNOWN' WHERE id=? AND status='CLAIMED'", id);
           repo.audit(c, id, project, "rei-dot", "DELIVERY", "HELD");
           return null;
         });
-        throw error;
+        throw new DotException("DELIVERY_UNCONFIRMED");
       }
     }
     return status(project, id);
@@ -273,27 +286,34 @@ public final class DotHost {
   }
 
   Map<String, Object> status(String project, String id) {
-    return boot.dotFence(
-        repo.db,
+    return repo.fenced(
+        boot,
         () -> {
           var job = human(project, id);
           String integrity;
+          var resume = new java.util.LinkedHashMap<String, Object>();
           try {
             job.check(boot);
+            if (job.proof() != null) {
+              var state = intent(job);
+              var reservation = timer(job, state);
+              resume.put("resume_status", state.get("status"));
+              resume.put("reservation", reservation == null ? "NONE" : reservation.state());
+              resume.put("resumed_run_id", state.get("run"));
+            }
             integrity = job.proof() == null ? "UNVERIFIED" : "MATCHED";
           } catch (RuntimeException conflict) {
             integrity = "INCONSISTENT";
           }
           var result = job.diagnostic(integrity);
-          if (job.proof() != null)
-            result.put("resume_status", hosted(id, () -> repo.intent(project, id)).get("status"));
+          result.putAll(resume);
           return result;
         });
   }
 
   Map<String, Object> result(String project, String id) {
-    return boot.dotFence(
-        repo.db,
+    return repo.fenced(
+        boot,
         () -> {
           var job = human(project, id);
           job.check(boot);
@@ -306,8 +326,8 @@ public final class DotHost {
 
   Map<String, Object> review(String project, String id, Map<String, Object> input) {
     boolean fresh =
-        boot.dotFence(
-            repo.db,
+        repo.fenced(
+            boot,
             () -> {
               var job = human(project, id);
               live(job, true);
@@ -323,8 +343,8 @@ public final class DotHost {
     if (fresh) probe.accept("reviewed");
     if ("VERIFIED".equals(input.get("status"))) {
       boolean adopted =
-          boot.dotFence(
-              repo.db,
+          repo.fenced(
+              boot,
               () -> {
                 var job = human(project, id);
                 live(job, true);
@@ -335,8 +355,8 @@ public final class DotHost {
               });
       if (adopted) probe.accept("adopted");
       boolean notified =
-          boot.dotFence(
-              repo.db,
+          repo.fenced(
+              boot,
               () -> {
                 var job = human(project, id);
                 live(job, true);
@@ -351,41 +371,139 @@ public final class DotHost {
     return status(project, id);
   }
 
+  private Map<String, Object> intent(DotJob job) {
+    var owner = job.owner();
+    String id = owner.id();
+    var saved = hosted(id, () -> repo.intent(owner.project(), id));
+    long revision = ((Number) saved.get("revision")).longValue();
+    if (revision == 0) {
+      boot.requireDotAbsent(id, "intent");
+      require(saved.get("schedule") == null && saved.get("run") == null);
+    } else {
+      require(job.notified() != null && revision == job.revision());
+      boot.dotWitness(id, "intent", hash(job.notified(), revision), false);
+    }
+    if (job.resumed() != null) {
+      require(job.resumed().equals(saved.get("run")));
+      boot.dotWitness(id, "enter", hash(job.notified(), job.resumed()), false);
+    } else boot.requireDotAbsent(id, "enter");
+    return saved;
+  }
+
+  private DotResumeService.Timer timer(DotJob job, Map<String, Object> intent) {
+    String id = job.owner().id();
+    var timer = resumes.timer(job.owner());
+    if (timer == null) {
+      require(intent.get("schedule") == null && intent.get("run") == null);
+      boot.requireDotAbsent(id, "timer");
+      return null;
+    }
+    require(
+        job.notified() != null && ((Number) intent.get("revision")).longValue() == job.revision());
+    require(intent.get("schedule") == null || timer.id().equals(intent.get("schedule")));
+    boot.dotWitness(
+        id,
+        "timer",
+        hash(job.notified(), job.revision(), timer.id(), timer.created(), timer.due()),
+        false);
+    return timer;
+  }
+
+  private Permit resumable(DotJob job) {
+    var permit = live(job, true);
+    resumes.enabled();
+    require(job.notified() != null && resumes.revision(job.owner(), true) == job.revision());
+    return permit;
+  }
+
   Map<String, Object> resume(String project, String id, Map<String, Object> input) {
-    boot.dotFence(
-        repo.db,
+    DotPayload.keys(input, java.util.Set.of("confirmed"));
+    require(Boolean.TRUE.equals(input.get("confirmed")));
+    boolean accepted =
+        repo.fenced(
+            boot,
+            () -> {
+              var job = human(project, id);
+              require(!job.stopped() && job.notified() != null);
+              job.check(boot);
+              var saved = intent(job);
+              timer(job, saved);
+              if (!"NOT_REQUESTED".equals(saved.get("status"))) return false;
+              var permit = resumable(job);
+              require(!permit.confirmed);
+              boot.dotWitness(id, "intent", hash(job.notified(), job.revision()), true);
+              require(hosted(id, () -> repo.requestResume(project, id, job.revision())));
+              permit.confirmed = true;
+              return true;
+            });
+    if (accepted) probe.accept("intent");
+    boolean reserved =
+        repo.fenced(
+            boot,
+            () -> {
+              var job = human(project, id);
+              require(!job.stopped());
+              var saved = intent(job);
+              if (!"REQUESTED".equals(saved.get("status"))) return false;
+              var permit = resumable(job);
+              require(permit.confirmed);
+              if (timer(job, saved) != null) return false;
+              require(!permit.booking);
+              permit.booking = true;
+              String schedule = resumes.reserve(job.owner());
+              var timer = java.util.Objects.requireNonNull(resumes.timer(job.owner()));
+              require(schedule.equals(timer.id()) && "PENDING".equals(timer.state()));
+              boot.dotWitness(
+                  id,
+                  "timer",
+                  hash(job.notified(), job.revision(), timer.id(), timer.created(), timer.due()),
+                  true);
+              return true;
+            });
+    if (reserved) probe.accept("timer");
+    repo.fenced(
+        boot,
         () -> {
           var job = human(project, id);
-          require(
-              !job.stopped()
-                  && job.notified() != null
-                  && Boolean.TRUE.equals(input.get("confirmed")));
-          job.check(boot);
-          if ("NOT_REQUESTED".equals(hosted(id, () -> repo.intent(project, id)).get("status"))) {
-            live(job, true);
-            boot.dotWitness(id, "intent", job.notified(), true);
-            hosted(id, () -> resumes.resume(project, id, input));
+          require(!job.stopped());
+          var saved = intent(job);
+          if (!"REQUESTED".equals(saved.get("status"))) return null;
+          require(resumable(job).booking);
+          var timer = java.util.Objects.requireNonNull(timer(job, saved));
+          if (saved.get("schedule") == null) {
+            require("PENDING".equals(timer.state()));
+            hosted(
+                id,
+                () -> {
+                  repo.attachSchedule(project, id, timer.id());
+                  return null;
+                });
           }
+          if ("PENDING".equals(timer.state())) resumes.activate(project, timer.id());
+          else require(java.util.Set.of("SCHEDULED", "RUNNING").contains(timer.state()));
           return null;
         });
     return status(project, id);
   }
 
-  ChatExecutionResult dispatch(PersistentAgentScheduler.Entry entry, String id) {
-    return boot.dotFence(
-        repo.db,
+  <T> T dispatch(String project, String id, java.util.function.Supplier<T> work) {
+    return repo.fenced(
+        boot,
         () -> {
-          var job = DotJob.read(repo, entry.projectId(), id);
-          live(job, true);
-          require(job.notified() != null);
-          boot.dotWitness(id, "intent", job.notified(), false);
-          return hosted(id, () -> resumes.dispatchChecked(entry));
+          var job = DotJob.read(repo, project, id);
+          require(resumable(job).booking);
+          var saved = intent(job);
+          require(
+              "REQUESTED".equals(saved.get("status"))
+                  && saved.get("schedule") != null
+                  && timer(job, saved) != null);
+          return hosted(id, work);
         });
   }
 
   void enter(Owner owner, String run) {
-    boot.dotFence(
-        repo.db,
+    repo.fenced(
+        boot,
         () -> {
           String id = owner.id();
           var job = DotJob.read(repo, owner.project(), id);
@@ -393,9 +511,15 @@ public final class DotHost {
           require(job.waiting() && job.notified() != null);
           job.check(boot);
           permit.member.accepting().run();
-          boot.dotWitness(id, "intent", job.notified(), false);
+          require(permit.booking && job.revision() == permit.revision);
+          var saved = intent(job);
+          resumes.entering(owner, run, job.revision());
+          require(
+              run.equals(saved.get("run"))
+                  && saved.get("schedule") != null
+                  && timer(job, saved) != null);
           boot.dotWitness(id, "enter", hash(job.notified(), run), true);
-          repo.db.transaction(c -> {
+          repo.write(c -> {
             require(
                 parentAvailable(c, owner)
                     && update(
@@ -414,13 +538,13 @@ public final class DotHost {
 
   Map<String, Object> stop(String project, String id) {
     var root =
-        boot.dotFence(
-            repo.db,
+        repo.fenced(
+            boot,
             () -> {
               var job = human(project, id);
               if (!job.stopped()) {
                 boot.dotWitness(id, "stop", job.identity(), true);
-                repo.db.transaction(c -> {
+                repo.write(c -> {
                   require(
                       update(
                               c,

@@ -77,9 +77,9 @@ final class DotWriter {
         st.execute(
             "ALTER TABLE dot_requests ADD COLUMN delivery TEXT NOT NULL DEFAULT 'POLL' CHECK(delivery IN ('POLL','HOST'))");
       }
-      st.execute(MEMBERS.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS "));
+      st.execute("CREATE TABLE IF NOT EXISTS " + MEMBERS.substring("CREATE TABLE ".length()));
       for (var sql : GUARDS.values())
-        st.execute(sql.replace("CREATE TRIGGER ", "CREATE TRIGGER IF NOT EXISTS "));
+        st.execute("CREATE TRIGGER IF NOT EXISTS " + sql.substring("CREATE TRIGGER ".length()));
     }
     verify(c);
   }

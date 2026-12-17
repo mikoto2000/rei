@@ -1,9 +1,15 @@
 package dev.mikoto2000.rei.dot;
 
-import static dev.mikoto2000.rei.dot.DotRequestRepository.*;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.Delivery;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.Owner;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.document;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.hosted;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.json;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.parentAvailable;
+import static dev.mikoto2000.rei.dot.DotRequestRepository.update;
 
-import dev.mikoto2000.rei.storage.ParentBoot;
 import dev.mikoto2000.rei.toolcontract.ParentCommands;
+import dev.mikoto2000.rei.toolcontract.ParentCommands.DotInstallation;
 import java.util.Map;
 
 /** Read through the original request, its one fixed member and the original submission. */
@@ -25,8 +31,7 @@ record DotJob(
     String attempt) {
 
   static String hash(Object... fields) {
-    return dev.mikoto2000.rei.conversation.ConversationAdmissionStore.hash(
-        json(java.util.Arrays.asList(fields)));
+    return DotRequestRepository.digest(json(java.util.Arrays.asList(fields)));
   }
 
   static void require(boolean ok) {
@@ -42,7 +47,7 @@ record DotJob(
     return hosted(
         id,
         () ->
-            repo.db.read(c -> {
+            repo.inspect(c -> {
               Owner owner = DotRequestRepository.owner(c, project, id);
               try (var st =
                   c.prepareStatement(
@@ -153,7 +158,7 @@ record DotJob(
             }));
   }
 
-  void check(ParentBoot boot) {
+  void check(DotInstallation boot) {
     String id = owner.id();
     boot.dotWitness(id, "request", identity, false);
     if (stopped) boot.dotWitness(id, "stop", identity, false);
@@ -176,11 +181,11 @@ record DotJob(
     else boot.requireDotAbsent(id, "notify");
   }
 
-  void mark(DotRequestRepository repo, ParentBoot boot, boolean notify) {
+  void mark(DotRequestRepository repo, DotInstallation boot, boolean notify) {
     String value =
         notify
             ? hash(adopted, owner.dependency(), owner.run())
-            : repo.db.read(c -> {
+            : repo.inspect(c -> {
               try (var q = c.prepareStatement("SELECT receipt FROM dot_receipts WHERE request=?")) {
                 q.setString(1, owner.id());
                 try (var result = q.executeQuery()) {
@@ -190,17 +195,21 @@ record DotJob(
               }
             });
     boot.dotWitness(owner.id(), notify ? "notify" : "adopt", value, true);
-    repo.db.transaction(c -> {
+    repo.write(c -> {
       require(parentAvailable(c, owner) && owner.expires() > repo.clock.millis());
-      require(
-          update(
+      int changed =
+          notify
+              ? update(
                   c,
-                  notify
-                      ? "UPDATE dot_members SET notified=? WHERE request=? AND stopped=0 AND notified IS NULL AND adopted IS NOT NULL"
-                      : "UPDATE dot_members SET adopted=? WHERE request=? AND stopped=0 AND adopted IS NULL AND reviewed IS NOT NULL",
+                  "UPDATE dot_members SET notified=? WHERE request=? AND stopped=0 AND notified IS NULL AND adopted IS NOT NULL",
                   value,
                   owner.id())
-              == 1);
+              : update(
+                  c,
+                  "UPDATE dot_members SET adopted=? WHERE request=? AND stopped=0 AND adopted IS NULL AND reviewed IS NOT NULL",
+                  value,
+                  owner.id());
+      require(changed == 1);
       repo.audit(
           c, owner.id(), owner.project(), "rei-dot", notify ? "NOTIFY" : "ADOPT", "CONFIRMED");
       return null;
@@ -212,6 +221,12 @@ record DotJob(
     values.put("schema_version", 1);
     values.put("project_id", owner.project());
     values.put("request_id", owner.id());
+    values.put("owner_session", owner.session());
+    values.put("parent_run", owner.run());
+    values.put("principal", "local-shell");
+    values.put("claimed_revision", revision);
+    values.put("submitted", proof != null);
+    values.put("submission", proof == null ? null : fixed.generation());
     values.put("job", fixed.receipt());
     values.put("generation", fixed.generation());
     values.put("delivery", "HOST");
