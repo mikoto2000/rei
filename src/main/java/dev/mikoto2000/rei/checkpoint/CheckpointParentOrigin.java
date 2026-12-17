@@ -152,12 +152,17 @@ final class CheckpointParentOrigin implements ParentOrigin {
   }
 
   @Override
-  public void requireUnopenedFiring(String root,String run,String receipt){
-    require(!db.sql("""
-      SELECT EXISTS(SELECT 1 FROM checkpoint_parent_origins WHERE root=? OR task=? OR parent=?)
-        OR EXISTS(SELECT 1 FROM checkpoint_parent_steps WHERE root=?)
-        OR EXISTS(SELECT 1 FROM checkpoint_parent_commands WHERE root=? OR receipt=?)
-      """).params(root,root,run,root,root,receipt).query(Boolean.class).single());
+  public void requireUnopenedFiring(String root, String run, String receipt) {
+    require(
+        !db.sql(
+                """
+                SELECT EXISTS(SELECT 1 FROM checkpoint_parent_origins WHERE root=? OR task=? OR parent=?)
+                  OR EXISTS(SELECT 1 FROM checkpoint_parent_steps WHERE root=?)
+                  OR EXISTS(SELECT 1 FROM checkpoint_parent_commands WHERE root=? OR receipt=?)
+                """)
+            .params(root, root, run, root, root, receipt)
+            .query(Boolean.class)
+            .single());
   }
 
   private long head(Key k) {

@@ -34,7 +34,8 @@ public final class ScheduleFixture implements AutoCloseable {
   final AgentScheduleDispatcher dispatcher;
   final ScheduleDelegations service;
   volatile Instant now = Instant.parse("2026-12-17T00:00:00Z");
-  private final java.util.concurrent.atomic.AtomicBoolean loseRootReply=new java.util.concurrent.atomic.AtomicBoolean();
+  private final java.util.concurrent.atomic.AtomicBoolean loseRootReply =
+      new java.util.concurrent.atomic.AtomicBoolean();
   boolean cron;
   volatile boolean revoked;
   AgentRunContext viewer;
@@ -195,12 +196,17 @@ public final class ScheduleFixture implements AutoCloseable {
       return;
     }
     var fixed = plans.scheduled(owner, boot, input);
-    if(mode.startsWith("prior")){
-      schedule(new dev.mikoto2000.rei.toolcontract.ParentCommands.Review(
-          fixed.owner(),fixed.input(),fixed.binding(),fixed.current(),(run,child,current)->{
-            if(wire.size()==3) damage(mode);
-            return fixed.execute().run(run,child,current);
-          }));
+    if (mode.startsWith("prior")) {
+      schedule(
+          new dev.mikoto2000.rei.toolcontract.ParentCommands.Review(
+              fixed.owner(),
+              fixed.input(),
+              fixed.binding(),
+              fixed.current(),
+              (run, child, current) -> {
+                if (wire.size() == 3) damage(mode);
+                return fixed.execute().run(run, child, current);
+              }));
     } else schedule(fixed);
     Files.writeString(source, "changed-after-selection");
     if (mode.equals("policy")) shrink.run();
@@ -218,14 +224,20 @@ public final class ScheduleFixture implements AutoCloseable {
       assertThat(wire.getLast()).contains("original").doesNotContain("changed-after-selection");
     boolean ok = java.util.Set.of("ok", "lifetime").contains(mode);
     if (ok) assertThat(first.toString()).contains("MATCHED", "scheduler", "34");
-    if(mode.startsWith("prior")){
-      assertThat(first.toString()).contains("MATCHED","34");
-      now=now.plusSeconds(120);
+    if (mode.startsWith("prior")) {
+      assertThat(first.toString()).contains("MATCHED", "34");
+      now = now.plusSeconds(120);
       dispatcher.tick();
       assertThat(wire).hasSize(3);
-      assertThat(count(CHILDREN+" AND adopted=1")).isOne();
-      assertThat(count("SELECT count(*) FROM delegation_grant_debits WHERE activation IN (SELECT root FROM delegation_parent_roots)")).isOne();
-      assertThat(count("SELECT count(*) FROM delegation_operations WHERE attempt_id IN (SELECT attempt FROM delegation_parent_admissions WHERE path='scheduler')")).isOne();
+      assertThat(count(CHILDREN + " AND adopted=1")).isOne();
+      assertThat(
+              count(
+                  "SELECT count(*) FROM delegation_grant_debits WHERE activation IN (SELECT root FROM delegation_parent_roots)"))
+          .isOne();
+      assertThat(
+              count(
+                  "SELECT count(*) FROM delegation_operations WHERE attempt_id IN (SELECT attempt FROM delegation_parent_admissions WHERE path='scheduler')"))
+          .isOne();
       return;
     }
     if (mode.equals("disconnect")) {
@@ -265,14 +277,18 @@ public final class ScheduleFixture implements AutoCloseable {
       AtomicInteger calls,
       String mode)
       throws Exception {
-    var storage=mode.equals("rootReply")?org.mockito.Mockito.spy(db):db;
+    var storage = mode.equals("rootReply") ? org.mockito.Mockito.spy(db) : db;
     try (var f = new ScheduleFixture(root, storage, owner)) {
-      if(mode.equals("rootReply")){
-        org.mockito.Mockito.doAnswer(call->{
-          Object result=call.callRealMethod();
-          if(f.loseRootReply.compareAndSet(true,false)) throw new IllegalStateException("S reply lost");
-          return result;
-        }).when(storage).transaction(org.mockito.ArgumentMatchers.any());
+      if (mode.equals("rootReply")) {
+        org.mockito.Mockito.doAnswer(
+                call -> {
+                  Object result = call.callRealMethod();
+                  if (f.loseRootReply.compareAndSet(true, false))
+                    throw new IllegalStateException("S reply lost");
+                  return result;
+                })
+            .when(storage)
+            .transaction(org.mockito.ArgumentMatchers.any());
       }
       var review = ScheduledReview.local(owner, admin, f.boot, "review", "Inspect");
       if (mode.equals("active")) {
@@ -280,8 +296,11 @@ public final class ScheduleFixture implements AutoCloseable {
         assertThat(calls).hasValue(0);
         return;
       }
-      if(mode.startsWith("dst") || mode.equals("missed") || mode.equals("rollback") || mode.equals("competing")){
-        f.timeCases(review,mode,calls);
+      if (mode.startsWith("dst")
+          || mode.equals("missed")
+          || mode.equals("rollback")
+          || mode.equals("competing")) {
+        f.timeCases(review, mode, calls);
         return;
       }
       if (mode.startsWith("prior")) {
@@ -307,8 +326,17 @@ public final class ScheduleFixture implements AutoCloseable {
       }
       f.cron = mode.equals("cron");
       f.schedule(review);
-      if(java.util.Set.of("cOnly","sOnly","rootReply","witnessOnly","missingPermit","badService","badDelegator","badPolicy").contains(mode)){
-        f.preOpen(mode,calls);
+      if (java.util.Set.of(
+              "cOnly",
+              "sOnly",
+              "rootReply",
+              "witnessOnly",
+              "missingPermit",
+              "badService",
+              "badDelegator",
+              "badPolicy")
+          .contains(mode)) {
+        f.preOpen(mode, calls);
         return;
       }
       if (mode.equals("denied")) {
@@ -326,8 +354,8 @@ public final class ScheduleFixture implements AutoCloseable {
         assertThat(calls).hasValue(1);
         return;
       }
-      if(mode.equals("publish") || mode.endsWith("Publish")){
-        f.handoffRace(mode,calls);
+      if (mode.equals("publish") || mode.endsWith("Publish")) {
+        f.handoffRace(mode, calls);
         return;
       }
       if (mode.equals("reply")) {
@@ -337,13 +365,14 @@ public final class ScheduleFixture implements AutoCloseable {
               @Override
               protected void doCommit(
                   org.springframework.transaction.support.DefaultTransactionStatus status) {
-                boolean finish = !failure.get()
-                    && f.c
-                            .sql(
-                                "SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'")
-                            .query(Integer.class)
-                            .single()
-                        == 1;
+                boolean finish =
+                    !failure.get()
+                        && f.c
+                                .sql(
+                                    "SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'")
+                                .query(Integer.class)
+                                .single()
+                            == 1;
                 super.doCommit(status);
                 if (finish) {
                   failure.set(true);
@@ -368,56 +397,87 @@ public final class ScheduleFixture implements AutoCloseable {
   }
 
   private void damage(String mode) {
-    try{
-      var receipt=c.sql("SELECT admission FROM agent_schedule_firings WHERE generation=1").query(String.class).single();
-      switch(mode){
-        case "prior" -> Files.delete(proof.resolve("child-"+receipt));
+    try {
+      var receipt =
+          c.sql("SELECT admission FROM agent_schedule_firings WHERE generation=1")
+              .query(String.class)
+              .single();
+      switch (mode) {
+        case "prior" -> Files.delete(proof.resolve("child-" + receipt));
         case "priorSeal" -> {
-          try(var files=Files.list(proof)){
-            Files.delete(files.filter(p->p.toString().endsWith(".schedule")).findFirst().orElseThrow());
+          try (var files = Files.list(proof)) {
+            Files.delete(
+                files.filter(p -> p.toString().endsWith(".schedule")).findFirst().orElseThrow());
           }
         }
-        case "priorOrigin" -> c.sql("UPDATE checkpoint_parent_commands SET digest='old' WHERE receipt=?").param(receipt).update();
+        case "priorOrigin" ->
+            c.sql("UPDATE checkpoint_parent_commands SET digest='old' WHERE receipt=?")
+                .param(receipt)
+                .update();
         case "priorBinding" -> c.sql("UPDATE agent_schedule_bindings SET previous='old'").update();
-        case "priorReceipt" -> c.sql("DELETE FROM agent_schedule_firings WHERE generation=1").update();
-        case "priorStart" -> c.sql("DELETE FROM agent_schedule_history WHERE status='RUNNING' AND detail=("+RUN+")").update();
-        case "priorAck" -> c.sql("DELETE FROM agent_schedule_history WHERE status='COMPLETED'").update();
-        case "priorStop" -> storage("UPDATE delegation_parent_roots SET stop_version=0 WHERE state='CLOSED'");
-        case "priorUsage" -> storage("UPDATE delegation_parent_admissions SET local_tokens=1 WHERE adopted=1");
-        case "priorVersion" -> storage("UPDATE delegation_parent_admissions SET version=0 WHERE adopted=1");
+        case "priorReceipt" ->
+            c.sql("DELETE FROM agent_schedule_firings WHERE generation=1").update();
+        case "priorStart" ->
+            c.sql(
+                    "DELETE FROM agent_schedule_history WHERE status='RUNNING' AND detail=("
+                        + RUN
+                        + ")")
+                .update();
+        case "priorAck" ->
+            c.sql("DELETE FROM agent_schedule_history WHERE status='COMPLETED'").update();
+        case "priorStop" ->
+            storage("UPDATE delegation_parent_roots SET stop_version=0 WHERE state='CLOSED'");
+        case "priorUsage" ->
+            storage("UPDATE delegation_parent_admissions SET local_tokens=1 WHERE adopted=1");
+        case "priorVersion" ->
+            storage("UPDATE delegation_parent_admissions SET version=0 WHERE adopted=1");
         default -> throw new AssertionError(mode);
       }
-    } catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
   }
 
-  private void storage(String sql){
-    db.transaction(connection->{
-      try(var cmd=connection.createStatement()){cmd.execute(sql);}
+  private void storage(String sql) {
+    db.transaction(connection -> {
+      try (var cmd = connection.createStatement()) {
+        cmd.execute(sql);
+      }
       return null;
     });
   }
 
-  private void preOpen(String mode,AtomicInteger calls) throws Exception{
-    var claim=timers.claimDue().orElseThrow();
-    var receipt=c.sql("SELECT receipt FROM agent_schedule_firings").query(String.class).single();
-    switch(mode){
+  private void preOpen(String mode, AtomicInteger calls) throws Exception {
+    var claim = timers.claimDue().orElseThrow();
+    var receipt = c.sql("SELECT receipt FROM agent_schedule_firings").query(String.class).single();
+    switch (mode) {
       case "badService" -> c.sql("UPDATE agent_schedule_bindings SET service='other'").update();
       case "badDelegator" -> c.sql("UPDATE agent_schedule_bindings SET delegator='other'").update();
       case "badPolicy" -> c.sql("UPDATE agent_schedule_bindings SET policy='other'").update();
-      case "cOnly" -> storage("CREATE TRIGGER fail BEFORE INSERT ON delegation_parent_roots BEGIN SELECT RAISE(ABORT,'S'); END");
-      case "witnessOnly" -> c.sql("CREATE TRIGGER fail BEFORE INSERT ON checkpoint_parent_origins BEGIN SELECT RAISE(ABORT,'C'); END").update();
+      case "cOnly" ->
+          storage(
+              "CREATE TRIGGER fail BEFORE INSERT ON delegation_parent_roots BEGIN SELECT RAISE(ABORT,'S'); END");
+      case "witnessOnly" ->
+          c.sql(
+                  "CREATE TRIGGER fail BEFORE INSERT ON checkpoint_parent_origins BEGIN SELECT RAISE(ABORT,'C'); END")
+              .update();
       case "sOnly" -> {
-        db.transaction(connection->{
-          try(var stmt=connection.prepareStatement("INSERT INTO delegation_parent_roots(root,project,session,principal,parent,authority,owner,boot,state) VALUES(?,'p','s','local-shell',?,'scheduler/v1/test',?,'old','OPEN')")){
-            stmt.setString(1,receipt);stmt.setString(2,claim.runId());stmt.setString(3,receipt);stmt.executeUpdate();
+        db.transaction(connection -> {
+          try (var stmt =
+              connection.prepareStatement(
+                  "INSERT INTO delegation_parent_roots(root,project,session,principal,parent,authority,owner,boot,state) VALUES(?,'p','s','local-shell',?,'scheduler/v1/test',?,'old','OPEN')")) {
+            stmt.setString(1, receipt);
+            stmt.setString(2, claim.runId());
+            stmt.setString(3, receipt);
+            stmt.executeUpdate();
           }
           return null;
         });
-        revoked=true;
+        revoked = true;
       }
       case "missingPermit" -> {
         boot.close();
-        boot=new ParentBoot(db,checkpoints.parentOrigin(),proof);
+        boot = new ParentBoot(db, checkpoints.parentOrigin(), proof);
         service.attach(boot);
       }
       case "rootReply" -> {
@@ -426,128 +486,189 @@ public final class ScheduleFixture implements AutoCloseable {
       }
       default -> throw new AssertionError(mode);
     }
-    service.dispatch(claim,()->{});
-    service.dispatch(claim,()->{});
-    now=now.plusSeconds(600);
+    service.dispatch(claim, () -> {});
+    service.dispatch(claim, () -> {});
+    now = now.plusSeconds(600);
     assertThat(timers.claimDue()).isEmpty();
     assertThat(calls).hasValue(0);
-    assertThat(count(ROOTS)).isEqualTo(mode.equals("sOnly") || mode.equals("rootReply") ? 1:0);
-    assertThat(c.sql("SELECT count(*) FROM checkpoint_parent_origins").query(Integer.class).single())
-        .isEqualTo(mode.equals("cOnly") || mode.equals("rootReply")?1:0);
+    assertThat(count(ROOTS)).isEqualTo(mode.equals("sOnly") || mode.equals("rootReply") ? 1 : 0);
+    assertThat(
+            c.sql("SELECT count(*) FROM checkpoint_parent_origins").query(Integer.class).single())
+        .isEqualTo(mode.equals("cOnly") || mode.equals("rootReply") ? 1 : 0);
     assertThat(count(CHILDREN)).isZero();
-    for(String table:java.util.List.of("attempts","operations","grant_debits","parent_usage"))
-      assertThat(count("SELECT count(*) FROM delegation_"+table)).isZero();
+    for (String table : java.util.List.of("attempts", "operations", "grant_debits", "parent_usage"))
+      assertThat(count("SELECT count(*) FROM delegation_" + table)).isZero();
     assertThat(c.sql("SELECT state FROM agent_schedule_firings").query(String.class).single())
-        .isEqualTo(mode.equals("missingPermit")?"REJECTED":"UNKNOWN");
+        .isEqualTo(mode.equals("missingPermit") ? "REJECTED" : "UNKNOWN");
     assertThat(timers.receipts.rule(id).remaining()).isEqualTo(2);
-    var other=new AgentRunContext("creator","other",owner.projectRoot(),owner.projectId());
-    var ordinary=PersistentAgentScheduler.inRun(other,()->timers.scheduleAfter(Duration.ZERO,"test","other"));
-    timers.activate(owner.projectId(),ordinary.id());
+    var other = new AgentRunContext("creator", "other", owner.projectRoot(), owner.projectId());
+    var ordinary =
+        PersistentAgentScheduler.inRun(
+            other, () -> timers.scheduleAfter(Duration.ZERO, "test", "other"));
+    timers.activate(owner.projectId(), ordinary.id());
     assertThat(timers.claimDue().orElseThrow().task().id()).isEqualTo(ordinary.id());
   }
 
-  private void timeCases(dev.mikoto2000.rei.toolcontract.ParentCommands.Review review,String mode,AtomicInteger calls) throws Exception{
-    boolean spring=mode.equals("dstGap");
-    if(mode.startsWith("dst")){
-      now=Instant.parse(spring?"2026-03-07T08:00:00Z":"2026-11-01T05:00:00Z");
-      id=service.register(review,"policy1",now.plus(Duration.ofDays(4)),
-        action->timers.scheduleCron(spring?"0 30 2 * * *":"0 30 1 * * *","America/New_York",2,action,owner.conversationId()));
+  private void timeCases(
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Review review,
+      String mode,
+      AtomicInteger calls)
+      throws Exception {
+    boolean spring = mode.equals("dstGap");
+    if (mode.startsWith("dst")) {
+      now = Instant.parse(spring ? "2026-03-07T08:00:00Z" : "2026-11-01T05:00:00Z");
+      id =
+          service.register(
+              review,
+              "policy1",
+              now.plus(Duration.ofDays(4)),
+              action ->
+                  timers.scheduleCron(
+                      spring ? "0 30 2 * * *" : "0 30 1 * * *",
+                      "America/New_York",
+                      2,
+                      action,
+                      owner.conversationId()));
       service.activate(id);
-      now=Instant.parse(spring?"2026-03-09T06:30:00Z":"2026-11-01T05:30:00Z");
+      now = Instant.parse(spring ? "2026-03-09T06:30:00Z" : "2026-11-01T05:30:00Z");
       assertThat(timers.receipts.binding(id).due()).isEqualTo(now.toEpochMilli());
       dispatcher.tick();
-      now=Instant.parse(spring?"2026-03-10T06:30:00Z":"2026-11-01T06:30:00Z");
+      now = Instant.parse(spring ? "2026-03-10T06:30:00Z" : "2026-11-01T06:30:00Z");
     } else {
-      schedule(new dev.mikoto2000.rei.toolcontract.ParentCommands.Review(
-        review.owner(),review.input(),review.binding(),review.current(),(run,child,current)->{
-          if(calls.get()==0){
-            if(mode.equals("missed")) now=now.plusSeconds(900);
-            if(mode.equals("rollback")) now=now.minusSeconds(600);
-            assertThat(timers.claimDue()).isEmpty();
-          }
-          return review.execute().run(run,child,current);
-        }));
-      if(mode.equals("competing")){
-        var second=new PersistentAgentScheduler(source,timers.receipts.clock);
+      schedule(
+          new dev.mikoto2000.rei.toolcontract.ParentCommands.Review(
+              review.owner(),
+              review.input(),
+              review.binding(),
+              review.current(),
+              (run, child, current) -> {
+                if (calls.get() == 0) {
+                  if (mode.equals("missed")) now = now.plusSeconds(900);
+                  if (mode.equals("rollback")) now = now.minusSeconds(600);
+                  assertThat(timers.claimDue()).isEmpty();
+                }
+                return review.execute().run(run, child, current);
+              }));
+      if (mode.equals("competing")) {
+        var second = new PersistentAgentScheduler(source, timers.receipts.clock);
         second.install(service);
-        var worker=new AgentScheduleDispatcher(second,new AgentSchedulerProperties(true),
-            new ToolPermissionProperties(true,null,null,null),(e,done)->{throw new AssertionError();});
-        var gate=new java.util.concurrent.CyclicBarrier(2);
-        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()){
-          var one=pool.submit(()->{gate.await();dispatcher.tick();return true;});
-          var two=pool.submit(()->{gate.await();worker.tick();return true;});
-          assertThat(one.get(30,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-          assertThat(two.get(30,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        var worker =
+            new AgentScheduleDispatcher(
+                second,
+                new AgentSchedulerProperties(true),
+                new ToolPermissionProperties(true, null, null, null),
+                (e, done) -> {
+                  throw new AssertionError();
+                });
+        var gate = new java.util.concurrent.CyclicBarrier(2);
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+          var one =
+              pool.submit(() -> {
+                gate.await();
+                dispatcher.tick();
+                return true;
+              });
+          var two =
+              pool.submit(() -> {
+                gate.await();
+                worker.tick();
+                return true;
+              });
+          assertThat(one.get(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+          assertThat(two.get(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         }
       } else dispatcher.tick();
-      now=now.plusSeconds(mode.equals("rollback")?120:60);
+      now = now.plusSeconds(mode.equals("rollback") ? 120 : 60);
     }
     assertThat(calls).hasValue(1);
     assertThat(timers.receipts.binding(id).due()).isEqualTo(now.toEpochMilli());
-    now=now.minusSeconds(3600);
+    now = now.minusSeconds(3600);
     dispatcher.tick();
     assertThat(calls).hasValue(1);
-    now=now.plusSeconds(3600);
+    now = now.plusSeconds(3600);
     dispatcher.tick();
     dispatcher.tick();
     assertThat(calls).hasValue(2);
-    assertThat(count(ROOTS+" WHERE state='CLOSED' AND stop_version=1")).isEqualTo(2);
-    assertThat(count(CHILDREN+" AND adopted=1 AND local_reserved=1 AND local_calls=1")).isEqualTo(2);
-    assertThat(service.show(id)).containsEntry("remaining",0).containsEntry("held",false);
-    assertThat(c.sql("SELECT count(DISTINCT due) FROM agent_schedule_firings WHERE state='COMPLETED'").query(Integer.class).single()).isEqualTo(2);
+    assertThat(count(ROOTS + " WHERE state='CLOSED' AND stop_version=1")).isEqualTo(2);
+    assertThat(count(CHILDREN + " AND adopted=1 AND local_reserved=1 AND local_calls=1"))
+        .isEqualTo(2);
+    assertThat(service.show(id)).containsEntry("remaining", 0).containsEntry("held", false);
+    assertThat(
+            c.sql("SELECT count(DISTINCT due) FROM agent_schedule_firings WHERE state='COMPLETED'")
+                .query(Integer.class)
+                .single())
+        .isEqualTo(2);
   }
 
-  private void handoffRace(String mode,AtomicInteger calls) throws Exception{
-    var committed=new java.util.concurrent.CountDownLatch(1);
-    var release=new java.util.concurrent.CompletableFuture<Void>();
-    var first=new java.util.concurrent.atomic.AtomicBoolean(true);
-    timers.receipts.tx.setTransactionManager(new org.springframework.jdbc.datasource.DataSourceTransactionManager(source){
-      @Override protected void doCommit(org.springframework.transaction.support.DefaultTransactionStatus status){
-        boolean finish=first.get() && c.sql("SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'").query(Integer.class).single()==1;
-        super.doCommit(status);
-        if(finish && first.compareAndSet(true,false)){
-          committed.countDown();
-          release.join();
-        }
-      }
-    });
-    try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()){
-      var work=pool.submit(dispatcher::tick);
-      try{
-        assertThat(committed.await(30,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-        assertThat(service.show(id)).containsEntry("selected",false).containsEntry("remaining",1);
-        now=now.plusSeconds(60);
-        switch(mode){
+  private void handoffRace(String mode, AtomicInteger calls) throws Exception {
+    var committed = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.CompletableFuture<Void>();
+    var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+    timers.receipts.tx.setTransactionManager(
+        new org.springframework.jdbc.datasource.DataSourceTransactionManager(source) {
+          @Override
+          protected void doCommit(
+              org.springframework.transaction.support.DefaultTransactionStatus status) {
+            boolean finish =
+                first.get()
+                    && c.sql("SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'")
+                            .query(Integer.class)
+                            .single()
+                        == 1;
+            super.doCommit(status);
+            if (finish && first.compareAndSet(true, false)) {
+              committed.countDown();
+              release.join();
+            }
+          }
+        });
+    try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var work = pool.submit(dispatcher::tick);
+      try {
+        assertThat(committed.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(service.show(id)).containsEntry("selected", false).containsEntry("remaining", 1);
+        now = now.plusSeconds(60);
+        switch (mode) {
           case "publish" -> {
-            var second=new PersistentAgentScheduler(source,timers.receipts.clock);
+            var second = new PersistentAgentScheduler(source, timers.receipts.clock);
             second.install(service);
-            new AgentScheduleDispatcher(second,new AgentSchedulerProperties(true),new ToolPermissionProperties(true,null,null,null),
-              (entry,done)->{throw new AssertionError();}).tick();
+            new AgentScheduleDispatcher(
+                    second,
+                    new AgentSchedulerProperties(true),
+                    new ToolPermissionProperties(true, null, null, null),
+                    (entry, done) -> {
+                      throw new AssertionError();
+                    })
+                .tick();
             assertThat(calls).hasValue(2);
           }
           case "cancelPublish" -> service.cancel(id);
-          case "expirePublish" -> now=now.plusSeconds(3600);
-          case "revokePublish" -> revoked=true;
-          case "proofPublish" -> c.sql("DELETE FROM agent_schedule_history WHERE status='COMPLETED'").update();
+          case "expirePublish" -> now = now.plusSeconds(3600);
+          case "revokePublish" -> revoked = true;
+          case "proofPublish" ->
+              c.sql("DELETE FROM agent_schedule_history WHERE status='COMPLETED'").update();
           case "bootPublish" -> {
             boot.close();
-            boot=new ParentBoot(db,checkpoints.parentOrigin(),proof);
+            boot = new ParentBoot(db, checkpoints.parentOrigin(), proof);
             service.attach(boot);
           }
           default -> throw new AssertionError(mode);
         }
-      } finally { release.complete(null); }
-      work.get(30,java.util.concurrent.TimeUnit.SECONDS);
+      } finally {
+        release.complete(null);
+      }
+      work.get(30, java.util.concurrent.TimeUnit.SECONDS);
     }
-    var run=c.sql(RUN).query(String.class).single();
-    if(!mode.equals("proofPublish")) service.reconcile(id,run);
-    assertThat(service.show(id)).containsEntry("selected",false);
+    var run = c.sql(RUN).query(String.class).single();
+    if (!mode.equals("proofPublish")) service.reconcile(id, run);
+    assertThat(service.show(id)).containsEntry("selected", false);
     dispatcher.tick();
-    int expected=mode.equals("publish")?2:1;
+    int expected = mode.equals("publish") ? 2 : 1;
     assertThat(calls).hasValue(expected);
     assertThat(count(ROOTS)).isEqualTo(expected);
-    assertThat(count(CHILDREN+" AND local_calls=1 AND local_reserved=1 AND adopted=1")).isEqualTo(expected);
-    assertThat(timers.receipts.rule(id).remaining()).isEqualTo(2-expected);
+    assertThat(count(CHILDREN + " AND local_calls=1 AND local_reserved=1 AND adopted=1"))
+        .isEqualTo(expected);
+    assertThat(timers.receipts.rule(id).remaining()).isEqualTo(2 - expected);
   }
 
   private void checkShell(String run) {
@@ -713,8 +834,9 @@ public final class ScheduleFixture implements AutoCloseable {
                 throw new AssertionError();
               })
           .tick();
-      assertThat(timers.receipts.entry(owner.projectId(),id).status()).isEqualTo("ARMED");
-      assertThat(c.sql("SELECT count(*) FROM agent_schedule_firings").query(Integer.class).single()).isZero();
+      assertThat(timers.receipts.entry(owner.projectId(), id).status()).isEqualTo("ARMED");
+      assertThat(c.sql("SELECT count(*) FROM agent_schedule_firings").query(Integer.class).single())
+          .isZero();
       assertThat(count(ROOTS)).isZero();
       assertThat(calls).hasValue(0);
       service.cancel(id);
@@ -755,8 +877,8 @@ public final class ScheduleFixture implements AutoCloseable {
       return;
     }
     if (mode.equals("expired") || mode.equals("policy")) {
-      assertThat(service.show(id)).containsEntry("status","FAILED").containsEntry("held",false);
-      assertThat(service.reconcile(id,run).toString()).contains("NOT_ISSUED");
+      assertThat(service.show(id)).containsEntry("status", "FAILED").containsEntry("held", false);
+      assertThat(service.reconcile(id, run).toString()).contains("NOT_ISSUED");
       assertThat(calls).hasValue(0);
       assertThat(count(ROOTS)).isZero();
       return;
