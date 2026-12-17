@@ -34,9 +34,12 @@
 | 入場 | ADMITTED と同じ run を resumed に一度だけ記録 | 元 Run は待機中、現 Run は QUEUED、r+1 は RUNNING、音声なし。入場後は後続版が存在し得る | enter と S の確定を経て初めて処理開始。履歴一致は MATCHED。親の完了・再実行の許可を意味しない |
 
 
+- WAITING の head は owner と lease_run がともに空であることを確認する。キューからの入場直前には head が r+1 であり、現在の checkpoint 所有 JVM と予定の run の両方が lease と一致する必要がある。同じ版のまま lease を失っても入場できない。拒否された worker は別 Run の head を中断扱いで更新しない。入場後や停止後は履歴として照合し、古い lease を実行権にしない。
 - dispatch 中の排他を worker も取得する。キュー投入の直後に実行が始まっても、ADMITTED の S 確定と独立証跡がそろうまで入場できない。原本は event key と revision の一致を要求し、読める旧版へのフォールバックは証明に使わない。元 Run の WAITING、同一 owner・epoch・現在の member 権限、期限、親受付、設定の許可も入場時に再評価する。予約時の MATCHED は別 boot の live permit を作らない。
 - 停止は stop ファイルと stopped を照合する。未発火の intent は CANCELLED にできる。ADMITTED 後の停止では元受付を維持し、入場させず、終了処理で head が進んでも元の受付版を照合する。受理済みかつ未入場なら UNVERIFIED。timer 自体の取消は C transaction 内で同じ設置の permit を失効させる。ここで Host のロックを取りに行かない。取消の rollback も安全側に倒す。取消・失敗を再配送時に観測した場合は closed で再開を閉じる。別 boot に再構成権限はない。
 - UNKNOWN や途中段階から新しい権限は生成しない。想定する履歴の欠落、余分な後段証跡、run・revision・receipt の相違、取消済みの復元、ADMITTED なのに未発火といった矛盾は INCONSISTENT として保留する。正常な intent / timer / activation の応答消失は、同じ生存 permit と確定済みの同じ段階を照合できる範囲でのみ進める。C 保存後に独立証跡がない場合は保留する。別 Run を推定せず、同じ dispatch から再度 submit しない。
+
+限定試験では元の WAITING の保存に ConversationAdmissionStore を使い、制御キューで入場を確認する。production の RunRegistry と ConversationInputRouter の両方に同じ受付ストアを設定した構成では、同じ Session の WAITING と READ_ONLY 再開が競合して SessionBusy になる可能性がある。この構成は合格範囲外。実配備前に競合と取消を実証する。制約を緩和せず、既存 POLL の配線は維持する。
 
 ## R90 否定的判断
 
@@ -45,7 +48,8 @@
 1. 人間の確認、Project / Session、固定の依頼者と現行権限、親の依存状態を再確認する。親 LLM、子、worker、MCP に代理検証を許さない。正規化済み note、status、satisfied の内容を識別し、過去版を含む同じ入力は重ねて保存しない。
 2. S の review_note は最新のサニタイズ済みメモ・満足条件と、各版の内容 hash 列を保存。過去の平文を増やさない。独立した review1、review2 … に、元依頼の所有者を含む identity、固定 submission の proof、ACK、保護応答 digest、版、直前の証跡、判定、内容 hash を束縛。reviewed は最新の証跡。全版を再計算し、次版が存在しないことも検証する。過去版を上書きしない。
 3. 部分検証のみ別内容で継続可能。REJECTED / FAILED は終端。否定通知は同じ判断と依存の FAILED・理由・版を照合する。S 確定後に C 通知が失敗した時は同一所有者・同一判断で未完の通知だけを許し、確定後の片側復元は保留。VERIFIED の採用、親への成功通知、明示的な再開確認はそれぞれ独立している。
-4. 証跡だけの残存、別提出からの流用、保持期限後の原本欠落を肯定へ変換しない。POLL の verify には履歴形式や HOST の再判定制約を持ち込まない。schema 39 を維持し追加 migration はない。新形式の証拠がない従来の限定 HOST 行を推測で変換しない。同 schema の旧 Host との混在は許容しない。
+4. 再提示時にも採用・親通知の各段階で再開状態を照合する。S の notified は通知意図であり、C の通知完了は別途確認する。肯定と否定のどちらでも、C の依存更新と fact 追加の transaction 内で、commit 前に event・timestamp・理由・版を含む独立証跡を保存する。配送済みフラグは照合対象外。証跡作成前に確実に rollback し依存が未完なら UNVERIFIED として同じ通知だけを補える。通知後の S 監査失敗、C の片側復元や event 差し替えで既存通知を再生成しない。確定前の証跡だけが残った場合も保留する。
+5. 証跡だけの残存、別提出からの流用、保持期限後の原本欠落を肯定へ変換しない。POLL の verify には履歴形式や HOST の再判定制約を持ち込まない。schema 39 を維持し追加 migration はない。新形式の証拠がない従来の限定 HOST 行を推測で変換しない。同 schema の旧 Host との混在は許容しない。
 
 ## R91 部分確定と運用
 
@@ -64,6 +68,8 @@
 | checkpoint 待機版 | 元 task の WAITING と親 Run、S の親受付がそろうまで起動しない。失敗時は保留または未発行を証明して拒否 |
 
 同一 Project / Session の Shell でも owner と origin のどちらも証明できない時は、診断 ADMIN_RECONCILIATION_REQUIRED、配送種別と整合性だけを返す。依頼・応答の開示と停止を拒む。別 Project / Session には所有者情報を返さない。再起動時も同じ証跡が必要。本人確認の前提は引き続き信頼された単一利用者のローカル Shell。
+
+S の request と member の挿入後、origin 保存前に storage.db と同じディレクトリへ `.dot-host-<digest>` を request と元親 Run の各キーで排他作成し、ファイルを同期する。空の印は再利用の拒否にのみ使い、起票、所有、開示、停止を許可する証明には使わない。別の POLL 専用 Repository でも create と claim で確認する。S の rollback や DB だけの復元時に残る印は保持する。不完全な予約は再利用できない。無関係の POLL は利用できる。独立証跡とこれらの印を含めて保全し、DB の復元時に印を上書き・消去しない。ディレクトリごとの巻き戻しや電源断でのディレクトリエントリの耐久性は実配備前の確認事項。
 
 管理者は新規起動を凍結し、旧 writer と別 Host を停止する。S、C、独立領域を同時点で保全し、元 ID、設置、依存、親版、子受付、外部操作、消費、検証、停止、再開を順に照合する。証明できない場合はそのまま隔離し、証跡の作り直し、手動の行更新、別経路への再送、原資の解放は行わない。完全な同時巻き戻しや管理者による全保存先の改変を検知できるとはしていない。
 
