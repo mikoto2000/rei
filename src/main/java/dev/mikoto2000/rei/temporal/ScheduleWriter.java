@@ -30,6 +30,16 @@ final class ScheduleWriter {
                     }
                   },
                   0);
+              org.sqlite.Function.create(
+                  c.unwrap(org.sqlite.SQLiteConnection.class),
+                  "rei_schedule_writer_dot",
+                  new org.sqlite.Function() {
+                    @Override
+                    protected void xFunc() throws SQLException {
+                      result(1);
+                    }
+                  },
+                  0);
               return c;
             } catch (SQLException | RuntimeException failure) {
               c.close();
@@ -68,6 +78,22 @@ final class ScheduleWriter {
     return Map.copyOf(result);
   }
 
+  private static final Map<String, String> DOT = dotGuards();
+
+  // The C3 binary already knows rei_schedule_writer. Retained connections must not
+  // activate, consume or cancel even a single ordinary Dot resume reservation.
+  private static Map<String, String> dotGuards() {
+    var result = new java.util.LinkedHashMap<String, String>();
+    GUARDS.forEach((name, sql) -> {
+      String key = name + "_dot";
+      result.put(
+          key,
+          sql.replace("TRIGGER " + name + " ", "TRIGGER " + key + " ")
+              .replace("rei_schedule_writer()", "rei_schedule_writer_dot()"));
+    });
+    return Map.copyOf(result);
+  }
+
   static void migrate(JdbcClient db) {
     if (!db.sql("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='agent_schedule_writer')")
         .query(Boolean.class)
@@ -77,6 +103,15 @@ final class ScheduleWriter {
           .update();
       db.sql("INSERT INTO agent_schedule_writer VALUES(1)").update();
       for (var guard : GUARDS.values()) db.sql(guard).update();
+    }
+    if (!db.sql("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='agent_schedule_dot_writer')")
+        .query(Boolean.class)
+        .single()) {
+      db.sql(
+              "CREATE TABLE agent_schedule_dot_writer(generation INTEGER PRIMARY KEY CHECK(generation=1)) STRICT")
+          .update();
+      db.sql("INSERT INTO agent_schedule_dot_writer VALUES(1)").update();
+      for (var guard : DOT.values()) db.sql(guard).update();
     }
     verify(db);
   }
@@ -89,6 +124,14 @@ final class ScheduleWriter {
                 "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name GLOB 'schedule_writer_*'")
             .query((rs, i) -> Map.entry(rs.getString(1), rs.getString(2)))
             .list();
-    ScheduleReceipts.require(found.size() == GUARDS.size() && GUARDS.entrySet().containsAll(found));
+    ScheduleReceipts.require(
+        db.sql("SELECT generation FROM agent_schedule_dot_writer").query(Integer.class).single()
+            == 1);
+    ScheduleReceipts.require(
+        found.size() == GUARDS.size() + DOT.size()
+            && found.stream()
+                .allMatch(e ->
+                    e.getValue().equals(GUARDS.get(e.getKey()))
+                        || e.getValue().equals(DOT.get(e.getKey()))));
   }
 }
