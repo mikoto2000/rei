@@ -71,7 +71,7 @@ class DelegationShellIntegrationTest {
       strings = {
         "ok", "finish", "stop", "witness", "policy", "claim", "restore", "boot", "budget",
         "missing", "race", "early", "active", "history", "usage", "storage", "edited", "expired",
-        "receipt", "lost", "root", "cron", "ack", "commit", "unsealed", "future"
+        "receipt", "lost", "root", "cron", "ack", "commit", "unsealed", "future", "denied", "reply", "prior"
       })
   void scheduledLocalUsesTheOriginalReceipt(String mode) throws Exception {
     scheduleMode = mode;
