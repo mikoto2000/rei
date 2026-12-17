@@ -17,6 +17,26 @@ class DotCreationReplayTest {
   @TempDir Path root;
 
   @Test
+  void deliveryMismatchIsQuarantinedEvenWhenPublished() throws Exception {
+    try (var gate = new dev.mikoto2000.rei.storage.StorageMigrationCoordinator(root)) {
+      gate.prepare();
+    }
+    var repo = new DotRequestRepository(root, new DotRequestRepositoryTest.Time());
+    new dev.mikoto2000.rei.storage.StorageDatabase(root)
+        .transaction(c -> {
+          try (var st = c.createStatement()) {
+            st.execute(
+                "INSERT INTO dot_requests(id,project,root,publication,status,created,expires,published,creation_fingerprint,delivery) VALUES('hidden','p','root','{}','PENDING',1,9223372036854775807,1,'f','HOST')");
+          }
+          return null;
+        });
+    assertEquals(false, repo.published("p", "hidden"));
+    assertEquals(java.util.List.of(), repo.list(Set.of("p"), "PENDING", null, 1));
+    assertThrows(DotException.class, () -> repo.claim("p", "hidden", "worker"));
+    assertThrows(DotException.class, () -> repo.cancel("p", "hidden"));
+  }
+
+  @Test
   void reopeningKeepsOnePollingClaimAndOneUnreviewedReceipt() throws Exception {
     try (var gate = new dev.mikoto2000.rei.storage.StorageMigrationCoordinator(root)) {
       gate.prepare();
@@ -24,12 +44,19 @@ class DotCreationReplayTest {
     var clock = new DotRequestRepositoryTest.Time();
     var first = new DotRequestRepository(root, clock);
     String id = UUID.randomUUID().toString();
-    first.create("p", null, null, root.toString(), DotPayload.publication(Map.of("instruction", "review")), Duration.ofHours(1), id);
+    first.create(
+        "p",
+        null,
+        null,
+        root.toString(),
+        DotPayload.publication(Map.of("instruction", "review")),
+        Duration.ofHours(1),
+        id);
     var claimed = first.claim("p", id, "worker");
     var other = new DotRequestRepository(root, clock);
     assertEquals(claimed, other.claim("p", id, "worker"));
     assertThrows(DotException.class, () -> other.claim("p", id, "competitor"));
-    var body = Map.<String,Object>of("summary", "candidate");
+    var body = Map.<String, Object>of("summary", "candidate");
     var saved = other.submit("p", id, "worker", "submission", body, "fingerprint");
     assertEquals(saved, first.submit("p", id, "worker", "submission", body, "fingerprint"));
     assertEquals("PENDING_REVIEW", first.result("p", id).get("validation_status"));
