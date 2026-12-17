@@ -120,7 +120,9 @@ public final class DotHost {
             var old = DotJob.read(repo, run.projectId(), id);
             require(old.fixed().definition().equals(def));
             old.check(boot, resumes);
-            return old.diagnostic("MATCHED");
+            if (old.proof() != null)
+              return old.diagnostic(inspect(old).pending() ? "UNVERIFIED" : "MATCHED");
+            return old.diagnostic("UNVERIFIED");
           }
           boot.requireDotAbsent(id, "request");
           boot.requireDotAbsent(id, "origin");
@@ -158,7 +160,7 @@ public final class DotHost {
           require(permits.putIfAbsent(id, new Permit(member, job, policy, run)) == null);
           probe.accept("openPermitReady");
           probe.accept("requested");
-          return job.diagnostic("MATCHED");
+          return job.diagnostic("UNVERIFIED");
         });
   }
 
@@ -211,6 +213,8 @@ public final class DotHost {
   private Permit live(DotJob job, boolean decision) {
     var permit = permit(job);
     require(job.waiting() && permit.revision == job.revision());
+    if ("PENDING".equals(job.owner().status()) || "CLAIMED".equals(job.owner().status()))
+      resumes.awaiting(job.owner());
     long checkpoint = resumes.revision(job.owner(), false);
     require(permit.revision == 0 || checkpoint == permit.revision);
     if (decision) {

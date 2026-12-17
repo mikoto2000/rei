@@ -368,6 +368,14 @@ public final class DotJobFixture {
             assertEquals(before, calls.getAsInt());
             return;
           }
+          if (mode.equals("originCancelled")) {
+            f.changeC("UPDATE agent_dependencies SET state='CANCELLED',reason='user_cancelled'");
+            assertThrows(RuntimeException.class, () -> host.deliver(f.id, member));
+            assertEquals(0, rows(db, "delegation_parent_roots"));
+            assertEquals(0, rows(db, "dot_receipts"));
+            assertEquals(before, calls.getAsInt());
+            return;
+          }
           f.check(db, host, member, mode, external);
           if (mode.equals("ok"))
             org.slf4j.LoggerFactory.getLogger(DotJobFixture.class)
@@ -1009,6 +1017,28 @@ public final class DotJobFixture {
     var entry = scheduler.claimDue().orElseThrow();
     if (mode.equals("queueState"))
       assertEquals("UNVERIFIED", service.status(project, id).get("integrity"));
+    if (mode.equals("wrongDelivery")) {
+      var task = entry.task();
+      var wrong =
+          new dev.mikoto2000.rei.temporal.ScheduledAgentTask(
+              task.id(),
+              task.createdAt(),
+              task.executeAt().plusSeconds(1),
+              task.action(),
+              task.conversationId());
+      var changed =
+          new PersistentAgentScheduler.Entry(
+              wrong,
+              entry.projectId(),
+              entry.projectRoot(),
+              entry.status(),
+              entry.runId(),
+              entry.outcome());
+      assertThrows(RuntimeException.class, () -> service.dispatch(changed));
+      assertTrue(queue.isEmpty());
+      assertEquals(1, rows(db, "dot_resume_intents WHERE status='REQUESTED' AND run IS NULL"));
+      return;
+    }
     if (mode.equals("reserved")) {
       delegation.cancel(project, id);
       assertThrows(RuntimeException.class, () -> service.dispatch(entry));
@@ -1079,6 +1109,15 @@ public final class DotJobFixture {
         execute(db, "UPDATE dot_resume_intents SET revision=revision+1");
       else runs.transition(owner.runId(), RunStatus.CANCELLED, null);
       assertThrows(RuntimeException.class, queue.removeFirst()::run);
+      assertTrue(started.isEmpty());
+      return;
+    }
+    if (mode.equals("lateStop")) {
+      delegation.cancel(project, id);
+      assertThrows(RuntimeException.class, queue.removeFirst()::run);
+      var retained = service.status(project, id);
+      assertEquals("ADMITTED", retained.get("resume_status"));
+      assertEquals("UNVERIFIED", retained.get("integrity"));
       assertTrue(started.isEmpty());
       return;
     }

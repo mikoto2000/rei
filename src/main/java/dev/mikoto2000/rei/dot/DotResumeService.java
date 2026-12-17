@@ -149,7 +149,12 @@ public final class DotResumeService {
               .toList();
         };
     this.activateSchedule = (project, id) -> schedules.activate(project, id);
-    this.activeClaim = claim -> schedules.activeClaim(claim);
+    this.activeClaim =
+        claim ->
+            schedules.activeClaim(claim)
+                && (!DotRequestRepository.managed(
+                        claim.task().action().substring("dot-resume:".length()))
+                    || schedules.get(claim.projectId(), claim.task().id()).equals(claim));
     this.runs = runs;
     this.sessions = sessions;
     this.schedulerSettings = schedulerSettings;

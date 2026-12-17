@@ -31,7 +31,7 @@ record DotResumption(
     return hash(
         dispatchKey(job, timer),
         job.revision() + 1,
-        service.snapshot(job.owner(), job.revision() + 1, job.resumed() == null));
+        service.snapshot(job.owner(), job.revision() + 1, job.resumed() == null && !job.stopped()));
   }
 
   static DotResumption inspect(
