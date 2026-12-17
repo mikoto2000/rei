@@ -119,6 +119,31 @@ public class DotRequestRepository {
     });
   }
 
+  private final Path directory;
+
+  // A POLL-only repository must reject reuse even without a live ParentBoot.
+  private void deliveryFence(String id, String run, boolean reserve) {
+    var keys = new java.util.ArrayList<String>();
+    keys.add(DotJob.hash("request", id));
+    if (run != null) keys.add(DotJob.hash("run", run));
+    for (var key : keys) {
+      var marker = directory.resolve(".dot-host-" + key);
+      if (!java.nio.file.Files.notExists(marker, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        throw new DotException("REQUEST_CONFLICT");
+      if (reserve) {
+        try (var channel =
+            java.nio.channels.FileChannel.open(
+                marker,
+                java.nio.file.StandardOpenOption.CREATE_NEW,
+                java.nio.file.StandardOpenOption.WRITE)) {
+          channel.force(true);
+        } catch (java.io.IOException unavailable) {
+          throw new DotException("REQUEST_CONFLICT");
+        }
+      }
+    }
+  }
+
   private int activeLimit = 2, queueLimit = 8;
 
   /** 利用権／結果保持期間／要求保持期間。 */
@@ -128,6 +153,7 @@ public class DotRequestRepository {
 
   /** 指定された値や利用先を使って、DotRequestRepositoryを初期化する。 */
   public DotRequestRepository(Path root, Clock clock) {
+    directory = root.toAbsolutePath().normalize();
     db = new StorageDatabase(root);
     this.clock = clock;
   }
@@ -339,6 +365,7 @@ public class DotRequestRepository {
             : dev.mikoto2000.rei.conversation.ConversationAdmissionStore.hash(
                 json(List.of(id, fingerprint, delivery)));
     return db.transaction(c -> {
+      if (delivery == null) deliveryFence(id, run, false);
       try (var query =
           c.prepareStatement("SELECT project,creation_fingerprint FROM dot_requests WHERE id=?")) {
         query.setString(1, id);
@@ -385,6 +412,7 @@ public class DotRequestRepository {
             delivery.role(),
             delivery.definition(),
             delivery.epoch());
+        deliveryFence(id, run, true);
         selected.origin(owner(c, project, id), delivery.receipt());
       }
       audit(c, id, project, run == null ? "human" : "parent-llm", "CREATE", "PENDING");
@@ -491,6 +519,7 @@ public class DotRequestRepository {
 
     return db.transaction(c -> {
       var o = owner(c, project, id);
+      if (seal == null) deliveryFence(id, o.run(), false);
       try (var s = c.prepareStatement("SELECT claim,claim_json FROM dot_requests WHERE id=?")) {
         s.setString(1, id);
         try (var r = s.executeQuery()) {
