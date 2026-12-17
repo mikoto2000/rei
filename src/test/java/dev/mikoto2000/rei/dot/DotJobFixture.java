@@ -117,6 +117,8 @@ public final class DotJobFixture {
 
   DotDelegationService delegation;
 
+  private Path data;
+
   private void init(Path root, AgentRunContext caller) throws Exception {
     owner = caller;
     var source = new org.sqlite.SQLiteDataSource();
@@ -162,7 +164,8 @@ public final class DotJobFixture {
     runs.register(owner);
     runs.transition(owner.runId(), RunStatus.RUNNING, null);
     checkpointService.start(owner, "Original human instruction");
-    repo = new DotRequestRepository(root.resolve("data"), clock);
+    data = root.resolve("data");
+    repo = new DotRequestRepository(data, clock);
     var projects = mock(ProjectService.class);
     when(projects.registeredProjects())
         .thenReturn(List.of(new ProjectContext(owner.projectId(), "project", owner.projectRoot())));
@@ -208,19 +211,62 @@ public final class DotJobFixture {
       java.util.function.Function<ParentBoot, ParentCommands.Member> select,
       java.util.function.IntSupplier calls,
       String mode,
-      boolean external)
+      boolean external,
+      java.util.concurrent.atomic.AtomicReference<Runnable> hook,
+      Runnable policy)
       throws Exception {
     var f = new DotJobFixture();
     f.init(root, owner);
     try (var boot =
         new ParentBoot(
             db, f.checkpoints.parentOrigin(), Files.createDirectory(root.resolve("dot-proof")))) {
-      var host = new DotHost(f.delegation, f.service, boot);
+      var host =
+          new DotHost(
+              f.delegation,
+              f.service,
+              boot,
+              stage -> {
+                if (mode.equals(stage + "Loss"))
+                  throw new IllegalStateException("commit response lost");
+                if (mode.equals(stage)) {
+                  try (var pool =
+                      java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                    try {
+                      pool.submit(() -> f.delegation.cancel(owner.projectId(), f.id))
+                          .get(10, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (Exception error) {
+                      throw new AssertionError(error);
+                    }
+                  }
+                }
+              });
+      if (mode.equals("wrong")) {
+        assertThrows(RuntimeException.class, () -> select.apply(boot));
+        assertEquals(0, rows(db, "dot_requests"));
+        return;
+      }
       var member = select.apply(boot);
+      if (external)
+        Files.writeString(owner.projectRoot().resolve("docs/a.md"), "changed after selection");
       int before = calls.getAsInt();
       f.start(host, member);
+      if (mode.equals("policy")) policy.run();
+      if (mode.equals("sent")) hook.set(() -> f.delegation.cancel(owner.projectId(), f.id));
+      long begin = System.nanoTime();
       f.check(db, host, member, mode, external);
-      assertEquals(1, calls.getAsInt() - before);
+      if (mode.equals("ok"))
+        org.slf4j.LoggerFactory.getLogger(DotJobFixture.class)
+            .info(
+                "Dot review external={} hostMillis={} storageBytes={}",
+                external,
+                (System.nanoTime() - begin) / 1000000,
+                Files.size(root.resolve("data/storage.db")));
+      assertEquals(
+          Set.of("expired", "policy", "before", "claimed", "registered", "claimProof", "parent")
+                  .contains(mode)
+              ? 0
+              : 1,
+          calls.getAsInt() - before);
     } finally {
       f.checkpointService.close();
       f.admissions.close();
@@ -258,7 +304,25 @@ public final class DotJobFixture {
             member.expected(),
             "acceptance_criteria",
             List.of("check source"));
-    host.request(execution, input, id, member);
+    var first = host.request(execution, input, id, member);
+    assertEquals(first, host.request(execution, input, id, member));
+    assertEquals(1, execution.budgetSnapshot().llmCalls());
+    var replacement = new java.util.LinkedHashMap<>(input);
+    replacement.put("acceptance_criteria", List.of("different"));
+    assertThrows(DotException.class, () -> host.request(execution, replacement, id, member));
+    var wrong =
+        new ParentCommands.Member(
+            member.installation(),
+            member.review(),
+            member.agent(),
+            "other",
+            member.profile(),
+            member.backend(),
+            member.task(),
+            member.expected(),
+            member.accepting());
+    assertThrows(DotException.class, () -> host.request(execution, input, id, wrong));
+    assertThrows(DotException.class, () -> host.deliver(id, wrong));
     var history =
         List.<org.springframework.ai.chat.messages.Message>of(
             org.springframework.ai.chat.messages.ToolResponseMessage.builder()
@@ -279,23 +343,132 @@ public final class DotJobFixture {
     String project = owner.projectId();
     assertTrue(repo.list(Set.of(project), "PENDING", null, 20).isEmpty());
     assertThrows(DotException.class, () -> repo.claim(project, id, "poller"));
-    host.deliver(id, member);
-    host.deliver(id, member);
-    assertEquals("PENDING_REVIEW", service.status(project, id).get("validation_status"));
+    var other = new DotRequestRepository(data, clock);
+    var tools = new DotMcpTools(other, Set.of(project), true);
+    for (String action :
+        List.of("rei_request_get", "rei_request_claim", "rei_request_result_submit"))
+      assertTrue(tools.call(action, Map.of("request_id", id)).isError());
+    var verified =
+        Map.<String, Object>of(
+            "confirmed", true, "status", "VERIFIED", "note", "checked", "satisfied", List.of(0));
     var yes = Map.<String, Object>of("confirmed", true);
+    if (mode.equals("before")) delegation.cancel(project, id);
+    if (mode.equals("expired")) clock.now = clock.now.plusSeconds(86401);
+    if (mode.equals("parent")) runs.transition(owner.runId(), RunStatus.CANCELLED, null);
+    if (Set.of(
+            "before",
+            "claimed",
+            "registered",
+            "candidate",
+            "expired",
+            "parent",
+            "policy",
+            "sent",
+            "disconnect",
+            "claimProof")
+        .contains(mode)) {
+      assertThrows(RuntimeException.class, () -> host.deliver(id, member));
+      assertEquals(0, rows(db, "dot_receipts"));
+      assertEquals(0, rows(db, "dot_members WHERE adopted IS NOT NULL"));
+      if (mode.equals("sent") || mode.equals("disconnect")) {
+        assertEquals(
+            1,
+            rows(
+                db,
+                "delegation_grant_debits WHERE attempt_id IN (SELECT attempt FROM delegation_parent_admissions WHERE path='dot')"));
+        assertEquals(
+            1,
+            rows(
+                db,
+                "delegation_operations WHERE attempt_id IN (SELECT attempt FROM delegation_parent_admissions WHERE path='dot')"));
+      }
+      assertThrows(RuntimeException.class, () -> other.claim(project, id, "new-worker"));
+      return;
+    }
+    if (mode.equals("ok")) {
+      try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+        var barrier = new java.util.concurrent.CyclicBarrier(4);
+        var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+        for (int i = 0; i < 4; i++) {
+          int index = i;
+          tasks.add(
+              pool.submit(() -> {
+                barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                if (index < 2) host.deliver(id, member);
+                else
+                  assertThrows(DotException.class, () -> other.claim(project, id, "poll-" + index));
+                return null;
+              }));
+        }
+        for (var task : tasks) task.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      }
+    } else if (mode.equals("submittedLoss"))
+      assertThrows(RuntimeException.class, () -> host.deliver(id, member));
+    else host.deliver(id, member);
+    host.deliver(id, member);
+    assertEquals(1, rows(db, "dot_members"));
+    assertEquals(1, rows(db, "dot_receipts"));
+    assertEquals("PENDING_REVIEW", service.status(project, id).get("validation_status"));
     assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
-    service.verify(
-        project,
-        id,
-        Map.of(
-            "confirmed", true, "status", "VERIFIED", "note", "checked", "satisfied", List.of(0)));
+    assertThrows(DotException.class, () -> other.result(project, id));
+    assertThrows(DotException.class, () -> service.status("other", id));
+    try (var scope = dev.mikoto2000.rei.core.chat.AgentRunScope.open(owner)) {
+      assertThrows(DotException.class, () -> service.verify(project, id, verified));
+      assertThrows(DotException.class, () -> delegation.result(project, id));
+    }
+    assertEquals("PENDING_REVIEW", delegation.result(project, id).get("validation_status"));
+    if (mode.equals("after")) delegation.cancel(project, id);
+    if (mode.equals("restored"))
+      execute(db, "UPDATE delegation_parent_roots SET stop_version=0 WHERE state='CLOSED'");
+    if (mode.equals("corrupt")) execute(db, "UPDATE dot_receipts SET result='{}'");
+    if (mode.equals("revoked")) runs.transition(owner.runId(), RunStatus.CANCELLED, null);
+    if (Set.of(
+            "after",
+            "restored",
+            "corrupt",
+            "revoked",
+            "reviewed",
+            "adopted",
+            "reviewedLoss",
+            "adoptedLoss",
+            "notifiedLoss")
+        .contains(mode)) {
+      assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+      if (mode.endsWith("Loss")) {
+        service.verify(project, id, verified);
+        assertEquals(1, rows(db, "dot_audit WHERE operation='VERIFY'"));
+      } else {
+        assertEquals(
+            mode.equals("adopted") ? 1 : 0, rows(db, "dot_members WHERE adopted IS NOT NULL"));
+        assertEquals(0, rows(db, "dot_members WHERE notified IS NOT NULL"));
+        assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+        return;
+      }
+    } else service.verify(project, id, verified);
     assertEquals("MATCHED", service.status(project, id).get("integrity"));
+    if (mode.equals("notified")) {
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      assertEquals(0, rows(db, "dot_resume_intents WHERE schedule IS NOT NULL"));
+      return;
+    }
     service.resume(project, id, yes);
     service.resume(project, id, yes);
     advance();
     var entry = scheduler.claimDue().orElseThrow();
+    if (mode.equals("reserved")) {
+      delegation.cancel(project, id);
+      assertThrows(RuntimeException.class, () -> service.dispatch(entry));
+      assertTrue(queue.isEmpty());
+      return;
+    }
     assertTrue(service.dispatch(entry).success());
     assertEquals(1, queue.size());
+    if (mode.equals("enqueued")) {
+      delegation.cancel(project, id);
+      assertThrows(DotException.class, queue.removeFirst()::run);
+      assertTrue(started.isEmpty());
+      return;
+    }
     queue.removeFirst().run();
     assertEquals(1, started.size());
     assertEquals(AgentRunContext.Mode.READ_ONLY, started.getFirst().mode());
@@ -317,6 +490,15 @@ public final class DotJobFixture {
       assertEquals(
           external ? 1 : 0,
           rows(db, table + "(SELECT attempt FROM delegation_parent_admissions WHERE path='dot')"));
+  }
+
+  static void execute(StorageDatabase db, String sql) {
+    db.transaction(c -> {
+      try (var st = c.createStatement()) {
+        st.execute(sql);
+        return null;
+      }
+    });
   }
 
   static int rows(StorageDatabase db, String table) {

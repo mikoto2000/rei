@@ -748,6 +748,15 @@ public class DotRequestRepository {
     maintain();
     return db.transaction(c -> {
       var o = owner(c, project, id);
+      if (managed(id) && "VERIFIED".equals(status) && status.equals(o.validation())) {
+        if (count(
+                c,
+                "SELECT count(*) FROM dot_members WHERE request=? AND reviewed=? AND stopped=0",
+                id,
+                DotJob.hash(id, status, DotPayload.safe(note), satisfied))
+            != 1) throw new DotException("REVIEW_CONFLICT");
+        return get(c, project, id);
+      }
       if (!Set.of("VERIFIED", "PARTIALLY_VERIFIED", "REJECTED", "FAILED").contains(status)
           || !Set.of("RESULT_RECEIVED", "PARTIALLY_VERIFIED").contains(o.status()))
         throw new DotException("REVIEW_NOT_ALLOWED");

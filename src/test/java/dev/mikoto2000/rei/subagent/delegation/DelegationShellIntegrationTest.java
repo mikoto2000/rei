@@ -67,7 +67,27 @@ class DelegationShellIntegrationTest {
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings = {"ok"})
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "ok",
+        "expired",
+        "before",
+        "claimed",
+        "registered",
+        "parent",
+        "candidate",
+        "after",
+        "revoked",
+        "reviewed",
+        "adopted",
+        "notified",
+        "reserved",
+        "enqueued",
+        "corrupt",
+        "reviewedLoss",
+        "adoptedLoss",
+        "notifiedLoss"
+      })
   void dotFixedReview(String mode) throws Exception {
     dotMode = mode;
     exercise(true, false);
@@ -477,7 +497,9 @@ class DelegationShellIntegrationTest {
             boot -> ScheduledReview.dot(owner, administration, boot, "review", "Inspect"),
             calls::get,
             dotMode,
-            false);
+            false,
+            duringStream,
+            () -> {});
         return;
       }
       if (scheduleMode != null) {

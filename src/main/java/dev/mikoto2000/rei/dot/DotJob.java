@@ -15,6 +15,7 @@ record DotJob(
     long revision,
     boolean stopped,
     String proof,
+    String acknowledgement,
     String reviewed,
     String adopted,
     String notified,
@@ -85,7 +86,7 @@ record DotJob(
                   if (proof != null) {
                     require(
                         row.getString("result") != null
-                            && row.getString("submission").equals(delivery.generation()));
+                            && delivery.generation().equals(row.getString("submission")));
                     String fingerprint = hash(delivery, row.getString("result"));
                     require(
                         fingerprint.equals(row.getString("fingerprint"))
@@ -134,6 +135,7 @@ record DotJob(
                           row.getLong("checkpoint"),
                           row.getInt("stopped") != 0,
                           proof,
+                          row.getString("acknowledgement"),
                           reviewed,
                           adopted,
                           notified,
@@ -156,7 +158,14 @@ record DotJob(
     boot.dotWitness(id, "request", identity, false);
     if (stopped) boot.dotWitness(id, "stop", identity, false);
     else boot.requireDotAbsent(id, "stop");
+    if (revision != 0) boot.dotWitness(id, "claim", hash(identity, revision), false);
+    else boot.requireDotAbsent(id, "claim");
+    if ("VERIFIED".equals(owner.validation()))
+      boot.dotWitness(id, "review", hash(proof, reviewed), false);
+    else boot.requireDotAbsent(id, "review");
+    if (proof == null) boot.requireDotAbsent(id, "submission");
     if (proof != null) {
+      boot.dotWitness(id, "submission", hash(proof, acknowledgement), false);
       require(
           "MATCHED"
               .equals(boot.inspectDot(owner.project(), owner.session(), fixed.receipt(), proof)));

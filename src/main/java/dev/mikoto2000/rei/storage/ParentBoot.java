@@ -302,6 +302,13 @@ public final class ParentBoot
     }
   }
 
+  public void checkDotClaim(String request, String identity, String claim) {
+    String prefix = "dot-" + ParentActivation.digest(request) + ".";
+    checkFile(prefix + "request", identity);
+    checkFile(prefix + "claim", claim);
+    require(Files.notExists(directory.resolve(prefix + "stop"), LinkOption.NOFOLLOW_LINKS));
+  }
+
   public String dotEpoch() {
     return id;
   }

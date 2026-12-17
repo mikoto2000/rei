@@ -379,7 +379,8 @@ class PlanShellExecutionTest {
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings = {"ok"})
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"ok", "wrong", "policy", "sent", "disconnect", "restored", "submittedLoss"})
   void dotFixedReview(String mode) throws Exception {
     dotMode = mode;
     multi = true;
@@ -653,7 +654,8 @@ class PlanShellExecutionTest {
             var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             wire.add(body);
             onReceipt.get().run();
-            if (("disconnect".equals(scheduleMode)
+            if (("disconnect".equals(dotMode)
+                    || "disconnect".equals(scheduleMode)
                     || "disconnect".equals(goalMode)
                     || "disconnect".equals(dagMode)
                     || "mixed-lost".equals(dagMode))
@@ -1983,7 +1985,9 @@ class PlanShellExecutionTest {
                 boot -> fixedPlans.dot(parent, boot, input),
                 () -> wire.size() - 2,
                 dotMode,
-                true);
+                true,
+                onReceipt,
+                () -> fixedPlans.publishGrantPolicy(account.billingScope(), 2, 1));
             return;
           }
           if (scheduleMode != null) {

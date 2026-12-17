@@ -167,6 +167,7 @@ public final class DotHost {
   }
 
   private void current(String id, Permit permit) {
+    boot.checkDotClaim(id, permit.identity, hash(permit.identity, permit.revision));
     var job = DotJob.read(repo, permit.owner.projectId(), id);
     require("CLAIMED".equals(job.owner().status()) && live(job, false) == permit);
   }
@@ -242,6 +243,8 @@ public final class DotHost {
                             fingerprint,
                             output,
                             proof));
+                boot.dotWitness(
+                    id, "submission", hash(proof, json(repoReceipt(project, id))), true);
                 probe.accept("submitted");
               });
         } finally {
@@ -257,6 +260,10 @@ public final class DotHost {
       }
     }
     return status(project, id);
+  }
+
+  private Object repoReceipt(String project, String id) {
+    return hosted(id, () -> repo.result(project, id).get("receipt"));
   }
 
   private DotJob human(String project, String id) {
@@ -298,38 +305,48 @@ public final class DotHost {
   }
 
   Map<String, Object> review(String project, String id, Map<String, Object> input) {
-    boot.dotFence(
-        repo.db,
-        () -> {
-          var job = human(project, id);
-          live(job, true);
-          require(job.proof() != null);
-          hosted(id, () -> resumes.verify(project, id, input));
-          return null;
-        });
-    probe.accept("reviewed");
+    boolean fresh =
+        boot.dotFence(
+            repo.db,
+            () -> {
+              var job = human(project, id);
+              live(job, true);
+              require(job.proof() != null);
+              hosted(id, () -> resumes.verify(project, id, input));
+              if ("VERIFIED".equals(job.owner().validation())) return false;
+              if ("VERIFIED".equals(input.get("status"))) {
+                var saved = DotJob.read(repo, project, id);
+                boot.dotWitness(id, "review", hash(saved.proof(), saved.reviewed()), true);
+              }
+              return true;
+            });
+    if (fresh) probe.accept("reviewed");
     if ("VERIFIED".equals(input.get("status"))) {
-      boot.dotFence(
-          repo.db,
-          () -> {
-            var job = human(project, id);
-            live(job, true);
-            require("VERIFIED".equals(job.owner().status()) && job.reviewed() != null);
-            job.mark(repo, boot, false);
-            return null;
-          });
-      probe.accept("adopted");
-      boot.dotFence(
-          repo.db,
-          () -> {
-            var job = human(project, id);
-            live(job, true);
-            require(job.adopted() != null);
-            job.mark(repo, boot, true);
-            resumes.notifyParent(project, id, "VERIFIED", job.owner());
-            return null;
-          });
-      probe.accept("notified");
+      boolean adopted =
+          boot.dotFence(
+              repo.db,
+              () -> {
+                var job = human(project, id);
+                live(job, true);
+                require("VERIFIED".equals(job.owner().status()) && job.reviewed() != null);
+                if (job.adopted() != null) return false;
+                job.mark(repo, boot, false);
+                return true;
+              });
+      if (adopted) probe.accept("adopted");
+      boolean notified =
+          boot.dotFence(
+              repo.db,
+              () -> {
+                var job = human(project, id);
+                live(job, true);
+                require(job.adopted() != null);
+                if (job.notified() != null) return false;
+                job.mark(repo, boot, true);
+                resumes.notifyParent(project, id, "VERIFIED", job.owner());
+                return true;
+              });
+      if (notified) probe.accept("notified");
     }
     return status(project, id);
   }
@@ -339,7 +356,10 @@ public final class DotHost {
         repo.db,
         () -> {
           var job = human(project, id);
-          require(job.notified() != null && Boolean.TRUE.equals(input.get("confirmed")));
+          require(
+              !job.stopped()
+                  && job.notified() != null
+                  && Boolean.TRUE.equals(input.get("confirmed")));
           job.check(boot);
           if ("NOT_REQUESTED".equals(hosted(id, () -> repo.intent(project, id)).get("status"))) {
             live(job, true);
