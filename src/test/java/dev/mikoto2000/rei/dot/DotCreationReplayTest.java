@@ -16,6 +16,26 @@ class DotCreationReplayTest {
   /** 保存や復元を既存データから独立して検証するための一時ディレクトリ。 */
   @TempDir Path root;
 
+  @Test
+  void reopeningKeepsOnePollingClaimAndOneUnreviewedReceipt() throws Exception {
+    try (var gate = new dev.mikoto2000.rei.storage.StorageMigrationCoordinator(root)) {
+      gate.prepare();
+    }
+    var clock = new DotRequestRepositoryTest.Time();
+    var first = new DotRequestRepository(root, clock);
+    String id = UUID.randomUUID().toString();
+    first.create("p", null, null, root.toString(), DotPayload.publication(Map.of("instruction", "review")), Duration.ofHours(1), id);
+    var claimed = first.claim("p", id, "worker");
+    var other = new DotRequestRepository(root, clock);
+    assertEquals(claimed, other.claim("p", id, "worker"));
+    assertThrows(DotException.class, () -> other.claim("p", id, "competitor"));
+    var body = Map.<String,Object>of("summary", "candidate");
+    var saved = other.submit("p", id, "worker", "submission", body, "fingerprint");
+    assertEquals(saved, first.submit("p", id, "worker", "submission", body, "fingerprint"));
+    assertEquals("PENDING_REVIEW", first.result("p", id).get("validation_status"));
+    assertEquals("NOT_REQUESTED", first.intent("p", id).get("status"));
+  }
+
   /** 失われた応答の後も対象の情報が残ることを確認する。 */
   @Test
   void sameCreationIdSurvivesLostResponseAndRejectsChangedOwnerOrContent() throws Exception {
