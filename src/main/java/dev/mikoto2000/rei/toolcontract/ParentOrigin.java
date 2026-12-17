@@ -44,6 +44,8 @@ public interface ParentOrigin {
 
   List<GraphEntry> graphEntries(Key key, String batch);
 
+  void requireUnopenedFiring(String root,String run,String receipt);
+
   void register(Key key);
 
   void current(Key key);

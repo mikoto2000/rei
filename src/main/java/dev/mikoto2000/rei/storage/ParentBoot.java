@@ -299,6 +299,39 @@ public final class ParentBoot
   }
 
   @Override
+  public void rejectUnopenedFiring(String receipt,String run,Runnable reject){
+    require(!inside());
+    synchronized(mutex){
+      require(installed() && !changing && receipt.matches("[0-9a-f]{64}"));
+      verify();
+      require(live.keySet().stream().noneMatch(k->k.root().equals(receipt)));
+      var child=ParentActivation.digest(java.util.List.of(receipt,"scheduler","scheduler/v1/0"));
+      String root="root-"+ParentActivation.digest(receipt);
+      for(var suffix:java.util.List.of("",".pending",".done",".schedule"))
+        require(Files.notExists(directory.resolve(root+suffix),LinkOption.NOFOLLOW_LINKS));
+      require(Files.notExists(directory.resolve("child-"+child),LinkOption.NOFOLLOW_LINKS));
+      origin.requireUnopenedFiring(receipt,run,child);
+      require(db.read(c->{
+        try(var query=statement(c,"""
+            SELECT EXISTS(SELECT 1 FROM delegation_parent_roots WHERE root=? OR parent=?)
+              OR EXISTS(SELECT 1 FROM delegation_parent_admissions WHERE root=? OR receipt=?)
+              OR EXISTS(SELECT 1 FROM delegation_parent_stops WHERE root=?)
+              OR EXISTS(SELECT 1 FROM delegation_parent_delivery WHERE receipt=?)
+              OR EXISTS(SELECT 1 FROM delegation_attempts WHERE activation=?)
+              OR EXISTS(SELECT 1 FROM delegation_grant_debits WHERE activation=?)
+              OR EXISTS(SELECT 1 FROM delegation_grant_uses WHERE activation=?)
+              OR EXISTS(SELECT 1 FROM delegation_parent_usage WHERE activation=?)
+            """, receipt,run,receipt,child,receipt,child,receipt,receipt,receipt,receipt);
+            var row=query.executeQuery()){
+          return row.next() && row.getInt(1)==0;
+        }
+      }));
+      verify();
+      reject.run();
+    }
+  }
+
+  @Override
   public ParentActivation openFiring(
       String project,
       String session,

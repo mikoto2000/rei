@@ -502,6 +502,12 @@ public final class ScheduleFixture implements AutoCloseable {
                 throw new AssertionError();
               })
           .tick();
+      assertThat(timers.receipts.entry(owner.projectId(),id).status()).isEqualTo("ARMED");
+      assertThat(c.sql("SELECT count(*) FROM agent_schedule_firings").query(Integer.class).single()).isZero();
+      assertThat(count(ROOTS)).isZero();
+      assertThat(calls).hasValue(0);
+      service.cancel(id);
+      return;
     }
     if (mode.equals("future")) {
       var claim = timers.claimDue().orElseThrow();
@@ -537,7 +543,9 @@ public final class ScheduleFixture implements AutoCloseable {
       assertThat(count(ROOTS)).isOne();
       return;
     }
-    if (mode.equals("expired") || mode.equals("missing") || mode.equals("policy")) {
+    if (mode.equals("expired") || mode.equals("policy")) {
+      assertThat(service.show(id)).containsEntry("status","FAILED").containsEntry("held",false);
+      assertThat(service.reconcile(id,run).toString()).contains("NOT_ISSUED");
       assertThat(calls).hasValue(0);
       assertThat(count(ROOTS)).isZero();
       return;

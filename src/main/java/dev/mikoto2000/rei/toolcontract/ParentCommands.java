@@ -33,6 +33,9 @@ public interface ParentCommands {
         String authority,
         Runnable current);
 
+    /** Run a terminal C rejection only under the installation's no-issuance fence. */
+    void rejectUnopenedFiring(String receipt,String run,Runnable reject);
+
     String inspectFiring(String project, String session, String root, String digest);
 
     Dag openDag(

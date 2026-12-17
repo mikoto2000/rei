@@ -328,6 +328,10 @@ public final class ScheduleDelegations {
 
   private String integrity(Entry entry, Firing f) {
     if (!started(f)) return "INCONSISTENT";
+    if ("REJECTED".equals(f.state()) && f.root()==null && f.admission()==null
+        && "FAILED".equals(entry.status()) && f.run().equals(entry.runId())
+        && c.db.sql("SELECT count(*) FROM agent_schedule_history WHERE id=? AND status='REJECTED' AND detail=?")
+          .params(f.id(),f.receipt()).query(Integer.class).single()==1) return "NOT_ISSUED";
     if (f.admission() == null) return "UNVERIFIED";
     var completed =
         c.db
@@ -380,8 +384,8 @@ public final class ScheduleDelegations {
         count != rows.size()
             || rows.stream()
                 .anyMatch(row ->
-                    !"MATCHED".equals(row.get("integrity"))
-                        || !"COMPLETED".equals(row.get("status")));
+                    !"NOT_ISSUED".equals(row.get("integrity")) && (!"MATCHED".equals(row.get("integrity"))
+                        || !"COMPLETED".equals(row.get("status"))));
     var report =
         new java.util.LinkedHashMap<String, Object>(
             Map.of(
@@ -439,7 +443,18 @@ public final class ScheduleDelegations {
       var prior = reader.inspectGoal(entry.projectId(), entry.task().conversationId(), f.root());
       require(
           "COMMITTED".equals(prior.get("stopFence")) && f.root().equals(prior.get("activation")));
-    } else require("STOPPED".equals(f.state()) && f.root() == null);
+    } else {
+      require("STOPPED".equals(f.state()) && f.root() == null);
+      reader.rejectUnopenedFiring(f.receipt(),run,()->{
+        require(started(f));
+        closeHeld(id,run,f);
+      });
+      return;
+    }
+    closeHeld(id,run,f);
+  }
+
+  private void closeHeld(String id,String run,Firing f){
     c.tx.executeWithoutResult(status -> {
       require(
           c.db
@@ -558,19 +573,7 @@ public final class ScheduleDelegations {
       if (target != null) target.stop();
     }
 
-    void run() {
-      if (c.db
-              .sql(
-                  """
-                  UPDATE agent_schedule_firings SET state='DISPATCHING',root=receipt
-                  WHERE id=? AND run=? AND state='CLAIMED' AND root IS NULL
-                  """)
-              .params(id, entry.runId())
-              .update()
-          != 1) return;
-      try {
-        expected = firing(id, entry.runId());
-        current();
+    private void verifyHistory(){
         require(
             expected.generation() == def.generation()
                 && expected.due() == def.due()
@@ -586,6 +589,49 @@ public final class ScheduleDelegations {
           for (var prior : rows.subList(0, rows.size() - 1))
             require("COMPLETED".equals(prior.state()) && "MATCHED".equals(integrity(entry, prior)));
         }
+    }
+
+    // Only this live delivery can prove that it never obtained a parent. A replay of
+    // DISPATCHING or UNKNOWN cannot reach this path, even when a store has been restored.
+    private boolean rejectedBeforeOpen(Firing result){
+      if(parent!=null || !result.equals(expected)) return false;
+      try{
+        reader.rejectUnopenedFiring(result.receipt(),result.run(),()->{
+          verifyHistory();
+          c.tx.executeWithoutResult(status->{
+            require(result.equals(firing(id,result.run())) && started(result)
+              && result.receipt().equals(result.root()) && result.admission()==null
+              && result.child()==null && result.response()==null && result.digest()==null
+              && def.equals(c.binding(id)));
+            c.check(entry,def);
+            require(c.db.sql("UPDATE agent_schedule_firings SET state='REJECTED',root=NULL WHERE run=? AND state='DISPATCHING'")
+              .param(result.run()).update()==1);
+            require(c.db.sql("UPDATE agent_schedules SET status='FAILED',outcome='rejected_before_open' WHERE id=? AND run=? AND status='RUNNING'")
+              .params(id,result.run()).update()==1);
+            recordHistory.append(id,"REJECTED",result.receipt());
+          });
+        });
+        permits.remove(id);
+        return true;
+      } catch(RuntimeException unverified){
+        return false;
+      }
+    }
+
+    void run() {
+      if (c.db
+              .sql(
+                  """
+                  UPDATE agent_schedule_firings SET state='DISPATCHING',root=receipt
+                  WHERE id=? AND run=? AND state='CLAIMED' AND root IS NULL
+                  """)
+              .params(id, entry.runId())
+              .update()
+          != 1) return;
+      try {
+        expected = firing(id, entry.runId());
+        current();
+        verifyHistory();
         var review = permit.review();
         var run = AgentScheduleDispatcher.managedRun(entry, permit.owner().projectRoot());
         ParentCommands.Batch root;
@@ -621,7 +667,7 @@ public final class ScheduleDelegations {
         stop();
         var result = firing(id, entry.runId());
         if (result.state().equals("ACK")) finish(entry, result);
-        else if (result.state().equals("DISPATCHING"))
+        else if (result.state().equals("DISPATCHING") && !rejectedBeforeOpen(result))
           c.tx.executeWithoutResult(status -> {
             require(
                 c.db
