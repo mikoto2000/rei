@@ -98,7 +98,10 @@ class DelegationShellIntegrationTest {
         "denied",
         "reply",
         "publish", "cancelPublish", "expirePublish", "revokePublish", "bootPublish", "proofPublish",
-        "prior"
+        "prior", "priorSeal", "priorUsage", "priorStop", "priorStart", "priorAck", "priorReceipt",
+        "priorVersion", "priorOrigin", "priorBinding", "dstGap", "dstOverlap", "competing",
+        "missed", "rollback", "cOnly", "sOnly", "rootReply", "witnessOnly", "missingPermit",
+        "badService", "badDelegator", "badPolicy"
       })
   void scheduledLocalUsesTheOriginalReceipt(String mode) throws Exception {
     scheduleMode = mode;

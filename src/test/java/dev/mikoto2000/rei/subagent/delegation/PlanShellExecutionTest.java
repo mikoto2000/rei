@@ -380,7 +380,7 @@ class PlanShellExecutionTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"ok", "policy", "wrong", "disconnect", "stop", "lifetime", "revoke"})
+      strings = {"ok", "policy", "wrong", "disconnect", "stop", "lifetime", "revoke", "priorSeal", "priorStop"})
   void scheduledPlanPinsApprovedContentAndGrant(String mode) throws Exception {
     scheduleMode = mode;
     multi = true;
