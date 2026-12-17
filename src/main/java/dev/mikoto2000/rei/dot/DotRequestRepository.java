@@ -545,11 +545,13 @@ public class DotRequestRepository {
       var o = owner(c, project, id);
       try (var s =
           c.prepareStatement(
-              "SELECT submission,fingerprint,receipt FROM dot_receipts WHERE request=?")) {
+              "SELECT submission,fingerprint,receipt,result FROM dot_receipts WHERE request=?")) {
         s.setString(1, id);
         try (var r = s.executeQuery()) {
           if (r.next()) {
-            if (submission.equals(r.getString(1)) && fingerprint.equals(r.getString(2)))
+            if (submission.equals(r.getString(1))
+                && fingerprint.equals(r.getString(2))
+                && (output == null || json(result).equals(r.getString(4))))
               return document(r.getString(3));
             throw new DotException("SUBMISSION_CONFLICT");
           }
@@ -756,11 +758,11 @@ public class DotRequestRepository {
           c, "UPDATE dot_requests SET status='EXPIRED' WHERE status='PENDING' AND expires<=?", now);
       update(
           c,
-          "UPDATE dot_receipts SET result=NULL WHERE received<=?",
+          "UPDATE dot_receipts SET result=NULL WHERE result IS NOT NULL AND received<=?",
           now - resultRetention.toMillis());
       update(
           c,
-          "UPDATE dot_requests SET publication=NULL,review_note=NULL WHERE created<=?",
+          "UPDATE dot_requests SET publication=NULL,review_note=NULL WHERE (publication IS NOT NULL OR review_note IS NOT NULL) AND created<=?",
           now - requestRetention.toMillis());
       update(c, "DELETE FROM dot_audit WHERE created<=?", now - requestRetention.toMillis());
       return null;
