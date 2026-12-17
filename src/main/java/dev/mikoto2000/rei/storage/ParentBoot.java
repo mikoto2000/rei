@@ -305,46 +305,49 @@ public final class ParentBoot
       // A config freeze forbids opening a parent. Proving its absence creates no authority.
       require(installed() && receipt.matches("[0-9a-f]{64}"));
       verify();
-      require(live.keySet().stream().noneMatch(k -> k.root().equals(receipt)));
-      var child =
-          ParentActivation.digest(java.util.List.of(receipt, "scheduler", "scheduler/v1/0"));
-      String root = "root-" + ParentActivation.digest(receipt);
-      for (var suffix : java.util.List.of("", ".pending", ".done", ".schedule"))
-        require(Files.notExists(directory.resolve(root + suffix), LinkOption.NOFOLLOW_LINKS));
-      require(Files.notExists(directory.resolve("child-" + child), LinkOption.NOFOLLOW_LINKS));
-      origin.requireUnopenedFiring(receipt, run, child);
-      require(
-          db.read(c -> {
-            try (var query =
-                    statement(
-                        c,
-                        """
-                        SELECT EXISTS(SELECT 1 FROM delegation_parent_roots WHERE root=? OR parent=?)
-                          OR EXISTS(SELECT 1 FROM delegation_parent_admissions WHERE root=? OR receipt=?)
-                          OR EXISTS(SELECT 1 FROM delegation_parent_stops WHERE root=?)
-                          OR EXISTS(SELECT 1 FROM delegation_parent_delivery WHERE receipt=?)
-                          OR EXISTS(SELECT 1 FROM delegation_attempts WHERE activation=?)
-                          OR EXISTS(SELECT 1 FROM delegation_grant_debits WHERE activation=?)
-                          OR EXISTS(SELECT 1 FROM delegation_grant_uses WHERE activation=?)
-                          OR EXISTS(SELECT 1 FROM delegation_parent_usage WHERE activation=?)
-                        """,
-                        receipt,
-                        run,
-                        receipt,
-                        child,
-                        receipt,
-                        child,
-                        receipt,
-                        receipt,
-                        receipt,
-                        receipt);
-                var row = query.executeQuery()) {
-              return row.next() && row.getInt(1) == 0;
-            }
-          }));
+      requireUnopenedFiring(receipt, run);
       verify();
       reject.run();
     }
+  }
+
+  private void requireUnopenedFiring(String receipt, String run) {
+    require(live.keySet().stream().noneMatch(k -> k.root().equals(receipt)));
+    var child = ParentActivation.digest(java.util.List.of(receipt, "scheduler", "scheduler/v1/0"));
+    String root = "root-" + ParentActivation.digest(receipt);
+    for (var suffix : java.util.List.of("", ".pending", ".done", ".schedule"))
+      require(Files.notExists(directory.resolve(root + suffix), LinkOption.NOFOLLOW_LINKS));
+    require(Files.notExists(directory.resolve("child-" + child), LinkOption.NOFOLLOW_LINKS));
+    origin.requireUnopenedFiring(receipt, run, child);
+    require(
+        db.read(c -> {
+          try (var query =
+                  statement(
+                      c,
+                      """
+                      SELECT EXISTS(SELECT 1 FROM delegation_parent_roots WHERE root=? OR parent=?)
+                        OR EXISTS(SELECT 1 FROM delegation_parent_admissions WHERE root=? OR receipt=?)
+                        OR EXISTS(SELECT 1 FROM delegation_parent_stops WHERE root=?)
+                        OR EXISTS(SELECT 1 FROM delegation_parent_delivery WHERE receipt=?)
+                        OR EXISTS(SELECT 1 FROM delegation_attempts WHERE activation=?)
+                        OR EXISTS(SELECT 1 FROM delegation_grant_debits WHERE activation=?)
+                        OR EXISTS(SELECT 1 FROM delegation_grant_uses WHERE activation=?)
+                        OR EXISTS(SELECT 1 FROM delegation_parent_usage WHERE activation=?)
+                      """,
+                      receipt,
+                      run,
+                      receipt,
+                      child,
+                      receipt,
+                      child,
+                      receipt,
+                      receipt,
+                      receipt,
+                      receipt);
+              var row = query.executeQuery()) {
+            return row.next() && row.getInt(1) == 0;
+          }
+        }));
   }
 
   @Override
@@ -416,6 +419,7 @@ public final class ParentBoot
       require(!changing && installed());
       current.run();
       verify();
+      if (ParentAdmissionProof.scheduled(k)) requireUnopenedFiring(k.root(), k.parent());
       require(Files.notExists(directory.resolve(name(k))));
       record(name(k), ParentActivation.digest(k));
       try {
@@ -768,34 +772,41 @@ public final class ParentBoot
     if (ParentAdmissionProof.scheduled(k)) {
       var usage = scheduleUsage(k);
       record(
-          name(k) + ".schedule", memoryDigest + "." + scheduleDigest(batch, usage) + "." + usage);
+          name(k) + ".schedule",
+          memoryDigest + "." + usage.seal(batch, usage.observed()) + "." + usage.observed());
     } else record(name(k) + ".dag", memoryDigest + "." + batch);
   }
 
-  private static String scheduleDigest(String batch, long usage) {
-    return ParentActivation.digest(java.util.List.of("scheduler-proof/v2", batch, usage));
+  private record ScheduleUsage(long observed, long reflected) {
+    String seal(String batch, long minimum) {
+      return ParentActivation.digest(
+          java.util.List.of("scheduler-proof/v2", batch, minimum, reflected));
+    }
   }
 
   // One physical slot. Preserve unknown (-1) and allow later accounting only above the sealed
   // floor.
-  private long scheduleUsage(Key key) {
+  private ScheduleUsage scheduleUsage(Key key) {
     return db.read(c -> {
       try (var query =
               statement(
                   c,
                   """
-                  SELECT CASE WHEN a.attempt IS NULL THEN a.local_tokens ELSE o.observed_tokens END
+                  SELECT CASE WHEN a.attempt IS NULL THEN a.local_tokens ELSE o.observed_tokens END, COALESCE(u.tokens,-1)
                   FROM delegation_parent_admissions a LEFT JOIN delegation_operations o ON o.attempt_id=a.attempt
+                  LEFT JOIN delegation_parent_usage u ON u.operation=o.id AND u.activation=a.child
                   WHERE a.root=? AND a.path='scheduler' AND a.adopted=1 AND a.version=1
-                    AND (a.attempt IS NULL OR o.state='TERMINAL')
+                    AND (a.attempt IS NULL OR (o.state='TERMINAL' AND u.operation IS NOT NULL))
                   """,
                   key.root());
           var row = query.executeQuery()) {
         require(row.next());
         long amount = row.getLong(1);
         boolean missing = row.wasNull();
-        require(amount >= 0 && !row.next());
-        return missing ? -1L : amount;
+        long reflected = row.getLong(2);
+        long observed = missing ? -1L : amount;
+        require(amount >= 0 && reflected <= observed && !row.next());
+        return new ScheduleUsage(observed, reflected);
       }
     });
   }
@@ -838,7 +849,7 @@ public final class ParentBoot
   private String inspectBatch(
       String project, String session, String root, String memoryDigest, String prefix) {
     // Only a nested read of a closed schedule under the rejection fence is needed while frozen.
-    boolean rejectionRead=inside() && prefix.equals("scheduler/v1/") && checked==null;
+    boolean rejectionRead = inside() && prefix.equals("scheduler/v1/") && checked == null;
     synchronized (mutex) {
       if (!installed() || (changing && !rejectionRead) || failed) return "UNVERIFIED";
       try {
@@ -878,10 +889,11 @@ public final class ParentBoot
         var batch = batchDigest(k);
         if (ParentAdmissionProof.scheduled(k)
             && sealed.matches("[0-9a-f]{64}[.][0-9a-f]{64}[.](-1|[0-9]{1,19})")) {
+          var usage = scheduleUsage(k);
           long minimum = Long.parseLong(sealed.substring(130));
           require(
-              sealed.substring(65, 129).equals(scheduleDigest(batch, minimum))
-                  && scheduleUsage(k) >= minimum);
+              sealed.substring(65, 129).equals(usage.seal(batch, minimum))
+                  && usage.observed() >= minimum);
         } else {
           // Existing v1 files and DAG evidence are never rewritten.
           require(

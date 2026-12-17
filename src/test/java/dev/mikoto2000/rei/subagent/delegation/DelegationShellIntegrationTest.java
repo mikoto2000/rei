@@ -125,7 +125,20 @@ class DelegationShellIntegrationTest {
         "missingPermit",
         "badService",
         "badDelegator",
-        "changing","changingNext","badPolicy"
+        "closedHost",
+        "closedClaim",
+        "nestedRegistration",
+        "nestedDispatch",
+        "showChain",
+        "showDue",
+        "showRemaining",
+        "upgrade",
+        "afterSubscription",
+        "cancelLoss",
+        "restoredRoot",
+        "changing",
+        "changingNext",
+        "badPolicy"
       })
   void scheduledLocalUsesTheOriginalReceipt(String mode) throws Exception {
     scheduleMode = mode;
@@ -286,6 +299,7 @@ class DelegationShellIntegrationTest {
             bus::publish,
             clock);
     var calls = new AtomicInteger();
+    var duringStream = new java.util.concurrent.atomic.AtomicReference<Runnable>();
     var delayed =
         new java.util.concurrent.atomic.AtomicReference<
             java.util.function.Supplier<ChatResponse>>();
@@ -311,6 +325,8 @@ class DelegationShellIntegrationTest {
               @Override
               public Flux<ChatResponse> stream(Prompt request) {
                 calls.incrementAndGet();
+                var hook = duringStream.getAndSet(null);
+                if (hook != null) hook.run();
                 assertThat(request.getOptions().getModel()).isEqualTo("fixture-model");
                 var next = delayed.getAndSet(null);
                 if (next != null) return Flux.defer(() -> Flux.just(next.get()));
@@ -445,7 +461,7 @@ class DelegationShellIntegrationTest {
               "parent", "session", root, projectService.currentContext().id());
       if (scheduleMode != null) {
         dev.mikoto2000.rei.temporal.ScheduleFixture.local(
-            root, db, owner, administration, calls, scheduleMode);
+            root, db, owner, administration, calls, scheduleMode, duringStream);
         return;
       }
       if (goalCase) {

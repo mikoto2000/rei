@@ -389,6 +389,7 @@ class PlanShellExecutionTest {
         "lifetime",
         "revoke",
         "priorSeal",
+        "priorParentUsage",
         "priorStop"
       })
   void scheduledPlanPinsApprovedContentAndGrant(String mode) throws Exception {
