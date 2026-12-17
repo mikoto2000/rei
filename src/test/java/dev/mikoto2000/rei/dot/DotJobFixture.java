@@ -343,6 +343,8 @@ public final class DotJobFixture {
         assertEquals(
             Set.of(
                         "expired",
+                        "rootRollback",
+                        "partialRoot",
                         "noEffects",
                         "policy",
                         "before",
@@ -480,6 +482,25 @@ public final class DotJobFixture {
       host.deliver(id, member);
       return;
     }
+    if (mode.equals("partialRoot") || mode.equals("rootRollback")) {
+      if (mode.equals("partialRoot"))
+        execute(
+            db,
+            "CREATE TRIGGER fail_root BEFORE INSERT ON delegation_parent_roots BEGIN SELECT RAISE(ABORT,'root rollback'); END");
+      else
+        changeC(
+            "CREATE TRIGGER fail_c BEFORE INSERT ON checkpoint_parent_origins BEGIN SELECT RAISE(ABORT,'origin rollback'); END");
+      assertThrows(RuntimeException.class, () -> host.deliver(id, member));
+      assertThrows(IllegalStateException.class, () -> host.deliver(id, member));
+      assertEquals(1, rows(db, "dot_requests WHERE status='UNKNOWN'"));
+      assertEquals(0, rows(db, "delegation_parent_roots"));
+      try (var c = database.getConnection();
+          var st = c.createStatement();
+          var result = st.executeQuery("SELECT count(*) FROM checkpoint_parent_origins")) {
+        assertEquals(mode.equals("partialRoot") ? 1 : 0, result.getInt(1));
+      }
+      return;
+    }
     if (mode.equals("before")) delegation.cancel(project, id);
     if (mode.equals("expired")) clock.now = clock.now.plusSeconds(86401);
     if (mode.equals("parent")) runs.transition(owner.runId(), RunStatus.CANCELLED, null);
@@ -546,6 +567,18 @@ public final class DotJobFixture {
     }
     assertEquals("PENDING_REVIEW", delegation.result(project, id).get("validation_status"));
     if (mode.equals("cli")) {
+      var api = new dev.mikoto2000.rei.web.DotController(delegation, service);
+      assertThrows(DotException.class, () -> api.result(project, id));
+      assertThrows(DotException.class, () -> api.cancel(project, id));
+      assertThrows(
+          DotException.class,
+          () ->
+              api.verify(
+                  project,
+                  id,
+                  new dev.mikoto2000.rei.web.DotController.ReviewRequest(
+                      true, "VERIFIED", "forged", List.of(0))));
+
       for (String verb : List.of("status", "result")) {
         var command = new DotCommand(delegation, projects);
         command.setResumes(service);
@@ -558,6 +591,51 @@ public final class DotJobFixture {
       assertThrows(DotException.class, () -> delegation.result(project, id));
       assertThrows(DotException.class, () -> service.verify(project, id, verified));
       when(projects.currentSessionId()).thenReturn(owner.conversationId());
+    }
+    if (mode.equals("notifyExpired")) {
+      clock.now = clock.now.plusSeconds(86401);
+      assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+      assertEquals(0, rows(db, "dot_members WHERE notified IS NOT NULL"));
+      return;
+    }
+    if (mode.equals("corruptStop")) {
+      execute(db, "UPDATE dot_receipts SET result='{}'");
+      assertEquals("INCONSISTENT", delegation.cancel(project, id).get("integrity"));
+      assertEquals(1, rows(db, "dot_members WHERE stopped=1"));
+      assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+      return;
+    }
+    if (Set.of("cLost", "sLost", "proofLost", "unknownUsage").contains(mode)) {
+      if (mode.equals("cLost")) changeC("DELETE FROM checkpoint_parent_commands");
+      if (mode.equals("sLost"))
+        execute(db, "DELETE FROM delegation_parent_admissions WHERE path='dot'");
+      if (mode.equals("proofLost")) {
+        try (var files = Files.list(data.getParent().resolve("dot-proof"))) {
+          Files.writeString(
+              files
+                  .filter(path -> path.toString().endsWith(".submission"))
+                  .findFirst()
+                  .orElseThrow(),
+              "missing");
+        }
+      }
+      if (mode.equals("unknownUsage"))
+        execute(
+            db,
+            "UPDATE delegation_parent_admissions SET local_tokens=NULL,local_unknown=1 WHERE path='dot'");
+      assertEquals("INCONSISTENT", service.status(project, id).get("integrity"));
+      assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+      assertEquals(0, rows(db, "dot_members WHERE adopted IS NOT NULL"));
+      return;
+    }
+    if (mode.equals("notifyRollback")) {
+      execute(
+          db,
+          "CREATE TRIGGER fail_notify BEFORE UPDATE OF notified ON dot_members BEGIN SELECT RAISE(ABORT,'notification rollback'); END");
+      assertThrows(RuntimeException.class, () -> service.verify(project, id, verified));
+      assertEquals(1, rows(db, "dot_members WHERE adopted IS NOT NULL AND notified IS NULL"));
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      return;
     }
     if (mode.equals("reviewRollback")) {
       execute(
@@ -641,6 +719,13 @@ public final class DotJobFixture {
             .size());
     service.resume(project, id, yes);
     advance();
+    if (mode.equals("missingIntent")) {
+      execute(
+          db, "UPDATE dot_resume_intents SET status='NOT_REQUESTED',revision=NULL,schedule=NULL");
+      assertThrows(RuntimeException.class, () -> service.resume(project, id, yes));
+      assertEquals("INCONSISTENT", service.status(project, id).get("integrity"));
+      return;
+    }
     if (mode.equals("reboot")) return;
     if (mode.equals("timerRestore")) {
       dev.mikoto2000.rei.temporal.ScheduleFixture.restoreWithoutTimer(database);

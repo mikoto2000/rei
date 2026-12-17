@@ -28,7 +28,23 @@ record DotJob(
     String resumed,
     String usage,
     String exposure,
-    String attempt) {
+    String attempt,
+    int reserved,
+    boolean usageUnknown,
+    String admission,
+    String response) {
+
+  static String ownerKey(Owner owner) {
+    return hash(
+        owner.id(),
+        owner.project(),
+        owner.session(),
+        owner.root(),
+        owner.run(),
+        owner.task(),
+        owner.dependency(),
+        owner.expires());
+  }
 
   static String hash(Object... fields) {
     return DotRequestRepository.digest(json(java.util.Arrays.asList(fields)));
@@ -53,11 +69,12 @@ record DotJob(
                   c.prepareStatement(
                       """
                       SELECT q.*,m.*,r.submission,r.fingerprint,r.result,r.receipt AS acknowledgement,
-                      a.attempt,a.local_tokens,o.observed_tokens,o.state AS operation_state,t.state AS attempt_state
+                      a.attempt,a.local_tokens,a.local_unknown,o.observed_tokens,o.state AS operation_state,
+                      coalesce(shell.reserved,a.local_reserved) AS reserved
                       FROM dot_requests q JOIN dot_members m ON m.request=q.id
                       LEFT JOIN dot_receipts r ON r.request=q.id
                       LEFT JOIN delegation_parent_admissions a ON a.root=m.receipt AND a.path='dot'
-                      LEFT JOIN delegation_attempts t ON t.id=a.attempt
+                      LEFT JOIN delegation_shell_activations shell ON shell.attempt=a.attempt
                       LEFT JOIN delegation_operations o ON o.attempt_id=a.attempt
                       WHERE q.id=? AND q.project=? AND q.delivery='HOST' AND m.ordinal=0
                       """)) {
@@ -134,8 +151,9 @@ record DotJob(
                           identity,
                           parentAvailable(c, owner)
                               && row.getInt("published") == 2
-                              && (row.getString("claim") == null
-                                  || delivery.receipt().equals(row.getString("claim"))
+                              && (row.getLong("checkpoint") == 0 && row.getString("claim") == null
+                                  || row.getLong("checkpoint") > 0
+                                      && delivery.receipt().equals(row.getString("claim"))
                                       && row.getLong("lease") > repo.clock.millis()),
                           row.getLong("checkpoint"),
                           row.getInt("stopped") != 0,
@@ -150,7 +168,11 @@ record DotJob(
                               ? "NONE"
                               : java.util.Objects.toString(
                                   row.getString("operation_state"), "UNCONFIRMED"),
-                          attempt);
+                          attempt,
+                          row.getInt("reserved"),
+                          observed == null || attempt == null && row.getInt("local_unknown") != 0,
+                          row.getString("admission"),
+                          row.getString("digest"));
                   require(!row.next());
                   return job;
                 }
@@ -164,7 +186,8 @@ record DotJob(
     if (revision == 0 && "REJECTED".equals(owner.status()))
       boot.dotWitness(id, "reject", hash(identity, owner.status()), false);
     else if (!"EXPIRED".equals(owner.status())) boot.requireDotAbsent(id, "reject");
-    if (stopped) boot.dotWitness(id, "stop", identity, false);
+    boot.dotWitness(id, "owner", ownerKey(owner), false);
+    if (stopped) boot.dotWitness(id, "stop", ownerKey(owner), false);
     else boot.requireDotAbsent(id, "stop");
     if (revision != 0) boot.dotWitness(id, "claim", hash(identity, revision), false);
     else boot.requireDotAbsent(id, "claim");
@@ -244,6 +267,11 @@ record DotJob(
     values.put("notified", notified != null);
     values.put("resumed", resumed != null);
     values.put("observed_tokens", usage);
+    values.put("unknown_usage", usageUnknown);
+    values.put("reserved", reserved);
+    values.put("external_unconfirmed", attempt != null && !"TERMINAL".equals(exposure));
+    values.put("admission", admission);
+    values.put("response_digest", response);
     values.put("operation", exposure);
     values.put("attempt", attempt);
     values.put("integrity", integrity);

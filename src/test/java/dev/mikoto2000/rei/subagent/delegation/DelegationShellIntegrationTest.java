@@ -94,6 +94,24 @@ class DelegationShellIntegrationTest {
     dotFixedReview(mode);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "notifyExpired",
+        "corruptStop",
+        "cLost",
+        "sLost",
+        "proofLost",
+        "missingIntent",
+        "notifyRollback",
+        "unknownUsage",
+        "partialRoot",
+        "rootRollback"
+      })
+  void dotReceipts(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest

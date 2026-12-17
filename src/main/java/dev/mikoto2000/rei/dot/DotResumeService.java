@@ -169,6 +169,11 @@ public final class DotResumeService {
     return result;
   }
 
+  boolean notified(DotRequestRepository.Owner owner) {
+    return ownedDependency(owner).state()
+        == dev.mikoto2000.rei.core.dependency.DependencyState.COMPLETED;
+  }
+
   void notifyParent(String project, String id, String status, DotRequestRepository.Owner owner) {
     if (owner.run() != null) {
       var dependency = ownedDependency(owner);
@@ -380,6 +385,8 @@ public final class DotResumeService {
     if (!repo.startResume(owner.project(), id, entry.task().id(), entry.runId()))
       throw new DotException("RESUME_ALREADY_STARTED");
     try {
+      if (DotRequestRepository.managed(id))
+        delegation.dispatched(owner, entry.task().id(), entry.runId());
       String resumedRun =
           resumeCheckpoint.apply(
               new ResumeCheckpoint(

@@ -142,6 +142,7 @@ public final class DotHost {
               job.fixed().equals(fixed)
                   && job.owner().dependency() != null
                   && job.owner().task() != null);
+          boot.dotWitness(id, "owner", DotJob.ownerKey(job.owner()), true);
           boot.dotWitness(id, "request", job.identity(), true);
           long now = repo.clock.millis();
           permits.values().removeIf(old -> old.expires <= now);
@@ -314,6 +315,20 @@ public final class DotHost {
     return hosted(id, () -> repo.result(project, id).get("receipt"));
   }
 
+  private Owner recipient(String project, String id) {
+    var owner = hosted(id, () -> repo.owner(project, id));
+    service.human(project, owner.session());
+    boot.dotWitness(id, "owner", DotJob.ownerKey(owner), false);
+    return owner;
+  }
+
+  private boolean stopped(String id) {
+    return repo.inspect(c ->
+        DotRequestRepository.count(
+                c, "SELECT count(*) FROM dot_members WHERE request=? AND stopped=1", id)
+            == 1);
+  }
+
   private DotJob human(String project, String id) {
     var job = DotJob.read(repo, project, id);
     service.human(project, job.owner().session());
@@ -324,12 +339,31 @@ public final class DotHost {
     return repo.fenced(
         boot,
         () -> {
-          var job = human(project, id);
+          var owner = recipient(project, id);
+          DotJob job;
+          try {
+            job = DotJob.read(repo, project, id);
+          } catch (RuntimeException damaged) {
+            return Map.of(
+                "project_id",
+                owner.project(),
+                "request_id",
+                id,
+                "delivery",
+                "HOST",
+                "integrity",
+                "INCONSISTENT",
+                "status",
+                owner.status(),
+                "stopped",
+                stopped(id));
+          }
           String integrity;
           var resume = new java.util.LinkedHashMap<String, Object>();
           try {
             job.check(boot);
             if (job.proof() != null) {
+              if (job.notified() != null) require(resumes.notified(job.owner()));
               var state = intent(job);
               var reservation = timer(job, state);
               resume.put("resume_status", state.get("status"));
@@ -400,7 +434,11 @@ public final class DotHost {
                 var job = human(project, id);
                 live(job, true);
                 require(job.adopted() != null);
-                if (job.notified() != null) return false;
+                if (job.notified() != null) {
+                  if (!resumes.notified(job.owner()))
+                    resumes.notifyParent(project, id, "VERIFIED", job.owner());
+                  return false;
+                }
                 job.mark(repo, boot, true);
                 resumes.notifyParent(project, id, "VERIFIED", job.owner());
                 return true;
@@ -422,6 +460,11 @@ public final class DotHost {
       require(job.notified() != null && revision == job.revision());
       boot.dotWitness(id, "intent", hash(job.notified(), revision), false);
     }
+    if (saved.get("run") != null) {
+      require(saved.get("schedule") != null);
+      boot.dotWitness(
+          id, "dispatch", hash(job.notified(), saved.get("schedule"), saved.get("run")), false);
+    } else boot.requireDotAbsent(id, "dispatch");
     if (job.resumed() != null) {
       require(job.resumed().equals(saved.get("run")));
       boot.dotWitness(id, "enter", hash(job.notified(), job.resumed()), false);
@@ -540,6 +583,12 @@ public final class DotHost {
         });
   }
 
+  void dispatched(Owner owner, String timer, String run) {
+    var job = DotJob.read(repo, owner.project(), owner.id());
+    require(job.notified() != null && !job.stopped());
+    boot.dotWitness(owner.id(), "dispatch", hash(job.notified(), timer, run), true);
+  }
+
   void enter(Owner owner, String run) {
     repo.fenced(
         boot,
@@ -581,9 +630,9 @@ public final class DotHost {
         repo.fenced(
             boot,
             () -> {
-              var job = human(project, id);
-              if (!job.stopped()) {
-                boot.dotWitness(id, "stop", job.identity(), true);
+              var owner = recipient(project, id);
+              if (!stopped(id)) {
+                boot.dotWitness(id, "stop", DotJob.ownerKey(owner), true);
                 repo.transaction(c -> {
                   require(
                       update(

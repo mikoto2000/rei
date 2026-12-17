@@ -49,6 +49,10 @@ public class DotDelegationService {
         .orElseThrow(() -> new DotException("NOT_FOUND"));
   }
 
+  void dispatched(DotRequestRepository.Owner owner, String timer, String run) {
+    java.util.Objects.requireNonNull(host).dispatched(owner, timer, run);
+  }
+
   Runnable startGate(DotRequestRepository.Owner owner, String run) {
     DotHost selected = java.util.Objects.requireNonNull(host);
     return () -> selected.enter(owner, run);
@@ -399,6 +403,11 @@ public class DotDelegationService {
   }
 
   /** 指定された対象の情報を、呼び出し元が参照できる形で返す。 */
+  public void requirePolling(String project, String id) {
+    project(project);
+    if (repo.project(id).filter(project::equals).isEmpty()) throw new DotException("NOT_FOUND");
+  }
+
   public Map<String, Object> get(String project, String id) {
     project(project);
     var selected = selected(project, id);
