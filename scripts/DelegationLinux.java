@@ -11,6 +11,7 @@ public class DelegationLinux {
         .filters(EngineFilter.includeEngines("junit-jupiter"));
     for (String test : java.util.List.of(
         "temporal.PersistentAgentSchedulerTest",
+        "temporal.ScheduleWriterTest",
         "temporal.AgentScheduleDispatcherTest",
         "temporal.CronScheduleTest",
         "temporal.ScheduleRecoveryTest",
