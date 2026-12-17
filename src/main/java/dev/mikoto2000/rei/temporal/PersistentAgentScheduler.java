@@ -862,6 +862,13 @@ public class PersistentAgentScheduler
     return get(project, id);
   }
 
+  private Instant continuationBase(Entry claim) {
+    var now=clock.instant();
+    // A wall clock correction cannot give the same managed occurrence a second receipt.
+    return ScheduleReceipts.managed(claim.task().id()) && now.isBefore(claim.task().executeAt())
+        ? claim.task().executeAt() : now;
+  }
+
   /** 終了時に必要な状態を反映し、処理を完了させる。 */
   public void finish(Entry claim, String state, String detail) {
     if (ScheduleReceipts.managed(claim.task().id()) && !receipts.internal.isBound())
@@ -890,7 +897,7 @@ public class PersistentAgentScheduler
           if (repeat[1] > 1)
             scheduleNext(
                 claim.task().id(),
-                clock.instant().plusMillis(repeat[0]),
+                continuationBase(claim).plusMillis(repeat[0]),
                 "interval continuation; missed occurrences coalesced");
         }
         var cron = cron(claim.projectId(), claim.task().id());
@@ -900,7 +907,7 @@ public class PersistentAgentScheduler
               .param(claim.task().id())
               .update();
           if (repeat.remaining() > 1) {
-            Instant due = nextCron(repeat.expression(), repeat.zone(), clock.instant());
+            Instant due = nextCron(repeat.expression(), repeat.zone(), continuationBase(claim));
             if (due != null
                 && due.isAfter(clock.instant())
                 && !due.isAfter(clock.instant().plus(Duration.ofDays(366))))

@@ -595,13 +595,15 @@ public final class ScheduleDelegations {
 
     private void current() {
       require(!closing && permit != null && permit == permits.get(id));
-      authorized(permit, def);
+      verifyHistory();
       require(
           def.equals(c.binding(id))
               && expected.equals(firing(id, entry.runId()))
               && expected.receipt().equals(expected.root())
               && started(expected));
       c.check(entry, def);
+      authorized(permit,def);
+      require(!closing && permit==permits.get(id));
     }
 
     void stop() {
@@ -626,8 +628,12 @@ public final class ScheduleDelegations {
         if (rows.size() == 1) require(def.previous().isEmpty());
         else {
           require(rows.get(rows.size() - 2).receipt().equals(def.previous()));
-          for (var prior : rows.subList(0, rows.size() - 1))
-            require("COMPLETED".equals(prior.state()) && "MATCHED".equals(integrity(entry, prior)));
+          int generation=1;
+          for (var prior : rows.subList(0, rows.size() - 1)) {
+            require(prior.generation()==generation++
+              && prior.receipt().equals(hash("firing/v1",id,def.revision(),prior.generation(),prior.due()))
+              && "COMPLETED".equals(prior.state()) && "MATCHED".equals(integrity(entry, prior)));
+          }
         }
     }
 
@@ -674,7 +680,6 @@ public final class ScheduleDelegations {
         publish(id);
         permit=permits.get(id);
         current();
-        verifyHistory();
         var review = permit.review();
         var run = AgentScheduleDispatcher.managedRun(entry, permit.owner().projectRoot());
         ParentCommands.Batch root;
