@@ -805,16 +805,17 @@ public class PersistentAgentScheduler
   /** 対象を処理する担当を決めるため、期限の利用権を確保する。 */
   public Optional<Entry> claimDue() {
     expireEventWaits();
+    boolean selected = managed != null && managed.available();
     if (!db.sql(
             "SELECT EXISTS(SELECT 1 FROM agent_schedules candidate WHERE (candidate.status='SCHEDULED' AND candidate.id NOT GLOB 'timer-managed-*' OR candidate.status='ARMED' AND candidate.id GLOB 'timer-managed-*' AND (?=1 OR NOT EXISTS(SELECT 1 FROM agent_schedule_bindings b WHERE b.id=candidate.id))) AND candidate.due<=? AND NOT EXISTS(SELECT 1 FROM agent_schedules active WHERE active.project=candidate.project AND active.session=candidate.session AND active.status='RUNNING'))")
-        .params(managed != null, clock.millis())
+        .params(selected, clock.millis())
         .query(Boolean.class)
         .single()) return Optional.empty();
     return transaction.execute(status -> {
       var result =
           db.sql(
                   "UPDATE agent_schedules SET status='RUNNING',run=? WHERE id=(SELECT candidate.id FROM agent_schedules candidate WHERE (candidate.status='SCHEDULED' AND candidate.id NOT GLOB 'timer-managed-*' OR candidate.status='ARMED' AND candidate.id GLOB 'timer-managed-*' AND (?=1 OR NOT EXISTS(SELECT 1 FROM agent_schedule_bindings b WHERE b.id=candidate.id))) AND candidate.due<=? AND NOT EXISTS(SELECT 1 FROM agent_schedules active WHERE active.project=candidate.project AND active.session=candidate.session AND active.status='RUNNING') ORDER BY candidate.due,candidate.id LIMIT 1) AND status IN ('SCHEDULED','ARMED') RETURNING *")
-              .params(UUID.randomUUID().toString(), managed != null, clock.millis())
+              .params(UUID.randomUUID().toString(), selected, clock.millis())
               .query(ROW)
               .optional();
       return result.filter(entry -> {

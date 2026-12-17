@@ -60,6 +60,8 @@ public final class ScheduleDelegations {
   private record Handoff(Permit from, Firing completed, Definition next) {}
 
   private final Map<String, Handoff> proposed = new ConcurrentHashMap<>();
+  // A live owner cannot forget a cancellation when its C history alone is rolled back.
+  private final Map<String, String> cancelledRuns = new ConcurrentHashMap<>();
   private final Map<String, Delivery> active = new ConcurrentHashMap<>();
 
   public ScheduleDelegations(
@@ -83,8 +85,15 @@ public final class ScheduleDelegations {
   public synchronized void attach(ParentCommands.Installation next) {
     require(next.installed() && next.uses(c.source) && (reader == null || !reader.installed()));
     proposed.clear();
+    cancelledRuns.clear();
     permits.clear();
     reader = next;
+  }
+
+  boolean available() {
+    return reader.installed()
+        && !org.springframework.transaction.support.TransactionSynchronizationManager
+            .isActualTransactionActive();
   }
 
   private ReadingRun viewer() {
@@ -173,6 +182,7 @@ public final class ScheduleDelegations {
                 review.binding());
     var e =
         c.tx.execute(status -> {
+          require(status.isNewTransaction());
           var task =
               PersistentAgentScheduler.inRun(
                   owner,
@@ -225,26 +235,46 @@ public final class ScheduleDelegations {
   public void cancel(String id) {
     var entry = owned(id);
     if ("RUNNING".equals(entry.status())) {
-      // Serialize with finish on the C writer. The current firing retains its own R56 fence.
-      require(
-          c.db
-                  .sql(
-                      """
-                      INSERT INTO agent_schedule_history(id,status,timestamp,detail)
-                        SELECT id,'FUTURE_CANCELLED',?,run FROM agent_schedules
-                        WHERE id=? AND run=? AND status='RUNNING'
-                          AND NOT EXISTS(SELECT 1 FROM agent_schedule_history WHERE id=? AND status='FUTURE_CANCELLED')
-                      """)
-                  .params(c.clock.millis(), id, entry.runId(), id)
-                  .update()
-              == 1);
+      c.tx.executeWithoutResult(status -> {
+        require(status.isNewTransaction());
+        // Serialize with finish on the C writer. The current firing retains its own R56 fence.
+        require(
+            c.db
+                    .sql(
+                        """
+                        INSERT INTO agent_schedule_history(id,status,timestamp,detail)
+                          SELECT id,'FUTURE_CANCELLED',?,run FROM agent_schedules
+                          WHERE id=? AND run=? AND status='RUNNING'
+                            AND NOT EXISTS(SELECT 1 FROM agent_schedule_history WHERE id=? AND status='FUTURE_CANCELLED')
+                        """)
+                    .params(c.clock.millis(), id, entry.runId(), id)
+                    .update()
+                == 1);
+        cancelledRuns.put(id, entry.runId());
+      });
       return;
     }
     require(List.of("PENDING", "ARMED").contains(entry.status()));
-    ScopedValue.where(c.internal, true)
-        .run(() -> transition.apply(entry.projectId(), id, entry.status(), "CANCELLED"));
-    proposed.remove(id);
-    permits.remove(id);
+    c.tx.executeWithoutResult(status -> {
+      require(status.isNewTransaction());
+      ScopedValue.where(c.internal, true)
+          .run(() -> transition.apply(entry.projectId(), id, entry.status(), "CANCELLED"));
+      proposed.remove(id);
+      permits.remove(id);
+    });
+  }
+
+  private boolean cancellationMatches(String id, String run) {
+    var cancelled = cancelledRuns.get(id);
+    return cancelled == null
+        || (cancelled.equals(run)
+            && c.db
+                    .sql(
+                        "SELECT count(*) FROM agent_schedule_history WHERE id=? AND status='FUTURE_CANCELLED' AND detail=?")
+                    .params(id, run)
+                    .query(Integer.class)
+                    .single()
+                == 1);
   }
 
   private void authorized(Permit permit, Definition def) {
@@ -367,11 +397,38 @@ public final class ScheduleDelegations {
         entry.projectId(), entry.task().conversationId(), f.root(), f.proof());
   }
 
+  private boolean consistent(Entry entry, Definition def, List<Firing> firings, int count) {
+    String id = entry.task().id();
+    var rule = c.rule(id);
+    int previous = def.generation() - 1;
+    if (firings.size() != count
+        || previous < 0
+        || previous >= def.total()
+        || def.total() > 100
+        || !rule.zone().equals(def.zone())
+        || entry.task().executeAt().toEpochMilli() != def.due()
+        || rule.remaining() != def.total() - previous - ("COMPLETED".equals(entry.status()) ? 1 : 0)
+        || !cancellationMatches(id, entry.runId())) return false;
+    if (!def.previous().equals(previous == 0 ? "" : firings.get(previous - 1).receipt()))
+      return false;
+    for (int i = 0; i < count; i++) {
+      var row = firings.get(i);
+      if (row.generation() != i + 1
+          || !row.revision().equals(def.revision())
+          || !row.receipt().equals(hash("firing/v1", id, def.revision(), i + 1, row.due()))
+          || (i < previous && (!"COMPLETED".equals(row.state()) || row.due() >= def.due()))
+          || (i == previous && (row.due() != def.due() || !row.run().equals(entry.runId()))))
+        return false;
+    }
+    return true;
+  }
+
   public Map<String, Object> show(String id) {
     var entry = owned(id);
     var def = c.binding(id);
     var rows = new java.util.ArrayList<Map<String, Object>>();
-    for (var f : history(id)) {
+    var firings = history(id);
+    for (var f : firings) {
       var item = new java.util.LinkedHashMap<String, Object>();
       item.put("generation", f.generation());
       item.put("due", f.due());
@@ -396,8 +453,9 @@ public final class ScheduleDelegations {
     int count =
         def.generation()
             - (List.of("PENDING", "ARMED", "CANCELLED").contains(entry.status()) ? 1 : 0);
+    boolean consistent = consistent(entry, def, firings, count);
     boolean held =
-        count != rows.size()
+        !consistent
             || rows.stream()
                 .anyMatch(row ->
                     !"NOT_ISSUED".equals(row.get("integrity"))
@@ -432,6 +490,7 @@ public final class ScheduleDelegations {
     report.put(
         "selected",
         List.of("PENDING", "ARMED", "RUNNING").contains(entry.status())
+            && consistent
             && permit != null
             && c.clock.millis() < def.expires()
             && permit.installation() == reader
@@ -510,6 +569,7 @@ public final class ScheduleDelegations {
           require(original.equals(c.binding(f.id())));
           c.check(entry, original);
           require(firing(f.id(), f.run()).proof().equals(f.proof()));
+          require(cancellationMatches(f.id(), f.run()));
           ScopedValue.where(c.internal, true).run(() -> completed.accept(entry, f.receipt()));
           var candidate = c.binding(f.id());
           if (selected != null
@@ -522,6 +582,7 @@ public final class ScheduleDelegations {
         });
     if (next.equals(original)) {
       if (selected != null) permits.remove(f.id(), selected);
+      cancelledRuns.remove(f.id(), f.run());
     } else publish(f.id());
   }
 
@@ -541,6 +602,7 @@ public final class ScheduleDelegations {
     var entry = c.entry(old.owner().projectId(), id);
     if (!List.of("ARMED", "RUNNING").contains(entry.status())) return;
     c.check(entry, def);
+    require(cancellationMatches(id, entry.runId()));
     require(
         "COMPLETED".equals(prior.state())
             && prior.equals(firing(id, prior.run()))
@@ -559,6 +621,10 @@ public final class ScheduleDelegations {
   }
 
   void dispatch(Entry entry, Runnable released) {
+    if (!available()) {
+      released.run();
+      return;
+    }
     var d = new Delivery(entry);
     if (active.putIfAbsent(entry.runId(), d) != null) {
       released.run();
@@ -601,10 +667,10 @@ public final class ScheduleDelegations {
   private final class Delivery {
     private final Entry entry;
     private final String id;
-    private Permit permit;
+    private volatile Permit permit;
     private final Definition def;
     private volatile boolean closing;
-    private ParentCommands.Batch parent;
+    private volatile ParentCommands.Batch parent;
     private Firing expected;
 
     Delivery(Entry entry) {
@@ -623,6 +689,7 @@ public final class ScheduleDelegations {
               && expected.receipt().equals(expected.root())
               && started(expected));
       c.check(entry, def);
+      require(cancellationMatches(id, entry.runId()));
       authorized(permit, def);
       require(!closing && permit == permits.get(id));
     }
@@ -710,6 +777,7 @@ public final class ScheduleDelegations {
     }
 
     void run() {
+      if (!available()) return;
       if (c.db
               .sql(
                   """
