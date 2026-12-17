@@ -60,7 +60,7 @@ public final class ScheduleFixture implements AutoCloseable {
     viewer = owner;
     this.proof = proof;
     this.source = source;
-    c = JdbcClient.create(source);
+    c = ScheduleWriter.client(source);
     checkpoints = new PersistentCheckpointRepository(source, new CheckpointProperties());
     boot = shared == null ? new ParentBoot(db, checkpoints.parentOrigin(), proof) : shared;
     timers =
@@ -99,6 +99,10 @@ public final class ScheduleFixture implements AutoCloseable {
                   || !policy.equals("policy1")) throw new IllegalStateException("revoked");
             },
             Runnable::run);
+  }
+
+  public static JdbcClient writer(javax.sql.DataSource source) {
+    return ScheduleWriter.client(source);
   }
 
   public static Runnable competitor(
@@ -252,58 +256,81 @@ public final class ScheduleFixture implements AutoCloseable {
         return;
       }
       if (mode.equals("prior")) {
-        f.schedule(new dev.mikoto2000.rei.toolcontract.ParentCommands.Review(
-            review.owner(),review.input(),review.binding(),review.current(),(run,child,current)->{
-              if (calls.get()==1) {
-                try {
-                  var receipt=f.c.sql("SELECT admission FROM agent_schedule_firings WHERE generation=1").query(String.class).single();
-                  Files.delete(f.proof.resolve("child-"+receipt));
-                } catch (java.io.IOException e){throw new java.io.UncheckedIOException(e);}
-              }
-              return review.execute().run(run,child,current);
-            }));
+        f.schedule(
+            new dev.mikoto2000.rei.toolcontract.ParentCommands.Review(
+                review.owner(),
+                review.input(),
+                review.binding(),
+                review.current(),
+                (run, child, current) -> {
+                  if (calls.get() == 1) {
+                    try {
+                      var receipt =
+                          f.c
+                              .sql(
+                                  "SELECT admission FROM agent_schedule_firings WHERE generation=1")
+                              .query(String.class)
+                              .single();
+                      Files.delete(f.proof.resolve("child-" + receipt));
+                    } catch (java.io.IOException e) {
+                      throw new java.io.UncheckedIOException(e);
+                    }
+                  }
+                  return review.execute().run(run, child, current);
+                }));
         f.dispatcher.tick();
         assertThat(calls).hasValue(1);
-        f.now=f.now.plusSeconds(60);
+        f.now = f.now.plusSeconds(60);
         f.dispatcher.tick();
         assertThat(calls).hasValue(1);
-        assertThat(f.count(CHILDREN+" AND adopted=1")).isOne();
+        assertThat(f.count(CHILDREN + " AND adopted=1")).isOne();
         return;
       }
       f.cron = mode.equals("cron");
       f.schedule(review);
-      if(mode.equals("denied")){
-        f.revoked=true;
-        var claim=f.timers.claimDue().orElseThrow();
-        f.service.dispatch(claim,()->{});
-        f.service.dispatch(claim,()->{});
-        assertThat(f.service.show(f.id)).containsEntry("status","FAILED");
+      if (mode.equals("denied")) {
+        f.revoked = true;
+        var claim = f.timers.claimDue().orElseThrow();
+        f.service.dispatch(claim, () -> {});
+        f.service.dispatch(claim, () -> {});
+        assertThat(f.service.show(f.id)).containsEntry("status", "FAILED");
         assertThat(f.count(ROOTS)).isZero();
         assertThat(f.count(CHILDREN)).isZero();
         assertThat(calls).hasValue(0);
-        f.revoked=false;
+        f.revoked = false;
         f.schedule(review);
         f.dispatcher.tick();
         assertThat(calls).hasValue(1);
         return;
       }
-      if(mode.equals("reply")){
-        var failure=new java.util.concurrent.atomic.AtomicBoolean();
-        f.timers.receipts.tx.setTransactionManager(new org.springframework.jdbc.datasource.DataSourceTransactionManager(f.source){
-          @Override protected void doCommit(org.springframework.transaction.support.DefaultTransactionStatus status){
-            super.doCommit(status);
-            if(!failure.get() && f.c.sql("SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'").query(Integer.class).single()==1){
-              failure.set(true);
-              throw new IllegalStateException("finish reply lost");
-            }
-          }
-        });
+      if (mode.equals("reply")) {
+        var failure = new java.util.concurrent.atomic.AtomicBoolean();
+        f.timers.receipts.tx.setTransactionManager(
+            new org.springframework.jdbc.datasource.DataSourceTransactionManager(f.source) {
+              @Override
+              protected void doCommit(
+                  org.springframework.transaction.support.DefaultTransactionStatus status) {
+                super.doCommit(status);
+                if (!failure.get()
+                    && f.c
+                            .sql(
+                                "SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'")
+                            .query(Integer.class)
+                            .single()
+                        == 1) {
+                  failure.set(true);
+                  throw new IllegalStateException("finish reply lost");
+                }
+              }
+            });
         f.dispatcher.tick();
         assertThat(failure).isTrue();
-        var run=f.c.sql(RUN).query(String.class).single();
-        f.service.reconcile(f.id,run);
-        assertThat(f.service.reconcile(f.id,run)).containsEntry("selected",true).containsEntry("remaining",1);
-        f.now=f.now.plusSeconds(60);
+        var run = f.c.sql(RUN).query(String.class).single();
+        f.service.reconcile(f.id, run);
+        assertThat(f.service.reconcile(f.id, run))
+            .containsEntry("selected", true)
+            .containsEntry("remaining", 1);
+        f.now = f.now.plusSeconds(60);
         f.dispatcher.tick();
         assertThat(calls).hasValue(2);
         return;

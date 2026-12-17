@@ -23,6 +23,13 @@ final class ScheduleReceipts {
     this.db = db;
     this.tx = tx;
     this.clock = clock;
+    tx.executeWithoutResult(status -> {
+      initialize(db);
+      ScheduleWriter.migrate(db);
+    });
+  }
+
+  private static void initialize(JdbcClient db) {
     db.sql(
             "CREATE INDEX IF NOT EXISTS agent_schedule_history_owner ON agent_schedule_history(id,sequence)")
         .update();
@@ -149,6 +156,7 @@ final class ScheduleReceipts {
   }
 
   void check(Entry entry, Definition def) {
+    ScheduleWriter.verify(db);
     var task = entry.task();
     var rule = rule(task.id());
     require(

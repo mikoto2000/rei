@@ -30,6 +30,9 @@ public class ScheduleWriterProbe {
         var stale = con.prepareStatement("UPDATE agent_schedules SET status='SCHEDULED' WHERE id=?")) {
       stale.setString(1, "timer-managed-placeholder");
       if (stale.executeUpdate()!=0) throw new AssertionError();
+      var prepared=new java.util.ArrayDeque<java.sql.PreparedStatement>();
+      prepared.add(stale);
+      for(int i=1;i<7;i++) prepared.add(con.prepareStatement("UPDATE agent_schedules SET status='SCHEDULED' WHERE id=?"));
       System.out.println("HOLD");
       if (System.in.read()!=49) throw new AssertionError();
       var chat = new AtomicInteger();
@@ -62,9 +65,9 @@ public class ScheduleWriterProbe {
         denied(()->old.finish(e,"COMPLETED","legacy"));
         denied(()->old.reconcile("p",id,e.runId()));
         denied(()->web.reconcile("p",id,new ScheduleController.ReconcileRequest(e.runId(),true)));
-        stale.setString(1,id);
-        try {
-          stale.executeUpdate();
+        try (var pending=prepared.remove()) {
+          pending.setString(1,id);
+          pending.executeUpdate();
           throw new AssertionError("retained statement wrote");
         } catch (java.sql.SQLException expected) {
           if (!expected.getMessage().contains("rei_schedule_writer")) throw expected;

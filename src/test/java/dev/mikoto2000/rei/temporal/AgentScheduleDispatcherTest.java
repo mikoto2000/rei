@@ -127,9 +127,7 @@ class AgentScheduleDispatcherTest {
 
   @Test
   void missingManagedDefinitionCannotRouteTheActionToChat() {
-    var c =
-        org.springframework.jdbc.core.simple.JdbcClient.create(
-            new DriverManagerDataSource("jdbc:sqlite:" + dir.resolve("schedule.db")));
+    var c = schedules.receipts.db;
     c.sql("UPDATE agent_schedules SET id='timer-managed-orphan' WHERE id=?").param(id).update();
     var ordinary = new AtomicInteger();
     dispatcher(true, true, (entry, done) -> ordinary.incrementAndGet()).tick();

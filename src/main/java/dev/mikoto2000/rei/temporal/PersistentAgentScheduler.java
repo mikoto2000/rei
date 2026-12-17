@@ -153,7 +153,7 @@ public class PersistentAgentScheduler
   /** 指定された値や利用先を使って、PersistentAgentSchedulerを初期化する。 */
   public PersistentAgentScheduler(
       @Qualifier("memoryConsolidationDataSource") DataSource source, Clock clock) {
-    db = JdbcClient.create(source);
+    db = ScheduleWriter.client(source);
     this.clock = clock;
     transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
     db.sql(

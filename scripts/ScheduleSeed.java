@@ -19,6 +19,7 @@ public class ScheduleSeed {
     var viewer=new java.util.concurrent.atomic.AtomicReference<AgentRunContext>();
     var service=new ScheduleDelegations(start,boot,viewer::get,(a,b,c)->{},Runnable::run);
     var due=new PersistentAgentScheduler(data,Clock.fixed(Instant.ofEpochMilli(90000),ZoneOffset.UTC));
+    due.install(service);
     var sql=start.receipts.db;
     for (String state : "PENDING RUNNING COMPLETED UNKNOWN STOPPED CANCELLED ARMED".split(" ")) {
       var owner=new AgentRunContext("creator",state,dir,"p");

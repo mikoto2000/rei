@@ -1268,7 +1268,7 @@ class GrantBookTest {
     var repo =
         new dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository(
             data, new dev.mikoto2000.rei.checkpoint.CheckpointProperties());
-    var sql = org.springframework.jdbc.core.simple.JdbcClient.create(data);
+    var sql = dev.mikoto2000.rei.temporal.ScheduleFixture.writer(data);
     var start = new java.util.concurrent.CyclicBarrier(2);
     var sent = new java.util.concurrent.atomic.AtomicInteger();
     var parent = dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget.forFixedPlan(2, 2, 0);
