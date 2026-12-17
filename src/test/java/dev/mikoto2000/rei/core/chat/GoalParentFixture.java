@@ -283,7 +283,7 @@ public final class GoalParentFixture {
               current);
       prepare.accept(data, boot);
       boolean completed =
-          mode.equals("timer")
+          (mode.equals("timer") || mode.equals("dot"))
               || mode.equals("unmet")
               || mode.equals("ok")
               || mode.equals("last")
@@ -357,7 +357,7 @@ public final class GoalParentFixture {
         }
         assertThat(count(data, "goal_delegation_receipts")).isOne();
         assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent"))
-            .isEqualTo(mode.equals("timer") ? 2 : 1);
+            .isEqualTo((mode.equals("timer") || mode.equals("dot")) ? 2 : 1);
         if (mode.equals("last")) {
           var another = loop.create(owner, "Another review", "unmet.txt", digest, 3, 3);
           goals
