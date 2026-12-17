@@ -841,6 +841,7 @@ public class PersistentCheckpointService implements AutoCloseable {
       if (next.mode() != AgentRunContext.Mode.EXCLUSIVE) prompt = next.request();
       try {
         if (registry != null) registry.register(context);
+        long queuedRevision = next.revision();
         beforeSubmit.accept(next.sessionId());
         router
             .getObject()
@@ -849,7 +850,13 @@ public class PersistentCheckpointService implements AutoCloseable {
                 prompt,
                 work -> {
                   try {
-                    entry.run();
+                    try {
+                      entry.run();
+                    } catch (RuntimeException | Error denied) {
+                      // A rejected worker does not own terminal cleanup of a replaced checkpoint.
+                      if (!repository.holds(project, task, queuedRevision, run)) active.remove(run);
+                      throw denied;
+                    }
                     if (runner != null) runner.execute(context, work);
                     else work.run();
                   } finally {

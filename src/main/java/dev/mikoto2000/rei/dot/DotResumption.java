@@ -31,7 +31,8 @@ record DotResumption(
     return hash(
         dispatchKey(job, timer),
         job.revision() + 1,
-        service.snapshot(job.owner(), job.revision() + 1, job.resumed() == null && !job.stopped()));
+        service.queuedSnapshot(
+            job.owner(), job.revision() + 1, job.resumed() == null && !job.stopped(), timer.run()));
   }
 
   static DotResumption inspect(
@@ -44,15 +45,17 @@ record DotResumption(
         run = (String) intent.get("run");
     long revision = ((Number) intent.get("revision")).longValue();
     var timer = service.timer(owner);
-    if (job.notified() != null) {
-      require(service.notified(owner));
+    boolean negative = Set.of("REJECTED", "FAILED").contains(owner.validation());
+    boolean completed = service.notified(owner);
+    boolean failed = negative && service.refusalNotified(owner);
+    if (completed) {
+      require(job.notified() != null);
       boot.dotWitness(id, "completion", service.notification(owner, job.notified()), false);
     } else boot.requireDotAbsent(id, "completion");
-    boolean negative = Set.of("REJECTED", "FAILED").contains(owner.validation());
-    boolean waiting = negative && !service.refusalNotified(owner);
-    if (negative && !waiting)
-      boot.dotWitness(id, "negative", service.notification(owner, job.reviewed()), false);
+    if (failed) boot.dotWitness(id, "negative", service.notification(owner, job.reviewed()), false);
     else boot.requireDotAbsent(id, "negative");
+    if (!completed && !failed) service.awaiting(owner);
+    boolean waiting = negative && !failed || job.notified() != null && !completed;
     if (revision == 0) {
       require(
           ("NOT_REQUESTED".equals(status) && !job.stopped()
@@ -63,7 +66,8 @@ record DotResumption(
       boot.requireDotAbsent(id, "intent");
     } else {
       require(
-          job.notified() != null
+          completed
+              && job.notified() != null
               && revision == job.revision()
               && "VERIFIED".equals(owner.status()));
       boot.dotWitness(id, "intent", hash(job.notified(), revision), false);

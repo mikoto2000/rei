@@ -224,6 +224,34 @@ class DelegationShellIntegrationTest {
     dotFixedReview(mode);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"orphanWitness", "orphanParent", "orphanRestore"})
+  void dotRouteFence(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"leaseLost", "leaseTransferred", "oldLease"})
+  void dotLease(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "negativeFact",
+        "positiveFact",
+        "lostFact",
+        "replayProofLoss",
+        "prematureFact",
+        "positiveRollback"
+      })
+  void dotFacts(String mode) throws Exception {
+    dotFixedReview(mode);
+  }
+
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest

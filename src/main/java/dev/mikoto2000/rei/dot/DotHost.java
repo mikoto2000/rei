@@ -508,12 +508,12 @@ public final class DotHost {
               var job = human(project, id);
               require(job.proof() != null && !job.stopped());
               job.check(boot, resumes);
+              inspect(job);
               if (job.reviews().history().contains(decision.key())) return false;
               probe.accept("reviewReady");
               service.human(project, job.owner().session());
               resumes.awaiting(job.owner());
               live(job, true);
-              inspect(job);
               var change = job.reviews().append(job, boot, decision);
               hosted(
                   id,
@@ -541,17 +541,21 @@ public final class DotHost {
             require(
                 decision.status().equals(job.owner().validation())
                     && decision.key().equals(job.reviews().history().getLast()));
+            inspect(job);
             if (!resumes.refusalNotified(job.owner())) {
               live(job, true);
               resumes.awaiting(job.owner());
               boot.requireDotAbsent(id, "negative");
-              resumes.notifyParent(project, id, decision.status(), job.owner());
+              resumes.notifyParent(
+                  project,
+                  id,
+                  decision.status(),
+                  job.owner(),
+                  () ->
+                      boot.dotWitness(
+                          id, "negative", resumes.notification(job.owner(), job.reviewed()), true));
               require(resumes.refusalNotified(job.owner()));
-              boot.dotWitness(
-                  id, "negative", resumes.notification(job.owner(), job.reviewed()), true);
-            } else
-              boot.dotWitness(
-                  id, "negative", resumes.notification(job.owner(), job.reviewed()), false);
+            }
             permits.remove(id);
             return null;
           });
@@ -564,6 +568,7 @@ public final class DotHost {
                 var job = human(project, id);
                 live(job, true);
                 require("VERIFIED".equals(job.owner().status()) && job.reviewed() != null);
+                inspect(job);
                 if (job.adopted() != null) return false;
                 resumes.awaiting(job.owner());
                 job.mark(repo, boot, false);
@@ -577,21 +582,25 @@ public final class DotHost {
                 var job = human(project, id);
                 live(job, true);
                 require(job.adopted() != null);
-                if (job.notified() != null && resumes.notified(job.owner())) {
-                  boot.dotWitness(
-                      id, "completion", resumes.notification(job.owner(), job.notified()), false);
-                  return false;
-                }
+                inspect(job);
+                if (job.notified() != null && resumes.notified(job.owner())) return false;
                 resumes.awaiting(job.owner());
-                boot.requireDotAbsent(id, "completion");
                 if (job.notified() == null) job.mark(repo, boot, true);
-                resumes.notifyParent(project, id, "VERIFIED", job.owner());
-                require(resumes.notified(job.owner()));
-                boot.dotWitness(
+                var saved = DotJob.read(repo, project, id);
+                saved.check(boot, resumes);
+                inspect(saved);
+                resumes.notifyParent(
+                    project,
                     id,
-                    "completion",
-                    resumes.notification(job.owner(), DotJob.read(repo, project, id).notified()),
-                    true);
+                    "VERIFIED",
+                    saved.owner(),
+                    () ->
+                        boot.dotWitness(
+                            id,
+                            "completion",
+                            resumes.notification(saved.owner(), saved.notified()),
+                            true));
+                require(resumes.notified(saved.owner()));
                 return true;
               });
       if (notified) probe.accept("notified");

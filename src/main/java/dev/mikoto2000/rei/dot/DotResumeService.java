@@ -67,7 +67,7 @@ public final class DotResumeService {
 
   @FunctionalInterface
   private interface Revision {
-    String read(String project, String task, long revision, boolean head);
+    String read(String project, String task, long revision, boolean head, String lease);
   }
 
   private final Revision revisions;
@@ -209,7 +209,8 @@ public final class DotResumeService {
         saved.deadline().toEpochMilli(),
         saved.state().name(),
         saved.reason(),
-        saved.version());
+        saved.version(),
+        dependencies.factIdentity(saved));
   }
 
   boolean refusalNotified(DotRequestRepository.Owner owner) {
@@ -225,6 +226,11 @@ public final class DotResumeService {
   }
 
   void notifyParent(String project, String id, String status, DotRequestRepository.Owner owner) {
+    notifyParent(project, id, status, owner, null);
+  }
+
+  void notifyParent(
+      String project, String id, String status, DotRequestRepository.Owner owner, Runnable seal) {
     if (owner.run() != null) {
       var dependency = ownedDependency(owner);
       var state =
@@ -233,7 +239,9 @@ public final class DotResumeService {
             case "REJECTED", "FAILED" -> dev.mikoto2000.rei.core.dependency.DependencyState.FAILED;
             default -> dev.mikoto2000.rei.core.dependency.DependencyState.WAITING;
           };
-      dependencies.observe(dependency, state, "dot_" + status.toLowerCase(Locale.ROOT));
+      String reason = "dot_" + status.toLowerCase(Locale.ROOT);
+      if (seal == null) dependencies.observe(dependency, state, reason);
+      else dependencies.observeSealed(dependency, state, reason, seal);
       repo.audit(project, id, "human", "REVIEW_PARENT", "MANUAL_REVIEW");
     }
   }
@@ -270,7 +278,9 @@ public final class DotResumeService {
   }
 
   long revision(DotRequestRepository.Owner owner, boolean verified) {
-    return waiting(owner, verified).revision();
+    long version = waiting(owner, verified).revision();
+    snapshot(owner, version, true);
+    return version;
   }
 
   void binding(DotRequestRepository.Owner owner) {
@@ -289,7 +299,11 @@ public final class DotResumeService {
   }
 
   String snapshot(DotRequestRepository.Owner owner, long version, boolean head) {
-    return revisions.read(owner.project(), owner.task(), version, head);
+    return revisions.read(owner.project(), owner.task(), version, head, null);
+  }
+
+  String queuedSnapshot(DotRequestRepository.Owner owner, long version, boolean head, String run) {
+    return revisions.read(owner.project(), owner.task(), version, head, run);
   }
 
   boolean queued(DotRequestRepository.Owner owner, String run) {
