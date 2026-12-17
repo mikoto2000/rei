@@ -4,7 +4,7 @@
 
 - 対象 [限定 Dot Job と四 Caller の比較](phase-08-c4.md)。基準は [#702](https://github.com/mikoto2000/rei/pull/702) の `b870b673c08601cb9566078e68a388137f9c6cd9`。開始時に fetch --prune し、承認 `c6fdb8badd922b035fee9832df3f51b828298fe7` は祖先で、実ツリー差分 0。二重適用や競合解消は発生しなかった。
 - `codex/agent-delegation-phase8-c4`、`C:\Users\mikoto\.codex\worktrees\phase8-c4\rei`。元の F ドライブ checkout とローカル main、他の Worktree は編集しなかった。旧版のコンパイル物と検証済み Runtime は読取りのみ利用した。
-- 検証対象 `670996d7a91b0a7ebee6a9175ab37e1901252aec`。作業単位ごとと全体検証前に origin を再確認。専用 Worktree が clean であることを確認して新しい classes、test-classes、Surefire 出力で実施。後続の記録コミットとの比較対象は docs 以外の全ファイル。
+- 検証対象 `e09cf1f31857ada1df1b9810c914ff271441e912`。作業単位ごとと全体検証前に origin を再確認。専用 Worktree が clean であることを確認して新しい classes、test-classes、Surefire 出力で実施。後続の記録コミットとの比較対象は docs 以外の全ファイル。
 
 ## 受け入れ試験
 
@@ -40,9 +40,11 @@
 6. 既存 ParentBoot の mutex 下で保存先の検査と短い確定操作を順に行う。S の writer を持ったまま新規 Host を起動しない。worker の完了待ちを停止フェンスに持ち込まない。実行・採用・再開の競合では有限の Future 待機を用いた。全ロック順序の形式証明や長期負荷評価は未実施。
 7. 初回の ArchUnit は DotHost / DotJob から他パッケージへの循環依存増加を検出した。既存の ParentCommands、ReadingRun、Dot の repository と再開サービスを境界にした。Checkstyle 2 件と SpotBugs 7 件、その後の SpotBugs 4 件は import、null 判定、例外、SQL、repository の transaction 境界を修正。静的ゲートを再実行して両方 0。除外、基準、タイムアウトの緩和はない。
 
+8. 全体検証初回（670996d7a91b0a7ebee6a9175ab37e1901252aec）の WSL2 は 971.204 秒、820 件中 819 成功、1 失敗、Skip 0。Scheduler の scheduledLocalUsesTheOriginalReceipt の 64 番目 upgrade で、新しい世代印を残して全 trigger と元世代印を削除したため、現行の検査が破損を検出した。ScheduleFixture.upgrade でその状態の拒否を明示してから、両世代印が存在しない旧 DB を再現した。製品側の変更・除外はない。旧版 Windows は 6,432 件（失敗・エラー 0、Skip 7）時点で当該試験用 JVM を停止し Maven は中断終了。対象 1 件の単独再試験が成功した後、修正後の SHA で全体を最初から実行した。これら初回値は最終成績に含めない。
+
 ## 再現手順
 
-Windows x64、JDK 25、専用 checkout と空の target を想定する。署名・hash を検証済みの Codex 実行ファイルと Copilot Runtime の配置先を変数に指定する。今回は基準版を変更前に独立してコンパイルし vc3 に保存した。v36、v37、vc2 は前回の同一版コンパイル物を専用領域に複製した。以下に旧版の再生成方法も含める。WSL2 は Ubuntu-24.04 の Linux 側に bundle を展開する。実推論や本番 DB は使わない。
+Windows x64、JDK 25、専用 checkout と空の target を想定する。既存検証用の Codex 実行ファイルと Copilot Runtime の配置先を変数に指定する。今回は基準版を変更前に独立してコンパイルし vc3 に保存した。v36、v37、vc2 は前回の同一版コンパイル物を専用領域に複製した。以下に旧版の再生成方法も含める。WSL2 は Ubuntu-24.04 の Linux 側に bundle を展開する。実推論や本番 DB は使わない。
 
 ~~~powershell
 $env:JAVA_HOME='C:\Java\jdk-25'
@@ -72,5 +74,119 @@ python scripts/delegation-wsl.py bundle
 $repo='/mnt/c/Users/mikoto/.m2/repository'
 wsl.exe -d Ubuntu-24.04 -- python3 scripts/delegation-wsl.py linux "$repo/com/microsoft/copilot-sdk-runtime/2.0.12/copilot-sdk-runtime-2.0.12-linux-x64.jar" "$repo/org/junit/platform/junit-platform-launcher/6.1.3/junit-platform-launcher-6.1.3.jar"
 git diff --check b870b673c08601cb9566078e68a388137f9c6cd9 HEAD
-git diff --exit-code 670996d7a91b0a7ebee6a9175ab37e1901252aec HEAD -- . ':(exclude)docs/**'
+git diff --exit-code e09cf1f31857ada1df1b9810c914ff271441e912 HEAD -- . ':(exclude)docs/**'
+~~~
+
+## 最終検証
+
+2026-12-17、JDK 25、実装・テスト・スクリプト `e09cf1f31857ada1df1b9810c914ff271441e912`。最終検証と提出時の origin/main は `b870b673c08601cb9566078e68a388137f9c6cd9`。追加統合なし。Surefire の最終出力は Backend 1,535 ファイル、軽量 CLI 39 ファイル。件数は testcase 単位で集計した。
+
+| 対象 | 合計 | 成功 | 失敗 | エラー | Skip | 前回との差・時間 |
+|---|---:|---:|---:|---:|---:|---|
+| Windows Backend | 10,580 | 10,570 | 0 | 0 | 10 | +68 件。verify 43 分 47 秒、前回比 15 分 07 秒短い |
+| WSL2 Linux x64 | 820 | 820 | 0 | 0 | 0 | +114 件。JUnit 12 分 02.307 秒、前回比 7 分 03.406 秒短い |
+| 軽量 CLI | 224 | 224 | 0 | 0 | 0 | ±0。verify 20.752 秒 |
+
+Windows の内訳には重複がある。下記は temporal の既存 1 Skip を除いて全件成功。秒数は明記がなければ当該メソッドの testcase 時間の合計。
+
+| 内訳 | 件数・測定 |
+|---|---|
+| dot パッケージ | 47、12.381 秒。親委譲 6、通常再開 6、repository 5、MCP 3、human 2、永続競合 4 を含む |
+| Dot 関連の個別試験 | DotMigrationTest 3、DotHttpTest 1 |
+| Shell 統合 | DelegationShellIntegrationTest 162（+49）、クラス全体 409.5 秒。Dot Local 49、207.330 秒。固定 18、復旧 6、障害 15、証明 10 |
+| Plan Shell | PlanShellExecutionTest 170（+8）、クラス全体 447.0 秒。Dot HTTP 7 件 45.538 秒、Goal 競合 1 件 7.147 秒 |
+| 共有基盤 | GrantBook 67（+7）、ParentActivation 52、SqliteDelegationLedger 14、StorageMigrationCoordinator 27 |
+| temporal | 157 件、156 成功。PersistentAgentScheduler 11、AgentScheduleDispatcher 16、CronSchedule 7、ScheduleWriter 2、ScheduleRecovery 2 |
+| 既存 Scheduler 製品 | Local 72、Plan 11。既存の timer 予約と今回の Dot 配送・承認は別の経路 |
+| Goal・DAG | goal パッケージ 224、うち GoalDelegation 66。DAG / 並列 27 |
+| アーキテクチャ | 7 件。PackageArchitectureTest を含む。baseline 差し替えなし |
+
+- 既存の 10 Skip は REI_TEST_WSL_CODEX、rei.test.plantuml.jar、holiday.csv 未設定が各 1。指定時に行う計測 7 件は fileWrite.diffPageSamples、fileWrite.largeDocumentSamples、rei.benchmark.search-resume、rei.benchmark.search-initial、httpapi.benchmark、rei.io.benchmark、rei.io.read-benchmark。追加 Skip なし。WSL2 の JUnit は Windows の WSL 実体起動試験とは別で、bundle SHA-256 は `9af9cdf884496872c52ee51f237110d5639e92ffe8792c337eb28feea569602f`。
+- package と verify 成功。Spotless は 3,578 ファイルで要変更 0、Checkstyle と SpotBugs は CI の static-analysis-gate.ps1 でも各 0。Native 用静的照合は main 292、test 16、commands 39、fields 86、records 15。実 Native バイナリは未検証。
+- 旧 JVM は 36→37 の対照、36→39 と 37→39 の旧 claim / observation / write / 起動と raw DML を検査。C2 Scheduler の既存接続・再接続・Tool・Web・dispatcher は 7 状態、gateway 0。C3 実ソースの 38→39 は create、get、一覧、claim、submit、review、cancel、result、publish、再開 intent・予約・start、MCP、保持済み PreparedStatement、直接 DML と timer 取消を試験。独立した読取りで HOST は PENDING のまま、旧 POLL の VERIFIED、fingerprint と NOT_REQUESTED を保全。正式 backup の空領域への復元も確認した。
+- リンク検査は Phase 8 以下、既存 Dot / Scheduler 文書、Phase 9 依頼書の計 55 ファイルについて相対パスの存在と見出し slug を照合。git diff --check と検証対象からの非文書差分を提出直前にも確認する。
+
+## 性能と残存制限
+
+- WSL2 の一時 DB で未取得一件、終了履歴 0 / 1,000 件を用意した。既存 list を 10 回ずつ実行し、昇順 6 番目は 3.879 / 3.882 ms、最大 4.286 / 4.179 ms。status,id の索引、期限消去の部分索引と監査時刻の索引を利用できる構成とし、本文消去済みの行を再更新しない。少量の同一環境での観測で、長期傾向を保証しない。
+- 同じ WSL2 で DotJobFixture の正常ケースは、起票・親待機後の確認開始から重複・拒否確認、worker 実行、直接計数まで Local 2,085 ms、Plan 3,606 ms。終了時の storage.db 本体はそれぞれ 475,136 / 501,760 bytes。WAL、C、保護ファイル等を含む総容量や、一依頼の純増分ではない。Windows のクラス時間にも初期化や障害注入を含む。並行した検証負荷やキャッシュの差があり前回比を製品高速化の証明に使わない。
+- [#699](https://github.com/mikoto2000/rei/issues/699) と [#701](https://github.com/mikoto2000/rei/issues/701) に関連する追跡候補は 1 万・10 万件の保持、同時 polling・claim、同一原資競合、親 guard の保持時間、witness 読取り回数、固定版・監査・WAL 容量、intent から worker 入場までの p95 / p99。元 owner の timer 列挙は 100 件超で拒否し、全 Grant の走査を通常 polling に持ち込まない。権限照合を短縮する変更はしていない。複数 member の規模試験は適用外。
+- [#703](https://github.com/mikoto2000/rei/issues/703) のリモート Windows regression B は今回実行していない。ローカル最終回帰にタイムアウト、再試行、閾値変更なし。最初の WSL2 失敗は旧版再現データの不備。これらは独立した判断とする。
+
+## 判定
+
+限定範囲の C4・A3・B3・CX、通常 Dot・MCP、既存 A / B / C1〜C3、全体回帰、品質ゲートは PASS。独立レビューへの提出可。固定一名、信頼されたローカル Shell、明示的な組み立て、既存 timer と試験先に限る。復元後の自動続行、外部停止保証、外部承認や課金の実証、複数人運用、実配備は含まない。実環境は NOT READY。追加利用者判断なし。独立承認と main 統合まで 8-C4 と 8-C の正式完了を留保する。8-D 以降の実装・push・PR・merge は実施していない。
+
+## 変更ファイルとコミット
+
+基準から検証対象まで 50 files changed, 3400 insertions(+), 161 deletions(-)。検証記録を確定する最後の文書コミットは自己参照を避けるため最終報告に記載する。変更パス集合は変わらない。
+
+~~~text
+ed3dcf6b8 Characterize Dot polling receipt replay and record C4 acceptance plan
+5f5e682aa Guard Dot and shared delegation writes against retained schema 38 connections
+04681bafb Bind one fixed member to the request transaction and exclude mismatched polling deliveries
+7911bdac3 Bind Dot to the waiting checkpoint, one protected parent slot and a dedicated Plan subject
+73c64b373 Connect explicit Dot host admission to fixed Local and Plan reviews, verification and parent resumption
+06248249a Fence C3 timer writers and probe schema 38 peers, retained DML and restoration
+87e753def Race a Dot reservation against the last physical slot and late usage
+4315730ba Validate fixed receipts across lost replies and stop at each Dot acceptance boundary
+a4397cabd Reconcile the original Dot timer across lost replies and fence checkpoint worker entry
+bf0baeaa5 Exercise the last shared slot with competing Goal and Dot reviews
+68726cb3c Bind the original Role to the reviewed member and prove side-effect-free rejection before closing a job
+dd0043a85 Index payload retention and measure polling against closed Dot history
+32822a42f Isolate web polling, preserve owner stop on corrupt results and verify Dot restore boundaries
+670996d7a Include Dot, HTTP product review and competing Goal coverage on Linux
+1c9215d36 Document fixed Dot delivery, recovery, four caller contracts and review evidence
+e09cf1f31 Reject incomplete writer metadata before exercising the pre-guard Scheduler upgrade
+
+M	docs/agent-delegation-phase1/phase1-f/implementation-briefs/phase-09.md
+M	docs/agent-delegation-phase8/README.md
+M	docs/agent-delegation-phase8/backend-capability-matrix.md
+M	docs/agent-delegation-phase8/cli-and-tool-contract.md
+M	docs/agent-delegation-phase8/goal-dag-scheduler-dot-integration.md
+M	docs/agent-delegation-phase8/implementation-briefs/phase-08-d.md
+M	docs/agent-delegation-phase8/implementation-progress/README.md
+A	docs/agent-delegation-phase8/implementation-progress/phase-08-c4-verification.md
+A	docs/agent-delegation-phase8/implementation-progress/phase-08-c4.md
+M	docs/agent-delegation-phase8/implementation-roadmap.md
+M	docs/agent-delegation-phase8/parent-host-contract.md
+M	docs/agent-delegation-phase8/persistence-and-recovery.md
+M	docs/agent-delegation-phase8/test-strategy.md
+M	docs/dot-polling-delegation.md
+M	scripts/DelegationLinux.java
+A	scripts/DotWriterProbe.java
+A	scripts/dot-writers.py
+M	src/main/java/dev/mikoto2000/rei/checkpoint/CheckpointParentOrigin.java
+M	src/main/java/dev/mikoto2000/rei/checkpoint/PersistentCheckpointService.java
+M	src/main/java/dev/mikoto2000/rei/delegationplan/PlanShellExecution.java
+M	src/main/java/dev/mikoto2000/rei/delegationplan/PlanStandingGrants.java
+M	src/main/java/dev/mikoto2000/rei/dot/DotCommand.java
+M	src/main/java/dev/mikoto2000/rei/dot/DotDelegationService.java
+A	src/main/java/dev/mikoto2000/rei/dot/DotHost.java
+A	src/main/java/dev/mikoto2000/rei/dot/DotJob.java
+M	src/main/java/dev/mikoto2000/rei/dot/DotRequestRepository.java
+M	src/main/java/dev/mikoto2000/rei/dot/DotResumeService.java
+A	src/main/java/dev/mikoto2000/rei/storage/DotWriter.java
+M	src/main/java/dev/mikoto2000/rei/storage/GrantReservations.java
+M	src/main/java/dev/mikoto2000/rei/storage/GrantWriter.java
+M	src/main/java/dev/mikoto2000/rei/storage/ParentActivation.java
+M	src/main/java/dev/mikoto2000/rei/storage/ParentAdmissionProof.java
+M	src/main/java/dev/mikoto2000/rei/storage/ParentBoot.java
+M	src/main/java/dev/mikoto2000/rei/storage/ParentDiagnostics.java
+M	src/main/java/dev/mikoto2000/rei/storage/StorageDatabase.java
+M	src/main/java/dev/mikoto2000/rei/storage/StorageMigrationCoordinator.java
+M	src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationAdministration.java
+M	src/main/java/dev/mikoto2000/rei/subagent/delegation/ScheduledReview.java
+M	src/main/java/dev/mikoto2000/rei/temporal/ScheduleWriter.java
+M	src/main/java/dev/mikoto2000/rei/toolcontract/ParentCommands.java
+M	src/main/java/dev/mikoto2000/rei/web/DotController.java
+M	src/test/java/dev/mikoto2000/rei/core/chat/GoalParentFixture.java
+M	src/test/java/dev/mikoto2000/rei/dot/DotCreationReplayTest.java
+A	src/test/java/dev/mikoto2000/rei/dot/DotJobFixture.java
+M	src/test/java/dev/mikoto2000/rei/dot/DotPersistenceConcurrencyTest.java
+M	src/test/java/dev/mikoto2000/rei/storage/DotMigrationTest.java
+M	src/test/java/dev/mikoto2000/rei/storage/GrantBookTest.java
+M	src/test/java/dev/mikoto2000/rei/subagent/delegation/DelegationShellIntegrationTest.java
+M	src/test/java/dev/mikoto2000/rei/subagent/delegation/PlanShellExecutionTest.java
+M	src/test/java/dev/mikoto2000/rei/temporal/ScheduleFixture.java
 ~~~
