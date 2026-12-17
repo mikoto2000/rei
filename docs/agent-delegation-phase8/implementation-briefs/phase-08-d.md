@@ -1,5 +1,7 @@
 # Phase 8-D 実装依頼　ホストの限定資料取得と追加開示
 
+[実装記録](../implementation-progress/phase-08-d.md)・[受け入れと検証](../implementation-progress/phase-08-d-verification.md)。実機に対する受付は閉鎖中。
+
 8-C4 からの [権限・追加開示・再開の引き継ぎ](../implementation-progress/phase-08-c4.md#後続への引き継ぎ) を参照。固定メンバーの承認だけではホスト Tool や追加資料を許可しない。
 
 れいの Phase 8-D だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../host-tool-and-disclosure-design-r37.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。

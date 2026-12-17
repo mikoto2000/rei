@@ -1,5 +1,7 @@
 # Phase 8-E 実装依頼　固定資料のレビューと指摘履歴
 
+[8-D の引き継ぎ](../implementation-progress/phase-08-d.md#後続への引き継ぎ) を確認する。固定資料の承認を追加開示に拡張しない。
+
 れいの Phase 8-E だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../review-workflow-design.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。
 
 ## 開始条件

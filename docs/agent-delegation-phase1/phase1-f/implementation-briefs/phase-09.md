@@ -1,5 +1,7 @@
 # Phase 9 実装依頼書 — 新規受付切替と旧データ保全
 
+[8-D の共通契約と固有条件](../../../agent-delegation-phase8/implementation-progress/phase-08-d.md#後続への引き継ぎ) を参照。schema 40 の旧 writer 排除と P/D の保全を移行検証に含める。
+
 8-C4 の [schema 39 と旧 writer、移行時の保全](../../../agent-delegation-phase8/implementation-progress/phase-08-c4.md#移行と復旧) を引き継ぐ。POLL の履歴を HOST の許可に変換せず、旧接続を停止して元の承認・曝露・再開版を照合する。
 
 [R83 の C writer 世代と復旧](../../../agent-delegation-phase8/implementation-progress/review-r83-r87.md#r83-保存と配備)を移行判定に含める。旧接続の停止、S と独立保管域の一致、取消・不明の保全を確認し、永続予定から実行権を再構成しない。
