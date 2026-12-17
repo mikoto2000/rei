@@ -371,6 +371,9 @@ class PlanShellExecutionTest {
     try{scenario(false,false,false,"source-"+mode);}
     finally{if(sourceHost!=null) sourceHost.close();}
   }
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"parent-stop","claim-stop","after-stop","pre-stop","shrink","revoke-p","rpc-gone","timed","rollback-clock","lease","lost","swapped","foreign-turn","channel","same-id","turn-end","expired","denied-issue","no-wait"})
+  void sourceStops(String mode)throws Exception{oneFixedSource(mode);}
   private dev.mikoto2000.rei.delegationplan.SourceFixture sourceHost;
 
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
@@ -1096,6 +1099,11 @@ class PlanShellExecutionTest {
             .as(output.toString())
             .isZero();
         output.getBuffer().setLength(0);
+        if("source-no-wait".equals(appMode)){
+          assertThat(shell.execute(plan)).as(output.toString()).isEqualTo(4);
+          assertThat(wire).isEmpty();
+          return;
+        }
         if("source-limit".equals(appMode)){
           assertThat(shell.execute(plan)).as(output.toString()).isEqualTo(3);
           assertThat(wire).isEmpty();
@@ -1137,6 +1145,8 @@ class PlanShellExecutionTest {
                 "stop", "test-shell", project, projects.currentContext().id());
         if(sourceHost!=null){
           var clientMode=appMode;
+          sourceHost.stopWith(()->ledger.stop(new SqliteDelegationLedger.Scope(stoppingOwner.projectId(),"test-shell","local-shell"),id),
+               ()->clock.advance(Duration.ofSeconds(30)),data.path("approval").asString());
           sourceHost.onHuman(()->{
            try(var human=projects.newClient().open()){
              projects.selectSession("test-shell");
@@ -1148,6 +1158,7 @@ class PlanShellExecutionTest {
              var frame=selectedFrame.path("content").asString();
              assertThat(frame).contains("original").doesNotContain("replacement","fixtureexample");
              if(clientMode.equals("source-human"))assertThat(frame).contains("[REDACTED]");
+             if(clientMode.equals("source-parent-stop"))return "";
              if(clientMode.equals("source-wrong-viewer")){
                var stranger=dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner("stop","another-session",project,projects.currentContext().id());
                org.assertj.core.api.Assertions.assertThatThrownBy(()->fixedPlans.disclosure(stranger,id,"response")).isInstanceOf(RuntimeException.class);
@@ -1332,7 +1343,16 @@ class PlanShellExecutionTest {
           boolean success=Set.of("source-pre","source-repeat","source-human").contains(appMode);
           assertThat(exit==0).as(output.toString()).isEqualTo(success);
           assertThat(wire).hasSize(appMode.equals("source-limit")?0:1);
-          assertThat(ledger.inspect(new SqliteDelegationLedger.Scope(stoppingOwner.projectId(),"test-shell","local-shell"),id).orElseThrow().operations()).hasSize(success||"source-disconnect".equals(appMode)?2:1);
+          assertThat(ledger.inspect(new SqliteDelegationLedger.Scope(stoppingOwner.projectId(),"test-shell","local-shell"),id).orElseThrow().operations()).hasSize(success||Set.of("source-disconnect","source-claim-stop","source-after-stop").contains(appMode)?2:1);
+          sourceHost.verifyStop();
+          if("source-refuse".equals(appMode))assertThat(exit).isEqualTo(3);
+          if(Set.of("source-expired","source-timed","source-rollback-clock").contains(appMode))assertThat(exit).isEqualTo(5);
+          var scope=new SqliteDelegationLedger.Scope(stoppingOwner.projectId(),"test-shell","local-shell");
+          var seen=ledger.appSession(scope,id).orElseThrow();
+          if(Set.of("source-claim-stop","source-pre-stop","source-parent-stop","source-timed","source-after-stop").contains(appMode)){
+            assertThat(seen.interruptRequested()).isTrue();
+            assertThat(seen.observedTokens()).isEqualTo(appMode.equals("source-after-stop")?70:17);
+          }
           org.assertj.core.api.Assertions.assertThatThrownBy(()->fixedPlans.disclosure(stoppingOwner,id,"response")).isInstanceOf(RuntimeException.class);
           return;
         }

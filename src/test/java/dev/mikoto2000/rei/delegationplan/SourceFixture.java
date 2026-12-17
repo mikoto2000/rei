@@ -32,6 +32,22 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     assertThat(saved).isEqualTo(expected);
    }
  }
+ private Runnable stop;
+ private Runnable advance;
+ private String original;
+ private volatile long time;
+ private final dev.mikoto2000.rei.testsupport.AdjustableClock adjustable;
+ private volatile boolean shrink;
+ private volatile boolean issue=true;
+ private final java.util.List<String> points=new java.util.concurrent.CopyOnWriteArrayList<>();
+ public long nanos(){return time;}
+ public void stopWith(Runnable action,Runnable elapsed,String approval){stop=action;advance=elapsed;original=approval;}
+ public void verifyStop(){
+ if(mode.equals("source-claim-stop"))assertThat(points).contains("claimed").doesNotContain("written");
+ if(mode.equals("source-after-stop"))assertThat(points).contains("written");
+ if(java.util.Set.of("source-pre-stop","source-revoke-p","source-shrink","source-denied-issue").contains(mode))
+   assertThat(points).contains("approved").doesNotContain("claimed");
+ }
  private final ParentBoot boot;
  private final PersistentCheckpointRepository repo;
  private final JdbcClient sql;
@@ -42,6 +58,7 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
  public SourceFixture(Path root, StorageDatabase db,Clock clock,String mode) throws Exception {
  this.mode=mode;
  this.db=db;
+ adjustable=(dev.mikoto2000.rei.testsupport.AdjustableClock)clock;
  approvals=JdbcClient.create(new DriverManagerDataSource("jdbc:sqlite:"+root.resolve("approvals.db")));
  this.end=clock.instant().plusSeconds(240);
  var data=new DriverManagerDataSource("jdbc:sqlite:"+root.resolve("source.db"));
@@ -58,7 +75,7 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
  public String profile(){return "personal";}
  public boolean preapproved(){return java.util.Set.of("source-pre","source-repeat","source-invalid","source-disconnect").contains(mode);}
  public SourceDisclosure.Rights current(){
- return new SourceDisclosure.Rights(true,!"source-unauthorized".equals(mode),!"source-no-disclosure".equals(mode),true,true,"source-limit".equals(mode)?1:2,30000,end);
+ return new SourceDisclosure.Rights(true,!"source-unauthorized".equals(mode),!"source-no-disclosure".equals(mode),issue,true,"source-limit".equals(mode)||shrink?1:2,"source-no-wait".equals(mode)?0:30000,end);
  }
  public ParentActivation select(ReadingRun owner,String agent,String plan){
  assertThat(agent).isEqualTo("inspect");
@@ -74,7 +91,20 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
  activation=boot.open(project,session,parent,"task","source/v1/"+plan,()->{});
  return activation;
  }
- public void checkpoint(String point){System.out.println(mode+" "+point);
+ public void checkpoint(String point){points.add(point);
+ System.out.println(mode+" "+point+" "+System.nanoTime());
+ if(point.equals("claimed")&&mode.equals("source-claim-stop"))stop.run();
+ if(point.equals("written")&&mode.equals("source-after-stop"))activation.stop();
+ if(point.equals("approved")){
+   switch(mode){
+    case "source-shrink" -> shrink=true;
+    case "source-denied-issue" -> issue=false;
+    case "source-pre-stop" -> activation.stop();
+    case "source-revoke-p" -> assertThat(approvals.sql("UPDATE tool_approvals SET status='DENIED' WHERE id=?").param(original).update()).isOne();
+    case "source-lease" -> db.transaction(c->{try(var q=c.createStatement()){assertThat(q.executeUpdate("UPDATE delegation_attempts SET epoch=epoch+1")).isOne();return null;}});
+    default -> {}
+   }
+ }
  if(point.equals("pending")&&!preapproved()){
    Thread.startVirtualThread(()->{
     try{
@@ -83,6 +113,9 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     }catch(Throwable e){checked.completeExceptionally(e);}
    });
    checked.orTimeout(10,java.util.concurrent.TimeUnit.SECONDS).join();
+   if(mode.equals("source-expired"))advance.run();
+   if(mode.equals("source-rollback-clock"))adjustable.advance(java.time.Duration.ofMinutes(-10));
+   if(mode.equals("source-timed")||mode.equals("source-rollback-clock"))time=30_000_000_000L;
  }
  if(point.equals("decided")&&"source-revoke".equals(mode))
   assertThat(approvals.sql("UPDATE tool_approvals SET status='DENIED' WHERE id=? AND status='DELEGATION_PREPARED'").param(decision).update()).isOne();

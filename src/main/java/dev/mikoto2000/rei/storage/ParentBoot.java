@@ -805,6 +805,10 @@ public final class ParentBoot
   }
 
   private void deliver(Key k, String request) {
+    if(k.authority().startsWith("source/v1/")){
+      String attempt=db.read(c->GrantBook.text(c,"SELECT attempt FROM delegation_host_calls WHERE root=?",k.root()));
+      if(attempt!=null)new SqliteDelegationLedger(db).stop(new SqliteDelegationLedger.Scope(k.project(),k.session(),k.principal()),attempt);
+    }
     var remaining =
         db.transaction(c -> {
           update(

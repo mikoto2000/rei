@@ -84,6 +84,14 @@ final class SourceDisclosure implements HostToolRequest.Handler {
  private volatile String key;
  private volatile String digest;
  private volatile boolean closed;
+ private volatile DelegationProblem.Code failure;
+ DelegationProblem.Code failure(){return failure;}
+ private void onTime(boolean valid){
+   if(!valid){
+    if(!written)failure=DelegationProblem.Code.TIMEOUT;
+    throw new DelegationProblem(DelegationProblem.Code.TIMEOUT);
+   }
+ }
  private boolean approved;
  private String frame;
  private volatile Instant until;
@@ -133,7 +141,7 @@ require(host.authority().installed());
  var now=host.current();
  checkCapacity(original);
  checkCapacity(now);
- require(!closed&&clock.instant().isBefore(now.expires())&&clock.instant().isBefore(until));
+ require(!closed);onTime(clock.instant().isBefore(now.expires())&&clock.instant().isBefore(until));
  if(level>=1)require(original.execute()&&now.execute());
  if(level>=2)require(original.disclose()&&now.disclose());
  if(level>=3)require(original.issue()&&now.issue());
@@ -156,7 +164,7 @@ require(host.authority().installed());
  require(remaining.get().isPositive());
  if(key!=null&&!written) {
  var policy=host.current();
- require(nanoDeadline-host.nanos()>0&&host.nanos()-waitingSince<Duration.ofMillis(policy.waitMillis()).toNanos());
+ onTime(nanoDeadline-host.nanos()>0&&host.nanos()-waitingSince<Duration.ofMillis(policy.waitMillis()).toNanos());
 }
 if(approved){rights(3);}
 if(approved)approvals.requirePrepared(owner,choice,approval);
@@ -169,7 +177,12 @@ if(approved)approvals.requirePrepared(owner,choice,approval);
  });
  }
  private void prepare(){
- var value=approvals.prepareFixed(owner,choice,approval);
+ DelegationApprovalPort.Receipt value;
+ try{value=approvals.prepareFixed(owner,choice,approval);}
+ catch(IllegalStateException denied){
+    failure=DelegationProblem.Code.PROFILE_DENIED;
+    throw new DelegationProblem(failure);
+ }
  require("local-shell".equals(value.approver())&&approval.equals(value.id()));
  until=earlier(until,value.deadline());
  approved=true;
@@ -210,14 +223,14 @@ if(approved)approvals.requirePrepared(owner,choice,approval);
  }
  private void permitted(Runnable live){
  live.run();check();rights(3);
- require(nanoDeadline-host.nanos()>0);
+ onTime(nanoDeadline-host.nanos()>0);
  require(java.util.Arrays.equals(frame.getBytes(UTF_8),snapshots.read(PlanDisclosure.scope(owner),stored)));
  }
  private ProtectedDelegationSnapshots.Ref stored;
  
  @Override public boolean advance(Runnable live,Consumer<String> write){
  live.run();check();rights(3);
- require(nanoDeadline-host.nanos()>0);
+ onTime(nanoDeadline-host.nanos()>0);
  if(!approved){
  if(approvals.pendingFixed(owner,choice,approval))return false;
  prepare();

@@ -1541,6 +1541,8 @@ public final class PlanShellExecution
     } catch (java.util.concurrent.ExecutionException failed) {
       var saved = ledger.inspect(scope, id).orElseThrow();
       var cause = DelegationProblem.find(failed);
+      if(extra!=null&&extra.failure()!=null&&saved.operations().size()==1)
+        throw new DelegationProblem(extra.failure());
       throw new DelegationProblem(
           saved.state() == SqliteDelegationLedger.State.UNKNOWN
               ? Code.OUTCOME_UNKNOWN

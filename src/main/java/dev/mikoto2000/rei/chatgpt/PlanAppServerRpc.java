@@ -370,8 +370,8 @@ public final class PlanAppServerRpc {
         if(disclosure!=null) {
           if(frame.has("id")){request(frame);continue;}
           if(method.equals("item/started")||method.equals("item/completed"))item(method,p);
-          if(method.equals("serverRequest/resolved")||method.equals("error")||method.equals("item/tool/call")
-             ||method.equals("turn/started")&&!turn.equals(p.path("turn").path("id").textValue()))throw ChatGptException.of(PROTOCOL);
+          if(!Set.of("item/started","item/completed","turn/started","turn/completed","thread/tokenUsage/updated","thread/status/changed","item/agentMessage/delta","item/reasoning/summaryTextDelta","item/reasoning/textDelta").contains(method))throw ChatGptException.of(PROTOCOL);
+          if(method.equals("turn/started")&&!turn.equals(p.path("turn").path("id").textValue()))throw ChatGptException.of(PROTOCOL);
         }
         if (frame.has("id")) {
           if ((!frame.path("id").isIntegralNumber() && !frame.path("id").isTextual())
@@ -460,8 +460,6 @@ public final class PlanAppServerRpc {
           if (status.equals("completed") && denied == 0) {
             if(disclosure!=null){
               HostToolRequest.check(accepted&&requested!=null);
-              var endpoint=(HostToolRequest.Channel)session;
-              disclosure.completed(endpoint.covers(turn,requested.call(),"parent"),endpoint.covers(turn,requested.call(),"response"));
             }
             String answer = null;
             for (var item : terminal.path("items")) {
@@ -478,6 +476,10 @@ public final class PlanAppServerRpc {
               }
             }
             if (answer == null) throw ChatGptException.of(PROTOCOL);
+            if(disclosure!=null){
+              var endpoint=(HostToolRequest.Channel)session;
+              disclosure.completed(endpoint.covers(turn,requested.call(),"parent"),endpoint.covers(turn,requested.call(),"response"));
+            }
             return outcome(PlanSseAssembler.State.COMPLETED, answer, null);
           }
           if (status.equals("interrupted"))
@@ -506,7 +508,8 @@ public final class PlanAppServerRpc {
               .contains(type)) throw ChatGptException.of(PERMISSION_DENIED);
         }
       }
-    } catch (ChatGptException e) {
+    } catch (JsonProcessingException | RuntimeException failure) {
+      var e=failure instanceof ChatGptException typed?typed:ChatGptException.of(PROTOCOL);
       if (!dispatched) throw e;
       interrupt();
       if ((disclosure!=null||e.code() == CANCELLED || e.code() == TIMEOUT || e.code() == PERMISSION_DENIED)
@@ -524,6 +527,7 @@ public final class PlanAppServerRpc {
               if (line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 65536) break;
               n = json.readTree(line);
             }
+            if(disclosure!=null&&(System.nanoTime()>=until||++events>4096))break;
             if (n.has("id")) continue;
             var p = n.path("params");
             if (journal != null
@@ -557,10 +561,6 @@ public final class PlanAppServerRpc {
           }
       }
       return outcome(PlanSseAssembler.State.OUTCOME_UNKNOWN, "", e.code());
-    } catch (JsonProcessingException | RuntimeException e) {
-      if (!dispatched) throw ChatGptException.of(PROTOCOL);
-      interrupt();
-      return outcome(PlanSseAssembler.State.OUTCOME_UNKNOWN, "", PROTOCOL);
     } finally {
       session.close();
     }
@@ -628,6 +628,7 @@ public final class PlanAppServerRpc {
       }
       if (!n.path("method").isTextual()) throw ChatGptException.of(PROTOCOL);
       if (method.equals("turn/start")) pendingTurnFrames.addLast(n);
+      else if(disclosure!=null&&n.has("params")&&(n.has("id")||n.at("/params/turnId").isTextual()))throw ChatGptException.of(PROTOCOL);
     }
     throw ChatGptException.of(PROTOCOL);
   }

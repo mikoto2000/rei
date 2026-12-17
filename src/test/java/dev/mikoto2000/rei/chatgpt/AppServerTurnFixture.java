@@ -38,11 +38,13 @@ private static PlanAppServerClient.Launcher plain(String mode, Function<String,S
           new HostToolRequest.Channel() {
 String saved;
 boolean sent;
+boolean interrupted;
+boolean waiting;
 final String parameters="\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",";
 final String tool="\"namespace\":null,\"tool\":\"rei_read_source\",\"arguments\":{\"sourceId\":\"source-1\"}";
 final String item=parameters+"\"item\":{\"id\":\"call_1\",\"type\":\"dynamicToolCall\","+tool;
 public boolean outstanding(HostToolRequest request){
-return source&&!sent&&request.equals(new HostToolRequest("thread-1","turn-1","call_1","0"));
+return source&&!sent&&!(waiting&&mode.equals("source-rpc-gone"))&&!mode.equals("source-channel")&&request.equals(new HostToolRequest("thread-1","turn-1","call_1","0"));
 }
 public boolean covers(String turn,String call,String effect){
 return sent&&"turn-1".equals(turn)&&"call_1".equals(call);
@@ -81,6 +83,10 @@ if(source){
  String request="{\"id\":0,\"method\":\"item/tool/call\",\"params\":{"+parameters+"\"callId\":\"call_1\","+tool+"}}";
  replies.add(mode.equals("source-invalid")?request.replace("source-1","source-2"):request);
  if(mode.equals("source-repeat"))replies.add(request);
+ if(mode.equals("source-swapped"))replies.add(request.replace("\"id\":0","\"id\":\"0\""));
+ if(mode.equals("source-same-id"))replies.add(request.replace("call_1","call_2"));
+ if(mode.equals("source-foreign-turn"))replies.add(request.replace("turn-1","turn-2"));
+ if(mode.equals("source-turn-end"))replies.add(done("completed"));
  return;
 }
                     if ("denied".equals(mode)) {
@@ -100,7 +106,15 @@ if(source){
                           done("completed").replace("\"answer\"", JSON.writeValueAsString(answer)));
                     }
                   }
-                  case "turn/interrupt" -> {}
+                  case "turn/interrupt" -> {
+if(source){
+ if(interrupted)throw new AssertionError("Repeated interrupt");
+ interrupted=true;
+ replies.add(done("interrupted"));
+ replies.add(USAGE);
+ replies.add(USAGE);
+}
+}
 case "" -> {
 if(!source||sent||!rpc.path("id").isIntegralNumber()||rpc.path("id").asLong()!=0||!rpc.at("/result/success").asBoolean()||!frame.contains("original")||frame.contains("replacement"))throw new AssertionError("Invalid delivery");
 sent=true;
@@ -124,7 +138,11 @@ replies.add(done("completed").replace("\"answer\"",JSON.writeValueAsString(saved
               }
               String reply = replies.poll();
               if (TURN.equals(reply)) turnAccepted = true;
-              return reply==null&&source&&!sent?"":reply;
+              if(reply==null&&source&&!sent&&!interrupted){
+                waiting=true;
+                return mode.equals("source-lost")?null:"";
+              }
+              return reply;
             }
 
             public void close() {}
