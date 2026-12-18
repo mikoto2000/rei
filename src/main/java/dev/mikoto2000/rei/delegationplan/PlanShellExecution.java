@@ -1573,11 +1573,12 @@ public final class PlanShellExecution
         recheck.run();
         command.adopt();
       }
+      if (extra != null) extra.requireDelivery();
       return Map.of("attempt", id, "state", result.status().name(), "summary", result.output());
     } catch (TimeoutException elapsed) {
       running.cancel().run();
       var state = ledger.inspect(scope, id).orElseThrow().state();
-      if (state == SqliteDelegationLedger.State.COMPLETE) {
+      if (extra == null && state == SqliteDelegationLedger.State.COMPLETE) {
         // Adoption committed just before timeout, but the future has not yet been delivered.
         var report =
             new PlanAttemptAdministration(ledger, clock)

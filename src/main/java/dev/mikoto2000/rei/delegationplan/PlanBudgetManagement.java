@@ -51,7 +51,9 @@ final class PlanBudgetManagement {
         ledger
             .inspect(scope, request.attempt())
             .orElseThrow(() -> new DelegationProblem(Code.EXECUTION_OWNER_DENIED));
-    String planRef = ledger.protectedPlan(scope, target.id()).planRef();
+    var host = ledger.hostStatus(scope, target.id());
+    String planRef =
+        host.isEmpty() ? ledger.protectedPlan(scope, target.id()).planRef() : "app-v1:source:";
     boolean nativeTurn =
         planRef.startsWith("claude-v1:")
             || planRef.startsWith("cli-v1:")
@@ -64,8 +66,7 @@ final class PlanBudgetManagement {
           || request.unit() != null
           || request.limit() != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
       var report = status(scope, target, nativeTurn);
-      if (planRef.startsWith("app-v1:source:")) {
-        var host = ledger.hostStatus(scope, target.id());
+      if (!host.isEmpty()) {
         report.put("host", host);
         report.put("unknownUsage", target.operations().isEmpty() ? 0 : 1);
         report.put("observedTokens", null);
@@ -76,6 +77,15 @@ final class PlanBudgetManagement {
                 .appSession(scope, target.id())
                 .map(SqliteDelegationLedger.AppSession::observedTokens)
                 .orElse(null));
+        if (!"MATCHED".equals(host.get("evidence"))) {
+          report.put(
+              "unconfirmedExternal",
+              Math.max(
+                  target.operations().size(),
+                  host.containsKey("claims") && "1".equals(host.get("claims")) ? 2 : 1));
+          if (host.containsKey("preservedTokens"))
+            report.put("observedTokenSubtotal", Integer.valueOf(host.get("preservedTokens")));
+        }
       }
       if (planRef.startsWith("cli-v1:") || planRef.startsWith("claude-v1:")) {
         var process = ledger.cliProcess(scope, target.id());

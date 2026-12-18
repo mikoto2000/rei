@@ -67,20 +67,25 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
           if (session.turn() != null) runtime.put("turn", session.turn());
           runtime.put("interruptRequested", Boolean.toString(session.interruptRequested()));
         });
-    runtime.putAll(ledger.hostStatus(scope, attempt));
+    var host = ledger.hostStatus(scope, attempt);
+    boolean source = !host.isEmpty();
+    if (source) {
+      runtime.clear();
+      runtime.putAll(host);
+    }
     runtime.putAll(ledger.copilotSession(scope, attempt));
     runtime.putAll(ledger.cliProcess(scope, attempt));
     return new Report(
         result.id(),
-        result.state().name(),
+        source && !"MATCHED".equals(host.get("evidence")) ? "UNKNOWN" : result.state().name(),
         result.operations().stream()
             .map(op ->
                 new Operation(
                     op.ordinal(),
-                    op.terminal(),
+                    (!source || "MATCHED".equals(host.get("evidence"))) && op.terminal(),
                     "copilot".equals(runtime.get("backend")) ? null : op.observedTokens(),
-                    op.validatedRef() != null,
-                    result.state() == SqliteDelegationLedger.State.COMPLETE
+                    !source && op.validatedRef() != null,
+                    !source && result.state() == SqliteDelegationLedger.State.COMPLETE
                         ? summary(scope, op.validatedRef())
                         : null))
             .toList(),
