@@ -330,19 +330,26 @@ public final class ParentBoot
 
   void checkSourceRoot(Key key, String state) {
     checkFile(name(key), ParentActivation.digest(key));
-    if (installed()
-        || Files.exists(directory.resolve(name(key) + ".done"), LinkOption.NOFOLLOW_LINKS)) {
-      if ("CLOSED".equals(state)) requireStop(key);
-      else {
-        require("OPEN".equals(state));
-        active(key);
-      }
+    if ("CLOSED".equals(state)) {
+      requireStop(key);
+      return;
     }
+    require("OPEN".equals(state));
+    require(Files.notExists(directory.resolve(name(key) + ".done"), LinkOption.NOFOLLOW_LINKS));
+    if (installed()) active(key);
   }
 
   void recordSourceState(String root, int seq, String proof) {
     requireStateEnd(root, seq);
     record("source-" + root + ".-" + seq, proof);
+  }
+
+  String sourceState(String root, int seq) throws IOException {
+    require(root.matches("[a-f0-9]{64}") && seq > 0);
+    var file = directory.resolve("source-" + root + ".-" + seq);
+    if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return null;
+    require(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) < 180);
+    return Files.readString(file);
   }
 
   void requireStateEnd(String root, int seq) {

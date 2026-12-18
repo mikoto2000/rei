@@ -5,6 +5,7 @@ import static dev.mikoto2000.rei.storage.ParentBoot.require;
 import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.statement;
 import static dev.mikoto2000.rei.storage.SqliteDelegationLedger.update;
 
+import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -26,7 +27,7 @@ final class HostState {
     try (var header =
             statement(
                 c,
-                "SELECT a.*,s.*,p.*,x.*,r.root,r.parent,r.owner,r.authority,r.boot,h.binding,h.payer FROM delegation_attempts a JOIN delegation_shell_activations s ON s.attempt=a.id JOIN delegation_preparations p ON p.attempt_id=a.id JOIN delegation_protected_attempts x ON x.attempt_id=a.id JOIN delegation_host_calls h ON h.attempt=a.id JOIN delegation_parent_roots r ON r.root=h.root WHERE a.id=?",
+                "SELECT a.*,s.*,p.*,x.*,r.root,r.parent,r.owner,r.authority,r.boot,h.binding,h.payer,d.decision,d.kind,d.target,v.installation,v.registration,v.billing_route FROM delegation_attempts a JOIN delegation_decisions d ON d.decision=a.approval AND d.target=a.id AND d.kind='ATTEMPT' JOIN delegation_verified_plan_routes v ON v.scope=a.exposure_scope JOIN delegation_shell_activations s ON s.attempt=a.id JOIN delegation_preparations p ON p.attempt_id=a.id JOIN delegation_protected_attempts x ON x.attempt_id=a.id JOIN delegation_host_calls h ON h.attempt=a.id JOIN delegation_parent_roots r ON r.root=h.root WHERE a.id=?",
                 id);
         var ops =
             statement(
@@ -54,9 +55,10 @@ final class HostState {
   private static void append(ParentBoot boot, Connection c, String id, Tail old, String image)
       throws SQLException {
     int n = old.count() + 1;
-    String detail = image + "." + usage(c, id);
-    String proof = digest(List.of("host-state/v1", id, old.root(), n, old.proof(), detail));
-    boot.recordSourceState(old.root(), n, proof);
+    String detail = detail(c, id, image);
+    String proof =
+        digest(List.of("host-state/v1", owner(c, id), id, old.root(), n, old.proof(), detail));
+    boot.recordSourceState(old.root(), n, proof + "." + detail);
     require(
         update(
                 c,
@@ -69,24 +71,63 @@ final class HostState {
             == 1);
   }
 
-  private static String usage(Connection c, String id) throws SQLException {
+  private static String detail(Connection c, String id, String image) throws SQLException {
     String value =
         GrantBook.text(
             c,
             "SELECT s.observed_tokens FROM delegation_app_sessions s JOIN delegation_operations o ON s.operation=o.id WHERE o.attempt_id=?",
             id);
-    return value == null ? "unknown" : value;
+    return image
+        + "."
+        + (value == null ? "unknown" : value)
+        + "."
+        + GrantBook.count(c, "SELECT count(*) FROM delegation_operations WHERE attempt_id=?", id);
   }
 
-  static String verifiedSubtotal(ParentBoot boot, Connection c, String id, String root)
-      throws SQLException {
-    return history(boot, c, id, root, null).image().split("[.]")[1];
+  private static String owner(Connection c, String id) throws SQLException {
+    try (var q =
+            statement(
+                c, "SELECT project,session,principal FROM delegation_attempts WHERE id=?", id);
+        var r = q.executeQuery()) {
+      require(r.next());
+      return digest(List.of(r.getString(1), r.getString(2), r.getString(3)));
+    }
+  }
+
+  // Diagnostic lower bounds survive a database rollback. No result, terminal flag or
+  // permission can be recovered from this one side, including a file ahead of COMMIT.
+  static void preserve(
+      ParentBoot boot, Connection c, String id, String root, java.util.Map<String, String> state)
+      throws SQLException, IOException {
+    String scope = owner(c, id);
+    String previous = "";
+    int operations = 0;
+    int tokens = -1;
+    for (int n = 1; ; n++) {
+      String line = boot.sourceState(root, n);
+      if (line == null) {
+        if (n > 1) state.put("preservedClaims", Integer.toString(operations));
+        if (n - 1
+            < GrantBook.count(
+                c, "SELECT count(*) FROM delegation_host_events WHERE attempt=? AND seq<0", id))
+          state.remove("preservedClaims");
+        break;
+      }
+      String[] parts = line.split("[.]", -1);
+      require(parts.length == 4 && parts[1].matches("[a-f0-9]{64}") && parts[3].matches("[012]"));
+      previous = digest(List.of("host-state/v1", scope, id, root, n, previous, line.substring(65)));
+      require(previous.equals(parts[0]));
+      operations = Math.max(operations, Integer.parseInt(parts[3]));
+      if (!parts[2].equals("unknown")) tokens = Math.max(tokens, Integer.parseInt(parts[2]));
+      if (tokens >= 0) state.put("preservedTokens", Integer.toString(tokens));
+    }
   }
 
   private static Tail history(
       ParentBoot boot, Connection c, String id, String root, Set<String> expected)
       throws SQLException {
     require(java.util.Objects.requireNonNull(root).matches("[a-f0-9]{64}"));
+    String scope = owner(c, id);
     int n = 0;
     String previous = "", detail = "";
     try (var q =
@@ -99,10 +140,10 @@ final class HostState {
         n++;
         require(r.getInt(4) == -n && r.getString(1).equals("STATE_" + n));
         detail = r.getString(2);
-        previous = digest(List.of("host-state/v1", id, root, n, previous, detail));
+        previous = digest(List.of("host-state/v1", scope, id, root, n, previous, detail));
         require(previous.equals(r.getString(3)));
         String name = "source-" + root + ".-" + n;
-        boot.checkFile(name, previous);
+        boot.checkFile(name, previous + "." + detail);
         if (expected != null) expected.add(name);
       }
     }
@@ -115,7 +156,7 @@ final class HostState {
       ParentBoot boot, Connection c, String id, String root, Set<String> expected)
       throws SQLException {
     var tail = history(boot, c, id, root, expected);
-    require(tail.image().equals(projection(c, id) + "." + usage(c, id)));
+    require(tail.image().equals(detail(c, id, projection(c, id))));
     return tail;
   }
 
@@ -129,11 +170,20 @@ final class HostState {
       String id,
       ParentBoot recovering,
       boolean stopping,
+      boolean channel,
       StorageDatabase.Work<T> change) {
     return c -> {
       var boot = recovering == null ? db.parentBoot().get() : recovering;
       String root = GrantBook.text(c, "SELECT root FROM delegation_host_calls WHERE attempt=?", id);
-      if (root == null) return change.run(c);
+      if (root == null) {
+        if (!stopping) {
+          require(!channel);
+          if (GrantBook.count(
+                  c, "SELECT count(*) FROM delegation_operations WHERE attempt_id=?", id)
+              > 0) require(!HostReceipts.source(c, id));
+        }
+        return change.run(c);
+      }
       Tail tail;
       try {
         require(boot != null);

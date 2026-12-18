@@ -494,6 +494,10 @@ public final class HostDisclosure {
   private boolean parentCovered;
   private boolean childCovered;
 
+  boolean owns(SqliteDelegationLedger.Lease owner) {
+    return lease.equals(owner) && root.sourceBoot().installed();
+  }
+
   void requireEffect(SqliteDelegationLedger.Lease owner, String operation) {
     require(
         lease.equals(owner)

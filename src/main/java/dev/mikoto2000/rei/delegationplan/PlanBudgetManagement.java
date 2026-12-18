@@ -78,13 +78,19 @@ final class PlanBudgetManagement {
                 .map(SqliteDelegationLedger.AppSession::observedTokens)
                 .orElse(null));
         if (!"MATCHED".equals(host.get("evidence"))) {
-          report.put(
-              "unconfirmedExternal",
+          int bound =
               Math.max(
                   target.operations().size(),
-                  host.containsKey("claims") && "1".equals(host.get("claims")) ? 2 : 1));
-          if (host.containsKey("preservedTokens"))
-            report.put("observedTokenSubtotal", Integer.valueOf(host.get("preservedTokens")));
+                  Integer.parseInt(host.getOrDefault("preservedClaims", "2")));
+          if ("1".equals(host.get("claims"))) bound = 2;
+          report.put("unconfirmedExternal", bound);
+          report.put("runtimeOperationsClaimed", bound);
+          report.put("unknownUsage", 1);
+          report.put(
+              "observedTokenSubtotal",
+              host.containsKey("preservedTokens")
+                  ? Integer.valueOf(host.get("preservedTokens"))
+                  : null);
         }
       }
       if (planRef.startsWith("cli-v1:") || planRef.startsWith("claude-v1:")) {

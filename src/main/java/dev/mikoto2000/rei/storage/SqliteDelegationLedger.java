@@ -200,7 +200,8 @@ public final class SqliteDelegationLedger
   }
 
   private <T> T hostTransition(String id, StorageDatabase.Work<T> work) {
-    return database.transaction(HostState.transition(database, id, null, false, work));
+    return database.transaction(
+        HostState.transition(database, id, null, false, disclosure != null, work));
   }
 
   private <T> T attemptHeld(String id, StorageDatabase.Work<T> work) {
@@ -1093,6 +1094,7 @@ public final class SqliteDelegationLedger
             lease.attempt(),
             db -> {
               var row = owned(db, lease.scope(), lease.attempt());
+              requireObservationOwner(db, lease);
               if (!current(row, lease, clock.instant()))
                 throw refused("App Server has no current lease");
               var ops = operations(db, row.id());
@@ -1131,12 +1133,19 @@ public final class SqliteDelegationLedger
   }
 
   /** Observations may arrive after a stop. They cannot change an attempt's lease or adoption. */
+  private void requireObservationOwner(Connection c, Lease lease) throws SQLException {
+    if ((disclosure != null || HostReceipts.source(c, lease.attempt()))
+        && (disclosure == null || !disclosure.owns(lease)))
+      throw refused("Missing source ownership");
+  }
+
   public void appReceipt(Lease lease, String instance, String method, String id) {
     if (id == null || !id.matches("[A-Za-z0-9_-]{1,128}")) throw refused("Invalid runtime ID");
     hostTransition(
         lease.attempt(),
         db -> {
           owned(db, lease.scope(), lease.attempt());
+          requireObservationOwner(db, lease);
           final String owner =
               " AND instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)";
           int changed =
@@ -1187,6 +1196,7 @@ public final class SqliteDelegationLedger
         lease.attempt(),
         db -> {
           owned(db, lease.scope(), lease.attempt());
+          requireObservationOwner(db, lease);
           requireChanged(
               update(
                   db,
@@ -1533,11 +1543,10 @@ public final class SqliteDelegationLedger
         lease.attempt(),
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
-          if (GrantBook.count(
-                  db, "SELECT count(*) FROM delegation_host_calls WHERE attempt=?", row.id())
-              > 0) {
+          if (disclosure != null || HostReceipts.source(db, row.id())) {
             if (disclosure == null) throw refused("Response evidence requires original channel");
             disclosure.requireEffect(lease, operation);
+            HostReceipts.requireScope(database, db, row.exposureScope());
           }
           var existing =
               operations(db, row.id()).stream()
@@ -1703,6 +1712,7 @@ public final class SqliteDelegationLedger
             id,
             null,
             true,
+            false,
             db -> {
               var row = owned(db, scope, id);
               if (!row.digest().equals(digest)
@@ -1727,6 +1737,7 @@ public final class SqliteDelegationLedger
             id,
             recovering,
             true,
+            false,
             db -> {
               var row = owned(db, scope, id);
               if (row.state() == State.PREPARED
@@ -1744,6 +1755,7 @@ public final class SqliteDelegationLedger
             id,
             null,
             true,
+            false,
             db -> {
               var row = owned(db, scope, id);
               if (row.state() == State.ACTIVE && row.leaseUntil() <= now.toEpochMilli()) {

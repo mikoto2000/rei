@@ -16,16 +16,26 @@ import java.util.Set;
 final class HostReceipts {
   private HostReceipts() {}
 
+  static boolean source(Connection c, String attempt) throws SQLException {
+    return GrantBook.count(
+            c,
+            "SELECT count(*) FROM delegation_attempts a WHERE a.id=? AND (EXISTS(SELECT 1 FROM delegation_host_calls h WHERE h.attempt=a.id) OR a.plan_ref LIKE 'app-v1:source:%' OR EXISTS(SELECT 1 FROM delegation_host_limits l WHERE l.scope=a.exposure_scope) OR EXISTS(SELECT 1 FROM delegation_parent_roots r WHERE r.parent=a.admission AND r.authority LIKE 'source/v1/%'))",
+            attempt)
+        > 0;
+  }
+
   static Map<String, String> status(StorageDatabase db, Connection c, String attempt)
       throws SQLException {
     String root =
         GrantBook.text(c, "SELECT root FROM delegation_host_calls WHERE attempt=?", attempt);
-    if (root == null
-        && GrantBook.count(
-                c,
-                "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",
-                attempt)
-            == 0) return Map.of();
+    if (root == null) {
+      if (!source(c, attempt)) return Map.of();
+      root =
+          GrantBook.text(
+              c,
+              "SELECT r.root FROM delegation_parent_roots r JOIN delegation_attempts a ON a.admission=r.parent AND r.authority='source/v1/'||a.digest WHERE a.id=?",
+              attempt);
+    }
     var state = new java.util.LinkedHashMap<String, String>();
     var boot = db.parentBoot().get();
     String evidence = "UNVERIFIED";
@@ -35,7 +45,7 @@ final class HostReceipts {
         try (var q = statement(c, "SELECT * FROM delegation_host_calls WHERE attempt=?", attempt);
             var h = q.executeQuery()) {
           require(h.next());
-          verify(boot, c, h, new java.util.HashSet<>());
+          verify(boot, c, h, new java.util.HashSet<>(), new java.util.HashSet<>());
           evidence = "MATCHED";
         }
       } catch (IOException | RuntimeException unavailable) {
@@ -44,9 +54,8 @@ final class HostReceipts {
     }
     if (!"MATCHED".equals(evidence) && boot != null && root != null) {
       try {
-        String saved = HostState.verifiedSubtotal(boot, c, attempt, root);
-        if (!saved.equals("unknown")) state.put("preservedTokens", saved);
-      } catch (IllegalStateException damaged) {
+        HostState.preserve(boot, c, attempt, root, state);
+      } catch (IOException | RuntimeException damaged) {
         // Never manufacture usage from a missing proof.
       }
     }
@@ -78,9 +87,10 @@ final class HostReceipts {
                 "SELECT count(*) FROM delegation_attempts a WHERE a.exposure_scope=? AND EXISTS(SELECT 1 FROM delegation_operations o WHERE o.attempt_id=a.id) AND NOT EXISTS(SELECT 1 FROM delegation_host_calls h WHERE h.attempt=a.id AND h.payer=a.exposure_scope)",
                 scope)
             == 0);
+    var checked = new java.util.HashSet<String>();
     try (var q = statement(c, "SELECT * FROM delegation_host_calls WHERE payer=?", scope);
         var h = q.executeQuery()) {
-      while (h.next()) verify(boot, c, h, new java.util.HashSet<>());
+      while (h.next()) verify(boot, c, h, new java.util.HashSet<>(), checked);
     }
   }
 
@@ -122,8 +132,10 @@ final class HostReceipts {
       if (r.getString(2) != null) result.put("requestKey", r.getString(2));
       if (r.getString(3) != null) result.put("responseOperation", r.getString(3));
       if (r.getString(4) != null) result.put("includedInTurn", r.getString(4));
-      if (r.getString(5) != null) result.put("waitUntil", r.getString(5));
-      result.put("slots", r.getString(6));
+      if (r.getString(5) != null && r.getString(5).matches("[0-9]{1,19}"))
+        result.put("waitUntil", r.getString(5));
+      if ("1".equals(r.getString(6)) || "2".equals(r.getString(6)))
+        result.put("slots", r.getString(6));
       result.put(
           "reservedResponse",
           "ACTIVE".equals(r.getString(7)) && r.getString(3) == null ? "1" : "0");
@@ -175,18 +187,24 @@ final class HostReceipts {
     boot.db.read(c -> {
       try (var q = c.createStatement();
           var rows = q.executeQuery("SELECT * FROM delegation_host_calls")) {
-        while (rows.next()) verify(boot, c, rows, expected);
+        var checked = new java.util.HashSet<String>();
+        while (rows.next()) verify(boot, c, rows, expected, checked);
       }
       return null;
     });
   }
 
   private static void verify(
-      ParentBoot boot, Connection c, java.sql.ResultSet h, Set<String> expected)
+      ParentBoot boot,
+      Connection c,
+      java.sql.ResultSet h,
+      Set<String> expected,
+      Set<String> checked)
       throws SQLException, IOException {
     String attempt = h.getString("attempt");
     String root = h.getString("root");
     String payer = h.getString("payer");
+    require(root.matches("[a-f0-9]{64}"));
     String image =
         digest(
             java.util.Arrays.asList(
@@ -268,7 +286,12 @@ final class HostReceipts {
             ProtectedDelegationSnapshots.Ref.parse(h.getString("frame")));
     }
     var witness = new PlanRouteWitness(boot.db.planWitnessDirectory(), payer);
-    witness.checkHistory(c, payer);
+    if (checked.add(payer)) {
+      witness.requireManaged(
+          GrantBook.text(
+              c, "SELECT installation FROM delegation_verified_plan_routes WHERE scope=?", payer));
+      witness.checkHistory(c, payer);
+    }
     boolean both = coverage.endsWith(digest(List.of(true, true).toString()));
     boolean initial = both || coverage.endsWith(digest(List.of(true, false).toString()));
     boolean additional = both || coverage.endsWith(digest(List.of(false, true).toString()));

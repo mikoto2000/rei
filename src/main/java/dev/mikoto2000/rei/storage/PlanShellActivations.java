@@ -94,8 +94,6 @@ public final class PlanShellActivations {
         permit.setString(6, scope);
         if (permit.executeUpdate() != 1) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
         GrantBook.verify(db, connection, scope);
-        if (HostDisclosure.dedicated(connection, scope))
-          HostReceipts.requireScope(db, connection, scope);
         GrantSchema.ready(connection, scope);
         new PlanRouteWitness(db.planWitnessDirectory(), scope)
             .activate(connection, scope, installation, existing);
@@ -117,6 +115,8 @@ public final class PlanShellActivations {
     if (!rollback) return;
     db.transaction(connection -> {
       GrantBook.verify(db, connection, scope);
+      if (HostDisclosure.dedicated(connection, scope))
+        HostReceipts.requireScope(db, connection, scope);
       GrantBook.check(GrantBook.limit(connection, scope) == 0);
       GrantSchema.ready(connection, scope);
       try (var sql =
