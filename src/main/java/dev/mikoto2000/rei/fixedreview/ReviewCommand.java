@@ -78,6 +78,9 @@ public final class ReviewCommand implements Callable<Integer> {
   @Option(names = "--finding")
   private String finding;
 
+  @Option(names = "--proof")
+  private String proof;
+
   @Option(names = "--format")
   private String format = "json";
 
@@ -118,9 +121,12 @@ public final class ReviewCommand implements Callable<Integer> {
     check(
         (profile != null) == action.equals("plan")
             && (plan != null) == action.equals("run")
-            && (finding != null) == action.equals("propose-fix")
+            && (finding != null) == Set.of("propose-fix", "confirm-resolution").contains(action)
+            && (proof != null) == action.equals("confirm-resolution")
             && (key != null) == action.equals("rerun")
-            && (digest != null) == Set.of("accept", "evaluate", "propose-fix").contains(action)
+            && (digest != null)
+                == Set.of("accept", "evaluate", "propose-fix", "confirm-resolution")
+                    .contains(action)
             && (Set.of("request", "legacy").contains(action)
                 ? revision == 0
                 : action.equals("status") ? revision >= 0 : revision > 0));
@@ -143,6 +149,7 @@ public final class ReviewCommand implements Callable<Integer> {
       case "plan" -> service.plan(selected, id, revision, profile);
       case "run" -> service.run(selected, id, revision, plan);
       case "status" -> service.status(selected, id, revision, true);
+      case "confirm-resolution" -> service.confirm(selected, id, revision, digest, finding, proof);
       case "accept" -> service.accept(selected, id, revision, digest);
       case "rerun" -> service.rerun(selected, id, revision, key, input);
       case "propose-fix", "evaluate" ->

@@ -8,6 +8,8 @@ import static dev.mikoto2000.rei.fixedreview.Review.hash;
 import static dev.mikoto2000.rei.fixedreview.Review.json;
 import static dev.mikoto2000.rei.fixedreview.Review.parse;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonInclude.Include;
 import dev.mikoto2000.rei.delegationplan.PlanShellExecution.ReviewTicket;
 import dev.mikoto2000.rei.fixedreview.ReviewService.Selection;
 import dev.mikoto2000.rei.storage.ParentBoot;
@@ -39,7 +41,12 @@ final class ReviewHistory {
       Spec spec,
       String purpose,
       Link from,
-      String previous) {
+      String previous,
+      @JsonInclude(Include.NON_NULL) Integer format) {
+    boolean supported() {
+      return Integer.valueOf(2).equals(format);
+    }
+
     String slot() {
       return slotFor(id, rev);
     }
@@ -62,7 +69,23 @@ final class ReviewHistory {
     }
   }
 
-  record Index(String id, String proof, String state, int discovered) {}
+  record Basis(
+      String series,
+      int revision,
+      String location,
+      String quoteHash,
+      String lifecycle,
+      String match,
+      String proposal) {}
+
+  record Index(
+      String id,
+      String proof,
+      String state,
+      int discovered,
+      @JsonInclude(Include.NON_NULL) Basis basis) {}
+
+  record Confirmation(String finding, String proof, String receipt) {}
 
   record Version(
       String ref,
@@ -80,9 +103,17 @@ final class ReviewHistory {
       ReviewTicket ticket,
       Version result,
       String receipt,
-      String evaluation) {
+      String evaluation,
+      @JsonInclude(Include.NON_NULL) List<Review.Material> manifest,
+      @JsonInclude(Include.NON_NULL) List<Confirmation> confirmations) {
+    Entry {
+      if (manifest != null) manifest = List.copyOf(manifest);
+      if (confirmations != null) confirmations = List.copyOf(confirmations);
+    }
+
     Entry transition(String next) {
-      return new Entry(job, seq + 1, next, ticket, result, receipt, evaluation);
+      return new Entry(
+          job, seq + 1, next, ticket, result, receipt, evaluation, manifest, confirmations);
     }
 
     String image() {
@@ -249,6 +280,7 @@ final class ReviewHistory {
     boot.reviewWitness(slotFor(id, rev + 1), 1, null, false);
     var entry = raw(id, rev);
     verify(entry);
+    current(entry.job().supported());
     return entry;
   }
 
@@ -280,7 +312,7 @@ final class ReviewHistory {
                     json(j))
                 .update()
             == 1);
-    return save(new Entry(j, 1, "DRAFT", null, null, null, null));
+    return save(new Entry(j, 1, "DRAFT", null, null, null, null, null, null));
   }
 
   Entry save(Entry entry) {

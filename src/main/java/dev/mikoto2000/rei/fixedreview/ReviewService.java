@@ -12,6 +12,7 @@ import static dev.mikoto2000.rei.fixedreview.Review.hash;
 import static dev.mikoto2000.rei.fixedreview.Review.json;
 import static dev.mikoto2000.rei.fixedreview.Review.parse;
 import static dev.mikoto2000.rei.fixedreview.Review.valid;
+import static dev.mikoto2000.rei.fixedreview.ReviewHistory.Confirmation;
 import static dev.mikoto2000.rei.fixedreview.ReviewHistory.Entry;
 import static dev.mikoto2000.rei.fixedreview.ReviewHistory.Index;
 import static dev.mikoto2000.rei.fixedreview.ReviewHistory.Job;
@@ -133,7 +134,8 @@ public final class ReviewService {
     out.put("id", e.job().id());
     out.put("rev", e.job().rev());
     out.put("purpose", e.job().purpose());
-    out.put("state", e.state());
+    out.put("format", e.job().supported() ? 2 : 1);
+    out.put("state", e.receipt() != null ? "ACCEPTED" : e.state());
     if (e.ticket() != null) out.put("attempt", e.ticket().plan().plan());
     return out;
   }
@@ -166,13 +168,14 @@ public final class ReviewService {
       var e = history.raw(id, 1);
       authorize(owner, e.job());
       history.verify(e);
+      current(e.job().supported());
       current(
           e.job().spec().equals(spec)
               && Objects.equals(e.job().from(), from)
               && e.job().purpose().equals(purpose));
       return summary(e);
     }
-    var j = new Job(id, 1, UUID.randomUUID().toString(), key, choice, spec, purpose, from, null);
+    var j = new Job(id, 1, UUID.randomUUID().toString(), key, choice, spec, purpose, from, null, 2);
     authorize(owner, j);
     return summary(history.start(j));
   }
@@ -184,15 +187,24 @@ public final class ReviewService {
   private List<Source> material(ReadingRun owner, Entry e, boolean prepare) {
     var j = e.job();
     authorize(owner, j);
-    return sources(
-        plans.reviewSources(
-            child(owner, j),
-            j.authority(),
-            e.ticket(),
-            j.agent(),
-            j.owner().profile(),
-            true,
-            prepare));
+    var frozen =
+        sources(
+            plans.reviewSources(
+                child(owner, j),
+                j.authority(),
+                e.ticket(),
+                j.agent(),
+                j.owner().profile(),
+                true,
+                prepare));
+    current(index(j, frozen).equals(e.manifest()));
+    return frozen;
+  }
+
+  private static List<Review.Material> index(Job j, List<Source> files) {
+    return files.stream()
+        .map(s -> new Review.Material(s.id(), s.path(), s.digest(), j.spec().series(s.path())))
+        .toList();
   }
 
   private record Document(
@@ -207,6 +219,7 @@ public final class ReviewService {
     if (j.rev() == 1) return List.of();
     var previous = history.raw(j.id(), j.rev() - 1);
     history.verify(previous);
+    current(previous.job().supported());
     current(previous.image().equals(j.previous()));
     return previous.result() == null
         ? preceding(owner, previous.job())
@@ -215,20 +228,79 @@ public final class ReviewService {
 
   private Document read(ReadingRun owner, Entry e, boolean requireActive) {
     var j = e.job();
+    current(j.supported());
     var src = material(owner, e, false);
     var proof = history.inspect(e);
     current(!requireActive || proof.active());
     var document = validate(j, src, preceding(owner, j), proof.value(), proof);
-    if (e.result() != null) current(e.result().equals(version(j, document, e.result().change())));
+    if (e.result() != null) {
+      current(e.result().equals(version(j, document, e.result().change())));
+      if (e.receipt() != null) {
+        var auditor = evaluation(owner, e, requireActive);
+        String evaluated = auditor == null ? null : auditor.result().digest();
+        current(
+            Objects.equals(evaluated, e.evaluation()) && receipt(e, evaluated).equals(e.receipt()));
+      }
+      if ("PROPOSE".equals(j.purpose())) {
+        var link = j.from();
+        Entry parent =
+            requireActive
+                ? latest(owner, link.id(), link.revision())
+                : history.raw(link.id(), link.revision());
+        history.verify(parent);
+        current(
+            parent.job().supported()
+                && parent.job().purpose().equals("REVIEW")
+                && parent.receipt() != null
+                && parent.result().digest().equals(link.digest())
+                && parent.job().owner().equals(j.owner())
+                && followId(j.purpose(), link).equals(j.id()));
+        manifest(j, src, read(owner, parent, requireActive));
+      }
+    }
+    if (e.confirmations() != null) {
+      current(e.receipt() != null && e.result() != null && !e.confirmations().isEmpty());
+      var confirmed = confirmed(e, document.report(), e.confirmations());
+      return new Document(confirmed, src, document.replacement(), proof);
+    }
     return document;
+  }
+
+  private static Report confirmed(Entry e, Report report, List<Confirmation> confirmations) {
+    var remaining = new LinkedHashMap<String, Confirmation>();
+    for (var c : confirmations) {
+      current(c.receipt().equals(e.receipt()) && remaining.put(c.finding(), c) == null);
+    }
+    var result =
+        report.findings().stream()
+            .map(f -> {
+              var confirm = remaining.remove(f.id());
+              return confirm == null ? f : f.confirm(confirm.proof());
+            })
+            .toList();
+    current(remaining.isEmpty());
+    return new Report(report.conclusion(), result, report.unverified(), report.pages());
+  }
+
+  private static Index summaryIndex(Finding f) {
+    return new Index(
+        f.id(),
+        hash(json(f)),
+        f.state(),
+        f.discovered(),
+        new ReviewHistory.Basis(
+            f.evidence().series(),
+            f.evidence().revision(),
+            f.location(),
+            f.quoteHash(),
+            f.lifecycle(),
+            f.match(),
+            f.proposal() == null ? null : f.proposal().proof()));
   }
 
   private Version version(Job j, Document doc, String change) {
     var result = doc.evidence();
-    var indexes =
-        doc.report().findings().stream()
-            .map(f -> new Index(f.id(), hash(json(f)), f.state(), f.discovered()))
-            .toList();
+    var indexes = doc.report().findings().stream().map(f -> summaryIndex(f)).toList();
     String changeHash =
         change == null
             ? null
@@ -293,8 +365,7 @@ public final class ReviewService {
             && original.result() != null
             && original.result().digest().equals(link.digest()));
     if ("PROPOSE".equals(purpose)) {
-      allowed(original.state().equals("ACCEPTED"));
-      evaluation(owner, original);
+      allowed(original.receipt() != null);
     } else allowed(original.job().spec().evaluation() && original.state().equals("REVIEWABLE"));
     return original;
   }
@@ -327,7 +398,11 @@ public final class ReviewService {
     });
   }
 
-  private Entry evaluation(ReadingRun owner, Entry parent) {
+  private static String receipt(Entry e, String evaluated) {
+    return hash(json(Arrays.asList("human/v1", e.job().authority(), e.result(), evaluated)));
+  }
+
+  private Entry evaluation(ReadingRun owner, Entry parent, boolean active) {
     if (!parent.job().spec().evaluation()) return null;
     var link = new Link(parent.job().id(), parent.job().rev(), parent.result().digest(), null);
     String id = followId("EVALUATE", link);
@@ -335,9 +410,24 @@ public final class ReviewService {
     var evaluator = latest(owner, id, 1);
     allowed(
         evaluator.state().equals("EVALUATED")
+            && evaluator.job().purpose().equals("EVALUATE")
+            && evaluator.job().owner().equals(parent.job().owner())
+            && !evaluator.ticket().plan().plan().equals(parent.ticket().plan().plan())
+            && !evaluator.result().operation().equals(parent.result().operation())
+            && evaluator.manifest().equals(parent.manifest())
+            && evaluator
+                .job()
+                .spec()
+                .equals(
+                    new Spec(
+                        parent.job().spec().kind(),
+                        parent.job().spec().target(),
+                        parent.job().spec().paths(),
+                        parent.job().spec().criteria(),
+                        false))
             && link.equals(evaluator.job().from())
             && !evaluator.ticket().role().equals(parent.ticket().role()));
-    read(owner, evaluator, true);
+    read(owner, evaluator, active);
     return evaluator;
   }
 
@@ -364,7 +454,7 @@ public final class ReviewService {
         switch (j.purpose()) {
           case "EVALUATE" ->
               "Independently evaluate the fixed review. Use conclusion and summary PASS followed by one space and the evaluated digest only with complete evidence. Review: "
-                  + json(dependency.report());
+                  + dependency.evidence().value();
           case "PROPOSE" ->
               "Propose exactly one replacement in proposals with finding, path, sha256 and replacement. No execution. "
                   + json(target(dependency, j.from()));
@@ -401,6 +491,9 @@ public final class ReviewService {
                               f.lifecycle()))
                       .toList());
     }
+    if (j.spec().kind().equals("REPOSITORY"))
+      instruction +=
+          " The repository and Git SHA are declarations only, UNVERIFIED. Review only the supplied material digests, without discovery, builds or tests.";
     return instruction + "\n" + j.purpose() + " " + json(j.spec()) + " " + json(j.from());
   }
 
@@ -433,6 +526,12 @@ public final class ReviewService {
             task(j, dependency, prior),
             j.spec().paths(),
             files -> manifest(j, sources(files), dependency));
+    var frozen =
+        index(
+            j,
+            sources(
+                plans.reviewSources(
+                    child(owner, j), j.authority(), ticket, j.agent(), profile, false, false)));
     return history.exclusive(() -> {
       current(draft.equals(latest(owner, id, rev)));
       dependency(owner, j);
@@ -441,14 +540,17 @@ public final class ReviewService {
             !ticket.role().equals(history.raw(j.from().id(), j.from().revision()).ticket().role()));
       return planned(
           history.save(
-              new Entry(j, draft.seq() + 1, "WAITING_APPROVAL", ticket, null, null, null)));
+              new Entry(
+                  j, draft.seq() + 1, "WAITING_APPROVAL", ticket, null, null, null, frozen, null)));
     });
   }
 
   private static Map<String, Object> planned(Entry e) {
     var out = summary(e);
     out.put("plan", e.ticket().plan());
-    out.put("manifest", e.job().spec());
+    out.put("scope", e.job().spec().scope());
+    out.put("manifest", e.manifest());
+    out.put("request", e.job().spec());
     return out;
   }
 
@@ -568,7 +670,16 @@ public final class ReviewService {
                   default -> "REVIEWABLE";
                 };
             history.save(
-                new Entry(j, e.seq() + 1, state, e.ticket(), version(j, doc, change), null, null));
+                new Entry(
+                    j,
+                    e.seq() + 1,
+                    state,
+                    e.ticket(),
+                    version(j, doc, change),
+                    null,
+                    null,
+                    e.manifest(),
+                    null));
           });
       return true;
     });
@@ -582,10 +693,10 @@ public final class ReviewService {
       current(
           j.purpose().equals("REVIEW") && e.result() != null && e.result().digest().equals(digest));
       read(owner, e, true);
-      var evaluation = evaluation(owner, e);
+      var evaluation = evaluation(owner, e, true);
       String evaluated = evaluation == null ? null : evaluation.result().digest();
-      String receipt = hash(json(Arrays.asList("human/v1", j.authority(), e.result(), evaluated)));
-      if (e.state().equals("ACCEPTED")) {
+      String receipt = receipt(e, evaluated);
+      if (e.receipt() != null) {
         current(receipt.equals(e.receipt()));
         return Map.of("receipt", receipt, "rev", rev);
       }
@@ -597,9 +708,68 @@ public final class ReviewService {
             authorize(owner, j);
             if (evaluation != null) material(owner, evaluation, false);
             history.save(
-                new Entry(j, e.seq() + 1, "ACCEPTED", e.ticket(), e.result(), receipt, evaluated));
+                new Entry(
+                    j,
+                    e.seq() + 1,
+                    "ACCEPTED",
+                    e.ticket(),
+                    e.result(),
+                    receipt,
+                    evaluated,
+                    e.manifest(),
+                    null));
           });
       return Map.of("receipt", receipt, "rev", rev);
+    });
+  }
+
+  Map<String, Object> confirm(
+      ReadingRun owner, String id, int revision, String digest, String finding, String proof) {
+    return history.exclusive(() -> {
+      var e = latest(owner, id, revision);
+      var j = e.job();
+      current(
+          j.purpose().equals("REVIEW")
+              && e.receipt() != null
+              && e.result().digest().equals(digest));
+      var report = read(owner, e, true).report();
+      var next = new Confirmation(finding, proof, e.receipt());
+      var records = new java.util.ArrayList<Confirmation>();
+      if (e.confirmations() != null) records.addAll(e.confirmations());
+      if (!records.contains(next)) {
+        confirmed(e, report, List.of(next));
+        records.add(next);
+        plans.withReviewDecision(
+            child(owner, j),
+            e.ticket(),
+            () -> {
+              authorize(owner, j);
+              history.save(
+                  new Entry(
+                      j,
+                      e.seq() + 1,
+                      "RESOLUTION_CONFIRMED",
+                      e.ticket(),
+                      e.result(),
+                      e.receipt(),
+                      e.evaluation(),
+                      e.manifest(),
+                      records));
+            });
+      }
+      return Map.of(
+          "receipt",
+          e.receipt(),
+          "digest",
+          digest,
+          "rev",
+          revision,
+          "finding",
+          finding,
+          "proof",
+          proof,
+          "lifecycle",
+          "RESOLVED");
     });
   }
 
@@ -639,15 +809,33 @@ public final class ReviewService {
       return history.exclusive(() -> {
         authorize(owner, raw.job());
         boolean head = history.head(id) == revision;
+        if (!raw.job().supported()) {
+          history.verify(raw);
+          out.put("proof", "UNVERIFIED");
+          out.put("historicalOnly", true);
+          out.put("receiptRecorded", raw.receipt() != null);
+          if (detail && raw.result() != null) out.put("legacyFindings", raw.result().findings());
+          return out;
+        }
         if (head) current(raw.equals(history.latest(id, revision)));
         else history.verify(raw);
+        out.put("scope", raw.job().spec().scope());
+        if (raw.manifest() != null) out.put("manifest", raw.manifest());
         out.put("current", head);
         if (raw.result() != null) {
           var doc = read(owner, raw, false);
-          if (raw.receipt() != null && head && doc.evidence().active()) evaluation(owner, raw);
+          out.put("proof", "MATCHED");
+          out.put("receiptRecorded", raw.receipt() != null);
+          out.put("proposalRecorded", raw.result().change() != null);
+          if (raw.evaluation() != null) out.put("evaluationDigest", raw.evaluation());
           out.put("active", doc.evidence().active());
           out.put("digest", raw.result().digest());
-          out.put("findings", raw.result().findings());
+          out.put("checked", List.of("ORDERED_MANIFEST", "SOURCE_DIGEST", "LITERAL_REFERENCES"));
+          out.put("coverage", "UNVERIFIED");
+          out.put(
+              "findings",
+              doc.report().findings().stream().map(ReviewService::summaryIndex).toList());
+          if (detail && raw.confirmations() != null) out.put("confirmations", raw.confirmations());
           if (detail) {
             if (raw.receipt() != null) out.put("receipt", raw.receipt());
             if (raw.result().change() != null) out.put("change", raw.result().change());
@@ -660,6 +848,10 @@ public final class ReviewService {
       var limited = summary(raw);
       limited.put("state", "HELD");
       limited.put("proof", "UNVERIFIED");
+      if (verified) {
+        limited.put("receiptRecorded", raw.receipt() != null);
+        limited.put("proposalRecorded", raw.result() != null && raw.result().change() != null);
+      }
       limited.put("exposure", "UNKNOWN");
       if (verified && raw.result() != null && raw.result().tokens() != null)
         limited.put("lastObserved", raw.result().tokens());
@@ -673,7 +865,7 @@ public final class ReviewService {
     var j = e.job();
     identify(owner, j);
     history.exclusive(() -> {
-      var initial = new Entry(j, 1, "DRAFT", null, null, null, null);
+      var initial = new Entry(j, 1, "DRAFT", null, null, null, null, null, null);
       boot.reviewWitness(j.slot(), 1, initial.image(), false);
       return true;
     });
@@ -712,7 +904,6 @@ public final class ReviewService {
             current(
                 plans.reviewAttempt(child(owner, e.job()), e.ticket(), false).state()
                     != dev.mikoto2000.rei.storage.SqliteDelegationLedger.State.UNKNOWN);
-          if (e.receipt() != null && e.job().spec().evaluation()) evaluation(owner, e);
           if (e.result() != null) read(owner, e, false);
           return e;
         });
@@ -736,7 +927,8 @@ public final class ReviewService {
               spec,
               "REVIEW",
               null,
-              prior.image());
+              prior.image(),
+              2);
       return summary(history.start(j));
     });
   }
