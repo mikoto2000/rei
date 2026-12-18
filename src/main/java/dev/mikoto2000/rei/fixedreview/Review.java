@@ -17,6 +17,27 @@ public final class Review {
 
   public record Spec(
       String kind, String target, List<String> paths, List<String> criteria, boolean evaluation) {
+    Scope scope() {
+      if (!"REPOSITORY".equals(kind))
+        return new Scope(kind, target, null, null, "NOT_APPLICABLE", paths, criteria);
+      int pos = target.lastIndexOf('@');
+      return new Scope(
+          kind,
+          null,
+          target.substring(0, pos),
+          target.substring(pos + 1),
+          "UNVERIFIED",
+          paths,
+          criteria);
+    }
+
+    String series(String path) {
+      return hash(
+          json(
+              List.of(
+                  kind, kind.equals("REPOSITORY") ? scope().declaredRepository() : target, path)));
+    }
+
     public Spec {
       paths = List.copyOf(paths);
       criteria = List.copyOf(criteria);
@@ -50,6 +71,35 @@ public final class Review {
     }
   }
 
+  public record Scope(
+      String kind,
+      String target,
+      String declaredRepository,
+      String declaredSha,
+      String gitVerification,
+      List<String> paths,
+      List<String> criteria) {}
+
+  public record Material(String source, String path, String digest, String series) {}
+
+  public record Evidence(
+      String series,
+      int revision,
+      String quote,
+      int offset,
+      String declaredSha,
+      String gitVerification) {}
+
+  public record Resolution(
+      String path,
+      String source,
+      String digest,
+      String location,
+      String quoteHash,
+      Evidence evidence,
+      String proof,
+      boolean eligible) {}
+
   public record Finding(
       String id,
       int discovered,
@@ -61,8 +111,17 @@ public final class Review {
       String quoteHash,
       String criterion,
       String severity,
-      String message) {
-    Finding state(String next) {
+      String message,
+      Evidence evidence,
+      String match,
+      List<String> candidates,
+      String lifecycle,
+      Resolution proposal) {
+    public Finding {
+      candidates = List.copyOf(candidates);
+    }
+
+    Finding transition(String next, String reason, Resolution resolution) {
       return new Finding(
           id,
           discovered,
@@ -74,7 +133,21 @@ public final class Review {
           quoteHash,
           criterion,
           severity,
-          message);
+          message,
+          evidence,
+          reason,
+          List.of(),
+          next.equals("RESOLVED") ? "RESOLVED" : lifecycle,
+          resolution);
+    }
+
+    Finding confirm(String proof) {
+      current(
+          "RESOLUTION_PROPOSED".equals(state)
+              && proposal != null
+              && proposal.eligible()
+              && proposal.proof().equals(proof));
+      return transition("RESOLVED", "HUMAN_CONFIRMED", proposal);
     }
   }
 

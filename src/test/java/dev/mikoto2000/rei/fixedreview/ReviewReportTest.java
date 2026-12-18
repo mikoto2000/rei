@@ -61,16 +61,25 @@ class ReviewReportTest {
     assertThatThrownBy(() ->
             review(json.replace("\"severity\"", "\"resolution\":\"RESOLVED\",\"severity\""), old))
         .isInstanceOf(IllegalArgumentException.class);
-    var resolved = ReviewReport.parse("id", 3, spec, List.of(changed), old, resolution).findings();
+    resolution =
+        resolution.replace(
+            "\"severity\"", "\"previous\":\"" + old.getFirst().id() + "\",\"severity\"");
+    var claim =
+        ReviewReport.parse("id", 3, spec, List.of(changed), old, resolution).findings().getFirst();
+    assertThat(claim.state()).isEqualTo("RESOLUTION_PROPOSED");
+    var resolved = List.of(claim.confirm(claim.proposal().proof()));
     assertThat(resolved.getFirst().state()).isEqualTo("RESOLVED");
-    assertThatThrownBy(() ->
-            ReviewReport.parse(
+    var pending =
+        ReviewReport.parse(
                 "id",
                 3,
                 spec,
                 List.of(changed),
                 old,
-                resolution.replace("\"unverified\":[]", "\"unverified\":[\"partial\"]")))
+                resolution.replace("\"unverified\":[]", "\"unverified\":[\"partial\"]"))
+            .findings()
+            .getFirst();
+    assertThatThrownBy(() -> pending.confirm(pending.proposal().proof()))
         .isInstanceOf(IllegalArgumentException.class);
     var back =
         ReviewReport.parse("id", 4, spec, List.of(source), resolved, json).findings().getFirst();
