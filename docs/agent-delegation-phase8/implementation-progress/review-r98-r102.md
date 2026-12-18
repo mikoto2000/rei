@@ -99,7 +99,7 @@ checked は順序、資料 digest、逐語参照の静的検査。coverage は U
 
 ## 永続化と復元
 
-[初回の保存順序](phase-08-e.md#永続化と順序)を維持する。S は storage.db schema 40 のまま。C は review_jobs と review_events の JSON を拡張し、既存の view を維持する。ReviewHistory は ParentBoot の排他内で C の transaction を開始し、履歴の組と独立ファイルを照合する。S の既存の認可・予約・操作・採用、C の結果保存と独立媒体の間に分散原子性を仮定しない。C の新イベントは同じ transaction で追加し、独立の seq 証跡を commit 前に置く。片側だけの確定では保留する。確認は withReviewDecision 内で追記する。採用時の索引は保持し、review_findings 単独で解消済みと判断しない。確認イベントと照合後の status が必要。
+[初回の保存順序](phase-08-e.md#永続化と順序)を維持する。S は storage.db schema 40 のまま。C は review_jobs と review_events の JSON を拡張し、既存の view を維持する。ReviewHistory は ParentBoot の排他内で C の transaction を開始し、履歴の組と独立ファイルを照合する。S の既存の認可・予約・操作・採用、C の結果保存と独立媒体の間に分散原子性を仮定しない。各追記で次版の独立証跡が存在しないことも確認し、C のみの巻き戻し時に前版を変更しない。C の新イベントは同じ transaction で追加し、独立の seq 証跡を commit 前に置く。片側だけの確定では保留する。確認は withReviewDecision 内で追記する。採用時の索引は保持し、review_findings 単独で解消済みと判断しない。確認イベントと照合後の status が必要。
 
 * 形式2は job.format=2、manifest、索引 basis、確認後の confirmations を持つ。旧形式では追加項目の null をシリアライズせず旧 image を維持する。C の両表に INSERT_v2 トリガーを追加し、初期化を繰り返しても旧 INSERT ガードと UPDATE・DELETE 禁止を残す。C の専用 Connection は処理中だけ v1 と v2 関数を登録する。v1 のみを持つ旧プロセスの追記は失敗する。S の既存 writer 排除を維持する。
 * format のない初回 8-E の行は historicalOnly、UNVERIFIED。所有者と旧記録・証跡の照合後、旧 ID・保存状態・受領の有無を履歴として提示する。既存の解消記録や評価参照・保護応答・digest は保全する。新しい根拠・解消確認・Git 証明・独立評価を合成せず、旧 ID の自動取り込みや有効な新規操作を認めない。さらに以前の ExternalAgent レビューは従来の legacy 読取 adapter を維持する。
