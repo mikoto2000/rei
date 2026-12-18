@@ -29,6 +29,7 @@ final class GrantReservations {
                   "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",
                   attempt)
               == 1);
+      HostReceipts.requireScope(storage, c, scope);
       HostDisclosure.capacity(c, scope, false);
       available(
           count(

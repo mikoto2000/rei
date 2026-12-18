@@ -328,6 +328,37 @@ public final class ParentBoot
     } else checkFile(file, proof);
   }
 
+  void checkSourceRoot(Key key, String state) {
+    checkFile(name(key), ParentActivation.digest(key));
+    if (installed()
+        || Files.exists(directory.resolve(name(key) + ".done"), LinkOption.NOFOLLOW_LINKS)) {
+      if ("CLOSED".equals(state)) requireStop(key);
+      else {
+        require("OPEN".equals(state));
+        active(key);
+      }
+    }
+  }
+
+  void recordSourceState(String root, int seq, String proof) {
+    requireStateEnd(root, seq);
+    record("source-" + root + ".-" + seq, proof);
+  }
+
+  void requireStateEnd(String root, int seq) {
+    require(root.matches("[a-f0-9]{64}") && seq > 0);
+    require(
+        Files.notExists(
+            directory.resolve("source-" + root + ".-" + seq), LinkOption.NOFOLLOW_LINKS));
+  }
+
+  void requireSourceEnd(String root, int seq) {
+    require(root.matches("[a-f0-9]{64}") && seq > 0);
+    require(
+        Files.notExists(
+            directory.resolve("source-" + root + "." + seq), LinkOption.NOFOLLOW_LINKS));
+  }
+
   void sourceProof(String root, int seq, String proof, boolean create) {
     require(inside() && installed() && !changing);
     String file = "source-" + root + "." + seq;
@@ -816,7 +847,9 @@ public final class ParentBoot
       if (attempt != null)
         new SqliteDelegationLedger(db)
             .stop(
-                new SqliteDelegationLedger.Scope(k.project(), k.session(), k.principal()), attempt);
+                new SqliteDelegationLedger.Scope(k.project(), k.session(), k.principal()),
+                attempt,
+                this);
     }
     var remaining =
         db.transaction(c -> {

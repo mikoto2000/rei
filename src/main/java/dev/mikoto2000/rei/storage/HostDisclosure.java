@@ -160,6 +160,7 @@ public final class HostDisclosure {
                       until)
                   == 1);
           append(c, stage, plan);
+          HostState.start(root.sourceBoot(), c, id, root.root());
           return null;
         }));
   }
@@ -195,6 +196,10 @@ public final class HostDisclosure {
   }
 
   private void append(Connection c, String next, String detail) throws SQLException {
+    append(c, next, detail, next);
+  }
+
+  private void append(Connection c, String next, String detail, String event) throws SQLException {
     require(
         update(
                 c,
@@ -216,13 +221,13 @@ public final class HostDisclosure {
             == 1);
     stage = next;
     String data = image() + digest(detail);
-    previous = digest(List.of(previous, ++sequence, stage, data));
+    previous = digest(List.of(previous, ++sequence, event, data));
     require(
         update(
                 c,
                 "INSERT INTO delegation_host_events VALUES(?,?,?,?,?)",
                 id,
-                stage,
+                event,
                 data,
                 previous,
                 sequence)
@@ -232,6 +237,7 @@ public final class HostDisclosure {
 
   void verify(Connection c, String expected) throws SQLException, IOException {
     require(stage.equals(expected) && sequence > 0);
+    if (!"COVERAGE".equals(expected)) HostState.verify(root.sourceBoot(), c, id, root.root(), null);
     require(
         count(
                 c,
@@ -272,7 +278,7 @@ public final class HostDisclosure {
     try (var q =
             statement(
                 c,
-                "SELECT seq,stage,detail,proof FROM delegation_host_events WHERE attempt=? ORDER BY seq",
+                "SELECT seq,stage,detail,proof FROM delegation_host_events WHERE attempt=? AND seq>0 ORDER BY seq",
                 id);
         var r = q.executeQuery()) {
       while (r.next()) {
@@ -359,6 +365,20 @@ public final class HostDisclosure {
             }));
   }
 
+  public void narrow(long expiry) {
+    if (waitUntil == null || expiry >= waitUntil) return;
+    run(() ->
+        root.sourceBoot()
+            .db
+            .transaction(c -> {
+              verify(c, stage);
+              require("WAITING".equals(stage) || "APPROVED".equals(stage));
+              waitUntil = expiry;
+              append(c, stage, digest(List.of("shorten", expiry)), "SHORTER_" + (sequence + 1));
+              return null;
+            }));
+  }
+
   public void step(String before, String next, String detail) {
     step(before, next, detail, () -> {});
   }
@@ -379,6 +399,7 @@ public final class HostDisclosure {
 
   void claim(Connection c, String digest, long now) throws SQLException, IOException {
     verify(c, "APPROVED");
+    HostReceipts.requireScope(root.sourceBoot().db, c, payer);
     capacity(c, payer, true);
     require(
         now < until
@@ -417,12 +438,23 @@ public final class HostDisclosure {
     append(c, "CLAIMED", digest(List.of(request, 1, decision, payload)));
   }
 
+  public void requireWriting() {
+    root.sourceBoot()
+        .db
+        .read(c -> {
+          verify(c, "WRITING");
+          HostReceipts.requireScope(root.sourceBoot().db, c, payer);
+          return null;
+        });
+  }
+
   public void send(
       SqliteDelegationLedger ledger,
       String digest,
       Consumer<Runnable> fence,
       Runnable current,
-      Runnable submit) {
+      Runnable claimed,
+      Supplier<Boolean> submit) {
     run(() ->
         root.sourceBoot()
             .db
@@ -439,14 +471,23 @@ public final class HostDisclosure {
                       });
                   current.run();
                   require(clock.millis() < until);
-                  submit.run();
+                  claimed.run();
                   root.sourceBoot()
                       .db
                       .transaction(c -> {
                         verify(c, "CLAIMED");
-                        append(c, "WRITTEN", child);
+                        append(c, "WRITING", child);
                         return null;
                       });
+                  boolean sent = submit.get();
+                  root.sourceBoot()
+                      .db
+                      .transaction(c -> {
+                        verify(c, "WRITING");
+                        append(c, sent ? "WRITTEN" : "REFUSED", child);
+                        return null;
+                      });
+                  require(sent);
                 })));
   }
 
@@ -468,7 +509,7 @@ public final class HostDisclosure {
             .transaction(c -> {
               verify(c, "ACCEPTED");
               included = tokens;
-              append(c, "COVERAGE", digest(List.of(p, d)));
+              append(c, "COVERAGE", List.of(p, d).toString());
               return null;
             }));
     parentCovered = p;
