@@ -519,6 +519,13 @@ public class ToolApprovalRepository
   }
 
   @Override
+  public boolean usesReviewSource(DataSource source) {
+    return approvalTransaction.getTransactionManager()
+            instanceof org.springframework.jdbc.datasource.DataSourceTransactionManager manager
+        && manager.getDataSource() == source;
+  }
+
+  @Override
   public void withPreparedFence(
       dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
       dev.mikoto2000.rei.toolcontract.DelegationApprovalPort.Binding binding,

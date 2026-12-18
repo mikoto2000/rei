@@ -5,6 +5,11 @@ import java.time.Instant;
 
 /** Host-only bridge to the existing human approval repository for fixed disclosure. */
 public interface DelegationApprovalPort {
+  /** Manual review receipts must join the same C transaction as a revocation. */
+  default boolean usesReviewSource(javax.sql.DataSource source) {
+    return false;
+  }
+
   record Binding(String attempt, String digest, Instant deadline) {}
 
   record Receipt(String id, String approver, Instant deadline) {}

@@ -252,12 +252,12 @@ public final class ReviewFixture {
       PlanShellExecution plans,
       AdjustableClock clock,
       ReadingRun owner,
+      DriverManagerDataSource source,
       ApprovalCommand approval,
       List<String> wire,
       AtomicReference<Runnable> onReceipt,
       CommandLine shell)
       throws Exception {
-    var source = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("review.db"));
     business = new org.springframework.jdbc.core.JdbcTemplate(source);
     storage = db;
     var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
@@ -271,6 +271,14 @@ public final class ReviewFixture {
     try (var boot = new ParentBoot(db, repo.parentOrigin(), dir)) {
       service =
           new ReviewService(source, boot, plans, clock, this::selection, changes::reviewProposal);
+      if (mode.equals("different-database")) {
+        var other = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("other.db"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                new ReviewService(
+                    other, boot, plans, clock, this::selection, changes::reviewProposal))
+            .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+        return;
+      }
       if (mode.equals("unselected")) {
         enabled.set(false);
         call(
@@ -448,6 +456,13 @@ public final class ReviewFixture {
         ledger(1, 0, 0);
         return;
       }
+      if (mode.equals("disabled")) {
+        enabled.set(false);
+        assertThat(call(0, "status", id).has("report")).isFalse();
+        call(0, "stop", id, "--rev", "1");
+        assertThat(count("SELECT count(*) FROM delegation_parent_stops")).isOne();
+        return;
+      }
       if (mode.equals("large")) {
         long started = System.nanoTime();
         for (int i = 0; i < 5; i++)
@@ -457,16 +472,26 @@ public final class ReviewFixture {
             "review-measure reads=5 elapsedMicros="
                 + elapsed / 1000
                 + " C="
-                + Files.size(root.resolve("review.db"))
+                + Files.size(root.resolve("approvals.db"))
                 + " S="
                 + Files.size(root.resolve("data/storage.db")));
       }
-      if (Set.of("wrong-input", "wrong-batch", "approval-aged", "missing-result", "wrong-route")
+      if (Set.of(
+              "approval-withdrawn",
+              "wrong-input",
+              "wrong-batch",
+              "approval-aged",
+              "missing-result",
+              "wrong-route")
           .contains(mode)) {
         switch (mode) {
           case "wrong-input" ->
               business.update("UPDATE checkpoint_parent_commands SET input='wrong'");
           case "wrong-batch" -> business.update("UPDATE checkpoint_parent_steps SET batch='wrong'");
+          case "approval-withdrawn" ->
+              business.update(
+                  "UPDATE tool_approvals SET status='DENIED' WHERE id=?",
+                  ticket.path("approval").asString());
           case "approval-aged" -> clock.advance(java.time.Duration.ofDays(1));
           case "missing-result" ->
               storage.transaction(c -> {

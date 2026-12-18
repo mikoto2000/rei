@@ -86,7 +86,7 @@ public final class ReviewService {
     this.clock = clock;
     this.host = host;
     this.proposals = proposals;
-    plans.installReviewHost(boot);
+    plans.installReviewHost(boot, source);
     history = new ReviewHistory(source, boot);
   }
 
@@ -110,12 +110,12 @@ public final class ReviewService {
   }
 
   private void identify(ReadingRun owner, Job j) {
-    var choice = select(owner);
+    SubAgentRunner.requireShellDelegationOwner(owner);
     allowed(
-        choice.project().equals(j.owner().project())
-            && choice.session().equals(j.owner().session())
-            && choice.root().equals(j.owner().root())
-            && choice.principal().equals(j.owner().principal()));
+        owner.projectId().equals(j.owner().project())
+            && owner.conversationId().equals(j.owner().session())
+            && owner.projectRoot().toString().equals(j.owner().root())
+            && "local-shell".equals(j.owner().principal()));
   }
 
   private Entry latest(ReadingRun owner, String id, int rev) {
@@ -434,7 +434,11 @@ public final class ReviewService {
           return new Start(history.save(e.transition("RUNNING")), files, previous);
         });
     var entry = start.entry();
-    if (entry.result() != null) return status(owner, id, rev, true);
+    if (entry.result() != null) {
+      var replay = status(owner, id, rev, true);
+      current(replay.containsKey("report"));
+      return replay;
+    }
     var j = entry.job();
     var ticket = entry.ticket();
     var selection = j.owner();
@@ -570,13 +574,18 @@ public final class ReviewService {
     boolean verified = false;
     try {
       history.exclusive(() -> {
-        history.verify(raw);
+        boot.reviewWitness(raw.job().slot(), raw.seq(), raw.image(), false);
         return true;
       });
       verified = true;
       if (raw.ticket() != null) {
         var attempted = plans.reviewAttempt(child(owner, raw.job()), raw.ticket(), false);
         out.put("attemptState", attempted.state());
+        out.put(
+            "exposure",
+            attempted.operations().stream().anyMatch(op -> !op.terminal())
+                ? "UNCONFIRMED"
+                : "NO_OPEN_OPERATION");
         out.put(
             "operations",
             attempted.operations().stream()
@@ -591,10 +600,10 @@ public final class ReviewService {
                 .toList());
       }
       return history.exclusive(() -> {
-        history.verify(raw);
         authorize(owner, raw.job());
         boolean head = history.head(id) == revision;
-        if (head) history.latest(id, revision);
+        if (head) current(raw.equals(history.latest(id, revision)));
+        else history.verify(raw);
         out.put("current", head);
         if (raw.result() != null) {
           var doc = read(owner, raw, false);
@@ -614,6 +623,7 @@ public final class ReviewService {
       var limited = summary(raw);
       limited.put("state", "HELD");
       limited.put("proof", "UNVERIFIED");
+      limited.put("exposure", "UNKNOWN");
       if (verified && raw.result() != null && raw.result().tokens() != null)
         limited.put("lastObserved", raw.result().tokens());
       limited.put("operations", out.getOrDefault("operations", "UNKNOWN"));
@@ -625,6 +635,11 @@ public final class ReviewService {
     var e = history.raw(id, rev);
     var j = e.job();
     identify(owner, j);
+    history.exclusive(() -> {
+      var initial = new Entry(j, 1, "DRAFT", null, null, null, null);
+      boot.reviewWitness(j.slot(), 1, initial.image(), false);
+      return true;
+    });
     close(owner, e);
     return history.exclusive(() -> {
       var now = history.raw(id, rev);
@@ -656,6 +671,10 @@ public final class ReviewService {
               e.job().purpose().equals("REVIEW")
                   && !e.job().delivery().equals(key)
                   && !Set.of("PLANNING", "RUNNING", "HELD").contains(e.state()));
+          if (e.ticket() != null)
+            current(
+                plans.reviewAttempt(child(owner, e.job()), e.ticket(), false).state()
+                    != dev.mikoto2000.rei.storage.SqliteDelegationLedger.State.UNKNOWN);
           if (e.result() != null) read(owner, e, false);
           return e;
         });
@@ -664,6 +683,10 @@ public final class ReviewService {
     return history.exclusive(() -> {
       current(prior.equals(latest(owner, id, rev)));
       current(!boot.reviewActive(prior.job().key()));
+      if (prior.ticket() != null)
+        current(
+            plans.reviewAttempt(child(owner, prior.job()), prior.ticket(), false).state()
+                != dev.mikoto2000.rei.storage.SqliteDelegationLedger.State.UNKNOWN);
       if (prior.result() != null) read(owner, prior, false);
       Job j =
           new Job(

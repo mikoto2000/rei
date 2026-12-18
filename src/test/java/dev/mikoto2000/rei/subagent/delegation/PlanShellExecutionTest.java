@@ -791,6 +791,9 @@ class PlanShellExecutionTest {
   @ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
       strings = {
+        "approval-withdrawn",
+        "disabled",
+        "different-database",
         "claim",
         "wrong-input",
         "wrong-batch",
@@ -1313,6 +1316,7 @@ class PlanShellExecutionTest {
               clock,
               dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
                   "review-command", "test-shell", project, projects.currentContext().id()),
+              approvalData,
               new ApprovalCommand(approvals, projects),
               wire,
               onReceipt,

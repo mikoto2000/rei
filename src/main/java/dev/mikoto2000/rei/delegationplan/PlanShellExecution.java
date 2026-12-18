@@ -1276,8 +1276,10 @@ public final class PlanShellExecution
     }
   }
 
-  public void installReviewHost(dev.mikoto2000.rei.storage.ParentBoot boot) {
-    if (!boot.manages(database)) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+  public void installReviewHost(
+      dev.mikoto2000.rei.storage.ParentBoot boot, javax.sql.DataSource source) {
+    if (!boot.manages(database) || !boot.uses(source) || !approvals.usesReviewSource(source))
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     administration.registerParentAuthority(boot);
   }
 
@@ -1416,7 +1418,10 @@ public final class PlanShellExecution
       ReadingRun owner, ReviewTicket ticket, boolean cancel) {
     var scope = PlanDisclosure.scope(owner);
     String id = ticket.plan().plan();
-    if (!ledger.fixedReview(id)) throw new DelegationProblem(Code.CONFLICT);
+    if (!ledger.fixedReview(id)
+        || !owner.runId().equals(activations.previous(scope, id).run())
+        || !ledger.inspect(scope, id).orElseThrow().digest().equals(ticket.digest()))
+      throw new DelegationProblem(Code.CONFLICT);
     if (cancel) ledger.stop(scope, id);
     return ledger.inspect(scope, id).orElseThrow();
   }
