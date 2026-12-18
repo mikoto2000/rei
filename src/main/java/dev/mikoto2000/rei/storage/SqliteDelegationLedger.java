@@ -226,17 +226,23 @@ public final class SqliteDelegationLedger
   }
 
   /** Bind only the originally approved one-shot plan, before its single budget reservation. */
-  public void bindFixedReview(Scope scope,String id,String agent,String profile,String digest) {
-    if(parent==null || !parent.subject().startsWith("review/v1/"))throw refused("Missing review parent");
-    parent.fenced(()->{
+  public void bindFixedReview(Scope scope, String id, String agent, String profile, String digest) {
+    if (parent == null || !parent.subject().startsWith("review/v1/"))
+      throw refused("Missing review parent");
+    parent.fenced(() -> {
       parent.intent();
-      database.transaction(c->{
+      database.transaction(c -> {
         parent.opening(c);
-        var row=owned(c,scope,id);
-        if(row.state()!=State.PREPARED || !row.digest().equals(digest) ||
-            GrantBook.count(c,"SELECT count(*) FROM delegation_attempts WHERE id=? AND admission=? AND plan_ref LIKE 'fixed-review:%'",id,parent.child())!=1)
-          throw refused("Invalid fixed review admission");
-        parent.bind(c,agent,profile,digest,id,null,null);
+        var row = owned(c, scope, id);
+        if (row.state() != State.PREPARED
+            || !row.digest().equals(digest)
+            || GrantBook.count(
+                    c,
+                    "SELECT count(*) FROM delegation_attempts WHERE id=? AND admission=? AND plan_ref LIKE 'fixed-review:%'",
+                    id,
+                    parent.child())
+                != 1) throw refused("Invalid fixed review admission");
+        parent.bind(c, agent, profile, digest, id, null, null);
         return null;
       });
       parent.bound();
@@ -245,7 +251,12 @@ public final class SqliteDelegationLedger
   }
 
   public boolean fixedReview(String id) {
-    return database.read(c->GrantBook.count(c,"SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'fixed-review:%'",id)>0);
+    return database.read(c ->
+        GrantBook.count(
+                c,
+                "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'fixed-review:%'",
+                id)
+            > 0);
   }
 
   public Attempt prepareParent(
@@ -977,13 +988,14 @@ public final class SqliteDelegationLedger
         return null;
       });
       if (parent != null) {
-          parent.beforeHandoff();
-          if(parent.subject().startsWith("review/v1/"))database.transaction(c->{
-            parent.check(c,lease.attempt());
-            ReviewEvidence.requireIssued(database,c,lease.attempt(),operation.id());
+        parent.beforeHandoff();
+        if (parent.subject().startsWith("review/v1/"))
+          database.transaction(c -> {
+            parent.check(c, lease.attempt());
+            ReviewEvidence.requireIssued(database, c, lease.attempt(), operation.id());
             return null;
           });
-        }
+      }
       return new Dispatch<>(operation, startTransport.get());
     });
   }

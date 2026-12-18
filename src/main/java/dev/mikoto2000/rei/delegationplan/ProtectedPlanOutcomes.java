@@ -32,13 +32,18 @@ final class ProtectedPlanOutcomes implements FixedSnapshotOperation.Outcomes {
       PlanDisclosure.Document document,
       SubAgentDefinition definition,
       Clock clock) {
-    this(storage,owner,attempt,document,definition,clock,null);
+    this(storage, owner, attempt, document, definition, clock, null);
   }
 
-  ProtectedPlanOutcomes(ProtectedDelegationSnapshots storage,SqliteDelegationLedger.Scope owner,
-      String attempt,PlanDisclosure.Document document,SubAgentDefinition definition,Clock clock,
+  ProtectedPlanOutcomes(
+      ProtectedDelegationSnapshots storage,
+      SqliteDelegationLedger.Scope owner,
+      String attempt,
+      PlanDisclosure.Document document,
+      SubAgentDefinition definition,
+      Clock clock,
       java.util.function.Consumer<String> reviewCheck) {
-    this.reviewCheck=reviewCheck;
+    this.reviewCheck = reviewCheck;
     this.storage = storage;
     this.owner = owner;
     this.attempt = attempt;
@@ -79,8 +84,9 @@ final class ProtectedPlanOutcomes implements FixedSnapshotOperation.Outcomes {
             clock.instant(),
             parsed,
             List.of());
-    if(reviewCheck!=null)reviewCheck.accept(result.text());
-    return new FixedSnapshotOperation.Validation(save(reviewCheck==null?parsed.summary():result.text()), accepted);
+    if (reviewCheck != null) reviewCheck.accept(result.text());
+    return new FixedSnapshotOperation.Validation(
+        save(reviewCheck == null ? parsed.summary() : result.text()), accepted);
   }
 
   private String save(Object value) {

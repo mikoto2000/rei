@@ -288,26 +288,29 @@ public final class ParentBoot
   }
 
   /** The same installation mutex orders review receipts with revocation and stop. */
-  public boolean manages(StorageDatabase candidate){return installed() && candidate.parentBoot().get()==this;}
+  public boolean manages(StorageDatabase candidate) {
+    return installed() && candidate.parentBoot().get() == this;
+  }
 
-  public <T> T reviewFence(java.util.function.Supplier<T> action){
+  public <T> T reviewFence(java.util.function.Supplier<T> action) {
     return installationFence(action);
   }
 
-  public void reviewWitness(String slot,int version,String hash,boolean create){
-    require(inside() && installed() && !changing && slot.matches("[a-f0-9]{64}") && version>0);
-    String name="review-"+slot+"."+version;
-    if(hash==null || create)require(Files.notExists(directory.resolve(name),LinkOption.NOFOLLOW_LINKS));
-    if(hash!=null){
+  public void reviewWitness(String slot, int version, String hash, boolean create) {
+    require(inside() && installed() && !changing && slot.matches("[a-f0-9]{64}") && version > 0);
+    String name = "review-" + slot + "." + version;
+    if (hash == null || create)
+      require(Files.notExists(directory.resolve(name), LinkOption.NOFOLLOW_LINKS));
+    if (hash != null) {
       require(hash.matches("[a-f0-9]{64}"));
-      if(create)record(name,hash);
-      else checkFile(name,hash);
+      if (create) record(name, hash);
+      else checkFile(name, hash);
     }
   }
 
   public boolean reviewActive(Key key) {
     require(inside() && installed() && key.authority().startsWith("review/v1/"));
-    checkFile(name(key),ParentActivation.digest(key));
+    checkFile(name(key), ParentActivation.digest(key));
     if ("REQUESTED".equals(acceptance(key.root()))) {
       requireStop(key);
       return false;

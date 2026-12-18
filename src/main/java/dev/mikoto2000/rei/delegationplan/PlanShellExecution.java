@@ -839,8 +839,9 @@ public final class PlanShellExecution
                                 ? "copilot-v1:"
                                 : limited ? "app-v1:source:" : "app-v1:")
                     + ref.id()
-                : document.goal().startsWith("review/v1/") ? "fixed-review:"+ref.id()
-                : workflow ? "review-v1:" + ref.id() : ref.id(),
+                : document.goal().startsWith("review/v1/")
+                    ? "fixed-review:" + ref.id()
+                    : workflow ? "review-v1:" + ref.id() : ref.id(),
             ref.sha256(),
             ref.id(),
             profile.revision(),
@@ -1000,10 +1001,11 @@ public final class PlanShellExecution
       return new PlanReviewWorkflow.Rules(
           List.of(doc), List.of(digest), 0, execution.maxInputBytes(), execution.maxOutputBytes());
     }
-    if(doc.goal().startsWith("review/v1/")){
-      if(!resolved.policy().grants().isEmpty() || !"plan-http".equals(resolved.profile().type()))
+    if (doc.goal().startsWith("review/v1/")) {
+      if (!resolved.policy().grants().isEmpty() || !"plan-http".equals(resolved.profile().type()))
         throw new DelegationProblem(Code.PROFILE_DENIED);
-      return PlanReviewWorkflow.rules(doc,1,0,execution.maxInputBytes(),execution.maxOutputBytes());
+      return PlanReviewWorkflow.rules(
+          doc, 1, 0, execution.maxInputBytes(), execution.maxOutputBytes());
     }
     int cap =
         Math.min(
@@ -1264,107 +1266,159 @@ public final class PlanShellExecution
   }
 
   /** The selected host alone connects this immutable manual plan to a parent slot. */
-  public record ReviewTicket(Review plan,String snapshot,String digest,String role,String account) {}
+  public record ReviewTicket(
+      Review plan, String snapshot, String digest, String role, String account) {}
 
-  public record ReviewSource(String id,String path,String digest,String text) {
-    @Override public String toString(){return "protected review source";}
+  public record ReviewSource(String id, String path, String digest, String text) {
+    @Override
+    public String toString() {
+      return "protected review source";
+    }
   }
 
   public void installReviewHost(dev.mikoto2000.rei.storage.ParentBoot boot) {
-    if(!boot.manages(database))throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    if (!boot.manages(database)) throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     administration.registerParentAuthority(boot);
   }
 
-  public ReviewTicket planReview(ReadingRun owner,String subject,String agent,String profile,
-      String task,List<String> paths,java.util.function.Consumer<List<ReviewSource>> verify){
+  public ReviewTicket planReview(
+      ReadingRun owner,
+      String subject,
+      String agent,
+      String profile,
+      String task,
+      List<String> paths,
+      java.util.function.Consumer<List<ReviewSource>> verify) {
     SubAgentRunner.requireShellDelegationOwner(owner);
-    var resolved=administration.external(agent,profile);
-    if(!subject.matches("review/v1/[0-9a-f]{64}") || !profile.equals(resolved.profile().id())
-        || !"plan-http".equals(resolved.profile().type()) || !resolved.policy().grants().isEmpty()
-        || dev.mikoto2000.rei.storage.ParentActivation.current()!=null)
+    var resolved = administration.external(agent, profile);
+    if (!subject.matches("review/v1/[0-9a-f]{64}")
+        || !profile.equals(resolved.profile().id())
+        || !"plan-http".equals(resolved.profile().type())
+        || !resolved.policy().grants().isEmpty()
+        || dev.mikoto2000.rei.storage.ParentActivation.current() != null)
       throw new DelegationProblem(Code.PROFILE_DENIED);
-    var binding=binding(resolved,owner);
-    var frozen=freeze(owner,resolved,binding,task,paths,null,subject);
-    verify.accept(reviewSources(disclosure.restore(owner,frozen.reference())));
-    var review=offer(owner,resolved,binding,frozen,null);
-    var attempt=ledger.inspect(PlanDisclosure.scope(owner),review.plan()).orElseThrow();
-    return new ReviewTicket(review,frozen.reference().encoded(),attempt.digest(),
-        resolved.role().definition().id(),binding.account());
+    var binding = binding(resolved, owner);
+    var frozen = freeze(owner, resolved, binding, task, paths, null, subject);
+    verify.accept(reviewSources(disclosure.restore(owner, frozen.reference())));
+    var review = offer(owner, resolved, binding, frozen, null);
+    var attempt = ledger.inspect(PlanDisclosure.scope(owner), review.plan()).orElseThrow();
+    return new ReviewTicket(
+        review,
+        frozen.reference().encoded(),
+        attempt.digest(),
+        resolved.role().definition().id(),
+        binding.account());
   }
 
-  private static List<ReviewSource> reviewSources(PlanDisclosure.Document document){
-    return document.sources().stream().map(s->new ReviewSource(s.referenceId(),s.path(),s.sha256(),s.content())).toList();
+  private static List<ReviewSource> reviewSources(PlanDisclosure.Document document) {
+    return document.sources().stream()
+        .map(s -> new ReviewSource(s.referenceId(), s.path(), s.sha256(), s.content()))
+        .toList();
   }
 
-  public List<ReviewSource> reviewSources(ReadingRun owner,String subject,ReviewTicket ticket,
-      String agent,String profile,boolean current,boolean prepare){
+  public List<ReviewSource> reviewSources(
+      ReadingRun owner,
+      String subject,
+      ReviewTicket ticket,
+      String agent,
+      String profile,
+      boolean current,
+      boolean prepare) {
     SubAgentRunner.requireShellDelegationOwner(owner);
-    var scope=PlanDisclosure.scope(owner);
-    String id=ticket.plan().plan();
-    var plan=ledger.protectedPlan(scope,id);
-    var saved=activations.previous(scope,id);
-    var attempt=ledger.inspect(scope,id).orElseThrow();
-    var ref=ProtectedDelegationSnapshots.Ref.parse(ticket.snapshot());
-    var doc=disclosure.restore(owner,ref);
-    if(!subject.startsWith("review/v1/") || !ledger.fixedReview(id)
-        || !ticket.digest().equals(attempt.digest()) || !ticket.plan().approval().equals(saved.approval())
-        || !plan.snapshotRef().equals(ref.id()) || !plan.snapshotDigest().equals(ref.sha256())
-        || !doc.goal().equals(subject) || !doc.agent().equals(agent) || !saved.agent().equals(agent)
-        || !saved.profile().equals(profile) || !owner.runId().equals(saved.run())
-        || !doc.run().equals(owner.runId()) || !plan.admissionKey().equals(owner.runId())
+    var scope = PlanDisclosure.scope(owner);
+    String id = ticket.plan().plan();
+    var plan = ledger.protectedPlan(scope, id);
+    var saved = activations.previous(scope, id);
+    var attempt = ledger.inspect(scope, id).orElseThrow();
+    var ref = ProtectedDelegationSnapshots.Ref.parse(ticket.snapshot());
+    var doc = disclosure.restore(owner, ref);
+    if (!subject.startsWith("review/v1/")
+        || !ledger.fixedReview(id)
+        || !ticket.digest().equals(attempt.digest())
+        || !ticket.plan().approval().equals(saved.approval())
+        || !plan.snapshotRef().equals(ref.id())
+        || !plan.snapshotDigest().equals(ref.sha256())
+        || !doc.goal().equals(subject)
+        || !doc.agent().equals(agent)
+        || !saved.agent().equals(agent)
+        || !saved.profile().equals(profile)
+        || !owner.runId().equals(saved.run())
+        || !doc.run().equals(owner.runId())
+        || !plan.admissionKey().equals(owner.runId())
         || !plan.payloadDigests().equals(List.of(ticket.plan().payloadDigest())))
       throw new DelegationProblem(Code.CONFLICT);
-    if(current){
-      var resolved=administration.external(agent,profile);
-      if(!doc.profile().equals(binding(resolved,owner)) || !ticket.role().equals(resolved.role().definition().id())
-          || !resolved.policy().grants().isEmpty() || !"plan-http".equals(resolved.profile().type()))
+    if (current) {
+      var resolved = administration.external(agent, profile);
+      if (!doc.profile().equals(binding(resolved, owner))
+          || !ticket.role().equals(resolved.role().definition().id())
+          || !resolved.policy().grants().isEmpty()
+          || !"plan-http".equals(resolved.profile().type()))
         throw new DelegationProblem(Code.PROFILE_REVOKED);
-      for(var source:doc.sources()){
-        if(!resolved.policy().permitsSource(source.path())) throw new DelegationProblem(Code.PROFILE_REVOKED);
-        permissions.recheckPlan("readFile",owner.projectRoot().resolve(source.path()).toString(),owner);
+      for (var source : doc.sources()) {
+        if (!resolved.policy().permitsSource(source.path()))
+          throw new DelegationProblem(Code.PROFILE_REVOKED);
+        permissions.recheckPlan(
+            "readFile", owner.projectRoot().resolve(source.path()).toString(), owner);
       }
-      permissions.recheckPlan(tool(resolved),ticket.plan().payloadDigest(),owner);
-      if(prepare){
-        try{approvals.prepareFixed(owner,approval(attempt,plan),saved.approval());}
-        catch(IllegalStateException e){throw new DelegationProblem(Code.APPROVAL_REQUIRED);}
-      }else approvals.requirePrepared(owner,approval(attempt,plan),saved.approval());
+      permissions.recheckPlan(tool(resolved), ticket.plan().payloadDigest(), owner);
+      if (prepare) {
+        try {
+          approvals.prepareFixed(owner, approval(attempt, plan), saved.approval());
+        } catch (IllegalStateException e) {
+          throw new DelegationProblem(Code.APPROVAL_REQUIRED);
+        }
+      } else approvals.requirePrepared(owner, approval(attempt, plan), saved.approval());
     }
     return reviewSources(doc);
   }
 
-  public void withReviewDecision(ReadingRun owner,ReviewTicket ticket,Runnable action){
-    var scope=PlanDisclosure.scope(owner);
-    var id=ticket.plan().plan();
-    approvals.withPreparedFence(owner,approval(ledger.inspect(scope,id).orElseThrow(),ledger.protectedPlan(scope,id)),
-        ticket.plan().approval(),action);
+  public void withReviewDecision(ReadingRun owner, ReviewTicket ticket, Runnable action) {
+    var scope = PlanDisclosure.scope(owner);
+    var id = ticket.plan().plan();
+    approvals.withPreparedFence(
+        owner,
+        approval(ledger.inspect(scope, id).orElseThrow(), ledger.protectedPlan(scope, id)),
+        ticket.plan().approval(),
+        action);
   }
 
-  public String runReview(ReadingRun owner,ReviewTicket ticket,Runnable current,
-      java.util.function.Consumer<String> validate){
-    var command=dev.mikoto2000.rei.storage.ParentActivation.current();
-    if(command==null || !command.subject().startsWith("review/v1/") || !command.child().equals(owner.runId()))
-      throw new DelegationProblem(Code.PROFILE_DENIED);
-    var scope=PlanDisclosure.scope(owner);
-    String id=ticket.plan().plan();
-    var activation=activations.get(scope,id);
+  public String runReview(
+      ReadingRun owner,
+      ReviewTicket ticket,
+      Runnable current,
+      java.util.function.Consumer<String> validate) {
+    var command = dev.mikoto2000.rei.storage.ParentActivation.current();
+    if (command == null
+        || !command.subject().startsWith("review/v1/")
+        || !command.child().equals(owner.runId())) throw new DelegationProblem(Code.PROFILE_DENIED);
+    var scope = PlanDisclosure.scope(owner);
+    String id = ticket.plan().plan();
+    var activation = activations.get(scope, id);
     current.run();
-    ledger.forParent(command).bindFixedReview(scope,id,activation.agent(),activation.profile(),ticket.digest());
-    var body=new java.util.concurrent.atomic.AtomicReference<String>();
-    execute(owner,id,null,current,null,text->{validate.accept(text);body.set(text);});
+    ledger
+        .forParent(command)
+        .bindFixedReview(scope, id, activation.agent(), activation.profile(), ticket.digest());
+    var body = new java.util.concurrent.atomic.AtomicReference<String>();
+    execute(
+        owner,
+        id,
+        null,
+        current,
+        null,
+        text -> {
+          validate.accept(text);
+          body.set(text);
+        });
     return java.util.Objects.requireNonNull(body.get());
   }
 
-  public SqliteDelegationLedger.Attempt reviewAttempt(ReadingRun owner,ReviewTicket ticket, boolean cancel) {
-    var scope=PlanDisclosure.scope(owner);
-    String id=ticket.plan().plan();
-    if(!ledger.fixedReview(id))throw new DelegationProblem(Code.CONFLICT);
-    if(cancel)ledger.stop(scope,id);
-    return ledger.inspect(scope,id).orElseThrow();
-  }
-
-  private Object execute(ReadingRun selected,String id,
-      dev.mikoto2000.rei.modeloptions.ModelCallReservation parentBudget,Runnable active,ReadingRun parent) {
-    return execute(selected,id,parentBudget,active,parent,null);
+  public SqliteDelegationLedger.Attempt reviewAttempt(
+      ReadingRun owner, ReviewTicket ticket, boolean cancel) {
+    var scope = PlanDisclosure.scope(owner);
+    String id = ticket.plan().plan();
+    if (!ledger.fixedReview(id)) throw new DelegationProblem(Code.CONFLICT);
+    if (cancel) ledger.stop(scope, id);
+    return ledger.inspect(scope, id).orElseThrow();
   }
 
   private Object execute(
@@ -1372,7 +1426,17 @@ public final class PlanShellExecution
       String id,
       dev.mikoto2000.rei.modeloptions.ModelCallReservation parentBudget,
       Runnable active,
-      ReadingRun parent,java.util.function.Consumer<String> validateReview) {
+      ReadingRun parent) {
+    return execute(selected, id, parentBudget, active, parent, null);
+  }
+
+  private Object execute(
+      ReadingRun selected,
+      String id,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation parentBudget,
+      Runnable active,
+      ReadingRun parent,
+      java.util.function.Consumer<String> validateReview) {
     var scope = PlanDisclosure.scope(selected);
     var command = dev.mikoto2000.rei.storage.ParentActivation.current();
     var ledger = command == null ? this.ledger : this.ledger.forParent(command);
@@ -1390,9 +1454,10 @@ public final class PlanShellExecution
     var frozen =
         disclosure.restore(
             owner, new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
-    boolean business=validateReview!=null;
-    if(business!=frozen.goal().startsWith("review/v1/") || business!=plan.planRef().startsWith("fixed-review:")
-        || business && (command==null || !command.subject().equals(frozen.goal())))
+    boolean business = validateReview != null;
+    if (business != frozen.goal().startsWith("review/v1/")
+        || business != plan.planRef().startsWith("fixed-review:")
+        || business && (command == null || !command.subject().equals(frozen.goal())))
       throw new DelegationProblem(Code.PROFILE_DENIED);
     if ((parentBudget == null
             ? java.util.Set.of("parent-run", "goal", "dag", "scheduler", "dot")
@@ -1454,7 +1519,7 @@ public final class PlanShellExecution
     if (command != null)
       command.requireProjection(() -> {
         recheck.run();
-        if(business)approvals.requirePrepared(owner,decision,activation.approval());
+        if (business) approvals.requirePrepared(owner, decision, activation.approval());
         else grants.withFence(standing, () -> {});
       });
     var counters =
@@ -1531,7 +1596,7 @@ public final class PlanShellExecution
                 });
     var outcomes =
         new ProtectedPlanOutcomes(
-            snapshots, scope, id, frozen, resolved.role().definition(), clock,validateReview);
+            snapshots, scope, id, frozen, resolved.role().definition(), clock, validateReview);
     Runnable currentPolicy =
         () -> {
           recheck.run();

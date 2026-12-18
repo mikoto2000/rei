@@ -1,7 +1,23 @@
 package dev.mikoto2000.rei.fixedreview;
 
-import static dev.mikoto2000.rei.fixedreview.Review.*;
-import static dev.mikoto2000.rei.fixedreview.ReviewHistory.*;
+import static dev.mikoto2000.rei.fixedreview.Review.Finding;
+import static dev.mikoto2000.rei.fixedreview.Review.Report;
+import static dev.mikoto2000.rei.fixedreview.Review.Source;
+import static dev.mikoto2000.rei.fixedreview.Review.Spec;
+import static dev.mikoto2000.rei.fixedreview.Review.allowed;
+import static dev.mikoto2000.rei.fixedreview.Review.check;
+import static dev.mikoto2000.rei.fixedreview.Review.current;
+import static dev.mikoto2000.rei.fixedreview.Review.field;
+import static dev.mikoto2000.rei.fixedreview.Review.hash;
+import static dev.mikoto2000.rei.fixedreview.Review.json;
+import static dev.mikoto2000.rei.fixedreview.Review.parse;
+import static dev.mikoto2000.rei.fixedreview.Review.valid;
+import static dev.mikoto2000.rei.fixedreview.ReviewHistory.Entry;
+import static dev.mikoto2000.rei.fixedreview.ReviewHistory.Index;
+import static dev.mikoto2000.rei.fixedreview.ReviewHistory.Job;
+import static dev.mikoto2000.rei.fixedreview.ReviewHistory.Link;
+import static dev.mikoto2000.rei.fixedreview.ReviewHistory.Version;
+import static dev.mikoto2000.rei.fixedreview.ReviewHistory.arguments;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.mikoto2000.rei.delegationplan.PlanShellExecution;
@@ -16,441 +32,650 @@ import dev.mikoto2000.rei.toolcontract.ParentCommands.Call;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.io.IOException;
 import java.time.Clock;
-import java.util.*;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 import javax.sql.DataSource;
 
 /** Explicit trusted installation only. No background worker, disclosure tool or fallback. */
 public final class ReviewService {
-  public record Selection(String project,String session,String root,String principal,long epoch,long expires,
-      String agent,String profile,String evaluator){}
-  @FunctionalInterface public interface Proposals{
-    String propose(DataSource source,String project,String root,String path,String baseline,String replacement)throws IOException;
+  public record Selection(
+      String project,
+      String session,
+      String root,
+      String principal,
+      long epoch,
+      long expires,
+      String agent,
+      String profile,
+      String evaluator) {}
+
+  @FunctionalInterface
+  public interface Proposals {
+    String propose(
+        DataSource source,
+        String project,
+        String root,
+        String path,
+        String baseline,
+        String replacement)
+        throws IOException;
   }
+
   private final ReviewHistory history;
   private final ParentBoot boot;
   private final PlanShellExecution plans;
   private final Clock clock;
-  private final Function<ReadingRun,Selection> host;
+  private final Function<ReadingRun, Selection> host;
   private final Proposals proposals;
 
-  public ReviewService(DataSource source,ParentBoot boot,PlanShellExecution plans,Clock clock,
-      Function<ReadingRun,Selection> host,Proposals proposals){
-    this.boot=boot;this.plans=plans;this.clock=clock;this.host=host;this.proposals=proposals;
+  public ReviewService(
+      DataSource source,
+      ParentBoot boot,
+      PlanShellExecution plans,
+      Clock clock,
+      Function<ReadingRun, Selection> host,
+      Proposals proposals) {
+    this.boot = boot;
+    this.plans = plans;
+    this.clock = clock;
+    this.host = host;
+    this.proposals = proposals;
     plans.installReviewHost(boot);
-    history=new ReviewHistory(source,boot);
+    history = new ReviewHistory(source, boot);
   }
 
-  private Selection select(ReadingRun owner){
+  private Selection select(ReadingRun owner) {
     SubAgentRunner.requireShellDelegationOwner(owner);
-    Selection choice=host.apply(owner);
-    allowed(choice!=null && owner.projectId().equals(choice.project()) && owner.conversationId().equals(choice.session())
-        && owner.projectRoot().toString().equals(choice.root()) && "local-shell".equals(choice.principal()));
+    Selection choice = host.apply(owner);
+    allowed(
+        choice != null
+            && owner.projectId().equals(choice.project())
+            && owner.conversationId().equals(choice.session())
+            && owner.projectRoot().toString().equals(choice.root())
+            && "local-shell".equals(choice.principal()));
     return choice;
   }
 
-  private void authorize(ReadingRun owner,Job job){
-    allowed(select(owner).equals(job.owner()) && job.owner().epoch()>0 && clock.millis()<job.owner().expires());
+  private void authorize(ReadingRun owner, Job job) {
+    allowed(
+        select(owner).equals(job.owner())
+            && job.owner().epoch() > 0
+            && clock.millis() < job.owner().expires());
   }
 
-  private void identify(ReadingRun owner,Job j){
-    var choice=select(owner);
-    allowed(choice.project().equals(j.owner().project()) && choice.session().equals(j.owner().session())
-        && choice.root().equals(j.owner().root()) && choice.principal().equals(j.owner().principal()));
+  private void identify(ReadingRun owner, Job j) {
+    var choice = select(owner);
+    allowed(
+        choice.project().equals(j.owner().project())
+            && choice.session().equals(j.owner().session())
+            && choice.root().equals(j.owner().root())
+            && choice.principal().equals(j.owner().principal()));
   }
 
-  private Entry latest(ReadingRun owner,String id,int rev){
-    var entry=history.latest(id,rev);
-    authorize(owner,entry.job());
+  private Entry latest(ReadingRun owner, String id, int rev) {
+    var entry = history.latest(id, rev);
+    authorize(owner, entry.job());
     return entry;
   }
 
-  private static ReadingRun child(ReadingRun selected,Job j){
-    return SubAgentRunner.shellDelegationOwner(selected,ParentActivation.reviewChild(j.parent()));
+  private static ReadingRun child(ReadingRun selected, Job j) {
+    return SubAgentRunner.shellDelegationOwner(selected, ParentActivation.reviewChild(j.parent()));
   }
 
-  private static Map<String,Object> summary(Entry e){
-    var out=new LinkedHashMap<String,Object>();
-    out.put("id",e.job().id());out.put("rev",e.job().rev());out.put("purpose",e.job().purpose());out.put("state",e.state());
-    if(e.ticket()!=null)out.put("attempt",e.ticket().plan().plan());
+  private static Map<String, Object> summary(Entry e) {
+    var out = new LinkedHashMap<String, Object>();
+    out.put("id", e.job().id());
+    out.put("rev", e.job().rev());
+    out.put("purpose", e.job().purpose());
+    out.put("state", e.state());
+    if (e.ticket() != null) out.put("attempt", e.ticket().plan().plan());
     return out;
   }
 
-  LegacyReviews.Archive legacy(ReadingRun owner,String id,LegacyReviews archive){
-    var chosen=select(owner);
-    allowed(chosen.epoch()>0 && clock.millis()<chosen.expires());
-    return archive.read(owner,id);
+  LegacyReviews.Archive legacy(ReadingRun owner, String id, LegacyReviews archive) {
+    var chosen = select(owner);
+    allowed(chosen.epoch() > 0 && clock.millis() < chosen.expires());
+    return archive.read(owner, id);
   }
 
-  Map<String,Object> request(ReadingRun owner,String key,Spec spec){
-    check(valid(key,128));
-    return history.exclusive(()->{
-      var choice=select(owner);
-      String id=hash(json(List.of("request",choice.project(),choice.session(),choice.principal(),key)));
-      return create(owner,id,key,spec,"REVIEW",null);
+  Map<String, Object> request(ReadingRun owner, String key, Spec spec) {
+    check(valid(key, 128));
+    return history.exclusive(() -> {
+      var choice = select(owner);
+      String id =
+          hash(
+              json(
+                  List.of("request", choice.project(), choice.session(), choice.principal(), key)));
+      return create(owner, id, key, spec, "REVIEW", null);
     });
   }
 
-  private Map<String,Object> create(ReadingRun owner,String id,String key,Spec spec,String purpose,Link from){
-    var choice=select(owner);
-    allowed(!spec.evaluation() || valid(choice.evaluator(),128) && !choice.agent().equals(choice.evaluator()));
-    if(history.head(id)>0){
-      var e=history.raw(id,1);
-      authorize(owner,e.job());history.verify(e);
-      current(e.job().spec().equals(spec) && Objects.equals(e.job().from(),from) && e.job().purpose().equals(purpose));
+  private Map<String, Object> create(
+      ReadingRun owner, String id, String key, Spec spec, String purpose, Link from) {
+    var choice = select(owner);
+    allowed(
+        !spec.evaluation()
+            || valid(choice.evaluator(), 128) && !choice.agent().equals(choice.evaluator()));
+    if (history.head(id) > 0) {
+      var e = history.raw(id, 1);
+      authorize(owner, e.job());
+      history.verify(e);
+      current(
+          e.job().spec().equals(spec)
+              && Objects.equals(e.job().from(), from)
+              && e.job().purpose().equals(purpose));
       return summary(e);
     }
-    var j=new Job(id,1,UUID.randomUUID().toString(),key,choice,spec,purpose,from,null);
-    authorize(owner,j);
+    var j = new Job(id, 1, UUID.randomUUID().toString(), key, choice, spec, purpose, from, null);
+    authorize(owner, j);
     return summary(history.start(j));
   }
 
-  private static List<Source> sources(List<ReviewSource> manifest){
-    return manifest.stream().map(s->new Source(s.id(),s.path(),s.digest(),s.text())).toList();
+  private static List<Source> sources(List<ReviewSource> manifest) {
+    return manifest.stream().map(s -> new Source(s.id(), s.path(), s.digest(), s.text())).toList();
   }
 
-  private List<Source> material(ReadingRun owner,Entry e,boolean prepare){
-    var j=e.job();
-    authorize(owner,j);
-    return sources(plans.reviewSources(child(owner,j),j.authority(),e.ticket(),j.agent(),j.owner().profile(),true,prepare));
+  private List<Source> material(ReadingRun owner, Entry e, boolean prepare) {
+    var j = e.job();
+    authorize(owner, j);
+    return sources(
+        plans.reviewSources(
+            child(owner, j),
+            j.authority(),
+            e.ticket(),
+            j.agent(),
+            j.owner().profile(),
+            true,
+            prepare));
   }
 
-  private record Document(Report report,List<Source> sources,String replacement,ReviewEvidence.Result evidence){
-    @Override public String toString(){return "protected review";}
+  private record Document(
+      Report report, List<Source> sources, String replacement, ReviewEvidence.Result evidence) {
+    @Override
+    public String toString() {
+      return "protected review";
+    }
   }
 
-  private List<Finding> preceding(ReadingRun owner, Job j){
-    if(j.rev()==1)return List.of();
-    var previous=history.raw(j.id(),j.rev()-1);
+  private List<Finding> preceding(ReadingRun owner, Job j) {
+    if (j.rev() == 1) return List.of();
+    var previous = history.raw(j.id(), j.rev() - 1);
     history.verify(previous);
     current(previous.image().equals(j.previous()));
-    return previous.result()==null?preceding(owner,previous.job()):read(owner,previous,false).report().findings();
+    return previous.result() == null
+        ? preceding(owner, previous.job())
+        : read(owner, previous, false).report().findings();
   }
 
-  private Document read(ReadingRun owner,Entry e,boolean requireActive){
-    var j=e.job();
-    var src=material(owner,e,false);
-    var proof=history.inspect(j);
+  private Document read(ReadingRun owner, Entry e, boolean requireActive) {
+    var j = e.job();
+    var src = material(owner, e, false);
+    var proof = history.inspect(e);
     current(!requireActive || proof.active());
-    var document=validate(j,src,preceding(owner,j),proof.value(),proof);
-    if(e.result()!=null)current(e.result().equals(version(j,document,e.result().change())));
+    var document = validate(j, src, preceding(owner, j), proof.value(), proof);
+    if (e.result() != null) current(e.result().equals(version(j, document, e.result().change())));
     return document;
   }
 
-  private Version version(Job j,Document doc,String change){
-    var result=doc.evidence();
-    var indexes=doc.report().findings().stream().map(f->new Index(f.id(),hash(json(f)),f.state(),f.discovered())).toList();
-    String changeHash=change==null?null:history.change(change,j,doc.sources().getFirst(),doc.replacement());
-    return new Version(result.reference(),result.digest(),result.operation(),result.tokens(),indexes,change,changeHash);
+  private Version version(Job j, Document doc, String change) {
+    var result = doc.evidence();
+    var indexes =
+        doc.report().findings().stream()
+            .map(f -> new Index(f.id(), hash(json(f)), f.state(), f.discovered()))
+            .toList();
+    String changeHash =
+        change == null
+            ? null
+            : history.change(change, j, doc.sources().getFirst(), doc.replacement());
+    return new Version(
+        result.reference(),
+        result.digest(),
+        result.operation(),
+        result.tokens(),
+        indexes,
+        change,
+        changeHash);
   }
 
-  private static Document validate(Job j,List<Source> src,List<Finding> old,String response,ReviewEvidence.Result proof){
-    if(j.purpose().equals("REVIEW"))
-      return new Document(ReviewReport.parse(j.id(),j.rev(),j.spec(),src,old,response),src,null,proof);
-    var body=parse(response,JsonNode.class);
-    ReviewReport.references(body,src);
-    check(body.path("findings").isArray() && body.path("findings").isEmpty()
-        && body.path("unverified").isArray() && body.path("unverified").isEmpty());
-    var items=body.path("proposals");
+  private static Document validate(
+      Job j, List<Source> src, List<Finding> old, String response, ReviewEvidence.Result proof) {
+    if (j.purpose().equals("REVIEW"))
+      return new Document(
+          ReviewReport.parse(j.id(), j.rev(), j.spec(), src, old, response), src, null, proof);
+    var body = parse(response, JsonNode.class);
+    ReviewReport.references(body, src);
+    check(
+        body.path("findings").isArray()
+            && body.path("findings").isEmpty()
+            && body.path("unverified").isArray()
+            && body.path("unverified").isEmpty());
+    var items = body.path("proposals");
     check(items.isArray());
-    String replacement=null;
-    if(j.purpose().equals("PROPOSE")){
-      check(items.size()==1 && src.size()==1);
-      var item=items.get(0);
-      var file=src.getFirst();
-      replacement=item.path("replacement").textValue();
-      check(file.path().equals(field(item,"path",512)) && file.digest().equals(field(item,"sha256",64))
-          && j.from().finding().equals(field(item,"finding",64))
-          && replacement!=null && !replacement.isBlank() && !replacement.equals(file.text()) && !replacement.contains("\0")
-          && replacement.getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=65536);
-    }else{
-      check(j.purpose().equals("EVALUATE") && items.isEmpty() && ("PASS "+j.from().digest()).equals(field(body,"conclusion",69)));
+    String replacement = null;
+    if (j.purpose().equals("PROPOSE")) {
+      check(items.size() == 1 && src.size() == 1);
+      var item = items.get(0);
+      var file = src.getFirst();
+      replacement = item.path("replacement").textValue();
+      check(
+          file.path().equals(field(item, "path", 512))
+              && file.digest().equals(field(item, "sha256", 64))
+              && j.from().finding().equals(field(item, "finding", 64))
+              && replacement != null
+              && !replacement.isBlank()
+              && !replacement.equals(file.text())
+              && !replacement.contains("\0")
+              && replacement.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 65536);
+    } else {
+      check(
+          j.purpose().equals("EVALUATE")
+              && items.isEmpty()
+              && ("PASS " + j.from().digest()).equals(field(body, "conclusion", 69)));
     }
-    return new Document(new Report(field(body,"conclusion",2048),List.of(),List.of()),src,replacement,proof);
+    return new Document(
+        new Report(field(body, "conclusion", 2048), List.of(), List.of()), src, replacement, proof);
   }
 
-  private static String followId(String purpose,Link link){return hash(json(List.of(purpose,link)));}
+  private static String followId(String purpose, Link link) {
+    return hash(json(List.of(purpose, link)));
+  }
 
-  private Entry original(ReadingRun owner,String purpose,Link link){
-    var original=latest(owner,link.id(),link.revision());
-    current(original.job().purpose().equals("REVIEW") && original.result()!=null
-        && original.result().digest().equals(link.digest()));
-    if("PROPOSE".equals(purpose)){
+  private Entry original(ReadingRun owner, String purpose, Link link) {
+    var original = latest(owner, link.id(), link.revision());
+    current(
+        original.job().purpose().equals("REVIEW")
+            && original.result() != null
+            && original.result().digest().equals(link.digest()));
+    if ("PROPOSE".equals(purpose)) {
       allowed(original.state().equals("ACCEPTED"));
-      evaluation(owner,original);
-    }else allowed(original.job().spec().evaluation() && original.state().equals("REVIEWABLE"));
+      evaluation(owner, original);
+    } else allowed(original.job().spec().evaluation() && original.state().equals("REVIEWABLE"));
     return original;
   }
 
-  private static Finding target(Document doc,Link link){
-    return doc.report().findings().stream().filter(f->f.id().equals(link.finding())
-        && Set.of("NEW","CONTINUING","CHANGED","REOPENED").contains(f.state())).findFirst()
-        .orElseThrow(()->new DelegationProblem(Code.PROFILE_DENIED));
+  private static Finding target(Document doc, Link link) {
+    return doc.report().findings().stream()
+        .filter(f ->
+            f.id().equals(link.finding())
+                && Set.of("NEW", "CONTINUING", "CHANGED", "REOPENED").contains(f.state()))
+        .findFirst()
+        .orElseThrow(() -> new DelegationProblem(Code.PROFILE_DENIED));
   }
 
-  Map<String,Object> follow(ReadingRun owner,String id,int rev,String digest,String finding,boolean evaluate){
-    String purpose=evaluate?"EVALUATE":"PROPOSE";
-    var link=new Link(id,rev,digest,finding);
-    return history.exclusive(()->{
-      var parent=original(owner,purpose,link);
-      var reviewed=read(owner,parent,true);
-      var spec=parent.job().spec();
-      var paths=evaluate?spec.paths():List.of(target(reviewed,link).path());
-      return create(owner,followId(purpose,link),purpose,new Spec(spec.kind(),spec.target(),paths,spec.criteria(),false),purpose,link);
+  Map<String, Object> follow(
+      ReadingRun owner, String id, int rev, String digest, String finding, boolean evaluate) {
+    String purpose = evaluate ? "EVALUATE" : "PROPOSE";
+    var link = new Link(id, rev, digest, finding);
+    return history.exclusive(() -> {
+      var parent = original(owner, purpose, link);
+      var reviewed = read(owner, parent, true);
+      var spec = parent.job().spec();
+      var paths = evaluate ? spec.paths() : List.of(target(reviewed, link).path());
+      return create(
+          owner,
+          followId(purpose, link),
+          purpose,
+          new Spec(spec.kind(), spec.target(), paths, spec.criteria(), false),
+          purpose,
+          link);
     });
   }
 
-  private Entry evaluation(ReadingRun owner,Entry parent){
-    if(!parent.job().spec().evaluation())return null;
-    var link=new Link(parent.job().id(),parent.job().rev(),parent.result().digest(),null);
-    String id=followId("EVALUATE",link);
-    allowed(history.head(id)==1);
-    var evaluator=latest(owner,id,1);
-    allowed(evaluator.state().equals("EVALUATED") && link.equals(evaluator.job().from())
-        && !evaluator.ticket().role().equals(parent.ticket().role()));
-    read(owner,evaluator,true);
+  private Entry evaluation(ReadingRun owner, Entry parent) {
+    if (!parent.job().spec().evaluation()) return null;
+    var link = new Link(parent.job().id(), parent.job().rev(), parent.result().digest(), null);
+    String id = followId("EVALUATE", link);
+    allowed(history.head(id) == 1);
+    var evaluator = latest(owner, id, 1);
+    allowed(
+        evaluator.state().equals("EVALUATED")
+            && link.equals(evaluator.job().from())
+            && !evaluator.ticket().role().equals(parent.ticket().role()));
+    read(owner, evaluator, true);
     return evaluator;
   }
 
-  private Document dependency(ReadingRun owner,Job job){
-    if(job.from()==null)return null;
-    var parent=original(owner,job.purpose(),job.from());
-    return read(owner,parent,true);
+  private Document dependency(ReadingRun owner, Job job) {
+    if (job.from() == null) return null;
+    var parent = original(owner, job.purpose(), job.from());
+    return read(owner, parent, true);
   }
 
-  private static void manifest(Job j,List<Source> files,Document dependency){
+  private static void manifest(Job j, List<Source> files, Document dependency) {
     current(files.stream().map(Source::path).toList().equals(j.spec().paths()));
-    if(dependency!=null){
-      if(j.purpose().equals("PROPOSE")){
-        var finding=target(dependency,j.from());
-        current(finding.digest().equals(files.getFirst().digest()) && finding.path().equals(files.getFirst().path()));
-      }else current(dependency.sources().equals(files));
+    if (dependency != null) {
+      if (j.purpose().equals("PROPOSE")) {
+        var finding = target(dependency, j.from());
+        current(
+            finding.digest().equals(files.getFirst().digest())
+                && finding.path().equals(files.getFirst().path()));
+      } else current(dependency.sources().equals(files));
     }
   }
 
-  private static String task(Job j,Document dependency){
-    String instruction=switch(j.purpose()){
-      case "EVALUATE"->"Independently evaluate the fixed review. Use conclusion and summary PASS followed by one space and the evaluated digest only with complete evidence. Review: "+json(dependency.report());
-      case "PROPOSE"->"Propose exactly one replacement in proposals with finding, path, sha256 and replacement. No execution. "+json(target(dependency,j.from()));
-      default->"Review only listed sources in order. Each finding requires referenceId, criterion, location (path:line), severity and message. Cite one unique quote per file. List unverified checks.";
-    };
-    return instruction+"\n"+j.purpose()+" "+json(j.spec())+" "+json(j.from());
+  private static String task(Job j, Document dependency) {
+    String instruction =
+        switch (j.purpose()) {
+          case "EVALUATE" ->
+              "Independently evaluate the fixed review. Use conclusion and summary PASS followed by one space and the evaluated digest only with complete evidence. Review: "
+                  + json(dependency.report());
+          case "PROPOSE" ->
+              "Propose exactly one replacement in proposals with finding, path, sha256 and replacement. No execution. "
+                  + json(target(dependency, j.from()));
+          default ->
+              "Review only listed sources in order. Each finding requires referenceId, criterion, location (path:line), severity and message. Cite one unique quote per file. List unverified checks.";
+        };
+    return instruction + "\n" + j.purpose() + " " + json(j.spec()) + " " + json(j.from());
   }
 
-  Map<String,Object> plan(ReadingRun owner,String id,int rev,String profile){
-    var draft=history.exclusive(()->{
-      var e=latest(owner,id,rev);
-      var j=e.job();
-      current(j.owner().profile().equals(profile));
-      if(e.ticket()!=null)return e;
-      current(e.state().equals("DRAFT"));
-      dependency(owner,j);
-      return history.save(e.transition("PLANNING"));
-    });
-    if(draft.ticket()!=null)return planned(draft);
-    var j=draft.job();
-    var dependency=history.exclusive(()->dependency(owner,j));
-    var ticket=plans.planReview(child(owner,j),j.authority(),j.agent(),profile,task(j,dependency),j.spec().paths(),
-        files->manifest(j,sources(files),dependency));
-    return history.exclusive(()->{
-      current(draft.equals(latest(owner,id,rev)));
-      dependency(owner,j);
-      if(dependency!=null && j.purpose().equals("EVALUATE"))
-        allowed(!ticket.role().equals(history.raw(j.from().id(),j.from().revision()).ticket().role()));
-      return planned(history.save(new Entry(j,draft.seq()+1,"WAITING_APPROVAL",ticket,null,null,null)));
+  Map<String, Object> plan(ReadingRun owner, String id, int rev, String profile) {
+    var draft =
+        history.exclusive(() -> {
+          var e = latest(owner, id, rev);
+          var j = e.job();
+          current(j.owner().profile().equals(profile));
+          if (e.ticket() != null) return e;
+          current(e.state().equals("DRAFT"));
+          dependency(owner, j);
+          return history.save(e.transition("PLANNING"));
+        });
+    if (draft.ticket() != null) return planned(draft);
+    var j = draft.job();
+    var dependency = history.exclusive(() -> dependency(owner, j));
+    var ticket =
+        plans.planReview(
+            child(owner, j),
+            j.authority(),
+            j.agent(),
+            profile,
+            task(j, dependency),
+            j.spec().paths(),
+            files -> manifest(j, sources(files), dependency));
+    return history.exclusive(() -> {
+      current(draft.equals(latest(owner, id, rev)));
+      dependency(owner, j);
+      if (dependency != null && j.purpose().equals("EVALUATE"))
+        allowed(
+            !ticket.role().equals(history.raw(j.from().id(), j.from().revision()).ticket().role()));
+      return planned(
+          history.save(
+              new Entry(j, draft.seq() + 1, "WAITING_APPROVAL", ticket, null, null, null)));
     });
   }
-  private static Map<String,Object> planned(Entry e){
-    var out=summary(e);
-    out.put("plan",e.ticket().plan());out.put("manifest",e.job().spec());
+
+  private static Map<String, Object> planned(Entry e) {
+    var out = summary(e);
+    out.put("plan", e.ticket().plan());
+    out.put("manifest", e.job().spec());
     return out;
   }
-  Map<String,Object> run(ReadingRun owner,String id,int rev,String plan){
-    var start=history.exclusive(()->{
-      var e=latest(owner,id,rev);
-      current(e.ticket()!=null && e.ticket().plan().plan().equals(plan));
-      if(e.result()!=null){
-        read(owner,e,true);
-        return new Start(e,List.of(),List.of());
-      }
-      current(e.state().equals("WAITING_APPROVAL"));
-      var j=e.job();
-      var dependency=dependency(owner,j);
-      var previous=preceding(owner,j);
-      var files=material(owner,e,true);
-      manifest(j,files,dependency);
-      return new Start(history.save(e.transition("RUNNING")),files,previous);
-    });
-    var entry=start.entry();
-    if(entry.result()!=null)return status(owner,id,rev,true);
-    var j=entry.job();
-    var ticket=entry.ticket();
-    var selection=j.owner();
-    try{
-      var activation=boot.open(selection.project(),selection.session(),j.parent(),j.slot(),j.authority(),()->{
-        current(entry.equals(latest(owner,id,rev)));
-        if(j.from()!=null)dependency(owner,j);
-      });
+
+  Map<String, Object> run(ReadingRun owner, String id, int rev, String plan) {
+    var start =
+        history.exclusive(() -> {
+          var e = latest(owner, id, rev);
+          current(e.ticket() != null && e.ticket().plan().plan().equals(plan));
+          if (e.result() != null) {
+            read(owner, e, true);
+            return new Start(e, List.of(), List.of());
+          }
+          current(e.state().equals("WAITING_APPROVAL"));
+          var j = e.job();
+          var dependency = dependency(owner, j);
+          var previous = preceding(owner, j);
+          var files = material(owner, e, true);
+          manifest(j, files, dependency);
+          return new Start(history.save(e.transition("RUNNING")), files, previous);
+        });
+    var entry = start.entry();
+    if (entry.result() != null) return status(owner, id, rev, true);
+    var j = entry.job();
+    var ticket = entry.ticket();
+    var selection = j.owner();
+    try {
+      var activation =
+          boot.open(
+              selection.project(),
+              selection.session(),
+              j.parent(),
+              j.slot(),
+              j.authority(),
+              () -> {
+                current(entry.equals(latest(owner, id, rev)));
+                if (j.from() != null) dependency(owner, j);
+              });
       activation.beforeModel();
-      var args=Map.of("agent",j.agent(),"task",j.authority(),"backendId","chatgpt-plan",
-          "accountRef",ticket.account(),"modelId",ticket.plan().model(),"sourceRefs",j.spec().paths(),"expectedOutput","fixed-review/v1");
-      activation.accept(j.authority(),List.of(new Call("review","delegateTask",json(args))),List.of());
-      activation.invoke(0,()->plans.runReview(child(owner,j),ticket,()->authorize(owner,j),
-        text->validate(j,start.sources(),start.old(),text,null)));
-    }catch(RuntimeException failure){
-      recordFailure(owner,entry);
+      var args = arguments(j, ticket);
+      activation.accept(
+          j.authority(), List.of(new Call("review", "delegateTask", json(args))), List.of());
+      activation.invoke(
+          0,
+          () ->
+              plans.runReview(
+                  child(owner, j),
+                  ticket,
+                  () -> authorize(owner, j),
+                  text -> validate(j, start.sources(), start.old(), text, null)));
+    } catch (RuntimeException failure) {
+      recordFailure(owner, entry);
       throw failure;
     }
-    return project(owner,id,rev);
+    return project(owner, id, rev);
   }
 
-  private record Start(Entry entry,List<Source> sources,List<Finding> old){}
+  private record Start(Entry entry, List<Source> sources, List<Finding> old) {}
 
-  private void recordFailure(ReadingRun owner,Entry expected){
-    var j=expected.job();
-    history.exclusive(()->{
-      var e=history.latest(j.id(),j.rev());
-      if(!expected.equals(e))return false;
-      var attempt=plans.reviewAttempt(child(owner,j),e.ticket(),false);
-      if(attempt.state()!=dev.mikoto2000.rei.storage.SqliteDelegationLedger.State.COMPLETE)
-        history.save(e.transition(attempt.state()==dev.mikoto2000.rei.storage.SqliteDelegationLedger.State.STOPPED?"FAILED":"HELD"));
+  private void recordFailure(ReadingRun owner, Entry expected) {
+    var j = expected.job();
+    history.exclusive(() -> {
+      var e = history.latest(j.id(), j.rev());
+      if (!expected.equals(e)) return false;
+      var attempt = plans.reviewAttempt(child(owner, j), e.ticket(), false);
+      if (attempt.state() != dev.mikoto2000.rei.storage.SqliteDelegationLedger.State.COMPLETE)
+        history.save(
+            e.transition(
+                attempt.state() == dev.mikoto2000.rei.storage.SqliteDelegationLedger.State.STOPPED
+                    ? "FAILED"
+                    : "HELD"));
       return true;
     });
   }
 
-  Map<String,Object> project(ReadingRun owner,String id,int rev){
-    history.exclusive(()->{
-      var e=latest(owner,id,rev);
-      if(e.result()!=null){read(owner,e,false);return e;}
+  Map<String, Object> project(ReadingRun owner, String id, int rev) {
+    history.exclusive(() -> {
+      var e = latest(owner, id, rev);
+      if (e.result() != null) {
+        read(owner, e, false);
+        return e;
+      }
       current(e.state().equals("RUNNING"));
-      var j=e.job();
-      var doc=read(owner,e,true);
-      manifest(j,doc.sources(),dependency(owner,j));
-      plans.withReviewDecision(child(owner,j),e.ticket(),()->{
-        authorize(owner,j);
-        String change=null;
-        if(j.purpose().equals("PROPOSE")){
-          var src=doc.sources().getFirst();
-          try{
-            change=proposals.propose(history.source,j.owner().project(),j.owner().root(),src.path(),src.text(),doc.replacement());
-            current(valid(change,128));
-          }catch(IOException failure){throw new DelegationProblem(Code.CONFLICT);}
-        }
-        String state=switch(j.purpose()){
-          case "PROPOSE"->"PROPOSED";
-          case "EVALUATE"->"EVALUATED";
-          default->"REVIEWABLE";
-        };
-        history.save(new Entry(j,e.seq()+1,state,e.ticket(),version(j,doc,change),null,null));
-      });
+      var j = e.job();
+      var doc = read(owner, e, true);
+      manifest(j, doc.sources(), dependency(owner, j));
+      plans.withReviewDecision(
+          child(owner, j),
+          e.ticket(),
+          () -> {
+            authorize(owner, j);
+            String change = null;
+            if (j.purpose().equals("PROPOSE")) {
+              var src = doc.sources().getFirst();
+              try {
+                change =
+                    proposals.propose(
+                        history.source,
+                        j.owner().project(),
+                        j.owner().root(),
+                        src.path(),
+                        src.text(),
+                        doc.replacement());
+                current(valid(change, 128));
+              } catch (IOException failure) {
+                throw new DelegationProblem(Code.CONFLICT);
+              }
+            }
+            String state =
+                switch (j.purpose()) {
+                  case "PROPOSE" -> "PROPOSED";
+                  case "EVALUATE" -> "EVALUATED";
+                  default -> "REVIEWABLE";
+                };
+            history.save(
+                new Entry(j, e.seq() + 1, state, e.ticket(), version(j, doc, change), null, null));
+          });
       return true;
     });
-    return status(owner,id,rev,true);
+    return status(owner, id, rev, true);
   }
 
-  Map<String,Object> accept(ReadingRun owner,String id,int rev,String digest){
-    return history.exclusive(()->{
-      var e=latest(owner,id,rev);
-      var j=e.job();
-      current(j.purpose().equals("REVIEW") && e.result()!=null && e.result().digest().equals(digest));
-      read(owner,e,true);
-      var evaluation=evaluation(owner,e);
-      String evaluated=evaluation==null?null:evaluation.result().digest();
-      String receipt=hash(json(Arrays.asList("human/v1",j.authority(),e.result(),evaluated)));
-      if(e.state().equals("ACCEPTED")){
+  Map<String, Object> accept(ReadingRun owner, String id, int rev, String digest) {
+    return history.exclusive(() -> {
+      var e = latest(owner, id, rev);
+      var j = e.job();
+      current(
+          j.purpose().equals("REVIEW") && e.result() != null && e.result().digest().equals(digest));
+      read(owner, e, true);
+      var evaluation = evaluation(owner, e);
+      String evaluated = evaluation == null ? null : evaluation.result().digest();
+      String receipt = hash(json(Arrays.asList("human/v1", j.authority(), e.result(), evaluated)));
+      if (e.state().equals("ACCEPTED")) {
         current(receipt.equals(e.receipt()));
-        return Map.of("receipt",receipt,"rev",rev);
+        return Map.of("receipt", receipt, "rev", rev);
       }
       current(e.state().equals("REVIEWABLE"));
-      plans.withReviewDecision(child(owner,j),e.ticket(),()->{
-        authorize(owner,j);
-        if(evaluation!=null)material(owner,evaluation,false);
-        history.save(new Entry(j,e.seq()+1,"ACCEPTED",e.ticket(),e.result(),receipt,evaluated));
-      });
-      return Map.of("receipt",receipt,"rev",rev);
+      plans.withReviewDecision(
+          child(owner, j),
+          e.ticket(),
+          () -> {
+            authorize(owner, j);
+            if (evaluation != null) material(owner, evaluation, false);
+            history.save(
+                new Entry(j, e.seq() + 1, "ACCEPTED", e.ticket(), e.result(), receipt, evaluated));
+          });
+      return Map.of("receipt", receipt, "rev", rev);
     });
   }
 
-  Map<String,Object> status(ReadingRun owner,String id,int rev,boolean detail){
-    int revision=rev==0?history.head(id):rev;
-    var raw=history.raw(id,revision);
-    identify(owner,raw.job());
-    var out=summary(raw);
-    try{
-      if(raw.ticket()!=null){
-        var attempted=plans.reviewAttempt(child(owner,raw.job()),raw.ticket(),false);
-        out.put("attemptState",attempted.state());
-        out.put("operations",attempted.operations().stream().map(op->Map.of(
-            "id",op.id(),"terminal",op.terminal(),"observed",op.observedTokens()==null?"UNKNOWN":op.observedTokens().toString())).toList());
-      }
-      return history.exclusive(()->{
+  Map<String, Object> status(ReadingRun owner, String id, int rev, boolean detail) {
+    int revision = rev == 0 ? history.head(id) : rev;
+    var raw = history.raw(id, revision);
+    identify(owner, raw.job());
+    var out = summary(raw);
+    boolean verified = false;
+    try {
+      history.exclusive(() -> {
         history.verify(raw);
-        authorize(owner,raw.job());
-        boolean head=history.head(id)==revision;
-        if(head)history.latest(id,revision);
-        out.put("current",head);
-        if(raw.result()!=null){
-          var doc=read(owner,raw,false);
-          if(raw.receipt()!=null && head && doc.evidence().active())evaluation(owner,raw);
-          out.put("active",doc.evidence().active());
-          out.put("digest",raw.result().digest());
-          out.put("findings",raw.result().findings());
-          if(detail){
-            if(raw.receipt()!=null)out.put("receipt",raw.receipt());
-            if(raw.result().change()!=null)out.put("change",raw.result().change());
-            out.put("report",doc.report());
+        return true;
+      });
+      verified = true;
+      if (raw.ticket() != null) {
+        var attempted = plans.reviewAttempt(child(owner, raw.job()), raw.ticket(), false);
+        out.put("attemptState", attempted.state());
+        out.put(
+            "operations",
+            attempted.operations().stream()
+                .map(op ->
+                    Map.of(
+                        "id",
+                        op.id(),
+                        "terminal",
+                        op.terminal(),
+                        "observed",
+                        op.observedTokens() == null ? "UNKNOWN" : op.observedTokens().toString()))
+                .toList());
+      }
+      return history.exclusive(() -> {
+        history.verify(raw);
+        authorize(owner, raw.job());
+        boolean head = history.head(id) == revision;
+        if (head) history.latest(id, revision);
+        out.put("current", head);
+        if (raw.result() != null) {
+          var doc = read(owner, raw, false);
+          if (raw.receipt() != null && head && doc.evidence().active()) evaluation(owner, raw);
+          out.put("active", doc.evidence().active());
+          out.put("digest", raw.result().digest());
+          out.put("findings", raw.result().findings());
+          if (detail) {
+            if (raw.receipt() != null) out.put("receipt", raw.receipt());
+            if (raw.result().change() != null) out.put("change", raw.result().change());
+            out.put("report", doc.report());
           }
         }
         return out;
       });
-    }catch(RuntimeException incomplete){
-      var limited=summary(raw);
-      limited.put("state","HELD");limited.put("proof","UNVERIFIED");
-      limited.put("operations",out.getOrDefault("operations","UNKNOWN"));
+    } catch (RuntimeException incomplete) {
+      var limited = summary(raw);
+      limited.put("state", "HELD");
+      limited.put("proof", "UNVERIFIED");
+      if (verified && raw.result() != null && raw.result().tokens() != null)
+        limited.put("lastObserved", raw.result().tokens());
+      limited.put("operations", out.getOrDefault("operations", "UNKNOWN"));
       return limited;
     }
   }
 
-  Map<String,Object> stop(ReadingRun owner,String id,int rev){
-    var e=history.raw(id,rev);
-    var j=e.job();
-    identify(owner,j);
-    close(owner,e);
-    return history.exclusive(()->{
-      var now=history.raw(id,rev);
+  Map<String, Object> stop(ReadingRun owner, String id, int rev) {
+    var e = history.raw(id, rev);
+    var j = e.job();
+    identify(owner, j);
+    close(owner, e);
+    return history.exclusive(() -> {
+      var now = history.raw(id, rev);
       history.verify(now);
-      if(now.state().equals("CANCELLED") || now.receipt()!=null)return summary(now);
+      if (now.state().equals("CANCELLED") || now.receipt() != null) return summary(now);
       return summary(history.save(now.transition("CANCELLED")));
     });
   }
 
-  private void close(ReadingRun owner,Entry e){
-    var j=e.job();
-    boot.stopBeforeOpen(j.owner().project(),j.owner().session(),j.parent(),j.slot(),j.authority());
-    if(e.ticket()!=null && e.result()==null)plans.reviewAttempt(child(owner,j),e.ticket(),true);
+  private void close(ReadingRun owner, Entry e) {
+    var j = e.job();
+    boot.stopBeforeOpen(
+        j.owner().project(), j.owner().session(), j.parent(), j.slot(), j.authority());
+    if (e.ticket() != null && e.result() == null)
+      plans.reviewAttempt(child(owner, j), e.ticket(), true);
   }
 
-  Map<String,Object> rerun(ReadingRun owner,String id,int rev,String key,Spec spec){
-    check(valid(key,128) && rev>0 && rev<16);
-    var prior=history.exclusive(()->{
-      if(history.head(id)==rev+1){
-        var next=latest(owner,id,rev+1);
-        current(next.job().delivery().equals(key) && next.job().spec().equals(spec));
-        return next;
-      }
-      var e=latest(owner,id,rev);
-      current(e.job().purpose().equals("REVIEW") && !e.job().delivery().equals(key)
-          && !Set.of("PLANNING","RUNNING","HELD").contains(e.state()));
-      if(e.result()!=null)read(owner,e,false);
-      return e;
-    });
-    if(prior.job().rev()!=rev)return summary(prior);
-    close(owner,prior);
-    return history.exclusive(()->{
-      current(prior.equals(latest(owner,id,rev)));
+  Map<String, Object> rerun(ReadingRun owner, String id, int rev, String key, Spec spec) {
+    check(valid(key, 128) && rev > 0 && rev < 16);
+    var prior =
+        history.exclusive(() -> {
+          if (history.head(id) == rev + 1) {
+            var next = latest(owner, id, rev + 1);
+            current(next.job().delivery().equals(key) && next.job().spec().equals(spec));
+            return next;
+          }
+          var e = latest(owner, id, rev);
+          current(
+              e.job().purpose().equals("REVIEW")
+                  && !e.job().delivery().equals(key)
+                  && !Set.of("PLANNING", "RUNNING", "HELD").contains(e.state()));
+          if (e.result() != null) read(owner, e, false);
+          return e;
+        });
+    if (prior.job().rev() != rev) return summary(prior);
+    close(owner, prior);
+    return history.exclusive(() -> {
+      current(prior.equals(latest(owner, id, rev)));
       current(!boot.reviewActive(prior.job().key()));
-      if(prior.result()!=null)read(owner,prior,false);
-      Job j=new Job(id,rev+1,UUID.randomUUID().toString(),key,select(owner),spec,"REVIEW",null,prior.image());
+      if (prior.result() != null) read(owner, prior, false);
+      Job j =
+          new Job(
+              id,
+              rev + 1,
+              UUID.randomUUID().toString(),
+              key,
+              select(owner),
+              spec,
+              "REVIEW",
+              null,
+              prior.image());
       return summary(history.start(j));
     });
   }

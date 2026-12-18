@@ -28,11 +28,25 @@ class ExternalReviewHistoryTest {
     var old = repository();
     var path = root.toRealPath();
     old.start(owner(), "old", path, "note.txt", null);
-    var finding = new ExternalAgentFinding(
-        ExternalAgentFinding.Severity.high, "title", "reason", "fix", "note.txt");
-    old.finish("project", "old", new ExternalAgentResult(
-        ExternalAgentResult.Status.SUCCESS, "reviewed", List.of(finding), List.of(),
-        1, 0, "", "old", UUID.randomUUID().toString(), null, "saved-change", null));
+    var finding =
+        new ExternalAgentFinding(
+            ExternalAgentFinding.Severity.high, "title", "reason", "fix", "note.txt");
+    old.finish(
+        "project",
+        "old",
+        new ExternalAgentResult(
+            ExternalAgentResult.Status.SUCCESS,
+            "reviewed",
+            List.of(finding),
+            List.of(),
+            1,
+            0,
+            "",
+            "old",
+            UUID.randomUUID().toString(),
+            null,
+            "saved-change",
+            null));
     old.startContinuation(owner(), "pending", path, "note.txt", "old");
     var reopened = repository();
     var saved = reopened.get("project", "old");
@@ -43,18 +57,21 @@ class ExternalReviewHistoryTest {
     assertEquals("saved-change", saved.result().changeSetId());
     assertEquals("old", reopened.get("project", "pending").previousId());
     assertTrue(reopened.continuationAttempted("old"));
-    assertThrows(IllegalArgumentException.class,
+    assertThrows(
+        IllegalArgumentException.class,
         () -> reopened.startContinuation(owner(), "again", path, "note.txt", "old"));
     assertEquals(2, reopened.list("project").size());
-    var history=new dev.mikoto2000.rei.fixedreview.LegacyReviews(reopened,(run,item)->run.runId().equals(item.runId()));
-    var archived=history.read(owner(),"old");
-    assertEquals("old",archived.id());
-    assertEquals("saved-change",archived.change());
-    assertEquals("legacy:old:1",archived.findings().getFirst().id());
+    var history =
+        new dev.mikoto2000.rei.fixedreview.LegacyReviews(
+            reopened, (run, item) -> run.runId().equals(item.runId()));
+    var archived = history.read(owner(), "old");
+    assertEquals("old", archived.id());
+    assertEquals("saved-change", archived.change());
+    assertEquals("legacy:old:1", archived.findings().getFirst().id());
     assertTrue(archived.continuationClaimed());
-    assertEquals(archived,history.read(owner(),"old"));
-    var unknown=new dev.mikoto2000.rei.fixedreview.LegacyReviews(reopened,(run,item)->false);
-    assertThrows(IllegalArgumentException.class,()->unknown.read(owner(),"old"));
+    assertEquals(archived, history.read(owner(), "old"));
+    var unknown = new dev.mikoto2000.rei.fixedreview.LegacyReviews(reopened, (run, item) -> false);
+    assertThrows(IllegalArgumentException.class, () -> unknown.read(owner(), "old"));
   }
 
   /** 教材について、残る委譲状態の保存を伝えることを確認する。 */
