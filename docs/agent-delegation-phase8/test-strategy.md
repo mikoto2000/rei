@@ -125,3 +125,7 @@ R61b では evaluation 節を丸ごと省略した旧設定でも preferred と�
 ## C4 の追加回帰
 
 [R88〜R92 の検証記録](implementation-progress/review-r88-r92-verification.md) の反例を維持する。件数だけでなく同じ件数の別内容、版の欠落、取消後の片側復元、キューと入場の間、否定的な検証の再配送、POLL と HOST の最終枠を試験する。長期評価は [#704](https://github.com/mikoto2000/rei/issues/704) で追跡する。
+
+## 8-E の実測
+
+E1・E2・A3・CX の製品試験、障害注入、台帳の件数照合と残る制限は [8-E の記録](implementation-progress/phase-08-e-verification.md) を参照。

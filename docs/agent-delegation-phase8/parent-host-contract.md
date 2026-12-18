@@ -68,3 +68,7 @@ Goal Host の起票・停止は [R73](implementation-progress/review-r73-r77.md#
 ## Dot の受付と再開
 
 [R88〜R91](implementation-progress/review-r88-r92.md) の順序を適用する。claim の独立保存は定員審査後の S transaction 末尾、実行権の公開は確定後。親の再開は queue、ADMITTED、enter の各境界で照合する。timer 取消の観測は C transaction 内で生存権限の失効だけを行い、Host ロック取得や DB 呼出しを禁止する。
+
+## 固定資料レビューの手動受付
+
+Grant を使わない一件の手動 slot、選択世代の再確認、既存停止フェンスの使用条件は [8-E の記録](implementation-progress/phase-08-e.md) を参照。

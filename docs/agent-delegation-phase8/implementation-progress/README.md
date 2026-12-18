@@ -19,4 +19,5 @@
 | R88〜R92 | 受付拒否、再開、検証版、所有者、長期評価 | [現行契約と四 Caller](review-r88-r92.md)・[検証と判定](review-r88-r92-verification.md) |
 | 8-D | 制御 RPC での一件開示。実機契約は PARTIAL、実環境 NOT READY | [実装](phase-08-d.md)・[検証](phase-08-d-verification.md) |
 | R93〜R97 | 復元と診断、期限短縮、RPC の世代照合。8-D 全体 PARTIAL、実環境 NOT READY | [実装と判断](review-r93-r97.md)・[再検証](review-r93-r97-verification.md) |
-| 8-E 以降 | 未着手 | [分割計画](../implementation-roadmap.md) |
+| 8-E | 信頼済み Host・手動 Plan HTTP の固定一組。実環境 NOT READY | [実装と操作](phase-08-e.md)・[検証と判定](phase-08-e-verification.md) |
+| 8-F 以降 | 未着手 | [分割計画](../implementation-roadmap.md) |

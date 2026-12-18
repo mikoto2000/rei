@@ -141,3 +141,7 @@ S 内の論理名には delegation_ を付与する案。ID はホスト発行�
 ## 固定 Dot の保存境界
 
 [R91 の保存点と照合手順](implementation-progress/review-r88-r92.md#r91-部分確定と運用) と [R89 の対応表](implementation-progress/review-r88-r92.md#許容する対応) を使う。storage.db と同階層の .dot-host-* は再利用防止用に別途保持し、DB を戻しても巻き戻さない。schema 39 の既存列を使い、旧版の独立証跡が欠ける行を再構成しない。保持期限が過ぎても未確認の発行を解放しない。
+
+## 固定資料の版と受領
+
+C の review_jobs / review_events と読取 view、S schema 40、保護結果の検証と片側復元時の制限は [8-E の記録](implementation-progress/phase-08-e.md) を参照。
