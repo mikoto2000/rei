@@ -126,14 +126,62 @@ public final class SqliteDelegationLedger
   }
 
   private final ParentActivation.Command parent;
+  private final HostDisclosure disclosure;
+
+  public void registerResponseScope(String payer) {
+    HostDisclosure.configure(database, payer);
+  }
+
+  public SqliteDelegationLedger forDisclosure(
+      ParentActivation root,
+      Lease lease,
+      java.time.Clock clock,
+      String instance,
+      String payer,
+      String digest,
+      long deadline) {
+    if (parent != null || disclosure != null) throw refused("Cannot delegate a disclosure");
+    return new SqliteDelegationLedger(
+        database,
+        null,
+        new HostDisclosure(database, root, lease, clock, instance, payer, digest, deadline));
+  }
+
+  public HostDisclosure disclosure() {
+    return java.util.Objects.requireNonNull(disclosure);
+  }
+
+  void claimResponse(HostDisclosure original, Lease lease, String digest, Instant now) {
+    if (disclosure != original) throw refused("Missing source ownership");
+    attemptHeld(
+        lease.attempt(),
+        c -> {
+          var row = owned(c, lease.scope(), lease.attempt());
+          if (!current(row, lease, now)
+              || row.grant() != null
+              || row.approval() == null
+              || GrantBook.limit(c, row.exposureScope()) > 0)
+            throw refused("Missing response reservation");
+          GrantReservations.enforce(database, c, row.exposureScope(), row.id(), true);
+          requireManagedReceipts(c, row, now);
+          original.claim(c, digest, now.toEpochMilli());
+          return null;
+        });
+  }
 
   public SqliteDelegationLedger(StorageDatabase database) {
     this(database, null);
   }
 
   private SqliteDelegationLedger(StorageDatabase database, ParentActivation.Command parent) {
+    this(database, parent, null);
+  }
+
+  private SqliteDelegationLedger(
+      StorageDatabase database, ParentActivation.Command parent, HostDisclosure disclosure) {
     this.database = database;
     this.parent = parent;
+    this.disclosure = disclosure;
   }
 
   public SqliteDelegationLedger forParent(ParentActivation.Command command) {
@@ -141,6 +189,7 @@ public final class SqliteDelegationLedger
   }
 
   private <T> T startFence(java.util.function.Supplier<T> work) {
+    if (disclosure != null) return disclosure.guard(() -> database.withWriterLock(work));
     return parent == null
         ? database.withWriterLock(work)
         : parent.fenced(() -> database.withWriterLock(work));
@@ -150,18 +199,30 @@ public final class SqliteDelegationLedger
     return parent == null ? attemptHeld(id, work) : parent.fenced(() -> attemptHeld(id, work));
   }
 
+  private <T> T hostTransition(String id, StorageDatabase.Work<T> work) {
+    return hostTransition(id, null, work);
+  }
+
+  private <T> T hostTransition(
+      String id, HostState.Observation notice, StorageDatabase.Work<T> work) {
+    return database.transaction(
+        HostState.transition(database, id, null, false, disclosure != null, notice, work));
+  }
+
   private <T> T attemptHeld(String id, StorageDatabase.Work<T> work) {
     if (parent != null) parent.requireScope();
-    return database.transaction(c -> {
-      if (parent != null) parent.check(c, id);
-      else
-        try (var s =
-                statement(c, "SELECT 1 FROM delegation_parent_admissions WHERE attempt=?", id);
-            var r = s.executeQuery()) {
-          if (r.next()) throw refused("Original parent authority required");
-        }
-      return work.run(c);
-    });
+    return hostTransition(
+        id,
+        c -> {
+          if (parent != null) parent.check(c, id);
+          else
+            try (var s =
+                    statement(c, "SELECT 1 FROM delegation_parent_admissions WHERE attempt=?", id);
+                var r = s.executeQuery()) {
+              if (r.next()) throw refused("Original parent authority required");
+            }
+          return work.run(c);
+        });
   }
 
   public Attempt prepareParent(
@@ -825,6 +886,11 @@ public final class SqliteDelegationLedger
         db -> {
           var row = owned(db, lease.scope(), lease.attempt());
           requireAllowed(db, row.exposureScope());
+          if (GrantBook.count(
+                  db,
+                  "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",
+                  row.id())
+              != 0) throw refused("Single turn cannot renew its lease");
           if (!current(row, lease, now)) throw refused("Lease is not current");
           requireStillGranted(db, row, now);
           long until = Math.min(now.plus(duration).toEpochMilli(), row.deadline());
@@ -966,6 +1032,13 @@ public final class SqliteDelegationLedger
     });
   }
 
+  public java.util.Map<String, String> hostStatus(Scope scope, String id) {
+    return database.read(c -> {
+      owned(c, scope, id);
+      return HostReceipts.status(database, c, id);
+    });
+  }
+
   public record AppSession(
       String operation,
       String instance,
@@ -1022,38 +1095,47 @@ public final class SqliteDelegationLedger
     database.withWriterLock(() -> {
       approvalFence.accept(() -> {
         requireLiveLease(lease, clock.instant());
-        database.transaction(db -> {
-          var row = owned(db, lease.scope(), lease.attempt());
-          if (!current(row, lease, clock.instant()))
-            throw refused("App Server has no current lease");
-          var ops = operations(db, row.id());
-          if (ops.size() != 1 || ops.getFirst().terminal())
-            throw refused("Missing active operation");
-          var op = ops.getFirst().id();
-          switch (method) {
-            case "launch" ->
-                requireChanged(
-                    update(
-                        db,
-                        "INSERT INTO delegation_app_sessions(operation,instance,stage) SELECT ?,?,'LAUNCH' FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:%'",
-                        op,
-                        instance,
-                        row.id()));
-            case "thread/start", "turn/start" -> {
-              boolean thread = "thread/start".equals(method);
-              requireChanged(
-                  update(
-                      db,
-                      "UPDATE delegation_app_sessions SET stage=? WHERE operation=? AND instance=? AND stage=?",
-                      thread ? "THREAD_INTENT" : "TURN_INTENT",
-                      op,
-                      instance,
-                      thread ? "LAUNCH" : "THREAD"));
-            }
-            default -> throw refused("Unsupported App Server handoff");
-          }
-          return null;
-        });
+        hostTransition(
+            lease.attempt(),
+            db -> {
+              var row = owned(db, lease.scope(), lease.attempt());
+              requireObservationOwner(db, lease, instance);
+              if (!current(row, lease, clock.instant()))
+                throw refused("App Server has no current lease");
+              var ops = operations(db, row.id());
+              if (ops.size() != 1 || ops.getFirst().terminal())
+                throw refused("Missing active operation");
+              var op = ops.getFirst().id();
+              switch (method) {
+                case "launch" ->
+                    requireChanged(
+                        update(
+                            db,
+                            "INSERT INTO delegation_app_sessions(operation,instance,stage) SELECT ?,?,'LAUNCH' FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:%'",
+                            op,
+                            instance,
+                            row.id()));
+                case "thread/start", "turn/start" -> {
+                  boolean thread = "thread/start".equals(method);
+                  requireChanged(
+                      update(
+                          db,
+                          "UPDATE delegation_app_sessions SET stage=? WHERE operation=? AND instance=? AND stage=?",
+                          thread ? "THREAD_INTENT" : "TURN_INTENT",
+                          op,
+                          instance,
+                          thread ? "LAUNCH" : "THREAD"));
+                }
+                default -> throw refused("Unsupported App Server handoff");
+              }
+              return null;
+            });
+        if (disclosure != null)
+          database.read(c -> {
+            var row = owned(c, lease.scope(), lease.attempt());
+            HostReceipts.requireScope(database, c, row.exposureScope());
+            return null;
+          });
         requireLiveLease(lease, clock.instant());
         submit.run();
       });
@@ -1062,46 +1144,57 @@ public final class SqliteDelegationLedger
   }
 
   /** Observations may arrive after a stop. They cannot change an attempt's lease or adoption. */
+  private void requireObservationOwner(Connection c, Lease lease, String instance)
+      throws SQLException {
+    if ((disclosure != null || HostReceipts.source(c, lease.attempt()))
+        && (disclosure == null || !disclosure.owns(lease, instance)))
+      throw refused("Missing source ownership");
+  }
+
   public void appReceipt(Lease lease, String instance, String method, String id) {
     if (id == null || !id.matches("[A-Za-z0-9_-]{1,128}")) throw refused("Invalid runtime ID");
-    database.transaction(db -> {
-      owned(db, lease.scope(), lease.attempt());
-      final String owner =
-          " AND instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)";
-      int changed =
-          switch (method) {
-            case "thread/start" ->
-                update(
-                    db,
-                    "UPDATE delegation_app_sessions SET stage='THREAD',thread=? WHERE stage='THREAD_INTENT'"
-                        + owner,
-                    id,
-                    instance,
-                    lease.attempt(),
-                    lease.epoch());
-            case "turn/start" ->
-                update(
-                    db,
-                    "UPDATE delegation_app_sessions SET stage='TURN',turn=? WHERE stage='TURN_INTENT'"
-                        + owner,
-                    id,
-                    instance,
-                    lease.attempt(),
-                    lease.epoch());
-            case "turn/interrupt" ->
-                update(
-                    db,
-                    "UPDATE delegation_app_sessions SET interrupt_requested=1 WHERE stage='TURN' AND interrupt_requested=0 AND turn=?"
-                        + owner,
-                    id,
-                    instance,
-                    lease.attempt(),
-                    lease.epoch());
-            default -> throw refused("Unsupported receipt");
-          };
-      requireChanged(changed);
-      return null;
-    });
+    hostTransition(
+        lease.attempt(),
+        "turn/interrupt".equals(method) ? new HostState.Observation(null) : null,
+        db -> {
+          owned(db, lease.scope(), lease.attempt());
+          requireObservationOwner(db, lease, instance);
+          final String owner =
+              " AND instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)";
+          int changed =
+              switch (method) {
+                case "thread/start" ->
+                    update(
+                        db,
+                        "UPDATE delegation_app_sessions SET stage='THREAD',thread=? WHERE stage='THREAD_INTENT'"
+                            + owner,
+                        id,
+                        instance,
+                        lease.attempt(),
+                        lease.epoch());
+                case "turn/start" ->
+                    update(
+                        db,
+                        "UPDATE delegation_app_sessions SET stage='TURN',turn=? WHERE stage='TURN_INTENT'"
+                            + owner,
+                        id,
+                        instance,
+                        lease.attempt(),
+                        lease.epoch());
+                case "turn/interrupt" ->
+                    update(
+                        db,
+                        "UPDATE delegation_app_sessions SET interrupt_requested=1 WHERE stage='TURN' AND interrupt_requested=0 AND turn=?"
+                            + owner,
+                        id,
+                        instance,
+                        lease.attempt(),
+                        lease.epoch());
+                default -> throw refused("Unsupported receipt");
+              };
+          requireChanged(changed);
+          return null;
+        });
   }
 
   /** Partial usage and runtime status are observations, independent of liability and adoption. */
@@ -1112,32 +1205,36 @@ public final class SqliteDelegationLedger
             && !java.util.Set.of("completed", "interrupted", "failed").contains(terminal)
         || item != null && !item.matches("[A-Za-z0-9_-]{1,128}"))
       throw refused("Invalid runtime observation");
-    database.transaction(db -> {
-      owned(db, lease.scope(), lease.attempt());
-      requireChanged(
-          update(
-              db,
-              """
-              UPDATE delegation_app_sessions SET
-                observed_tokens=CASE WHEN ? IS NULL THEN observed_tokens ELSE MAX(COALESCE(observed_tokens,0),?) END,
-                terminal_status=COALESCE(terminal_status,?), final_item=COALESCE(final_item,?)
-              WHERE instance=? AND stage='TURN' AND (terminal_status IS NULL OR ? IS NULL OR terminal_status=?)
-                AND (final_item IS NULL OR ? IS NULL OR final_item=?)
-                AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)
-              """,
-              tokens,
-              tokens,
-              terminal,
-              item,
-              instance,
-              terminal,
-              terminal,
-              item,
-              item,
-              lease.attempt(),
-              lease.epoch()));
-      return null;
-    });
+    hostTransition(
+        lease.attempt(),
+        new HostState.Observation(tokens),
+        db -> {
+          owned(db, lease.scope(), lease.attempt());
+          requireObservationOwner(db, lease, instance);
+          requireChanged(
+              update(
+                  db,
+                  """
+                  UPDATE delegation_app_sessions SET
+                    observed_tokens=CASE WHEN ? IS NULL THEN observed_tokens ELSE MAX(COALESCE(observed_tokens,0),?) END,
+                    terminal_status=COALESCE(terminal_status,?), final_item=COALESCE(final_item,?)
+                  WHERE instance=? AND stage='TURN' AND (terminal_status IS NULL OR ? IS NULL OR terminal_status=?)
+                    AND (final_item IS NULL OR ? IS NULL OR final_item=?)
+                    AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)
+                  """,
+                  tokens,
+                  tokens,
+                  terminal,
+                  item,
+                  instance,
+                  terminal,
+                  terminal,
+                  item,
+                  item,
+                  lease.attempt(),
+                  lease.epoch()));
+          return null;
+        });
   }
 
   /** Applies the single-operation adapter's pinned registration and model before handoff. */
@@ -1336,6 +1433,20 @@ public final class SqliteDelegationLedger
           requireStillGranted(db, row, now);
           int cap = requireAllowed(db, row.exposureScope());
           requireManagedReceipts(db, row, now);
+          boolean source =
+              GrantBook.count(
+                      db,
+                      "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",
+                      row.id())
+                  == 1;
+          if (source != (disclosure != null)) throw refused("Disclosure owner required");
+          if (HostDisclosure.dedicated(db, row.exposureScope())) {
+            if (!source || ordinal != 1) throw refused("Dedicated route");
+            HostDisclosure.capacity(db, row.exposureScope(), false);
+            HostReceipts.requireScope(database, db, row.exposureScope());
+            disclosure.verify(db, "RESERVED");
+            cap = 1;
+          } else if (source) throw refused("Response exposure unavailable");
           var allowed = payloads(row);
           var operations = operations(db, row.id());
           if (ordinal <= 0
@@ -1442,61 +1553,82 @@ public final class SqliteDelegationLedger
       Lease lease, String operation, String resultRef, Long tokens, Instant now) {
     requireReference(resultRef);
     if (tokens != null && tokens < 0) throw new IllegalArgumentException("Negative usage");
-    return database.transaction(db -> {
-      var row = owned(db, lease.scope(), lease.attempt());
-      var existing =
-          operations(db, row.id()).stream()
-              .filter(op -> op.id().equals(operation))
-              .findFirst()
-              .orElseThrow(() -> refused("Operation unavailable"));
-      boolean journal =
-          GrantBook.limit(db, row.exposureScope()) > 0
-              && GrantBook.intact(database, db, row.exposureScope());
-      if (existing.terminal()) {
-        if (!resultRef.equals(existing.resultRef())
-            || (tokens != null
-                && existing.observedTokens() != null
-                && !tokens.equals(existing.observedTokens())))
-          throw refused("Terminal evidence differs");
-        if (tokens != null && existing.observedTokens() == null) {
+    return hostTransition(
+        lease.attempt(),
+        db -> {
+          var row = owned(db, lease.scope(), lease.attempt());
+          if (disclosure != null || HostReceipts.source(db, row.id())) {
+            if (disclosure == null) throw refused("Response evidence requires original channel");
+            disclosure.requireEffect(lease, operation);
+            HostReceipts.requireScope(database, db, row.exposureScope());
+          }
+          var existing =
+              operations(db, row.id()).stream()
+                  .filter(op -> op.id().equals(operation))
+                  .findFirst()
+                  .orElseThrow(() -> refused("Operation unavailable"));
+          boolean journal =
+              GrantBook.limit(db, row.exposureScope()) > 0
+                  && GrantBook.intact(database, db, row.exposureScope());
+          if (existing.terminal()) {
+            if (!resultRef.equals(existing.resultRef())
+                || (tokens != null
+                    && existing.observedTokens() != null
+                    && !tokens.equals(existing.observedTokens())))
+              throw refused("Terminal evidence differs");
+            if (tokens != null && existing.observedTokens() == null) {
+              requireChanged(
+                  update(
+                      db,
+                      """
+                      UPDATE delegation_operations SET observed_tokens=?
+                      WHERE id=? AND attempt_id=? AND epoch=? AND observed_tokens IS NULL
+                      """,
+                      tokens,
+                      operation,
+                      row.id(),
+                      lease.epoch()));
+              if (journal)
+                GrantBook.safetyEvent(
+                    database,
+                    db,
+                    row.exposureScope(),
+                    row.grant(),
+                    "usage",
+                    operation,
+                    now,
+                    row.id());
+            }
+            return false;
+          }
           requireChanged(
               update(
                   db,
                   """
-                  UPDATE delegation_operations SET observed_tokens=?
-                  WHERE id=? AND attempt_id=? AND epoch=? AND observed_tokens IS NULL
+                  UPDATE delegation_operations SET state='TERMINAL',result_ref=?,observed_tokens=?
+                  WHERE id=? AND attempt_id=? AND epoch=? AND state='POSSIBLE'
                   """,
+                  resultRef,
                   tokens,
                   operation,
                   row.id(),
                   lease.epoch()));
           if (journal)
             GrantBook.safetyEvent(
-                database, db, row.exposureScope(), row.grant(), "usage", operation, now, row.id());
-        }
-        return false;
-      }
-      requireChanged(
-          update(
-              db,
-              """
-              UPDATE delegation_operations SET state='TERMINAL',result_ref=?,observed_tokens=?
-              WHERE id=? AND attempt_id=? AND epoch=? AND state='POSSIBLE'
-              """,
-              resultRef,
-              tokens,
-              operation,
-              row.id(),
-              lease.epoch()));
-      if (journal)
-        GrantBook.safetyEvent(
-            database, db, row.exposureScope(), row.grant(), "terminal", operation, now, row.id());
-      if (!current(row, lease, now) || exposureLimit(db, row.exposureScope()) == 0) {
-        if (row.state() == State.ACTIVE) fence(db, row, State.UNKNOWN);
-        return false;
-      }
-      return true;
-    });
+                database,
+                db,
+                row.exposureScope(),
+                row.grant(),
+                "terminal",
+                operation,
+                now,
+                row.id());
+          if (!current(row, lease, now) || exposureLimit(db, row.exposureScope()) == 0) {
+            if (row.state() == State.ACTIVE) fence(db, row, State.UNKNOWN);
+            return false;
+          }
+          return true;
+        });
   }
 
   public void requireLiveLease(Lease lease, Instant now) {
@@ -1541,6 +1673,7 @@ public final class SqliteDelegationLedger
           GrantReservations.enforce(database, db, row.exposureScope(), row.id(), true);
           if (managed(db, row.id()) != protectedPath) throw refused("Wrong result adoption path");
           if (!current(row, lease, now)) throw refused("Attempt is fenced");
+          if (disclosure != null) HostReceipts.requireScope(database, db, row.exposureScope());
           requireStillGranted(db, row, now);
           requireManagedReceipts(db, row, now);
           requireChanged(
@@ -1555,7 +1688,17 @@ public final class SqliteDelegationLedger
                   row.id(),
                   lease.epoch()));
           var history = operations(db, row.id());
-          if (history.size() == payloads(row).size() && !staged(db, row.id()))
+          boolean source =
+              GrantBook.count(
+                      db,
+                      "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",
+                      row.id())
+                  == 1;
+          if (source != (disclosure != null)) throw refused("Disclosure owner required");
+          if (disclosure != null) {
+            disclosure.adopt(db, operation);
+            fence(db, row, State.COMPLETE);
+          } else if (history.size() == payloads(row).size() && !staged(db, row.id()))
             fence(db, row, State.COMPLETE);
           if (GrantBook.limit(db, row.exposureScope()) > 0)
             GrantBook.append(
@@ -1577,43 +1720,72 @@ public final class SqliteDelegationLedger
   public void closeUnissued(
       String project, String session, String principal, String id, String digest) {
     var scope = new Scope(project, session, principal);
-    database.transaction(db -> {
-      var row = owned(db, scope, id);
-      if (!row.digest().equals(digest)
-          || !managed(db, id)
-          || !operations(db, id).isEmpty()
-          || row.state() == State.UNKNOWN
-          || row.state() == State.COMPLETE)
-        throw refused("Cannot prove that this attempt was never issued");
-      if (row.state() != State.STOPPED) fence(db, row, State.STOPPED);
-      return null;
-    });
+    database.transaction(
+        HostState.transition(
+            database,
+            id,
+            null,
+            true,
+            false,
+            null,
+            db -> {
+              var row = owned(db, scope, id);
+              if (!row.digest().equals(digest)
+                  || !managed(db, id)
+                  || !operations(db, id).isEmpty()
+                  || row.state() == State.UNKNOWN
+                  || row.state() == State.COMPLETE)
+                throw refused("Cannot prove that this attempt was never issued");
+              if (row.state() != State.STOPPED) fence(db, row, State.STOPPED);
+              return null;
+            }));
   }
 
   public void stop(Scope scope, String id) {
-    database.transaction(db -> {
-      var row = owned(db, scope, id);
-      if (row.state() == State.PREPARED
-          || row.state() == State.READY
-          || row.state() == State.ACTIVE)
-        fence(db, row, hasPossible(db, id) ? State.UNKNOWN : State.STOPPED);
-      return null;
-    });
+    stop(scope, id, null);
+  }
+
+  void stop(Scope scope, String id, ParentBoot recovering) {
+    database.transaction(
+        HostState.transition(
+            database,
+            id,
+            recovering,
+            true,
+            false,
+            null,
+            db -> {
+              var row = owned(db, scope, id);
+              if (row.state() == State.PREPARED
+                  || row.state() == State.READY
+                  || row.state() == State.ACTIVE)
+                fence(db, row, hasPossible(db, id) ? State.UNKNOWN : State.STOPPED);
+              return null;
+            }));
   }
 
   public void recoverExpired(Scope scope, String id, Instant now) {
-    database.transaction(db -> {
-      var row = owned(db, scope, id);
-      if (row.state() == State.ACTIVE && row.leaseUntil() <= now.toEpochMilli()) {
-        boolean unresolved = operations(db, id).stream().anyMatch(op -> op.validatedRef() == null);
-        State recovered =
-            unresolved
-                ? State.UNKNOWN
-                : row.deadline() <= now.toEpochMilli() ? State.STOPPED : State.READY;
-        fence(db, row, recovered);
-      }
-      return null;
-    });
+    database.transaction(
+        HostState.transition(
+            database,
+            id,
+            null,
+            true,
+            false,
+            null,
+            db -> {
+              var row = owned(db, scope, id);
+              if (row.state() == State.ACTIVE && row.leaseUntil() <= now.toEpochMilli()) {
+                boolean unresolved =
+                    operations(db, id).stream().anyMatch(op -> op.validatedRef() == null);
+                State recovered =
+                    unresolved
+                        ? State.UNKNOWN
+                        : row.deadline() <= now.toEpochMilli() ? State.STOPPED : State.READY;
+                fence(db, row, recovered);
+              }
+              return null;
+            }));
   }
 
   public void denyExposureScope(String scope) {

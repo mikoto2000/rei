@@ -149,10 +149,15 @@ final class PlanRouteWitness {
       throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
   }
 
-  void issue(String installation, String operation) throws IOException {
+  void requireManaged(String installation) throws IOException {
     if (!recorded("managed")
-        || !Files.readString(directory.resolve("managed")).equals(installation)
-        || recorded("retired")) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+        || !Files.readString(directory.resolve("managed")).equals(installation))
+      throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
+  }
+
+  void issue(String installation, String operation) throws IOException {
+    requireManaged(installation);
+    if (recorded("retired")) throw new DelegationProblem(Code.OWNERSHIP_UNAVAILABLE);
     mark("op-" + UUID.fromString(operation), "issued");
   }
 
@@ -161,7 +166,7 @@ final class PlanRouteWitness {
     mark("retired", "retired");
   }
 
-  private void checkHistory(Connection db, String scope) throws SQLException, IOException {
+  void checkHistory(Connection db, String scope) throws SQLException, IOException {
     try (var entries = Files.newDirectoryStream(directory, "op-*");
         var sql =
             db.prepareStatement(

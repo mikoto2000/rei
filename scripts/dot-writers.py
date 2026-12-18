@@ -23,24 +23,25 @@ def classpath(version):
 
 def command(version, root, mode):
     return [java / "java", classpath(version), "dev.mikoto2000.rei.storage.DotWriterProbe",
-            root, mode]
+            root, mode, "39" if version=="39" else "38"]
 
 
 
 subprocess.run([java / "javac", classpath("c3"), "-proc:none", "-d", peer,
                 "scripts/DotWriterProbe.java"], check=True)
-with tempfile.TemporaryDirectory(prefix="rei-dot-probe-") as root:
-    with subprocess.Popen(command("c3", root, "hold"), text=True,
+for before in ("c3","39"):
+ with tempfile.TemporaryDirectory(prefix="rei-dot-probe-") as root:
+    with subprocess.Popen(command(before, root, "hold"), text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as old:
         try:
             for line in old.stdout:
                 if line.strip() == "BARRIER":
                     break
             else:
-                raise RuntimeError("v38 peer failed before migration")
+                raise RuntimeError("legacy peer failed before migration")
             subprocess.run(command("", root, "seed"), check=True, timeout=90)
             if "DENIED" not in old.communicate("1", timeout=60)[0] or old.returncode:
-                raise RuntimeError("v38 peer failure")
+                raise RuntimeError("legacy peer failure")
         finally:
             if old.poll() is None:
                 old.kill()
@@ -54,4 +55,4 @@ with tempfile.TemporaryDirectory(prefix="rei-dot-probe-") as root:
     with sqlite3.connect(Path(root,"timer.db").as_uri()+"?mode=ro", uri=True) as timers:
         assert timers.execute("SELECT status FROM agent_schedules").fetchall()==[("SCHEDULED",)]
     timers.close()
-    print("38 -> 39: old repo/MCP, retained statement and raw DML denied, legacy receipt and review preserved")
+    print(before, "-> 40: old repo/MCP, retained statement and raw DML denied, legacy receipt and review preserved")

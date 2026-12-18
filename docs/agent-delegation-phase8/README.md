@@ -1,12 +1,14 @@
 # エージェント委譲基盤　Phase 8-0 詳細設計案
 
+8-D は [R93〜R97 の限定範囲](implementation-progress/review-r93-r97.md) と [検証記録](implementation-progress/review-r93-r97-verification.md) を参照。実 Runtime の追加開示は無効。
+
 8-B の現行契約は [R68〜R72](implementation-progress/review-r68-r72.md) と[検証・自己レビュー](implementation-progress/review-r68-r72-verification.md)を参照。[PR #697](https://github.com/mikoto2000/rei/pull/697) で main に統合。
 
 8-C1 の [Goal 起票と利用手順](implementation-progress/phase-08-c1.md)・[検証と自己レビュー](implementation-progress/phase-08-c1-verification.md) は初回提出の記録。[R73〜R77 対応](implementation-progress/review-r73-r77.md)と[再検証](implementation-progress/review-r73-r77-verification.md)を含め [PR #698](https://github.com/mikoto2000/rei/pull/698) で統合した。
 
 8-C2 の [単独 DAG](implementation-progress/phase-08-c2.md)・[統合と検証](implementation-progress/phase-08-c2-verification.md) に続く[独立レビュー対応 R78〜R82](implementation-progress/review-r78-r82.md)と[再検証](implementation-progress/review-r78-r82-verification.md)を参照。Goal 配下の並列実行は選択していない。実環境は NOT READY。8-C2 と R78〜R82 は [PR #700](https://github.com/mikoto2000/rei/pull/700) で統合済み。
 
-8-C3 は [予定発火と再配送](implementation-progress/phase-08-c3.md)・[検証](implementation-progress/phase-08-c3-verification.md)の限定経路を実装。[R83〜R87 の運用条件と引き継ぎ](implementation-progress/review-r83-r87.md)・[再検証](implementation-progress/review-r83-r87-verification.md)を参照。実環境は NOT READY。8-C4 は [固定 Dot Job](implementation-progress/phase-08-c4.md) と [検証](implementation-progress/phase-08-c4-verification.md) を参照。[R88〜R92 と四 Caller](implementation-progress/review-r88-r92.md)・[最終検証](implementation-progress/review-r88-r92-verification.md) の限定範囲に限り、独立レビュー GO、main 統合、統合後 CI 成功をもって 8-C4 と 8-C を正式完了とする。8-D 以降は未着手。
+8-C3 は [予定発火と再配送](implementation-progress/phase-08-c3.md)・[検証](implementation-progress/phase-08-c3-verification.md)の限定経路を実装。[R83〜R87 の運用条件と引き継ぎ](implementation-progress/review-r83-r87.md)・[再検証](implementation-progress/review-r83-r87-verification.md)を参照。実環境は NOT READY。8-C4 は [固定 Dot Job](implementation-progress/phase-08-c4.md) と [検証](implementation-progress/phase-08-c4-verification.md) を参照。[R88〜R92 と四 Caller](implementation-progress/review-r88-r92.md)・[最終検証](implementation-progress/review-r88-r92-verification.md) の限定範囲に限り、独立レビュー GO、main 統合、統合後 CI 成功をもって 8-C4 と 8-C を正式完了とする。[PR #705](https://github.com/mikoto2000/rei/pull/705) で統合した。8-D は [限定開示](implementation-progress/phase-08-d.md) と [検証](implementation-progress/phase-08-d-verification.md) を参照。制御 RPC に限定し、実機契約は PARTIAL、実環境は NOT READY。8-E 以降は未着手。
 
 8-A の独立レビュー対応は [R63〜R67](implementation-progress/review-r63-r67.md) と[今回の検証](implementation-progress/review-r63-r67-verification.md)を参照。後続の接続条件の正本は[親 Host 契約](parent-host-contract.md)。通常配布では未選択、実環境は NOT READY。
 

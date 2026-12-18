@@ -1,5 +1,9 @@
 # Phase 10 実装依頼書 — Copilot の段階統合
 
+10-D は [R97 の引き継ぎ](../../../agent-delegation-phase8/implementation-progress/review-r93-r97.md#r97) に従う。対象 SDK 固有の配送寿命、追加発行数、効果終端、停止を再実証し、App Server の制御試験を根拠に能力を公開しない。
+
+[8-D の共通契約と固有条件](../../../agent-delegation-phase8/implementation-progress/phase-08-d.md#後続への引き継ぎ) を参照。10-D では応答先の寿命・効果終端を SDK 固有に検証する。
+
 れいのエージェント委譲基盤で、Phase 10 の範囲を実装してください。依頼開始時に Git を fetch し、承認済みの前段成果を基準にした専用ブランチ・Worktree を用意してください。起点 SHA と対象入口を記録してください。
 
 | 項目 | 条件 |

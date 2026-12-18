@@ -1,8 +1,14 @@
 # Phase 8-E 実装依頼　固定資料のレビューと指摘履歴
 
+[8-D の引き継ぎ](../implementation-progress/phase-08-d.md#後続への引き継ぎ) を確認する。固定資料の承認を追加開示に拡張しない。
+
 れいの Phase 8-E だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../review-workflow-design.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。
 
 ## 開始条件
+
+統合済みの 8-D を保全し、[R93〜R96 の復元・証跡照合・現在性](../implementation-progress/review-r93-r97.md) を既存の ParentBoot、ParentActivation、操作台帳で引き継ぐ。静的な固定一件のレビューは、既存の承認済み本文だけで開始できる。実 Runtime の追加開示能力を前提にしない。未証明の動的取得・自動追加開示を有効にしない。R97 の実機検証と長期計測は 8-E の完了条件に含めない。
+
+レビュー結果の採用、人間の受領、修正提案、修正実装をそれぞれ独立した判断として扱う。どの決定からも後段の権限を推定しない。
 
 [親 Host 契約](../parent-host-contract.md)を適用する。着手前に Host の選択・正規起票・現在性・Capability の検証元を特定する。受け入れでは未選択・失効・未証明時の発行と採用を拒否し、業務 revision に対応する受付と結果投影を確認し、失効済みの版を拒否する。個別の ParentBoot や別台帳は作らない。
 

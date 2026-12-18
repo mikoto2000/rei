@@ -29,6 +29,8 @@ public final class PlanShellActivations {
   private void activate(String scope, String registration, String route, boolean copilot) {
     db.transaction(connection -> {
       GrantBook.verify(db, connection, scope);
+      if (HostDisclosure.dedicated(connection, scope))
+        HostReceipts.requireScope(db, connection, scope);
       try (var origin =
               connection.prepareStatement(
                   "SELECT pristine FROM delegation_rollout_origin WHERE singleton=1");
@@ -113,6 +115,8 @@ public final class PlanShellActivations {
     if (!rollback) return;
     db.transaction(connection -> {
       GrantBook.verify(db, connection, scope);
+      if (HostDisclosure.dedicated(connection, scope))
+        HostReceipts.requireScope(db, connection, scope);
       GrantBook.check(GrantBook.limit(connection, scope) == 0);
       GrantSchema.ready(connection, scope);
       try (var sql =

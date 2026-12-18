@@ -1,5 +1,9 @@
 # 上位機能から見た六つの Backend
 
+制御 RPC の配送世代・効果別証明は試験構成に限る。[R97-A の有効化条件](implementation-progress/review-r93-r97.md#r97) が未達の実 Runtime は no-tools のまま。
+
+8-D の App Server 専用試験は配布能力に加算しない。他の Backend は変更なし。 [8-D の適用条件](implementation-progress/phase-08-d.md#範囲と信頼境界)
+
 Dot の限定対象は固定一名の Tool なし Local と固定資料 Plan HTTP。[8-C4 の実装記録](implementation-progress/phase-08-c4.md#依頼と会計)を参照。実環境 NOT READY。
 
 [Scheduler の限定経路](implementation-progress/review-r83-r87.md) は同一の明示選択と有限の各1枠に限定。別 boot による既存予定の発行権復元は全 Backend で無効。

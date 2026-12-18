@@ -22,6 +22,23 @@ final class GrantReservations {
     String scope = text(c, "SELECT exposure_scope FROM delegation_attempts WHERE id=?", attempt);
     if (scope == null) throw new DelegationProblem(Code.CONFLICT);
     enforce(storage, c, scope, attempt, false);
+    if (HostDisclosure.dedicated(c, scope)) {
+      available(
+          count(
+                  c,
+                  "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",
+                  attempt)
+              == 1);
+      HostReceipts.requireScope(storage, c, scope);
+      HostDisclosure.capacity(c, scope, false);
+      available(
+          count(
+                  c,
+                  "SELECT count(*) FROM delegation_attempts a JOIN delegation_shell_activations s ON a.id=s.attempt WHERE a.id<>? AND a.exposure_scope=? AND (s.reserved=2 OR (s.reserved=1 AND a.state IN ('PREPARED','READY','ACTIVE')))",
+                  attempt,
+                  scope)
+              == 0);
+    }
     // One pending dispatch already owns the possible exposure, even before its first
     // Operation exists. Do not charge another DAG sibling in this interval.
     if (count(

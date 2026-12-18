@@ -1,5 +1,9 @@
 # 8-D　R37 ホスト Tool と追加開示の設計レビュー
 
+[R93〜R96 の確定点](implementation-progress/review-r93-r97.md) を適用する。四認可を保ち、承認待機中の閲覧にも期限の縮小を適用する。元の配送世代を失えば開示できない。
+
+初回実装では本人の単発計画と専用 Channel に絞った。実機での有効化条件は未達。 [8-D の適用条件](implementation-progress/phase-08-d.md#送信前の四認可)
+
 **判定案**　最初は管理下の App Server の製品経路を制御可能な RPC Fixture に接続する。承認済み資料の限定取得一件を対象とし、実配備は閉じる。共通の認可・会計・保存を先に審査し、Backend 別に相関、権限制御、待機・再推論を実証する。[従来の要求](../agent-delegation-phase1/implementation-progress/review-r37-r40.md#r37)に対する判定である。
 
 ## 選定根拠
