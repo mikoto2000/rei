@@ -172,8 +172,11 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     return failure;
   }
 
-  private void onTime(boolean valid) {
-    if (!valid) {
+  private boolean expired;
+
+  private synchronized void onTime(boolean valid) {
+    if (expired || !valid) {
+      expired = true;
       if (!written) failure = DelegationProblem.Code.TIMEOUT;
       throw new DelegationProblem(DelegationProblem.Code.TIMEOUT);
     }
@@ -186,14 +189,16 @@ final class SourceDisclosure implements HostToolRequest.Handler {
   private volatile long waitingSince;
   private volatile Instant waitingFrom;
   private volatile Instant waitUntil;
+  private long waitCap;
 
   // Policy polls and owner previews can interleave. Neither clock may restore a spent interval.
   private synchronized void restrict(Rights policy) {
     until = earlier(until, policy.expires());
     Instant now = clock.instant();
     onTime(now.isBefore(until));
+    waitCap = Math.min(waitCap, policy.waitMillis());
     if (waitUntil == null || written) return;
-    long cap = Math.min(original.waitMillis(), policy.waitMillis());
+    long cap = waitCap;
     waitUntil = earlier(waitUntil, earlier(until, waitingFrom.plusMillis(cap)));
     long tick = host.nanos();
     long left =
@@ -245,6 +250,7 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     this.snapshots = snapshots;
     this.limit = Math.min(limit, 65536);
     original = host.current();
+    waitCap = original.waitMillis();
     require(host.authority().installed());
     pre = host.preapproved();
     id = attempt.id();
