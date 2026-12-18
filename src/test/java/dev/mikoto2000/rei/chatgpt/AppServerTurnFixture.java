@@ -274,6 +274,8 @@ public final class AppServerTurnFixture {
                 if ("elapsed".equals(mode)) return "";
               }
               String reply = replies.poll();
+              if (reply != null && reply.contains("\"item/tool/call\"") && mode.equals("source-rpc-bind")) generation++;
+              if (reply != null && reply.contains("\"turn/completed\"") && mode.equals("source-rpc-proof")) generation++;
               if (TURN.equals(reply)) turnAccepted = true;
               if (reply == null && source && !sent && !interrupted) {
                 waiting = true;

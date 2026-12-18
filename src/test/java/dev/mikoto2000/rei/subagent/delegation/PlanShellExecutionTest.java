@@ -464,6 +464,15 @@ class PlanShellExecutionTest {
         "audit-result",
         "audit-validated",
         "audit-usage",
+        "audit-prefix",
+        "audit-pending",
+        "audit-display",
+        "audit-binding",
+        "audit-disguise",
+        "audit-managed",
+        "audit-loose",
+        "peek-expired",
+        "peek-wall",
         "audit-state",
         "audit-history",
         "audit-coverage",
@@ -489,6 +498,9 @@ class PlanShellExecutionTest {
         "time-write",
         "time-wall",
         "time-response",
+        "effect-lost",
+        "rpc-bind",
+        "rpc-proof",
         "rpc-recycle",
         "rpc-vanish",
         "rpc-throw",
@@ -1338,6 +1350,7 @@ class PlanShellExecutionTest {
                       new CommandLine(decision)
                           .execute(clientMode.equals("source-refuse") ? "deny" : "approve", more))
                   .isZero();
+              sourceHost.expiredPreview(() -> fixedPlans.disclosure(stoppingOwner, id, "response"));
               sourceHost.received(frame, more);
               return more;
             }
@@ -1586,7 +1599,8 @@ class PlanShellExecutionTest {
               ledger,
               stoppingOwner,
               id,
-              () -> fixedPlans.budget(stoppingOwner, "usage", id, null, null, null, null));
+              () -> fixedPlans.budget(stoppingOwner, "usage", id, null, null, null, null),
+              () -> shell.execute("backend", "route", "rollback", "personal"));
           return;
         }
         if (claudeMode) {
