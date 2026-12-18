@@ -287,6 +287,38 @@ public final class ParentBoot
         null);
   }
 
+  /** The same installation mutex orders review receipts with revocation and stop. */
+  public boolean manages(StorageDatabase candidate) {
+    return installed() && candidate.parentBoot().get() == this;
+  }
+
+  public <T> T reviewFence(java.util.function.Supplier<T> action) {
+    return installationFence(action);
+  }
+
+  public void reviewWitness(String slot, int version, String hash, boolean create) {
+    require(inside() && installed() && !changing && slot.matches("[a-f0-9]{64}") && version > 0);
+    String name = "review-" + slot + "." + version;
+    if (hash == null || create)
+      require(Files.notExists(directory.resolve(name), LinkOption.NOFOLLOW_LINKS));
+    if (hash != null) {
+      require(hash.matches("[a-f0-9]{64}"));
+      if (create) record(name, hash);
+      else checkFile(name, hash);
+    }
+  }
+
+  public boolean reviewActive(Key key) {
+    require(inside() && installed() && key.authority().startsWith("review/v1/"));
+    checkFile(name(key), ParentActivation.digest(key));
+    if ("REQUESTED".equals(acceptance(key.root()))) {
+      requireStop(key);
+      return false;
+    }
+    require(live.containsKey(key) && "NOT_REQUESTED".equals(acceptance(key.root())));
+    return true;
+  }
+
   public String inspectDot(String project, String session, String root, String digest) {
     return inspectBatch(
         project, session, root, java.util.Objects.requireNonNull(digest), "dot/v1/");
@@ -294,6 +326,10 @@ public final class ParentBoot
 
   /** Serialize bounded Dot transitions with issuance and config revocation. No worker joins. */
   public <T> T dotFence(java.util.function.Supplier<T> change) {
+    return installationFence(change);
+  }
+
+  private <T> T installationFence(java.util.function.Supplier<T> change) {
     require(!inside());
     synchronized (mutex) {
       require(installed() && !changing);
@@ -744,13 +780,36 @@ public final class ParentBoot
     for (Key k : roots) stop(k);
   }
 
+  // A stop before open needs a tombstone. Once registered, losing the original root proof
+  // must not turn a stop into a new proof of ownership, even during the same boot.
+  private boolean reviewRegistered(Key k, String request) {
+    if (!k.authority().startsWith("review/v1/")) return false;
+    var state =
+        db.read(c -> {
+          try (var q =
+                  statement(c, "SELECT state FROM delegation_parent_roots WHERE root=?", k.root());
+              var row = q.executeQuery()) {
+            return row.next() ? row.getString(1) : "ABSENT";
+          }
+        });
+    if (state.equals("CLOSED")
+        || origin.closed(k.root(), request)
+        || !Files.notExists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS)) {
+      requireStop(k);
+      checkFile(name(k), ParentActivation.digest(k));
+    }
+    if (live.containsKey(k)) require(!state.equals("ABSENT"));
+    return !state.equals("ABSENT");
+  }
+
   void stop(Key k) {
     require(!Thread.holdsLock(mutex));
     String request = ParentActivation.digest(java.util.List.of("stop/v1", k.root()));
     synchronized (mutex) {
       verify();
+      boolean registeredReview = reviewRegistered(k, request);
       try {
-        record(name(k), ParentActivation.digest(k));
+        if (!registeredReview) record(name(k), ParentActivation.digest(k));
         record(name(k) + ".pending", request);
         probe.accept("pending");
         long revision = origin.intent(k, request);

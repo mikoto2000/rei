@@ -166,6 +166,23 @@ final class CheckpointParentOrigin implements ParentOrigin {
   }
 
   private long head(Key k) {
+    if (k.authority().startsWith("review/v1/"))
+      return db.sql(
+              """
+              SELECT j.rev FROM review_revisions j JOIN review_requests h USING(id)
+              WHERE j.slot=? AND j.parent=? AND j.authority=? AND j.root=? AND j.state='RUNNING'
+                AND h.project=? AND h.session=? AND h.principal=? AND h.rev=j.rev
+              """)
+          .params(
+              k.task(),
+              k.parent(),
+              k.authority(),
+              k.root(),
+              k.project(),
+              k.session(),
+              k.principal())
+          .query(Long.class)
+          .single();
     if (k.authority().startsWith("dot/v1/")) {
       return db.sql(
               """
@@ -311,7 +328,9 @@ final class CheckpointParentOrigin implements ParentOrigin {
               .param(k.root())
               .query(Long.class)
               .single();
-      if (k.authority().startsWith("scheduler/v1/") || k.authority().startsWith("dot/v1/")) {
+      if (k.authority().startsWith("scheduler/v1/")
+          || k.authority().startsWith("dot/v1/")
+          || k.authority().startsWith("review/v1/")) {
         require(step == 1);
         db.sql("INSERT INTO checkpoint_parent_steps(root,step,head,lease,event) VALUES(?,?,?,?,?)")
             .params(
@@ -319,7 +338,10 @@ final class CheckpointParentOrigin implements ParentOrigin {
                 step,
                 expected,
                 PersistentCheckpointRepository.OWNER,
-                (k.authority().startsWith("dot/v1/") ? "dot:" : "schedule:") + k.task())
+                (k.authority().startsWith("review/v1/")
+                        ? "review:"
+                        : k.authority().startsWith("dot/v1/") ? "dot:" : "schedule:")
+                    + k.task())
             .update();
         return step;
       }

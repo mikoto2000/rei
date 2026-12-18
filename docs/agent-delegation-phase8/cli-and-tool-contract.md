@@ -1,5 +1,7 @@
 # 利用者操作と Tool の境界
 
+8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。人が受領後に一件ずつ confirm-resolution を行う。親 Tool の結果取得には引用元各版の許可を要する。
+
 追加開示では [R94 の照合状態](implementation-progress/review-r93-r97.md#r94) を確認する。保存状態 COMPLETE からの成果再提示はしない。
 
 8-D の response は同じ本人・元の限定経路だけ。通常配布では選択できない。 [8-D の適用条件](implementation-progress/phase-08-d.md#利用と停止)
@@ -88,3 +90,7 @@ R14 の `prepareImplementation` は F request の作成と仕様・実行条件 
 | implementation status / evaluate | 主体独立性、実効 Policy と SAME / DISTINCT / UNKNOWN、選定・除外理由、受領不可の理由。限定完成、実機、経路別同等性、撤去 HOLD と維持入口 | 根拠版、候補集合・評価者の監査参照、Git claim。本人にも別所有者の候補・評価本文を公開しない |
 
 通知は保存済み状態の案内に限る。管理者でも他者の資料・消費明細・評価内容の閲覧は別権限が必要。親 Tool から Grant 管理、追加承認、評価者変更、業務受領、Git 決定を実行できない。
+
+## 8-E の操作例
+
+明示した Host での /review、別評価、再レビュー、提案、親の四操作は [8-E の記録](implementation-progress/phase-08-e.md) を参照。

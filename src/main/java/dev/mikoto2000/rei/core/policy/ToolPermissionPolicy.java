@@ -63,6 +63,12 @@ public class ToolPermissionPolicy implements dev.mikoto2000.rei.secretary.Secret
           "computerUse",
           "checkpointResume");
 
+  // A draft persists a local request. Send, accept and apply are separate human decisions.
+  private static final Set<String> REVIEW_DRAFT =
+      Set.of("requestFixedReview", "requestFixedProposal");
+
+  private static final Set<String> REVIEW_READ = Set.of("fixedReviewStatus", "fixedReviewResult");
+
   /** ローカル情報の参照権限として扱うツール名。 */
   private static final Set<String> READ =
       Set.of(
@@ -343,6 +349,11 @@ public class ToolPermissionPolicy implements dev.mikoto2000.rei.secretary.Secret
         .contains(tool)) return intrinsicCapabilities(tool);
     // 通常のツールでは管理者が指定した権限分類を優先する。
     var configured = properties.capabilities().get(tool);
+    if (configured != null && (REVIEW_DRAFT.contains(tool) || REVIEW_READ.contains(tool))) {
+      var required = EnumSet.copyOf(intrinsicCapabilities(tool));
+      required.addAll(configured);
+      return Set.copyOf(required);
+    }
     if (configured != null) return configured;
     return intrinsicCapabilities(tool);
   }
@@ -515,7 +526,9 @@ public class ToolPermissionPolicy implements dev.mikoto2000.rei.secretary.Secret
       return Set.of(ActionCapability.LOCAL_WRITE, ActionCapability.EXECUTE);
     if (Set.of("listClaudeCodeReviews", "getClaudeCodeReview").contains(tool))
       return Set.of(ActionCapability.READ);
-    if (READ.contains(tool)) return Set.of(ActionCapability.READ);
+    if (REVIEW_DRAFT.contains(tool))
+      return Set.of(ActionCapability.READ, ActionCapability.LOCAL_WRITE);
+    if (READ.contains(tool) || REVIEW_READ.contains(tool)) return Set.of(ActionCapability.READ);
     if (NETWORK_READ.contains(tool)) return Set.of(ActionCapability.NETWORK_READ);
     if ("requestClaudeCodeSubAgent".equals(tool)
         || "requestCodexCliSubAgent".equals(tool)

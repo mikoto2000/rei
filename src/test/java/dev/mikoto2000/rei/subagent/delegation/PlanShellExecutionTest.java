@@ -786,6 +786,79 @@ class PlanShellExecutionTest {
     scenario(false, false, false, null, null, true);
   }
 
+  private dev.mikoto2000.rei.fixedreview.ReviewFixture reviewFixture;
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "root-gap",
+        "stop-gap",
+        "restore-backup",
+        "tutorial-reordered",
+        "approval-withdrawn",
+        "disabled",
+        "different-database",
+        "claim",
+        "wrong-input",
+        "wrong-batch",
+        "wrong-route",
+        "approval-aged",
+        "adopt-stop",
+        "missing-result",
+        "concurrent",
+        "large",
+        "document",
+        "repository",
+        "tutorial",
+        "rerun",
+        "evaluation",
+        "proposal",
+        "bad-fix",
+        "invalid-reference",
+        "disconnect",
+        "stop",
+        "late-stop",
+        "race",
+        "lost-projection",
+        "lost-proof",
+        "rewind-c",
+        "rewind-s",
+        "receipt",
+        "revoked",
+        "expiry",
+        "epoch",
+        "authority",
+        "reopen",
+        "unselected",
+        "wrong-owner",
+        "abort-save",
+        "old-audit",
+        "stopped-audit",
+        "audit-digest",
+        "audit-target",
+        "proposal-audit",
+        "audit-reopen",
+        "audit-s",
+        "audit-c",
+        "audit-boot-gap",
+        "repo-evidence",
+        "multi-evidence",
+        "lifecycle",
+        "legacy-record",
+        "repo-rerun",
+        "old-stop",
+        "past-permit",
+        "audit-stop-child",
+        "proposal-audit-stop",
+        "writer-guard",
+        "blank-repo",
+        "rewind-successor"
+      })
+  void fixedReview(String mode) throws Exception {
+    reviewFixture = new dev.mikoto2000.rei.fixedreview.ReviewFixture(mode);
+    scenario(false, false, false, null, null, false);
+  }
+
   private void scenario(
       boolean disconnect,
       boolean grouped,
@@ -822,11 +895,13 @@ class PlanShellExecutionTest {
                     || "disconnect".equals(dagMode)
                     || "mixed-lost".equals(dagMode))
                 && wire.size() == 3) return;
+            if (reviewFixture != null && reviewFixture.disconnect()) return;
             if (disconnect && (!grouped || wire.size() > 1)) return;
             var input =
                 JSON.readTree(JSON.readTree(body).path("input").get(0).path("content").asString());
             var source = input.path("sources").get(0);
             var result = review(source);
+            if (reviewFixture != null) result = reviewFixture.response(input, result);
             byte[] bytes =
                 ManagedPlanClientFixture.stream(
                         (grouped && !disconnect && wire.size() == 1)
@@ -863,7 +938,14 @@ class PlanShellExecutionTest {
                   "system-prompt: Review sources",
                   "system-prompt: Review sources, limits: {max-repairs: 1}")
               : appMode == null
-                  ? YAML
+                  ? reviewFixture == null
+                      ? YAML
+                      : YAML.replace(
+                              "roles: [{id: inspect",
+                              "roles: [{id: audit, name: Audit, system-prompt: Audit sources}, {id: inspect")
+                          .replace(
+                              "agents: [{id: inspect",
+                              "agents: [{id: audit, role: audit, policy: docs, backend: {default: personal}}, {id: inspect")
                   : YAML.replace(
                       "type: plan-http",
                       "type: codex-app-server\n    settings: {environment-ref: fixture}"));
@@ -996,7 +1078,9 @@ class PlanShellExecutionTest {
                 new dev.mikoto2000.rei.chatgpt.PlanProperties(
                     !copilotMode && !claudeMode,
                     root.resolve("credentials"),
-                    multi ? Set.of("inspect", "audit") : Set.of("inspect")),
+                    (multi || reviewFixture != null)
+                        ? Set.of("inspect", "audit")
+                        : Set.of("inspect")),
                 new VerifiedPlanRoutes(
                     List.of(
                         new VerifiedPlanRoutes.Route(
@@ -1249,6 +1333,21 @@ class PlanShellExecutionTest {
             .as(output.toString())
             .isZero();
         output.getBuffer().setLength(0);
+        if (reviewFixture != null) {
+          reviewFixture.exercise(
+              root,
+              db,
+              fixedPlans,
+              clock,
+              dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
+                  "review-command", "test-shell", project, projects.currentContext().id()),
+              approvalData,
+              new ApprovalCommand(approvals, projects),
+              wire,
+              onReceipt,
+              shell);
+          return;
+        }
         if ("source-no-wait".equals(appMode) || "source-strict".equals(appMode)) {
           assertThat(shell.execute(plan)).as(output.toString()).isEqualTo(4);
           assertThat(wire).isEmpty();

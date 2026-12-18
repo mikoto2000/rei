@@ -1,5 +1,7 @@
 # 上位機能から見た六つの Backend
 
+8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。手動固定 Plan HTTP に限定する。宣言した Git SHA は未検証。別評価・提案は毎回新しい承認を要する。
+
 制御 RPC の配送世代・効果別証明は試験構成に限る。[R97-A の有効化条件](implementation-progress/review-r93-r97.md#r97) が未達の実 Runtime は no-tools のまま。
 
 8-D の App Server 専用試験は配布能力に加算しない。他の Backend は変更なし。 [8-D の適用条件](implementation-progress/phase-08-d.md#範囲と信頼境界)
@@ -66,3 +68,7 @@ Goal 行は [R74 の限定能力](implementation-progress/review-r73-r77.md#r74)
 | Copilot Java SDK | [CopilotTurn](../../src/main/java/dev/mikoto2000/rei/copilot/CopilotTurn.java) の model イベント、usage、model metrics、変更検出 | SDK 報告と Provider の全実効版・fallback の対応。能力追加は 10-D〜F の該当段階 |
 
 同一配布の重み、証明済み別名・別サーバー・同じ原型の量子化違いは SAME。確認できた別基盤は DISTINCT。同系列のサイズ・revision 違い、fine-tune は初回は由来が同じ単なる変換なら SAME、別学習で異なる基盤と検証できる場合に限り DISTINCT、それ以外は UNKNOWN。複数実効モデルなら全組の相違が立証されて初めて DISTINCT。一つでも同一なら SAME、残りの未確定は UNKNOWN。Provider、Runtime、接続、Profile、ファイル hash の相違だけで昇格しない。DISTINCT でも評価主体の独立性、見落としの非相関を保証しない。[選定規則](isolated-implementation-workflow-design.md#r61-選定と実効モデルの再照合)を適用する。
+
+## 8-E の対象
+
+Grant のない Plan HTTP の固定一組と、旧 CLI・購読を維持する範囲は [8-E の記録](implementation-progress/phase-08-e.md) を参照。

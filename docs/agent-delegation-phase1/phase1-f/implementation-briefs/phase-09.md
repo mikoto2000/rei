@@ -1,5 +1,7 @@
 # Phase 9 実装依頼書 — 新規受付切替と旧データ保全
 
+[8-E の移行条件](../../../agent-delegation-phase8/implementation-progress/review-r98-r102.md) として、旧 ID・解消・評価・受領の記録を保全し、根拠不足は未確認のままにする。旧形式の参照可能性と現在の利用許可を別に判定する。系列・固定 manifest・実 digest・検査範囲と未実施事項を parity 比較の単位とし、宣言 Git SHA（未検証）から同一性を推定しない。旧 writer 排除、片側復元、継続 claim と切り戻しも確認する。
+
 [R97 の引き継ぎ](../../../agent-delegation-phase8/implementation-progress/review-r93-r97.md#r97) に従い、元の管理経路、操作、承認、観測小計、未確認曝露と独立領域を一緒に照合する。旧記録の補完や暗黙の切戻しは行わない。
 
 [8-D の共通契約と固有条件](../../../agent-delegation-phase8/implementation-progress/phase-08-d.md#後続への引き継ぎ) を参照。schema 40 の旧 writer 排除と P/D の保全を移行検証に含める。
@@ -79,3 +81,7 @@ Live や実データの処分を行う場合は、対象フェーズの gate と
 ## R88〜R92 からの移行条件
 
 [部分確定と管理者手順](../../../agent-delegation-phase8/implementation-progress/review-r88-r92.md#r91-部分確定と運用) を実配備で検証する。全 Host・旧 writer・保持済み接続の停止と配備排他、Shell 本人性、S / C / 独立領域の整合バックアップと復元が必要。配送切替を禁止する .dot-host-* の保全、元 WAITING と同じ Session の再開受付の競合も検証する。証明不能なら管理者照合を案内し、機密を開示せず停止権限を新設しない。旧系列は既消費・未確認曝露・判断履歴を保全した正規の手続きでのみ解消する。保持期限前後の保留診断と [長期性能評価 #704](https://github.com/mikoto2000/rei/issues/704) を含める。
+
+## 固定資料レビューからの引き継ぎ
+
+[8-E の実装境界と旧経路の比較表](../../../agent-delegation-phase8/implementation-progress/phase-08-e.md) を確認する。旧 ID、旧 Session、購読、未確定消費、継続 claim を残し、業務ごとの同等性と所有者を照合してから撤去判断する。

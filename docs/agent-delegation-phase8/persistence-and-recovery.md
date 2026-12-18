@@ -1,5 +1,7 @@
 # 永続化・発行順序・復旧
 
+8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。S は schema 40。C の形式2・旧 writer 排除・独立評価・停止後の過去受領の再照合を適用する。
+
 schema 40 のまま [R93 の効果別終端と保存順序](implementation-progress/review-r93-r97.md#r93) を適用する。追加開示の旧記録に独立証跡を遡及生成しない。
 
 8-D で S を 39 から 40 に更新する。応答枠の照合と旧 writer 拒否を含む。 [8-D の適用条件](implementation-progress/phase-08-d.md#永続化と復元)
@@ -141,3 +143,7 @@ S 内の論理名には delegation_ を付与する案。ID はホスト発行�
 ## 固定 Dot の保存境界
 
 [R91 の保存点と照合手順](implementation-progress/review-r88-r92.md#r91-部分確定と運用) と [R89 の対応表](implementation-progress/review-r88-r92.md#許容する対応) を使う。storage.db と同階層の .dot-host-* は再利用防止用に別途保持し、DB を戻しても巻き戻さない。schema 39 の既存列を使い、旧版の独立証跡が欠ける行を再構成しない。保持期限が過ぎても未確認の発行を解放しない。
+
+## 固定資料の版と受領
+
+C の review_jobs / review_events と読取 view、S schema 40、保護結果の検証と片側復元時の制限は [8-E の記録](implementation-progress/phase-08-e.md) を参照。

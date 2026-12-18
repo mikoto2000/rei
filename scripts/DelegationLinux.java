@@ -10,6 +10,9 @@ public class DelegationLinux {
     var request = LauncherDiscoveryRequestBuilder.request()
         .filters(EngineFilter.includeEngines("junit-jupiter"));
     for (String test : java.util.List.of(
+        "fixedreview.ReviewReportTest",
+        "fixedreview.ReviewIdentityTest",
+        "subagent.delegation.PlanShellExecutionTest#fixedReview(java.lang.String)",
         "chatgpt.HostToolRequestTest",
         "chatgpt.PlanAppServerRpcTest",
         "chatgpt.ManagedAppServerTurnTest",

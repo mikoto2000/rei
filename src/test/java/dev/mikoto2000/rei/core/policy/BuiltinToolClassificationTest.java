@@ -13,6 +13,28 @@ import org.springframework.core.type.classreading.CachingMetadataReaderFactory;
 
 /** 組み込みツール分類の結果と状態の契約を検証するテスト。 */
 class BuiltinToolClassificationTest {
+  @Test
+  void fixedReviewToolsOnlyReadOrDraftLocallyAndCannotBeRelabeledAsReads() {
+    var policy = new ToolPermissionPolicy(new ToolPermissionProperties(true, null, null, null));
+    for (String name : List.of("fixedReviewStatus", "fixedReviewResult")) {
+      assertEquals(Set.of(ActionCapability.READ), policy.capabilities(name));
+      assertTrue(ToolPermissionPolicy.intrinsicallyReadOnly(name));
+    }
+    for (String name : List.of("requestFixedReview", "requestFixedProposal")) {
+      var draft = Set.of(ActionCapability.READ, ActionCapability.LOCAL_WRITE);
+      assertEquals(draft, policy.capabilities(name));
+      assertEquals(PermissionDecision.REQUIRE_APPROVAL, policy.evaluate(name));
+      var restricted =
+          new ToolPermissionPolicy(
+              new ToolPermissionProperties(
+                  true,
+                  null,
+                  Set.of(ActionCapability.LOCAL_WRITE),
+                  java.util.Map.of(name, Set.of(ActionCapability.READ))));
+      assertEquals(PermissionDecision.DENY, restricted.evaluate(name, "{}"));
+    }
+  }
+
   /** ツール利用の権限制御で、実施してはいけない操作や影響が、指定された条件で発生しないことを確認する。 */
   @Test
   void everyBuiltinAnnotatedToolHasAnExplicitClassification() throws Exception {

@@ -1,5 +1,7 @@
 # 8-E　レビュー業務の接続
 
+8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。資料と個別引用、解消報告・人間確認・再発、過去版の受領と別評価の照合を分ける。
+
 最初は人の単発承認による固定資料一組。8-A の受付・投影、既存手動 Snapshot と検証を使用し、**8-B の自動化も 8-D の全 Tool も不要**。計画の時点で資料を列挙できる用途に絞る。CLI は [操作表](cli-and-tool-contract.md)を正とする。
 
 ## 同等性と残す経路
@@ -30,3 +32,7 @@ E1 は履歴の読取りと固定一件の request → plan → run → status �
 ## R56・R57 による業務の再配送
 
 C の review_revisions に request、固定 revision、用途、明示の決定内の順序を一意に保存し、[親受付](upper-execution-and-activation.md)の step と slot に対応させる。再レビューや提案への移行は別の決定。同一受付の再配送は S の既存結果版を返し、再発行しない。取消・置換時は[共通停止](persistence-and-recovery.md#r56-停止の確定と排他)で旧版の root または祖先配下の該当枝を閉じ、旧版の採用・親投影・人の新規受領を止める。既受領は履歴、旧版の後着は監査のみ。旧レビューの未代替機能は [Phase 9](../agent-delegation-phase1/phase1-f/implementation-briefs/phase-09.md)で別途判断する。
+
+## 8-E で確定した限定範囲
+
+C の追加専用イベント、承認・親受付・採用・人間受領・提案の境界、旧履歴との対応は [8-E の記録](implementation-progress/phase-08-e.md) を参照。
