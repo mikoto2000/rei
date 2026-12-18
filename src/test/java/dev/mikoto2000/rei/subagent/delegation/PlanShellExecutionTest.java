@@ -851,7 +851,8 @@ class PlanShellExecutionTest {
         "audit-stop-child",
         "proposal-audit-stop",
         "writer-guard",
-        "blank-repo"
+        "blank-repo",
+        "rewind-successor"
       })
   void fixedReview(String mode) throws Exception {
     reviewFixture = new dev.mikoto2000.rei.fixedreview.ReviewFixture(mode);

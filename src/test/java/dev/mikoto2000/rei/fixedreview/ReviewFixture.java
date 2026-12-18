@@ -768,7 +768,7 @@ public final class ReviewFixture {
         assertThat(wire).hasSize(1);
         return;
       }
-      if (mode.equals("old-stop") || mode.equals("past-permit")) {
+      if (Set.of("old-stop", "past-permit", "rewind-successor").contains(mode)) {
         call(
             0,
             "rerun",
@@ -783,6 +783,27 @@ public final class ReviewFixture {
             "docs/a.md",
             "--criterion",
             "accuracy");
+        if (mode.equals("rewind-successor")) {
+          int events = total("SELECT count(*) FROM review_events WHERE rev=1");
+          business.execute("CREATE TABLE saved_jobs AS SELECT * FROM review_jobs WHERE rev=2");
+          business.execute("CREATE TABLE saved_events AS SELECT * FROM review_events WHERE rev=2");
+          business.execute("DROP TRIGGER review_events_DELETE");
+          business.execute("DROP TRIGGER review_jobs_DELETE");
+          business.update("DELETE FROM review_events WHERE rev=2");
+          business.update("DELETE FROM review_jobs WHERE rev=2");
+          call(6, "stop", id, "--rev", "1");
+          assertThat(total("SELECT count(*) FROM review_events WHERE rev=1")).isEqualTo(events);
+          assertThat(dir.resolve("review-" + ReviewHistory.slotFor(id, 1) + "." + (events + 1)))
+              .doesNotExist();
+          assertThat(call(0, "status", id).path("proof").asString()).isEqualTo("UNVERIFIED");
+          new ReviewHistory(source, boot)
+              .exclusive(() -> {
+                business.update("INSERT INTO review_jobs SELECT * FROM saved_jobs");
+                business.update("INSERT INTO review_events SELECT * FROM saved_events");
+                return true;
+              });
+          assertThat(call(0, "status", id, "--rev", "1").path("active").asBoolean(true)).isFalse();
+        }
         if (mode.equals("old-stop")) {
           int events = total("SELECT count(*) FROM review_events WHERE rev=1");
           call(0, "stop", id, "--rev", "1");

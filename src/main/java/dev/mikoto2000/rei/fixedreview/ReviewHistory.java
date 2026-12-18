@@ -333,6 +333,8 @@ final class ReviewHistory {
   }
 
   Entry save(Entry entry) {
+    // A restored C database can lag the independent successor even after a physical stop.
+    boot.reviewWitness(slotFor(entry.job().id(), entry.job().rev() + 1), 1, null, false);
     Job j = entry.job();
     current(
         db.sql("INSERT INTO review_events VALUES(?,?,?,?,?)")
