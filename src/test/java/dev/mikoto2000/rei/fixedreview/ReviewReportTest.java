@@ -36,4 +36,27 @@ class ReviewReportTest {
     var absent=review(json.replaceFirst("(?s)\\[\\{.+?\\}\\]","[]"),first);
     assertThat(absent.findings().getFirst().state()).isEqualTo("UNEVALUATED");
   }
+
+  @Test void aResolutionRequiresChangedEvidenceAndReappearanceKeepsTheId(){
+    var old=review(json,List.of()).findings();
+    var changed=new Source("source-1","a.md",hash("changed"),"changed");
+    String answer=json.replace("literal","changed").replace(source.digest(),changed.digest());
+    String resolution=answer.replace("\"severity\"","\"resolution\":\"RESOLVED\",\"severity\"");
+    assertThatThrownBy(()->review(json.replace("\"severity\"","\"resolution\":\"RESOLVED\",\"severity\""),old)).isInstanceOf(IllegalArgumentException.class);
+    var resolved=ReviewReport.parse("id",3,spec,List.of(changed),old,resolution).findings();
+    assertThat(resolved.getFirst().state()).isEqualTo("RESOLVED");
+    var back=ReviewReport.parse("id",4,spec,List.of(source),resolved,json).findings().getFirst();
+    assertThat(back.id()).isEqualTo(old.getFirst().id());
+    assertThat(back.state()).isEqualTo("REOPENED");
+    var different=new Spec("DOCUMENT","v1",List.of("a.md"),List.of("other"),false);
+    var replacement=ReviewReport.parse("id",5,different,List.of(source),old,json.replace("accuracy","other"));
+    assertThat(replacement.findings()).extracting(Finding::state).containsExactly("NEW","OUT_OF_SCOPE");
+  }
+  @Test void refusesNonFixedRepositoryAndOversizedOrAmbiguousManifests(){
+    for(var names:List.of(List.of("a.md"),List.of("../a"),List.of("a","a"),
+        java.util.stream.IntStream.range(0,17).mapToObj(i->"doc"+i).toList())){
+      assertThatThrownBy(()->new Spec("REPOSITORY",names.equals(List.of("a.md"))?"branch":"repo@"+"1".repeat(40),names,List.of("a"),false))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+  }
 }

@@ -262,6 +262,16 @@ public final class BeginnerMaterialAnalyzer {
   /** 受け取った内容から、後続の処理に必要な情報を取り出す。 */
   private static Chapter extract(
       Path root, Path file, String text, ReadState state, Set<String> before) {
+    return extract(root,file,text,state,before,true);
+  }
+
+  /** Analyze only the supplied fixed bytes. Never enumerate or resolve file references. */
+  public static Chapter fixedChapter(String name,String text,Set<String> before){
+    Path root=Path.of("manifest");
+    return extract(root,root.resolve(name),text,ReadState.READ,before,false);
+  }
+
+  private static Chapter extract(Path root,Path file,String text,ReadState state,Set<String> before,boolean inspectFiles){
     var groups = new HashMap<String, List<Evidence>>();
     var files = new ArrayList<FileReference>();
     String section = "";
@@ -296,7 +306,8 @@ public final class BeginnerMaterialAnalyzer {
       }
       Evidence evidence =
           new Evidence(dev.mikoto2000.rei.event.CredentialRedactor.redact(value), i + 1);
-      if (section.equals("files")) files.add(reference(root, file.getParent(), evidence));
+      if (section.equals("files")) files.add(inspectFiles?reference(root, file.getParent(), evidence)
+          :new FileReference(evidence.value(),evidence.line(),ReferenceState.EXCLUDED));
       else groups.computeIfAbsent(section, ignored -> new ArrayList<>()).add(evidence);
     }
     return new Chapter(

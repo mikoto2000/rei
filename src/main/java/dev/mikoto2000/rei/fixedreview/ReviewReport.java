@@ -29,6 +29,20 @@ final class ReviewReport {
     }
     if(spec.kind().equals("REPOSITORY"))unknown.add("No build, tests or repository discovery");
     if(sources.size()>1)unknown.add("Cross-source meaning not independently verified");
+    var pages=new ArrayList<Page>();
+    if(spec.kind().equals("TUTORIAL")){
+      unknown.add("No exercise execution or verification of referenced files");
+      var knowledge=new java.util.LinkedHashSet<String>();
+      for(var file:sources){
+        var chapter=dev.mikoto2000.rei.externalagent.BeginnerMaterialAnalyzer.fixedChapter(file.path(),file.text(),knowledge);
+        var required=java.util.stream.Stream.concat(chapter.required().stream(),chapter.implicitPrerequisites().stream())
+            .map(e->e.value()).distinct().toList();
+        for(var term:required)if(!knowledge.contains(term))unknown.add("Prerequisite not established: "+term);
+        var explained=chapter.explained().stream().map(e->e.value()).toList();
+        pages.add(new Page(file.path(),file.digest(),required,explained,chapter.environment().stream().map(e->e.value()).toList()));
+        knowledge.addAll(explained);
+      }
+    }
     for(var item:items){
       var source=source(sources,field(item,"referenceId",40));
       String quote=quotes.get(source.id());
@@ -43,6 +57,7 @@ final class ReviewReport {
       var same=previous.values().stream().filter(f->f.path().equals(source.path())
           && f.criterion().equals(criterion) && f.message().equals(message)).toList();
       String prior=item.has("previous")?field(item,"previous",128):null;
+      check(prior!=null || same.size()<2);
       if(prior==null && same.size()==1)prior=same.getFirst().id();
       var before=prior==null?null:previous.remove(prior);
       check(prior==null || before!=null && before.path().equals(source.path())
@@ -52,7 +67,7 @@ final class ReviewReport {
           && !before.digest().equals(source.digest()) && !before.quoteHash().equals(hash(quote))
           && unknown.stream().noneMatch(criterion::equals));
       String state=before==null?"NEW":resolved?"RESOLVED":
-          before.digest().equals(source.digest()) && before.quoteHash().equals(hash(quote))
+          before.state().equals("RESOLVED")?"REOPENED":before.digest().equals(source.digest()) && before.quoteHash().equals(hash(quote))
               && before.location().equals(location)?"CONTINUING":"CHANGED";
       findings.add(new Finding(before==null?hash(json(List.of(id,revision,findings.size(),message,location))):before.id(),
           before==null?revision:before.discovered(),state,source.path(),source.id(),source.digest(),
@@ -63,7 +78,7 @@ final class ReviewReport {
       findings.add(before.state(included?"UNEVALUATED":"OUT_OF_SCOPE"));
     }
     check(findings.size()<=256 && findings.stream().map(Finding::id).distinct().count()==findings.size());
-    return new Report(field(response,"conclusion",2048),findings,unknown);
+    return new Report(field(response,"conclusion",2048),findings,unknown,pages);
   }
 
   private static Source source(List<Source> sources,String id){

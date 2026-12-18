@@ -20,6 +20,7 @@ public final class Review {
       paths=List.copyOf(paths);
       criteria=List.copyOf(criteria);
       check(Set.of("DOCUMENT","REPOSITORY","TUTORIAL").contains(kind)
+          && (!kind.equals("REPOSITORY") || target!=null && target.matches("[^@]+@(?:[0-9a-f]{40}|[0-9a-f]{64})"))
           && valid(target,256) && !paths.isEmpty() && paths.size()<=16
           && paths.stream().distinct().count()==paths.size()
           && paths.stream().allMatch(p->valid(p,512) && !p.contains("\\") && !p.contains(":")
@@ -41,8 +42,14 @@ public final class Review {
     }
   }
 
-  public record Report(String conclusion,List<Finding> findings,List<String> unverified) {
-    public Report { findings=List.copyOf(findings);unverified=List.copyOf(unverified); }
+  public record Page(String path,String digest,List<String> required,List<String> explained,List<String> environment){
+    public Page{required=List.copyOf(required);explained=List.copyOf(explained);environment=List.copyOf(environment);}
+  }
+  public record Report(String conclusion,List<Finding> findings,List<String> unverified,List<Page> pages) {
+    public Report(String conclusion,List<Finding> findings,List<String> unverified){
+      this(conclusion,findings,unverified,List.of());
+    }
+    public Report {pages=List.copyOf(pages); findings=List.copyOf(findings);unverified=List.copyOf(unverified); }
   }
 
   static boolean valid(String text,int max){

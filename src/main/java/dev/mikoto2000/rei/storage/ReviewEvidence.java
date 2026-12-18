@@ -51,6 +51,7 @@ public final class ReviewEvidence {
         FROM delegation_parent_admissions p JOIN delegation_parent_roots r USING(root)
         JOIN delegation_attempts a ON a.id=p.attempt AND a.admission=p.child AND a.digest=p.plan
         JOIN delegation_operations o ON o.attempt_id=a.id AND o.ordinal=1 AND o.state='TERMINAL'
+        JOIN delegation_parent_usage u ON u.operation=o.id AND u.activation=p.child AND u.tokens IS o.observed_tokens
         JOIN delegation_protected_attempts x ON x.attempt_id=a.id
         JOIN delegation_shell_activations s ON s.attempt=a.id AND s.run=p.child AND s.reserved=1 AND s.call_slots=1
         JOIN delegation_decisions d ON d.target=a.id AND d.kind='ATTEMPT' AND d.decision=a.approval
