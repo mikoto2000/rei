@@ -342,6 +342,7 @@ final class SourceDisclosure implements HostToolRequest.Handler {
 
   private synchronized Rights rights(int level) {
     require(!closed);
+    boolean permitted = false;
     try {
       var now = host.current();
       require(pre == host.preapproved() && host.authority().installed());
@@ -351,11 +352,11 @@ final class SourceDisclosure implements HostToolRequest.Handler {
       if (level >= 1) require(original.execute() && now.execute());
       if (level >= 2) require(original.disclose() && now.disclose());
       if (level >= 3) require(original.issue() && now.issue());
+      permitted = true;
       return now;
-    } catch (RuntimeException denied) {
+    } finally {
       // A failed preview can be the only observation of a withdrawn wait permission.
-      closed = true;
-      throw denied;
+      if (!permitted) closed = true;
     }
   }
 
