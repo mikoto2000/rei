@@ -296,6 +296,35 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     });
   }
 
+  public void loseInitialProof() {
+    try (var files = java.nio.file.Files.walk(path)) {
+      var lost =
+          files
+              .filter(p ->
+                  mode.endsWith("proof")
+                      ? p.endsWith("source-" + activation.root() + ".1")
+                      : p.getFileName().toString().startsWith("op-"))
+              .findFirst()
+              .orElseThrow();
+      java.nio.file.Files.delete(lost);
+      points.add("lost-before-turn");
+    } catch (java.io.IOException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  public void verifyInitial(String raw, String id) throws Exception {
+    assertThat(points).contains("lost-before-turn").doesNotContain("requested", "claimed");
+    verifyEffects(id, false);
+    System.out.println("usage-" + mode + " " + raw);
+    var budget = StorageDatabase.JSON.readTree(raw);
+    assertThat(budget.path("unconfirmedExternal").asInt()).isOne();
+    assertThat(budget.path("runtimeOperationsClaimed").asInt()).isOne();
+    assertThat(budget.at("/host/evidence").asText()).isEqualTo("INCONSISTENT");
+    assertThat(budget.at("/host/writeAttempts").asInt(-1)).isZero();
+    assertThat(budget.at("/host/grantDebits").asInt(-1)).isZero();
+  }
+
   public void verifyAccounting(String raw, String id, boolean success) throws Exception {
     verifyEffects(id, success);
     if (mode.startsWith("source-effect-") || mode.equals("source-rpc-proof")) {
@@ -321,6 +350,10 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
       assertThat(row.path("unconfirmedExternal").asInt()).isEqualTo(2);
       assertThat(row.path("observedTokenSubtotal").asInt()).isEqualTo(70);
       return;
+    }
+    if (java.util.Set.of("source-lease", "source-no-slot", "source-lease-drift").contains(mode)) {
+      assertThat(row.path("observedTokenSubtotal").asInt()).isEqualTo(17);
+      assertThat(host.path("evidence").asText()).isEqualTo("INCONSISTENT");
     }
     assertThat(host.path("slots").asInt(-1)).isEqualTo(mode.equals("source-no-slot") ? 1 : 2);
     if (mode.equals("source-no-slot") || mode.equals("source-lease-drift"))

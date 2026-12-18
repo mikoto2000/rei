@@ -161,6 +161,7 @@ public final class AppServerTurnFixture {
                           "{\"id\":10,\"result\":{\"data\":[{\"model\":\"allowed\",\"hidden\":false}],\"nextCursor\":null}}"
                               .replace("false", Boolean.toString("hidden-model".equals(mode))));
                   case "thread/start" -> {
+                    if (mode.startsWith("source-p-")) onReceipt.run();
                     if (source
                         ? !rpc.at("/params/dynamicTools")
                             .equals(JSON.valueToTree(HostToolRequest.declaration()))

@@ -505,6 +505,8 @@ class PlanShellExecutionTest {
         "time-response",
         "effect-lost",
         "effect-owner",
+        "p-proof",
+        "p-issued",
         "rpc-bind",
         "rpc-proof",
         "rpc-recycle",
@@ -1073,6 +1075,7 @@ class PlanShellExecutionTest {
                           "b".repeat(64)))),
               java.util.Optional.of(launcher));
           if (sourceHost != null) sourceHost.install(fixedPlans, launcher);
+          if (appMode.startsWith("source-p-")) onReceipt.set(sourceHost::loseInitialProof);
         }
         command.configureFixedPlans(fixedPlans);
         var output = new StringWriter();
@@ -1530,6 +1533,17 @@ class PlanShellExecutionTest {
         if (appMode != null && appMode.startsWith("source-")) {
           assertThat(wire).allSatisfy(frame -> assertThat(frame).doesNotContain("original"));
           sourceHost.checkHuman();
+          if (appMode.startsWith("source-p-")) {
+            assertThat(wire).isEmpty();
+            assertThat(exit).isNotZero();
+            var status =
+                JSON.valueToTree(
+                    fixedPlans.budget(stoppingOwner, "usage", id, null, null, null, null));
+            sourceHost.verifyInitial(status.toString(), id);
+            assertThat(shell.execute(run)).isNotZero();
+            assertThat(wire).isEmpty();
+            return;
+          }
           boolean success =
               appMode.startsWith("source-audit-")
                   || Set.of("source-time-edge", "source-time-response").contains(appMode)
