@@ -1,5 +1,7 @@
 # 上位機能から見た六つの Backend
 
+8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。手動固定 Plan HTTP に限定する。宣言した Git SHA は未検証。別評価・提案は毎回新しい承認を要する。
+
 制御 RPC の配送世代・効果別証明は試験構成に限る。[R97-A の有効化条件](implementation-progress/review-r93-r97.md#r97) が未達の実 Runtime は no-tools のまま。
 
 8-D の App Server 専用試験は配布能力に加算しない。他の Backend は変更なし。 [8-D の適用条件](implementation-progress/phase-08-d.md#範囲と信頼境界)

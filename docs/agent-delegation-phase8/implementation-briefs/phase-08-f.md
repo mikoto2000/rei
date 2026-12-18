@@ -1,5 +1,11 @@
 # Phase 8-F 実装依頼　隔離実装、独立評価、人間採否、Git
 
+## 8-E からの開始条件
+
+[R98〜R102](../implementation-progress/review-r98-r102.md) の限定経路について独立 GO、main 統合、統合後 CI 成功を確認する。引き継ぐのは実装依頼の候補だけ。元 Review Request、revision、結果 digest、finding ID、系列、基準、引用と位置・hash、実際の manifest・資料 digest、宣言 Git SHA（UNVERIFIED）、照合根拠を照会する。判定不能・未評価・対象外を解消扱いせず、モデル報告、人間による個別確認、再発を区別する。
+
+必要な別評価、受領 receipt、元版の現在性・停止・証拠照合状態を再確認する。保存済み提案は独自の承認と Change Set の固定 baseline まで調べる。欠落・不整合は保留する。レビュー承認、受領、提案保存のいずれも、ファイル変更、適用、新規送信、検証コマンド、Git 操作、push、PR 作成、main 統合の権限を生まない。各目的で隔離、権限、検証、発行を改めて判断する。本項は引き継ぎ条件のみ。
+
 れいの Phase 8-F だけを実装し、独立してレビューできる状態で提出してください。[対象設計](../isolated-implementation-workflow-design.md)、[依存関係](../implementation-roadmap.md)、[現行実装とテスト](../current-implementation-inventory.md)、[共通保存順序](../persistence-and-recovery.md)、[操作表](../cli-and-tool-contract.md)、[能力](../backend-capability-matrix.md)、[確定判断](../confirmed-decisions.md)と[独立レビュー対応](../review-r56-r62.md)を参照してください。
 
 ## 開始条件

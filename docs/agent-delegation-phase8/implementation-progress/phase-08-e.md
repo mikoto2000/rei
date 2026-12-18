@@ -1,5 +1,7 @@
 # Phase 8-E　固定資料のレビューと指摘履歴
 
+> 初回実装の記録。現行の指摘・受領・再レビューは [R98〜R102](review-r98-r102.md) に従う。通常資料で同じ系列の再レビューを行う場合、下記の rerun の target は v1 のままにする。v2 は別系列となる。
+
 [業務設計](../review-workflow-design.md)・[正式依頼](../implementation-briefs/phase-08-e.md)・[受け入れと検証](phase-08-e-verification.md)
 
 ## 提供範囲

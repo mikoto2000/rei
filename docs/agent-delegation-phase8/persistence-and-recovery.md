@@ -1,5 +1,7 @@
 # 永続化・発行順序・復旧
 
+8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。S は schema 40。C の形式2・旧 writer 排除・独立評価・停止後の過去受領の再照合を適用する。
+
 schema 40 のまま [R93 の効果別終端と保存順序](implementation-progress/review-r93-r97.md#r93) を適用する。追加開示の旧記録に独立証跡を遡及生成しない。
 
 8-D で S を 39 から 40 に更新する。応答枠の照合と旧 writer 拒否を含む。 [8-D の適用条件](implementation-progress/phase-08-d.md#永続化と復元)

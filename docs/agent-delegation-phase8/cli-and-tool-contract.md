@@ -1,5 +1,7 @@
 # 利用者操作と Tool の境界
 
+8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。人が受領後に一件ずつ confirm-resolution を行う。親 Tool の結果取得には引用元各版の許可を要する。
+
 追加開示では [R94 の照合状態](implementation-progress/review-r93-r97.md#r94) を確認する。保存状態 COMPLETE からの成果再提示はしない。
 
 8-D の response は同じ本人・元の限定経路だけ。通常配布では選択できない。 [8-D の適用条件](implementation-progress/phase-08-d.md#利用と停止)

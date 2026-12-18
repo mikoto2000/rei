@@ -1,5 +1,7 @@
 # Phase 9 実装依頼書 — 新規受付切替と旧データ保全
 
+[8-E の移行条件](../../../agent-delegation-phase8/implementation-progress/review-r98-r102.md) として、旧 ID・解消・評価・受領の記録を保全し、根拠不足は未確認のままにする。旧形式の参照可能性と現在の利用許可を別に判定する。系列・固定 manifest・実 digest・検査範囲と未実施事項を parity 比較の単位とし、宣言 Git SHA（未検証）から同一性を推定しない。旧 writer 排除、片側復元、継続 claim と切り戻しも確認する。
+
 [R97 の引き継ぎ](../../../agent-delegation-phase8/implementation-progress/review-r93-r97.md#r97) に従い、元の管理経路、操作、承認、観測小計、未確認曝露と独立領域を一緒に照合する。旧記録の補完や暗黙の切戻しは行わない。
 
 [8-D の共通契約と固有条件](../../../agent-delegation-phase8/implementation-progress/phase-08-d.md#後続への引き継ぎ) を参照。schema 40 の旧 writer 排除と P/D の保全を移行検証に含める。

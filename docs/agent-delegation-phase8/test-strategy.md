@@ -1,5 +1,7 @@
 # Phase 8 受け入れ試験
 
+8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。異なる引用位置・曖昧な照合・未評価を挟む再発・停止済み評価・片側復元・Git 宣言と実体の直積を確認する。
+
 8-D の障害注入に DB の片側復元、同一 boot 内の証跡欠損、別スレッドの期限切れ、配送世代の交代を含める。[R93〜R97 の再検証](implementation-progress/review-r93-r97-verification.md)
 
 8-D の D1〜D3、A2、R59、R60 は [試験結果と未証明事項](implementation-progress/phase-08-d-verification.md) に記録した。
