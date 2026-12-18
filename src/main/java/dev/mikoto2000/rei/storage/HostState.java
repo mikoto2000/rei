@@ -54,8 +54,12 @@ final class HostState {
 
   private static void append(ParentBoot boot, Connection c, String id, Tail old, String image)
       throws SQLException {
+    commit(boot, c, id, old, detail(c, id, image));
+  }
+
+  private static void commit(ParentBoot boot, Connection c, String id, Tail old, String detail)
+      throws SQLException {
     int n = old.count() + 1;
-    String detail = detail(c, id, image);
     String proof =
         digest(List.of("host-state/v1", owner(c, id), id, old.root(), n, old.proof(), detail));
     boot.recordSourceState(old.root(), n, proof + "." + detail);
@@ -114,7 +118,10 @@ final class HostState {
         break;
       }
       String[] parts = line.split("[.]", -1);
-      require(parts.length == 4 && parts[1].matches("[a-f0-9]{64}") && parts[3].matches("[012]"));
+      require(
+          parts.length == 4
+              && (parts[1].equals("observed") || parts[1].matches("[a-f0-9]{64}"))
+              && parts[3].matches("[012]"));
       previous = digest(List.of("host-state/v1", scope, id, root, n, previous, line.substring(65)));
       require(previous.equals(parts[0]));
       operations = Math.max(operations, Integer.parseInt(parts[3]));
@@ -165,12 +172,16 @@ final class HostState {
     matched(boot, c, id, root, expected);
   }
 
+  /** The original connection may still be interrupted and report usage after a fence. */
+  record Observation(Integer tokens) {}
+
   static <T> StorageDatabase.Work<T> transition(
       StorageDatabase db,
       String id,
       ParentBoot recovering,
       boolean stopping,
       boolean channel,
+      Observation notice,
       StorageDatabase.Work<T> change) {
     return c -> {
       var boot = recovering == null ? db.parentBoot().get() : recovering;
@@ -191,7 +202,17 @@ final class HostState {
       } catch (IllegalStateException invalid) {
         // Safety stops must remain available, but must not authenticate a damaged projection.
         if (stopping) return change.run(c);
-        throw invalid;
+        if (!channel || notice == null || boot == null) throw invalid;
+        // Require the entire original history. Only the current projection may be
+        // inconsistent. Never turn the damaged DB image into a trusted checkpoint.
+        var prefix = history(boot, c, id, root, null);
+        T observed = change.run(c);
+        if (notice.tokens() != null) {
+          var parts = prefix.image().split("[.]");
+          if ("unknown".equals(parts[1]) || notice.tokens() > Integer.parseInt(parts[1]))
+            commit(boot, c, id, prefix, "observed." + notice.tokens() + "." + parts[2]);
+        }
+        return observed;
       }
       T result = change.run(c);
       String after = projection(c, id);
