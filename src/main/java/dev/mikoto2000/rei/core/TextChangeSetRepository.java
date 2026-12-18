@@ -149,7 +149,12 @@ public class TextChangeSetRepository {
   }
 
   /** 後から参照できるよう、指定された情報を保存する。 */
-  void save(Saved saved) {
+  boolean uses(javax.sql.DataSource source){return jdbc.getDataSource()==source;}
+
+  void save(Saved saved) {save(saved,true);}
+
+  void save(Saved saved,boolean prune) {
+    if(prune)
     // Bounded per-owner history. Pending/uncertain proposals are never silently evicted.
     db.sql(
             "DELETE FROM text_change_sets WHERE project_id=? AND status IN ('APPLIED','STALE','DISCARDED','RECONCILED') AND NOT EXISTS(SELECT 1 FROM text_change_set_apply_guards g WHERE g.project_id=text_change_sets.project_id AND g.id=text_change_sets.id) AND id NOT IN (SELECT id FROM text_change_sets WHERE project_id=? ORDER BY created_at DESC,id DESC LIMIT 100)")
