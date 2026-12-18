@@ -1,5 +1,7 @@
 # Phase 8-D　ホストの限定資料取得と追加開示
 
+以下は初回実装の記録。現在の送信・終端判定と診断は R93〜R97 の[実装と判断](review-r93-r97.md)・[再検証](review-r93-r97-verification.md)を適用する。
+
 **判定は PARTIAL、実環境は NOT READY。** 隔離した Host と制御 RPC を使う単発経路を独立レビューに提出する。配布される構成では選択できない。実機で確認できたのは要求、待機の一例、応答とローカル Provider の次の処理まで。特に組込み能力、RPC の有効期間と二効果の終端を証明できない。[再現方法と測定](phase-08-d-verification.md)・[R37 の判断](../host-tool-and-disclosure-design-r37.md)・[正式依頼](../implementation-briefs/phase-08-d.md) を参照。
 
 ## 範囲と信頼境界

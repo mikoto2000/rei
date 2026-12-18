@@ -1,5 +1,7 @@
 # Phase 8 分割実装計画案
 
+8-D の [復元・期限・RPC の受け入れ条件](implementation-progress/review-r93-r97.md) を引き継ぐ。8-E は固定一件から開始できる。実 Runtime の追加開示は [#706](https://github.com/mikoto2000/rei/issues/706)、長期計測は [#707](https://github.com/mikoto2000/rei/issues/707) で別管理する。
+
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。8-A と [R63〜R67](implementation-progress/review-r63-r67.md) は [PR #696](https://github.com/mikoto2000/rei/pull/696) で main へ統合。実配備は NOT READY。
 
 [実装進捗](implementation-progress/README.md)と [8-B の検証](implementation-progress/phase-08-b-verification.md)を参照。8-B の [R68〜R72](implementation-progress/review-r68-r72.md) は [PR #697](https://github.com/mikoto2000/rei/pull/697) で統合。[8-C1 の限定 Goal 統合](implementation-progress/phase-08-c1.md)の[初回検証記録](implementation-progress/phase-08-c1-verification.md)に続き、[R73〜R77](implementation-progress/review-r73-r77.md) を [PR #698](https://github.com/mikoto2000/rei/pull/698) で統合した。

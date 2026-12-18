@@ -1,5 +1,7 @@
 # Phase 8 受け入れ試験
 
+8-D の障害注入に DB の片側復元、同一 boot 内の証跡欠損、別スレッドの期限切れ、配送世代の交代を含める。[R93〜R97 の再検証](implementation-progress/review-r93-r97-verification.md)
+
 8-D の D1〜D3、A2、R59、R60 は [試験結果と未証明事項](implementation-progress/phase-08-d-verification.md) に記録した。
 
 8-C4 の [C4・A3・B3・CX の対応表](implementation-progress/phase-08-c4-verification.md#受け入れ試験) で製品経路と既存共通試験の範囲を区別する。

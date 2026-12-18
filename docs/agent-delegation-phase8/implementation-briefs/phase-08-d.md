@@ -1,5 +1,7 @@
 # Phase 8-D 実装依頼　ホストの限定資料取得と追加開示
 
+初回実装に [R93〜R97](../implementation-progress/review-r93-r97.md) と [反例試験](../implementation-progress/review-r93-r97-verification.md) を追加する。限定経路を統合しても実 Runtime への追加開示は無効、全体は PARTIAL。
+
 [実装記録](../implementation-progress/phase-08-d.md)・[受け入れと検証](../implementation-progress/phase-08-d-verification.md)。実機に対する受付は閉鎖中。
 
 8-C4 からの [権限・追加開示・再開の引き継ぎ](../implementation-progress/phase-08-c4.md#後続への引き継ぎ) を参照。固定メンバーの承認だけではホスト Tool や追加資料を許可しない。

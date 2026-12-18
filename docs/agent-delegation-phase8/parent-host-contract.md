@@ -1,5 +1,7 @@
 # 親 Run を選択する Host の接続契約（R67）
 
+追加開示の権限は元の boot・root・応答先に限る。停止・復元後の診断から再生成しない。[親の停止と照合](implementation-progress/review-r93-r97.md#r93)
+
 8-D の選択は隔離構成だけに許す。既存の親や member、Grant の選択を拡張しない。 [8-D の適用条件](implementation-progress/phase-08-d.md#範囲と信頼境界)
 
 明示設置、元 owner での待機、停止と再開権限の公開順は[8-C4 の実装記録](implementation-progress/phase-08-c4.md#保存順序と停止)を参照。実環境 NOT READY。

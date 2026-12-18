@@ -1,5 +1,7 @@
 # エージェント委譲基盤　Phase 8-0 詳細設計案
 
+8-D は [R93〜R97 の限定範囲](implementation-progress/review-r93-r97.md) と [検証記録](implementation-progress/review-r93-r97-verification.md) を参照。実 Runtime の追加開示は無効。
+
 8-B の現行契約は [R68〜R72](implementation-progress/review-r68-r72.md) と[検証・自己レビュー](implementation-progress/review-r68-r72-verification.md)を参照。[PR #697](https://github.com/mikoto2000/rei/pull/697) で main に統合。
 
 8-C1 の [Goal 起票と利用手順](implementation-progress/phase-08-c1.md)・[検証と自己レビュー](implementation-progress/phase-08-c1-verification.md) は初回提出の記録。[R73〜R77 対応](implementation-progress/review-r73-r77.md)と[再検証](implementation-progress/review-r73-r77-verification.md)を含め [PR #698](https://github.com/mikoto2000/rei/pull/698) で統合した。
