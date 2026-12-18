@@ -63,6 +63,15 @@ class ReviewReportTest {
         .isInstanceOf(IllegalArgumentException.class);
     var resolved = ReviewReport.parse("id", 3, spec, List.of(changed), old, resolution).findings();
     assertThat(resolved.getFirst().state()).isEqualTo("RESOLVED");
+    assertThatThrownBy(() ->
+            ReviewReport.parse(
+                "id",
+                3,
+                spec,
+                List.of(changed),
+                old,
+                resolution.replace("\"unverified\":[]", "\"unverified\":[\"partial\"]")))
+        .isInstanceOf(IllegalArgumentException.class);
     var back =
         ReviewReport.parse("id", 4, spec, List.of(source), resolved, json).findings().getFirst();
     assertThat(back.id()).isEqualTo(old.getFirst().id());

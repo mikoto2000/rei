@@ -255,6 +255,12 @@ final class ReviewHistory {
   Entry start(Job j) {
     current(head(j.id()) + 1 == j.rev());
     current(
+        db.sql("SELECT count(*) FROM review_jobs WHERE id=? AND json_extract(job,'$.delivery')=?")
+                .params(j.id(), j.delivery())
+                .query(Integer.class)
+                .single()
+            == 0);
+    current(
         db.sql(
                     """
                     INSERT INTO review_jobs(id,rev,owner,project,session,principal,slot,parent,authority,root,job)

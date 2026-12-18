@@ -191,7 +191,7 @@ public final class ReviewFixture {
   }
 
   private String request() {
-    if (mode.equals("tutorial"))
+    if (mode.startsWith("tutorial"))
       return call(
               0,
               "tutorial",
@@ -296,7 +296,7 @@ public final class ReviewFixture {
         return;
       }
       var path = owner.projectRoot().resolve("docs/a.md");
-      if (mode.equals("tutorial")) {
+      if (mode.startsWith("tutorial")) {
         Files.writeString(path, "original\n# Concepts\n- A: First concept");
         Files.writeString(path.resolveSibling("b.md"), "second\n# Prerequisites\n- A\n- B");
       }
@@ -372,6 +372,11 @@ public final class ReviewFixture {
       String plan = ticket.path("plan").asString();
       call(3, "run", id, "--rev", "1", "--plan", plan);
       assertThat(wire).isEmpty();
+      if (mode.equals("document"))
+        assertThat(
+                shell.execute(
+                    "attempt", "disclosure", plan, "--source", "source-1", "--format", "json"))
+            .isZero();
       approve(ticket);
       if (mode.equals("document")) Files.writeString(path, "edited");
       assertThat(shell.execute("run", "--plan", plan)).isNotZero();
@@ -444,10 +449,12 @@ public final class ReviewFixture {
       String digest = done.path("digest").asString();
       finding = done.path("findings").get(0).path("id").asString();
       reviewed = digest;
+      if (mode.equals("restore-backup"))
+        business.update("VACUUM INTO ?", root.resolve("before-accept.db").toString());
       assertThat(total("SELECT count(*) FROM review_findings")).isOne();
       ledger(1, 0, 0);
       if (mode.equals("repository")) assertThat(done.toString()).contains("No build");
-      if (mode.equals("tutorial"))
+      if (mode.startsWith("tutorial"))
         assertThat(done.toString()).contains("Prerequisite not established: B");
       if (mode.equals("stop")) {
         call(0, "stop", id, "--rev", "1");
@@ -587,6 +594,43 @@ public final class ReviewFixture {
         call(6, "propose-fix", id, "--rev", "1", "--digest", digest, "--finding", finding);
         assertThat(call(0, "status", id).has("report")).isFalse();
       }
+      if (mode.equals("tutorial-reordered")) {
+        call(
+            6,
+            "tutorial",
+            "request",
+            "input-1",
+            "--target",
+            "course",
+            "--source",
+            "docs/b.md",
+            "--source",
+            "docs/a.md",
+            "--criterion",
+            "accuracy");
+        call(
+            0,
+            "rerun",
+            id,
+            "--rev",
+            "1",
+            "--key",
+            "reorder",
+            "--kind",
+            "TUTORIAL",
+            "--target",
+            "course",
+            "--source",
+            "docs/b.md",
+            "--source",
+            "docs/a.md",
+            "--criterion",
+            "accuracy");
+        var another = prepare(id, "2");
+        assertThat(another.path("approval")).isNotEqualTo(ticket.path("approval"));
+        call(3, "run", id, "--rev", "2", "--plan", another.path("plan").asString());
+        assertThat(wire).hasSize(1);
+      }
       if (mode.equals("rerun")) {
         String[] rerun = {
           "rerun",
@@ -609,6 +653,7 @@ public final class ReviewFixture {
         var other = prepare(id, "2");
         call(3, "run", id, "--rev", "2", "--plan", other.path("plan").asString());
         var next = call(0, "run", id, "--rev", "2", "--plan", approve(other));
+        assertThat(wire.getLast()).contains(finding);
         assertThat(next.path("findings").get(0).path("id").asString()).isEqualTo(finding);
         assertThat(next.path("findings").get(0).path("state").asString()).isEqualTo("CHANGED");
         assertThat(call(0, "status", id, "--rev", "1").path("digest").asString()).isEqualTo(digest);
@@ -648,6 +693,24 @@ public final class ReviewFixture {
         assertThat(wire).hasSize(2);
         ledger(2, 1, 1);
         assertThat(Files.readString(path)).isEqualTo("original");
+      }
+    }
+    if (mode.equals("restore-backup")) {
+      source.setUrl("jdbc:sqlite:" + root.resolve("before-accept.db"));
+      assertThat(total("SELECT count(*) FROM review_events WHERE state='ACCEPTED'")).isZero();
+      try (var restored =
+          new ParentBoot(new StorageDatabase(root.resolve("data")), repo.parentOrigin(), dir)) {
+        service =
+            new ReviewService(
+                source, restored, plans, clock, this::selection, changes::reviewProposal);
+        var status = call(0, "status", id);
+        assertThat(status.path("state").asString()).isEqualTo("HELD");
+        assertThat(status.has("report")).isFalse();
+        call(6, "accept", id, "--rev", "1", "--digest", reviewed);
+        call(6, "propose-fix", id, "--rev", "1", "--digest", reviewed, "--finding", finding);
+        assertThat(wire).hasSize(1);
+        assertThat(count("SELECT count(*) FROM delegation_attempts WHERE state='COMPLETE'"))
+            .isOne();
       }
     }
     if (mode.equals("reopen")) {

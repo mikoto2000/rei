@@ -118,7 +118,7 @@ final class ReviewReport {
                 && before != null
                 && !before.digest().equals(source.digest())
                 && !before.quoteHash().equals(hash(quote))
-                && unknown.stream().noneMatch(criterion::equals));
+                && response.path("unverified").isEmpty());
       String state =
           before == null
               ? "NEW"
