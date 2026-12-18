@@ -791,6 +791,8 @@ class PlanShellExecutionTest {
   @ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
       strings = {
+        "root-gap",
+        "stop-gap",
         "restore-backup",
         "tutorial-reordered",
         "approval-withdrawn",

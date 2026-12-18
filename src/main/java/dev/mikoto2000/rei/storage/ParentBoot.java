@@ -780,13 +780,36 @@ public final class ParentBoot
     for (Key k : roots) stop(k);
   }
 
+  // A stop before open needs a tombstone. Once registered, losing the original root proof
+  // must not turn a stop into a new proof of ownership, even during the same boot.
+  private boolean reviewRegistered(Key k, String request) {
+    if (!k.authority().startsWith("review/v1/")) return false;
+    var state =
+        db.read(c -> {
+          try (var q =
+                  statement(c, "SELECT state FROM delegation_parent_roots WHERE root=?", k.root());
+              var row = q.executeQuery()) {
+            return row.next() ? row.getString(1) : "ABSENT";
+          }
+        });
+    if (state.equals("CLOSED")
+        || origin.closed(k.root(), request)
+        || !Files.notExists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS)) {
+      requireStop(k);
+      checkFile(name(k), ParentActivation.digest(k));
+    }
+    if (live.containsKey(k)) require(!state.equals("ABSENT"));
+    return !state.equals("ABSENT");
+  }
+
   void stop(Key k) {
     require(!Thread.holdsLock(mutex));
     String request = ParentActivation.digest(java.util.List.of("stop/v1", k.root()));
     synchronized (mutex) {
       verify();
+      boolean registeredReview = reviewRegistered(k, request);
       try {
-        record(name(k), ParentActivation.digest(k));
+        if (!registeredReview) record(name(k), ParentActivation.digest(k));
         record(name(k) + ".pending", request);
         probe.accept("pending");
         long revision = origin.intent(k, request);

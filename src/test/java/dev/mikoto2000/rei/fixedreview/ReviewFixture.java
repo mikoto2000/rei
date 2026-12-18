@@ -463,6 +463,28 @@ public final class ReviewFixture {
         ledger(1, 0, 0);
         return;
       }
+      if (mode.equals("root-gap") || mode.equals("stop-gap")) {
+        boolean doneBefore = mode.equals("stop-gap");
+        if (doneBefore) call(0, "stop", id, "--rev", "1");
+        try (var files = Files.list(dir)) {
+          var stamp =
+              files
+                  .filter(f ->
+                      f.getFileName()
+                          .toString()
+                          .matches(doneBefore ? "root-[0-9a-f]{64}[.]done" : "root-[0-9a-f]{64}"))
+                  .findFirst()
+                  .orElseThrow();
+          Files.move(stamp, root.resolve("missing"));
+          assertThat(call(0, "status", id).has("report")).isFalse();
+          call(doneBefore ? 6 : 0, "stop", id, "--rev", "1");
+          assertThat(Files.notExists(stamp)).isTrue();
+          assertThat(call(0, "status", id).has("report")).isFalse();
+          assertThat(count("SELECT count(*) FROM delegation_parent_stops")).isOne();
+          assertThat(wire).hasSize(1);
+        }
+        return;
+      }
       if (mode.equals("disabled")) {
         enabled.set(false);
         assertThat(call(0, "status", id).has("report")).isFalse();
