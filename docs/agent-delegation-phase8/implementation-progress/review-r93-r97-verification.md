@@ -6,7 +6,7 @@
 
 - 開始時に `git fetch origin --prune`。origin/main は `6370c4672be1cf152cfbd7b54124d2d120efcabf`。指定値との追加差分なし。#705 までの 8-A〜C と R92 以前を祖先に含む。初回の検証対象 `134ec6f6c168e59713d19b1acebf64549d4d9895` からリモートの 8-D 先端 `2288481afa0236f715dd0e977187b29cf782344f` までは文書 15 ファイルのみ（+321 / -3）。
 - 上記の先端で専用の `codex/agent-delegation-review-r93-r97` を作成。Worktree は `C:\Users\mikoto\.codex\worktrees\review-r93-r97\rei`。元の main と初回の作業ツリーは開始時 clean。利用者の既存ツリーは変更しない。
-- 実装・テスト・スクリプトの最終検証対象は `0f22d52b1b4ea135f7f314d1916872ad552dcdc1`。以降の提出用差分は文書に限定する。PR とマージ後の SHA、CI、文書自身を含む最終コミットは PR 履歴と提出報告で照合する。
+- 製品コード・Java 試験の最終変更は `0f22d52b1b4ea135f7f314d1916872ad552dcdc1`。CI スクリプトを含む最終検証対象は `20950bf23fa300555ac1cd77807df48412bbed7c`。以降の提出用差分は文書に限定する。PR とマージ後の SHA、CI、文書自身を含む最終コミットは PR 履歴と提出報告で照合する。
 
 ## 反例と修正
 
@@ -52,10 +52,15 @@ python scripts/delegation-wsl.py bundle
 $repo='/mnt/c/Users/mikoto/.m2/repository'
 wsl.exe -d Ubuntu-24.04 -- python3 scripts/delegation-wsl.py linux "$repo/com/microsoft/copilot-sdk-runtime/2.0.12/copilot-sdk-runtime-2.0.12-linux-x64.jar" "$repo/org/junit/platform/junit-platform-launcher/6.1.3/junit-platform-launcher-6.1.3.jar"
 git diff --check 6370c4672be1cf152cfbd7b54124d2d120efcabf HEAD
-git diff --exit-code 0f22d52b1b4ea135f7f314d1916872ad552dcdc1 HEAD -- . ':(exclude)docs/**'
+./scripts/test-test-performance-report.ps1
+./scripts/test-check-test-partition.ps1
+git diff --exit-code 0f22d52b1b4ea135f7f314d1916872ad552dcdc1 20950bf23fa300555ac1cd77807df48412bbed7c -- src pom.xml terminal
+git diff --exit-code 20950bf23fa300555ac1cd77807df48412bbed7c HEAD -- . ':(exclude)docs/**'
 ~~~
 
 ## 最終回帰
+
+以下は製品コードと Java 試験を確定した 0f22d52b1 の実測値。続く CI の分割で変更したファイルと確認結果は [Windows CI](#windows-ci) を参照。
 
 | 対象 | 合計 | 成功 | 失敗 | エラー | Skip | 時間 |
 |---|---:|---:|---:|---:|---:|---|
@@ -215,6 +220,21 @@ git diff --exit-code 0f22d52b1b4ea135f7f314d1916872ad552dcdc1 HEAD -- . ':(exclu
 
 初回の両 OS に共通する 60 件は小計、確定値の不明、消費と曝露に差がない。written-lost の末尾は CLAIMED から WRITING に変更。changed-frame、lease、lease-drift、no-slot、rollback、proof-missing、restore は不整合時に未送信を断定せず NOT_CLAIMED から UNKNOWN に変更した。その他の共通項目は一致。追加情報は evidence、writeAttempts、不整合時に照合できた独立小計・件数。表の I 行の表示は実行権や採用根拠にならない。
 
+## Windows CI
+
+[PR #708 の最初の Java 回帰](https://github.com/mikoto2000/rei/actions/runs/50293742921) は fe94969a3 で Windows B が 6,372 件（Skip 11）、POSIX も成功した。A は次のとおり。完了件数は進捗の重複行を除外した 460 スイート分で、途中の PlanShellExecutionTest は合算していない。
+
+| A の実行 | 合計 | 成功 | 失敗 | エラー | Skip | 上限 | 直前の DelegationShellIntegrationTest |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| [初回](https://github.com/mikoto2000/rei/actions/runs/50293742921/job/155130120711) | 3,293 | 3,291 | 0 | 0 | 2 | 1,200 秒 | 562.7 秒 |
+| [同じ SHA・条件の再実行](https://github.com/mikoto2000/rei/actions/runs/50293742921/job/155143485436) | 3,293 | 3,291 | 0 | 0 | 2 | 1,200 秒 | 516.1 秒 |
+
+[基準 main の A](https://github.com/mikoto2000/rei/actions/runs/50072580006/job/154388895053) でも 19 分 47 秒を要した。委譲 Shell の 242 件は当時 377 秒、同じジョブの PlanShellExecutionTest は 170 件から今回 289 件に増えた。PaperProcessingTest も 57〜245 秒と変動する。個々の環境差の原因は断定できないが、二度とも長い製品試験を直列に置いた A の全体期限に達した。未完了部分を成功とみなさず、同じ再実行の繰り返しを止めた。
+
+20950bf23 で [元の A 一覧](../../../.github/ci/java-shard-a.txt) 612 クラスを A 610 と [C 2](../../../.github/ci/java-shard-c.txt) に分けた。B は従来の補集合。マトリクス全体、POSIX、集計の全成功を要求する。各ジョブの期限、対象、期待 Skip 一覧、既存の解析と検査は維持した。C の欠落、対象外クラス、A や B との重複、Skip 欠落と理由の変更を拒否する試験を追加。既存のレポート検査と分割検査に成功。Windows 全体 XML の再配分で A 4,130、B 6,372、C 293 の 10,795 件、重複と未割当 0。ローカルは明示した Windows の実行体で 3 件多く実行するため、再配分の確認にはローカル用の期待 Skip 10 件を使用した。CI は従来の 13 件の ID と理由を照合する。
+
+独立担当が 20950bf23 を再度静的に確認し、限定統合 GO。src と pom.xml が同一、C の分離による検査の緩和なし。B は引き続き Surefire の既定検出に依存する。分割後の実行件数、同じ実装と変更後のスクリプトに対する全再検証の所要時間は [PR #708](https://github.com/mikoto2000/rei/pull/708) と最終報告に記録する。
+
 ## Git の内訳
 
 初回実装から最終検証対象までを古い順に記載。後続の文書コミット自身は PR の Commits を参照。差分一覧は基準 main に対する初回実装・レビュー対応・この検証記録を含む。
@@ -249,9 +269,15 @@ fa539173b 停止証跡と Host 所有行の欠損・効果別終端を SQLite �
 6ae7cbbc2 R93 R94 初回実送信前の証跡喪失と停止後の遅着小計を再現
 ba4a70609 R93 R94 初回送信まで証跡を再検査し照合不能時も元の観測を保全
 0f22d52b1 R95 閲覧時の権限確認に失敗した世代を finally で閉じる
+fe94969a3 R93〜R97 限定統合の判断、反例と検証結果、後続の有効化条件を記録
+20950bf23 Windows 全件回帰の長い製品試験を別ジョブに分けて全クラスと Skip を照合する
 ~~~
 
 ~~~text
+M	.github/ci/full-test.ps1
+A	.github/ci/java-shard-c.txt
+M	.github/workflows/java.yml
+M	DEVELOP.md
 M	docs/agent-delegation-phase1/phase1-f/implementation-briefs/phase-09.md
 M	docs/agent-delegation-phase1/phase1-f/implementation-briefs/phase-10.md
 M	docs/agent-delegation-phase1/phase1-f/live-and-copilot.md
@@ -272,8 +298,10 @@ M	docs/agent-delegation-phase8/persistence-and-recovery.md
 M	docs/agent-delegation-phase8/test-strategy.md
 M	scripts/DelegationLinux.java
 M	scripts/DotWriterProbe.java
+M	scripts/check-test-partition.ps1
 M	scripts/dot-writers.py
 A	scripts/host-tool-loopback.py
+M	scripts/test-check-test-partition.ps1
 A	src/main/java/dev/mikoto2000/rei/chatgpt/HostToolRequest.java
 M	src/main/java/dev/mikoto2000/rei/chatgpt/ManagedAppServerTurn.java
 M	src/main/java/dev/mikoto2000/rei/chatgpt/PlanAppServerRpc.java
