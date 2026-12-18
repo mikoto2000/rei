@@ -62,9 +62,21 @@ public final class HostDisclosure {
   }
 
   static boolean dedicated(Connection c, String scope) throws SQLException {
-    return count(
-            c, "SELECT count(*) FROM delegation_host_limits WHERE scope=? AND ordinary=1", scope)
-        == 1;
+    if (count(c, "SELECT count(*) FROM delegation_host_limits WHERE scope=? AND ordinary=1", scope)
+        == 1) return true;
+    // A lost limit must never reclassify a historical source route as ordinary.
+    require(
+        count(
+                c,
+                """
+                SELECT count(*) FROM delegation_attempts a WHERE a.exposure_scope=?
+                  AND (a.plan_ref LIKE 'app-v1:source:%'
+                    OR a.id IN (SELECT attempt FROM delegation_host_calls)
+                    OR a.admission IN (SELECT parent FROM delegation_parent_roots WHERE authority LIKE 'source/v1/%'))
+                """,
+                scope)
+            == 0);
+    return false;
   }
 
   static void capacity(Connection c, String scope, boolean started) throws SQLException {

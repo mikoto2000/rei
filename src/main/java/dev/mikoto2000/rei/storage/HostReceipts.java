@@ -204,6 +204,7 @@ final class HostReceipts {
     String attempt = h.getString("attempt");
     String root = h.getString("root");
     String payer = h.getString("payer");
+    require(HostDisclosure.dedicated(c, payer));
     require(root.matches("[a-f0-9]{64}"));
     String image =
         digest(
