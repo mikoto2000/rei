@@ -139,9 +139,17 @@ $localSkips|ConvertTo-Json -AsArray | Set-Content -LiteralPath "$root/local-skip
 ./scripts/check-test-partition.ps1 -ShardA "$root/A" -ShardB "$root/B" -ShardC "$root/C" -ShardList .github/ci/java-shard-a.txt -ShardCList .github/ci/java-shard-c.txt -ExpectedSkips "$root/local-skips.json"
 ~~~
 
+## 独立再レビューと提出条件
+
+実装担当とは別の Codex レビュー担当が静的に再点検し、実装 `af3d6a1673b7a1d05836795584057ef6060acfaf`、文書込み `e72d23ecb48d21b7148e786842421a445f09e47b` を **GO** と判定した。事前点検の6反例と、再点検で判明した次版証跡の問題を修正した後の判断。後者は stop が終了コード6を期待したところ0となる反例、修正後の5件成功と全 save の検査を照合した。
+
+担当者は Windows XML 1,539件の再集計、分割、台帳112行104種類の両 OS 比較、旧 writer、静的解析、Native 設定、R102 と引き継ぎを確認した。テストの独立再実行はしていない。初回ログとの直接比較、リンク検査、Issue とリモート同期は実装担当が実施。正式判定の対象に PR・統合後 CI、長期性能、実運用の有効化を含めない。
+
+R98〜R101、E1・E2・A3・CX、既存経路の非回帰、ローカル品質ゲートは PASS。R101 は案B、R102 は登録済み。実装後の差分はこの検証記録とレビュー対応文書のみ。初回の検証記録は変更なし。main の通常マージ、ツリー照合、統合後 CI が成功した時点で 8-E の限定経路を正式完了とし、8-F の着手条件を満たす。8-D 全体 PARTIAL、実 Runtime 追加開示無効、実環境 NOT READY を継続。8-F 以降の実装には着手していない。
+
 ## Git 記録
 
-基準 main からの全履歴を順に示す。初回14件の後にレビュー対応が続く。自己参照になるため検証記録自身と独立判定追記の SHA は提出報告の実測一覧で補う。変更種別は main 基準で、今回の検証記録も含む。
+基準 main からの全履歴を順に示す。初回14件の後にレビュー対応が続く。自己参照になるため独立判定追記の SHA は提出報告の実測一覧で補う。変更種別は main 基準で、今回の検証記録も含む。
 
 ~~~text
 784103e48 旧レビューの保存と中断済み継続 claim が同時に残ることを固定
@@ -164,6 +172,8 @@ ec2c79942 R99〜R101 個別の解消確認を記録し旧版の受領・提案�
 a5e41617d 旧 writer と未許可の旧版引用を遮断し停止後の評価証拠と前版の参照を保全する
 4b929d859 R98〜R102 の照合・操作手順と8-F、9への引き継ぎ条件を記録する
 af3d6a167 片側復元後の旧版への追記を次版の独立証跡で防ぎ復元後の継続を検証する
+e72d23ecb 反例・全体回帰と112行の照合記録、履歴照会時間の比較を追加する
+提出先端 独立再レビューの判定と統合条件を記録する
 
 M docs/agent-delegation-phase1/phase1-f/implementation-briefs/phase-09.md
 M docs/agent-delegation-phase8/README.md
