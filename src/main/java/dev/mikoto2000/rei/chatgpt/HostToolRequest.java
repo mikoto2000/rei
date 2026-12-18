@@ -11,7 +11,8 @@ import java.util.Map;
 public record HostToolRequest(String thread, String turn, String call, String rpc) {
   /** Opt-in by a trusted transport. Ordinary process channels cannot prove request liveness. */
   public interface Channel extends PlanAppServerRpc.Session {
-    boolean outstanding(HostToolRequest request);
+    /** Capture the exact outstanding request generation on this connection, once. */
+    Reply bind(HostToolRequest request);
 
     /** Independently attributed part of the turn total. Never a second charge. */
     default Integer includedTokens(String turn, String call) {
@@ -21,10 +22,23 @@ public record HostToolRequest(String thread, String turn, String call, String rp
     boolean covers(String turn, String call, String effect);
   }
 
+  /**
+   * One non-transferable generation. The endpoint serializes consumption with invalidation, EOF,
+   * disconnect and id reuse. Recheck the host fence inside that boundary. False proves no bytes
+   * could have been handed off. A throw (including a lost acknowledgment) is always ambiguous.
+   */
+  public interface Reply {
+    boolean current();
+
+    boolean disconnected();
+
+    boolean submit(String frame, Runnable fence);
+  }
+
   public interface Handler {
     void receive(HostToolRequest request);
 
-    boolean advance(Runnable live, java.util.function.Consumer<String> write);
+    boolean advance(Runnable live, java.util.function.BiPredicate<String, Runnable> write);
 
     void accepted();
 

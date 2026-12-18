@@ -151,6 +151,7 @@ public final class PlanAppServerRpc {
 
   private HostToolRequest.Handler disclosure;
   private HostToolRequest requested;
+  private HostToolRequest.Reply responseSlot;
   private String startedCall;
   private String responseFrame;
   private boolean accepted;
@@ -158,7 +159,7 @@ public final class PlanAppServerRpc {
 
   private void live() {
     check();
-    HostToolRequest.check(((HostToolRequest.Channel) session).outstanding(requested));
+    HostToolRequest.check(!endOfStream && responseSlot != null && responseSlot.current());
   }
 
   // Keep polling the original connection during human review. Only silence permits handoff.
@@ -179,11 +180,17 @@ public final class PlanAppServerRpc {
     boolean wrote =
         disclosure.advance(
             this::live,
-            frame -> {
+            (frame, fence) -> {
               live();
               HostToolRequest.check(responseFrame == null);
+              if (!responseSlot.submit(
+                  frame,
+                  () -> {
+                    live();
+                    fence.run();
+                  })) return false;
               responseFrame = frame;
-              session.send(frame);
+              return true;
             });
     HostToolRequest.check(wrote == (responseFrame != null));
     if (wrote) readCount++;
@@ -197,6 +204,7 @@ public final class PlanAppServerRpc {
       return;
     }
     requested = parsed;
+    responseSlot = ((HostToolRequest.Channel) session).bind(parsed);
     live();
     disclosure.receive(parsed);
   }
@@ -567,7 +575,8 @@ public final class PlanAppServerRpc {
       if (!dispatched) throw e;
       // The original reply target and its evidence stream end together. Never poll or
       // write another frame after EOF, including an interrupt to a stale turn.
-      if (disclosure != null && endOfStream)
+      if (disclosure != null
+          && (endOfStream || responseSlot != null && responseSlot.disconnected()))
         return outcome(PlanSseAssembler.State.OUTCOME_UNKNOWN, "", TRANSPORT);
       interrupt();
       if ((disclosure != null

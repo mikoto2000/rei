@@ -59,7 +59,47 @@ public final class AppServerTurnFixture {
             final String item =
                 parameters + "\"item\":{\"id\":\"call_1\",\"type\":\"dynamicToolCall\"," + tool;
 
-            public boolean outstanding(HostToolRequest request) {
+            private long generation;
+            private boolean submitted;
+            private boolean authorized;
+
+            public HostToolRequest.Reply bind(HostToolRequest request) {
+              final long originalGeneration = generation;
+              return new HostToolRequest.Reply() {
+                public synchronized boolean disconnected() {
+                  return eof;
+                }
+
+                public synchronized boolean current() {
+                  return originalGeneration == generation
+                      && !submitted
+                      && !eof
+                      && !interrupted
+                      && outstanding(request);
+                }
+
+                public synchronized boolean submit(String frame, Runnable fence) {
+                  // Inject the last possible change after the outer liveness check.
+                  if (mode.equals("source-rpc-recycle")) generation++;
+                  if (mode.equals("source-rpc-vanish")) eof = true;
+                  if (!current()) return false;
+                  fence.run();
+                  if (!current()) return false;
+                  submitted = true;
+                  if (mode.equals("source-rpc-throw"))
+                    throw new IllegalStateException("write failed");
+                  if (mode.equals("source-rpc-cut")) {
+                    eof = true;
+                    throw new IllegalStateException("partial write");
+                  }
+                  authorized = true;
+                  send(frame);
+                  return true;
+                }
+              };
+            }
+
+            private boolean outstanding(HostToolRequest request) {
               return source
                   && !sent
                   && !(waiting && mode.equals("source-rpc-gone"))
@@ -76,7 +116,8 @@ public final class AppServerTurnFixture {
             public boolean covers(String turn, String call, String effect) {
               if (mode.equals("source-only-p")) return effect.equals("parent");
               if (mode.equals("source-only-d")) return effect.equals("response");
-              return !mode.equals("source-neither")
+              return !mode.equals("source-forge")
+                  && !mode.equals("source-neither")
                   && sent
                   && "turn-1".equals(turn)
                   && "call_1".equals(call);
@@ -141,6 +182,10 @@ public final class AppServerTurnFixture {
                         replies.add(
                             "{\"method\":\"model/rerouted\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\"}}");
                       if (mode.equals("source-repeat")) replies.add(request);
+                      if (mode.equals("source-rpc-thread"))
+                        replies.add(request.replace("thread-1", "thread-2"));
+                      if (mode.equals("source-rpc-call"))
+                        replies.add(request.replace("call_1", "call_2"));
                       if (mode.equals("source-swapped"))
                         replies.add(request.replace("\"id\":0", "\"id\":\"0\""));
                       if (mode.equals("source-same-id"))
@@ -178,6 +223,7 @@ public final class AppServerTurnFixture {
                   }
                   case "" -> {
                     if (!source
+                        || !authorized
                         || sent
                         || !rpc.path("id").isIntegralNumber()
                         || rpc.path("id").asLong() != 0

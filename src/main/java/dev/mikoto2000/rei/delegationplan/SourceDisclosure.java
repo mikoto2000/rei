@@ -184,6 +184,40 @@ final class SourceDisclosure implements HostToolRequest.Handler {
   private volatile Instant until;
   private volatile long nanoDeadline;
   private volatile long waitingSince;
+  private volatile Instant waitingFrom;
+  private volatile Instant waitUntil;
+
+  // Policy polls and owner previews can interleave. Neither clock may restore a spent interval.
+  private synchronized void restrict(Rights policy) {
+    until = earlier(until, policy.expires());
+    Instant now = clock.instant();
+    onTime(now.isBefore(until));
+    if (waitUntil == null || written) return;
+    long cap = Math.min(original.waitMillis(), policy.waitMillis());
+    waitUntil = earlier(waitUntil, earlier(until, waitingFrom.plusMillis(cap)));
+    long tick = host.nanos();
+    long left =
+        Math.min(nanoDeadline - tick, Duration.ofMillis(cap).toNanos() - (tick - waitingSince));
+    left = Math.min(left, Duration.between(now, waitUntil).toNanos());
+    onTime(left > 0);
+    nanoDeadline = tick + left;
+  }
+
+  private synchronized void beginWait(long start) {
+    waitingSince = start;
+    waitingFrom = clock.instant();
+    waitUntil = earlier(until, waitingFrom.plusMillis(original.waitMillis()));
+    nanoDeadline = start + Duration.ofMillis(original.waitMillis()).toNanos();
+  }
+
+  private synchronized void shorten(Instant expires) {
+    until = earlier(until, expires);
+  }
+
+  private Instant replyLimit() {
+    return waitUntil == null ? until : earlier(waitUntil, until);
+  }
+
   private volatile boolean written;
   private volatile Supplier<Duration> remaining;
   private Supplier<PlanDisclosure.Document> read;
@@ -248,7 +282,7 @@ final class SourceDisclosure implements HostToolRequest.Handler {
   }
 
   private void request(String commitment) {
-    choice = new DelegationApprovalPort.Binding("source-" + id, commitment, until);
+    choice = new DelegationApprovalPort.Binding("source-" + id, commitment, replyLimit());
     approval =
         approvals.requestFixed(
             owner,
@@ -260,7 +294,7 @@ final class SourceDisclosure implements HostToolRequest.Handler {
                 + " | slot 1 | "
                 + commitment
                 + " | "
-                + until
+                + choice.deadline()
                 + " | inspect with /subagent attempt disclosure "
                 + id
                 + " --source response | late approval cannot send");
@@ -284,7 +318,7 @@ final class SourceDisclosure implements HostToolRequest.Handler {
         "destination",
         destination,
         "deadline",
-        choiceNow.deadline().toString(),
+        earlier(choiceNow.deadline(), replyLimit()).toString(),
         "decisionDigest",
         choiceNow.digest(),
         "content",
@@ -306,7 +340,7 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     checkCapacity(original);
     checkCapacity(now);
     require(!closed);
-    onTime(clock.instant().isBefore(now.expires()) && clock.instant().isBefore(until));
+    restrict(now);
     if (level >= 1) require(original.execute() && now.execute());
     if (level >= 2) require(original.disclose() && now.disclose());
     if (level >= 3) require(original.issue() && now.issue());
@@ -338,7 +372,7 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     this.remaining = remaining;
     this.current = current;
     rights(0);
-    until = earlier(until, clock.instant().plus(remaining.get()));
+    shorten(clock.instant().plus(remaining.get()));
     if (pre) approvals.requirePrepared(owner, choice, approval);
     scoped = ledger.forDisclosure(root, lease, clock, instance, payer, plan, until.toEpochMilli());
     receipt = scoped.disclosure();
@@ -353,12 +387,6 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     current.run();
     rights(0);
     require(remaining.get().isPositive());
-    if (key != null && !written) {
-      var policy = host.current();
-      onTime(
-          nanoDeadline - host.nanos() > 0
-              && host.nanos() - waitingSince < Duration.ofMillis(policy.waitMillis()).toNanos());
-    }
     if (approved) {
       rights(3);
       approvals.requirePrepared(owner, choice, approval);
@@ -382,22 +410,14 @@ final class SourceDisclosure implements HostToolRequest.Handler {
       throw new DelegationProblem(failure);
     }
     require("local-shell".equals(value.approver()) && approval.equals(value.id()));
-    until = earlier(until, value.deadline());
+    if (pre) shorten(value.deadline());
     approved = true;
   }
 
   @Override
   public void receive(HostToolRequest r) {
     long start = host.nanos();
-    waitingSince = start;
-    var now = rights(0);
-    long wait = Math.min(now.waitMillis(), original.waitMillis());
-    nanoDeadline =
-        start
-            + Math.min(
-                Duration.ofMillis(wait).toNanos(),
-                Duration.between(clock.instant(), earlier(until, now.expires())).toNanos());
-    until = earlier(earlier(until, now.expires()), clock.instant().plusMillis(wait));
+    beginWait(start);
     check();
     key =
         receipt.receive(
@@ -441,13 +461,13 @@ final class SourceDisclosure implements HostToolRequest.Handler {
                 expected,
                 protectedFrame.encoded(),
                 bytes.length,
-                until,
+                replyLimit(),
                 1));
     if (!pre) {
       preview = frame;
       request(bound);
     }
-    receipt.waiting(approval, hash(List.of(bound, choice, approval)), until.toEpochMilli());
+    receipt.waiting(approval, hash(List.of(bound, choice, approval)), replyLimit().toEpochMilli());
     host.checkpoint("pending");
   }
 
@@ -464,11 +484,12 @@ final class SourceDisclosure implements HostToolRequest.Handler {
   private ProtectedDelegationSnapshots.Ref stored;
 
   @Override
-  public boolean advance(Runnable live, Consumer<String> write) {
+  public boolean advance(Runnable live, java.util.function.BiPredicate<String, Runnable> write) {
     live.run();
     check();
     rights(3);
     onTime(nanoDeadline - host.nanos() > 0);
+    receipt.narrow(replyLimit().toEpochMilli());
     if (!approved) {
       if (approvals.pendingFixed(owner, choice, approval)) {
         host.checkpoint("idle");
@@ -480,6 +501,7 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     permitted(live);
     receipt.step("WAITING", "APPROVED", approval, () -> gated(() -> permitted(live)));
     host.checkpoint("approved");
+    receipt.narrow(replyLimit().toEpochMilli());
     receipt.send(
         scoped,
         digest,
@@ -488,8 +510,17 @@ final class SourceDisclosure implements HostToolRequest.Handler {
         () -> {
           host.checkpoint("claimed");
           permitted(live);
-          write.accept(frame);
-          written = true;
+        },
+        () -> {
+          boolean accepted =
+              write.test(
+                  frame,
+                  () -> {
+                    receipt.requireWriting();
+                    permitted(live);
+                  });
+          written = accepted;
+          return accepted;
         });
     host.checkpoint("written");
     return true;
@@ -503,6 +534,15 @@ final class SourceDisclosure implements HostToolRequest.Handler {
   @Override
   public void completed(boolean p, boolean d, Integer included) {
     receipt.terminal(scoped, p, d, included);
+  }
+
+  void requireDelivery() {
+    receipt.run(() -> {
+      check();
+      require(approved && written);
+      var state = scoped.hostStatus(PlanDisclosure.scope(owner), id);
+      require("MATCHED".equals(state.get("evidence")) && "ADOPTED".equals(state.get("phase")));
+    });
   }
 
   void close() {
