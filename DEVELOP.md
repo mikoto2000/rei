@@ -113,10 +113,12 @@ Picocli のコマンドや引数を変更した場合は、対応する GraalVM 
 起動時 agent として読み込み、テスト JVM の CDS は使用しません。Maven・アプリの起動・
 Surefire は必要な native access を明示します。警告の抑制設定を足さずに原因を解消してください。
 
-CI の Java 全件回帰は Windows の2ジョブで実行します。Shard A は
-[`.github/ci/java-shard-a.txt`](.github/ci/java-shard-a.txt) にあるクラスを実行し、
-Shard B は Surefire の既定対象からそのクラスを除いた残りを実行します。
-新規クラスは既定で Shard B に入り、Shard A のクラスを改名・削除する場合は一覧も更新します。
+CI の Java 全件回帰は Windows の3ジョブで実行します。
+[元の A 一覧](.github/ci/java-shard-a.txt) のうち、時間のかかる
+[C 一覧](.github/ci/java-shard-c.txt) のクラスを Shard C、残りを Shard A が実行します。
+Shard B は Surefire の既定対象から元の A 一覧全体を除いた残りを実行します。
+新規クラスは既定で Shard B に入ります。クラスを改名・削除する場合は該当する一覧も更新します。
+C 一覧は A 一覧の部分集合とし、両ジョブの合計が元の A 一覧に一致することを検査します。
 Ubuntu では別ジョブが `sh ./build.sh` と両起動スクリプトの `--help` に加え、
 書き込み時の POSIX ファイル権限の保持、シンボリックリンク経由の読み取り拒否、外部プロセスの起動・終了・取り消しを検証します。
 Windows と Ubuntu のジョブの成功後、`test` ジョブがクラスの割り当て、テスト ID の重複、
