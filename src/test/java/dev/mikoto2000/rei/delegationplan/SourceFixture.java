@@ -87,7 +87,8 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
       dev.mikoto2000.rei.storage.SqliteDelegationLedger ledger,
       ReadingRun owner,
       String id,
-      java.util.function.Supplier<Object> budget, java.util.function.IntSupplier rollback)
+      java.util.function.Supplier<Object> budget,
+      java.util.function.IntSupplier rollback)
       throws Exception {
     boolean forged = mode.equals("source-forge");
     boolean audit = mode.startsWith("source-audit-");
@@ -100,39 +101,59 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     var scope = PlanDisclosure.scope(owner);
     if (mode.equals("source-audit-prefix")) copyState("restore from");
     if (mode.equals("source-audit-managed")) {
-      try (var files=java.nio.file.Files.walk(path)) {
-        java.nio.file.Files.delete(files.filter(x -> x.endsWith("managed") && java.nio.file.Files.isRegularFile(x)).findFirst().orElseThrow());
+      try (var files = java.nio.file.Files.walk(path)) {
+        java.nio.file.Files.delete(
+            files
+                .filter(x -> x.endsWith("managed") && java.nio.file.Files.isRegularFile(x))
+                .findFirst()
+                .orElseThrow());
       }
     }
-    if (mode.equals("source-audit-pending")) {
-      try (var files=java.nio.file.Files.list(path.resolve("independent"))) {
-        var both = files.filter(x -> x.toString().endsWith(".pending") || x.toString().endsWith(".done")).toList();
+    if (mode.equals("source-audit-pending") || mode.equals("source-audit-done")) {
+      try (var files = java.nio.file.Files.list(path.resolve("independent"))) {
+        var both =
+            files
+                .filter(x -> x.toString().endsWith(".pending") || x.toString().endsWith(".done"))
+                .toList();
         assertThat(both).hasSize(2);
-        for (var file:both) java.nio.file.Files.delete(file);
+        for (var file : both)
+          if (mode.endsWith("pending") || file.toString().endsWith(".done"))
+            java.nio.file.Files.delete(file);
       }
     }
-    if (mode.equals("source-audit-disguise")) db.transaction(c -> {
-      try(var q=c.createStatement()){
-        q.execute("DELETE FROM delegation_host_events");
-        q.execute("DELETE FROM delegation_host_calls");
-        q.execute("UPDATE delegation_attempts SET plan_ref='app-v1:other'");
-        return null;
-      }
-    });
-    if (mode.equals("source-audit-loose")) {
-      var session=ledger.appSession(scope,id).orElseThrow();
-      long epoch = db.read(c -> {
-        try(var q=c.createStatement();var r=q.executeQuery("SELECT epoch FROM delegation_operations WHERE ordinal=1")) {r.next();return r.getLong(1);}
+    if (mode.equals("source-audit-disguise"))
+      db.transaction(c -> {
+        try (var q = c.createStatement()) {
+          q.execute("DELETE FROM delegation_host_events");
+          q.execute("DELETE FROM delegation_host_calls");
+          q.execute("UPDATE delegation_attempts SET plan_ref='app-v1:other'");
+          return null;
+        }
       });
-      var lease = new dev.mikoto2000.rei.storage.SqliteDelegationLedger.Lease(scope,id,"other",epoch);
-      org.assertj.core.api.Assertions.assertThatThrownBy(() -> ledger.appObservation(lease,session.instance(),900,null,null)).isInstanceOf(RuntimeException.class);
+    if (mode.equals("source-audit-loose")) {
+      var session = ledger.appSession(scope, id).orElseThrow();
+      long epoch =
+          db.read(c -> {
+            try (var q = c.createStatement();
+                var r = q.executeQuery("SELECT epoch FROM delegation_operations WHERE ordinal=1")) {
+              r.next();
+              return r.getLong(1);
+            }
+          });
+      var lease =
+          new dev.mikoto2000.rei.storage.SqliteDelegationLedger.Lease(scope, id, "other", epoch);
+      org.assertj.core.api.Assertions.assertThatThrownBy(
+              () -> ledger.appObservation(lease, session.instance(), 900, null, null))
+          .isInstanceOf(RuntimeException.class);
     }
     String sqlChange =
         switch (mode) {
           case "source-forge" ->
               "UPDATE delegation_operations SET state='TERMINAL' WHERE ordinal=2";
-          case "source-audit-display" -> "UPDATE delegation_host_calls SET wait_until='sensitive-untrusted-value'";
-          case "source-audit-binding" -> "UPDATE delegation_decisions SET target='other' WHERE decision=(SELECT approval FROM delegation_attempts)";
+          case "source-audit-display" ->
+              "UPDATE delegation_host_calls SET wait_until='sensitive-untrusted-value'";
+          case "source-audit-binding" ->
+              "UPDATE delegation_decisions SET target='other' WHERE decision=(SELECT approval FROM delegation_attempts)";
           case "source-audit-result" ->
               "UPDATE delegation_operations SET result_ref=validated_ref WHERE ordinal=1";
           case "source-audit-validated" ->
@@ -181,7 +202,8 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     var amounts = StorageDatabase.JSON.valueToTree(budget.get());
     assertThat(status.toString() + amounts)
         .doesNotContain("sensitive-untrusted-value", "original", "fixtureexample");
-    boolean consistent = partial || mode.equals("source-audit-closed") || mode.equals("source-audit-loose");
+    boolean consistent =
+        partial || mode.equals("source-audit-closed") || mode.equals("source-audit-loose");
     if (!consistent) assertThat(rollback.getAsInt()).isNotZero();
     if (mode.equals("source-audit-loose")) assertThat(rollback.getAsInt()).isZero();
     if (forged) {
@@ -195,7 +217,8 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     if (!consistent) {
       assertThat(amounts.path("unconfirmedExternal").asInt()).isEqualTo(2);
       assertThat(amounts.path("runtimeOperationsClaimed").asInt()).isEqualTo(2);
-      if (!mode.endsWith("disguise")) assertThat(amounts.path("observedTokenSubtotal").asInt()).isEqualTo(70);
+      if (!mode.endsWith("disguise"))
+        assertThat(amounts.path("observedTokenSubtotal").asInt()).isEqualTo(70);
     }
     assertThat(
             ledger.inspect(
@@ -232,14 +255,57 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     return points.contains("claimed");
   }
 
-  public void verifyAccounting(String raw, String id, boolean success) throws Exception {
-    if (mode.equals("source-effect-lost") || mode.equals("source-rpc-proof")) {
-      int released = db.read(c -> {
-        try(var q=c.createStatement();var r=q.executeQuery("SELECT count(*) FROM delegation_operations WHERE state='TERMINAL'")) {
-          r.next();
-          return r.getInt(1);
+  /** Report only fixture counters and state names. Do not print owner, frame or result bytes. */
+  private void verifyEffects(String id, boolean success) {
+    db.read(c -> {
+      try (var q =
+          c.prepareStatement(
+              """
+              SELECT r.state,a.state,p.state,d.state,h.frame IS NOT NULL,h.decision IS NOT NULL,
+              (SELECT count(*) FROM delegation_host_events WHERE attempt=h.attempt AND stage='WRITING'),
+              t.observed_tokens,h.included,p.result_ref IS NOT NULL,d.result_ref IS NOT NULL,
+              p.validated_ref IS NOT NULL,r.stop_version,
+              (SELECT count(*) FROM delegation_host_events WHERE attempt=h.attempt AND stage='COVERAGE'),
+              (SELECT count(*) FROM delegation_host_events WHERE attempt=h.attempt AND seq<0)
+              FROM delegation_attempts a JOIN delegation_parent_roots r ON r.parent=a.admission
+                  LEFT JOIN delegation_host_calls h ON h.attempt=a.id
+              JOIN delegation_operations p ON p.attempt_id=a.id AND p.ordinal=1
+              LEFT JOIN delegation_operations d ON d.attempt_id=a.id AND d.ordinal=2
+              LEFT JOIN delegation_app_sessions t ON t.operation=p.id WHERE a.id=?
+              """)) {
+        q.setString(1, id);
+        try (var row = q.executeQuery()) {
+          assertThat(row.next()).isTrue();
+          var fields = new java.util.ArrayList<String>();
+          for (int k = 1; k <= 15; k++) fields.add(row.getString(k));
+          System.out.println("effects-" + mode + " " + String.join(",", fields));
+          assertThat(row.getString(4) != null).isEqualTo(claimed());
+          assertThat(row.getInt(7)).isBetween(0, 1);
+          assertThat(row.getInt(10) == 1).isEqualTo("TERMINAL".equals(row.getString(3)));
+          assertThat(row.getInt(11) == 1).isEqualTo("TERMINAL".equals(row.getString(4)));
+          assertThat(row.getInt(12) == 1).isEqualTo(success);
+          if (mode.equals("source-effect-owner")) assertThat(row.getInt(15)).isZero();
+          else assertThat(row.getInt(15)).isPositive();
+          assertThat(row.next()).isFalse();
         }
-      });
+      }
+      return null;
+    });
+  }
+
+  public void verifyAccounting(String raw, String id, boolean success) throws Exception {
+    verifyEffects(id, success);
+    if (mode.startsWith("source-effect-") || mode.equals("source-rpc-proof")) {
+      int released =
+          db.read(c -> {
+            try (var q = c.createStatement();
+                var r =
+                    q.executeQuery(
+                        "SELECT count(*) FROM delegation_operations WHERE state='TERMINAL'")) {
+              r.next();
+              return r.getInt(1);
+            }
+          });
       assertThat(released).isZero();
     }
     System.out.println("usage-" + mode + " " + raw);
@@ -247,6 +313,12 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     var host = row.path("host");
     assertThat(row.path("unknownUsage").asInt(-1)).isOne();
     assertThat(row.path("observedTokens").isNull()).isTrue();
+    if (mode.equals("source-effect-owner")) {
+      assertThat(host.path("evidence").asText()).isEqualTo("INCONSISTENT");
+      assertThat(row.path("unconfirmedExternal").asInt()).isEqualTo(2);
+      assertThat(row.path("observedTokenSubtotal").asInt()).isEqualTo(70);
+      return;
+    }
     assertThat(host.path("slots").asInt(-1)).isEqualTo(mode.equals("source-no-slot") ? 1 : 2);
     if (mode.equals("source-no-slot") || mode.equals("source-lease-drift"))
       assertThat(points).contains("approved").doesNotContain("claimed");
@@ -414,10 +486,13 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
         }
       });
     }
-    if (mode.equals("source-effect-lost")) {
+    if (mode.startsWith("source-effect-")) {
       db.transaction(c -> {
-        try (var q=c.createStatement()) {
-          q.execute("CREATE TRIGGER lose AFTER INSERT ON delegation_host_events WHEN NEW.stage='COVERAGE' BEGIN DELETE FROM delegation_host_events WHERE stage='COVERAGE'; END");
+        try (var q = c.createStatement()) {
+          q.execute(
+              mode.equals("source-effect-owner")
+                  ? "CREATE TRIGGER lose AFTER INSERT ON delegation_host_events WHEN NEW.stage='COVERAGE' BEGIN DELETE FROM delegation_host_events WHERE attempt=NEW.attempt; DELETE FROM delegation_host_calls WHERE attempt=NEW.attempt; END"
+                  : "CREATE TRIGGER lose AFTER INSERT ON delegation_host_events WHEN NEW.stage='COVERAGE' BEGIN DELETE FROM delegation_host_events WHERE stage='COVERAGE'; END");
           return null;
         }
       });
@@ -547,21 +622,26 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
   }
 
   private void copyState(String action) {
-    try (var c=java.sql.DriverManager.getConnection("jdbc:sqlite:"+path.resolve("data/storage.db"));var q=c.createStatement()){
+    try (var c =
+            java.sql.DriverManager.getConnection("jdbc:sqlite:" + path.resolve("data/storage.db"));
+        var q = c.createStatement()) {
       q.execute(action + " '" + path.resolve("early.db") + "'");
-    } catch (java.sql.SQLException failed) {throw new AssertionError(failed);}
+    } catch (java.sql.SQLException failed) {
+      throw new AssertionError(failed);
+    }
   }
 
   public void expiredPreview(Runnable inspect) {
     if (!mode.startsWith("source-peek-")) return;
-    boolean wall=mode.endsWith("wall");
-    var elapsed=java.time.Duration.ofSeconds(wall?31:9);
-    policyMillis=10000;
-    time=11000000000L;
+    boolean wall = mode.endsWith("wall");
+    var elapsed = java.time.Duration.ofSeconds(wall ? 31 : 9);
+    policyMillis = 10000;
+    time = 11000000000L;
     adjustable.advance(elapsed);
-    org.assertj.core.api.Assertions.assertThatThrownBy(inspect::run).isInstanceOf(RuntimeException.class);
+    org.assertj.core.api.Assertions.assertThatThrownBy(inspect::run)
+        .isInstanceOf(RuntimeException.class);
     adjustable.advance(elapsed.negated());
-    policyMillis=30000;
+    policyMillis = 30000;
   }
 
   public void checkpoint(String point) {
