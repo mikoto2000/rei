@@ -340,17 +340,23 @@ final class SourceDisclosure implements HostToolRequest.Handler {
         pre ? "fixed-template" : "final-frame");
   }
 
-  private Rights rights(int level) {
-    var now = host.current();
-    require(pre == host.preapproved() && host.authority().installed());
-    checkCapacity(original);
-    checkCapacity(now);
+  private synchronized Rights rights(int level) {
     require(!closed);
-    restrict(now);
-    if (level >= 1) require(original.execute() && now.execute());
-    if (level >= 2) require(original.disclose() && now.disclose());
-    if (level >= 3) require(original.issue() && now.issue());
-    return now;
+    try {
+      var now = host.current();
+      require(pre == host.preapproved() && host.authority().installed());
+      checkCapacity(original);
+      checkCapacity(now);
+      restrict(now);
+      if (level >= 1) require(original.execute() && now.execute());
+      if (level >= 2) require(original.disclose() && now.disclose());
+      if (level >= 3) require(original.issue() && now.issue());
+      return now;
+    } catch (RuntimeException denied) {
+      // A failed preview can be the only observation of a withdrawn wait permission.
+      closed = true;
+      throw denied;
+    }
   }
 
   void beforeReservation() {
