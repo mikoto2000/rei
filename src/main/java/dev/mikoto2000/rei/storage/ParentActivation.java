@@ -295,7 +295,14 @@ public final class ParentActivation implements ParentCommands.Dag {
     return ParentAdmissionProof.single(key);
   }
 
+  public static String reviewChild(String parent) {
+    return UUID.nameUUIDFromBytes(("fixed-review/v1/"+parent).getBytes(StandardCharsets.UTF_8)).toString();
+  }
+
+  private boolean review(){return key.authority().startsWith("review/v1/");}
+
   private String path() {
+    if(review())return "review";
     if (single()) return ParentAdmissionProof.path(key);
     return batch() ? "dag" : source == null ? "parent" : "goal";
   }
@@ -350,6 +357,7 @@ public final class ParentActivation implements ParentCommands.Dag {
             && !reference.isBlank()
             && !calls.isEmpty()
             && completed.size() <= calls.size());
+    if(review())require(step==1 && calls.size()==1 && reference.equals(key.authority()));
     if (source != null) {
       require(calls.size() == 1);
       var expected = new Call("expected", "delegateTask", source.expected(step));
@@ -443,6 +451,7 @@ public final class ParentActivation implements ParentCommands.Dag {
         graphEntries.put(
             s.receipt(),
             new ParentOrigin.GraphEntry(s, "SAVED", s.receipt(), ref.encoded(), digest(value)));
+      if(review())ReviewEvidence.seal(boot,key,s.receipt());
       if (receive != null)
         receive.accept(
             new Projection(
@@ -550,7 +559,7 @@ public final class ParentActivation implements ParentCommands.Dag {
       return ParentActivation.this;
     }
 
-    private final String child = UUID.randomUUID().toString();
+    private final String child = review()?reviewChild(key.parent()):UUID.randomUUID().toString();
     private final Slot slot;
     private String budgetAttempt;
     private String budgetPlan;
@@ -589,6 +598,7 @@ public final class ParentActivation implements ParentCommands.Dag {
     }
 
     public String subject() {
+      if(review())return key.authority();
       return batch() ? path() : source == null ? "parent-run" : "goal";
     }
 
@@ -701,7 +711,8 @@ public final class ParentActivation implements ParentCommands.Dag {
     // Claim is durable. Recheck the live Goal without recursively entering the root fence.
     void beforeHandoff() {
       requireScope();
-      if (source != null || batch()) {
+      if (source != null || batch() || review()) {
+        if(review())boot.childWitness(key,slot.receipt());
         available(slot);
         authority.run();
         boot.verify();

@@ -287,6 +287,35 @@ public final class ParentBoot
         null);
   }
 
+  /** The same installation mutex orders review receipts with revocation and stop. */
+  public boolean manages(StorageDatabase candidate){return installed() && db==candidate;}
+
+  public <T> T reviewFence(java.util.function.Supplier<T> action){
+    return installationFence(action);
+  }
+
+  public void reviewWitness(String slot,int version,String hash,boolean create){
+    require(inside() && installed() && !changing && slot.matches("[a-f0-9]{64}") && version>0);
+    String name="review-"+slot+"."+version;
+    if(hash==null || create)require(Files.notExists(directory.resolve(name),LinkOption.NOFOLLOW_LINKS));
+    if(hash!=null){
+      require(hash.matches("[a-f0-9]{64}"));
+      if(create)record(name,hash);
+      else checkFile(name,hash);
+    }
+  }
+
+  public boolean reviewActive(Key key) {
+    require(inside() && installed() && key.authority().startsWith("review/v1/"));
+    checkFile(name(key),ParentActivation.digest(key));
+    if ("REQUESTED".equals(acceptance(key.root()))) {
+      requireStop(key);
+      return false;
+    }
+    require(live.containsKey(key) && "NOT_REQUESTED".equals(acceptance(key.root())));
+    return true;
+  }
+
   public String inspectDot(String project, String session, String root, String digest) {
     return inspectBatch(
         project, session, root, java.util.Objects.requireNonNull(digest), "dot/v1/");
@@ -294,6 +323,10 @@ public final class ParentBoot
 
   /** Serialize bounded Dot transitions with issuance and config revocation. No worker joins. */
   public <T> T dotFence(java.util.function.Supplier<T> change) {
+    return installationFence(change);
+  }
+
+  private <T> T installationFence(java.util.function.Supplier<T> change) {
     require(!inside());
     synchronized (mutex) {
       require(installed() && !changing);

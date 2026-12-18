@@ -85,7 +85,7 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
                     (!source || "MATCHED".equals(host.get("evidence"))) && op.terminal(),
                     "copilot".equals(runtime.get("backend")) ? null : op.observedTokens(),
                     !source && op.validatedRef() != null,
-                    !source && result.state() == SqliteDelegationLedger.State.COMPLETE
+                    !source && !ledger.fixedReview(attempt) && result.state() == SqliteDelegationLedger.State.COMPLETE
                         ? summary(scope, op.validatedRef())
                         : null))
             .toList(),
