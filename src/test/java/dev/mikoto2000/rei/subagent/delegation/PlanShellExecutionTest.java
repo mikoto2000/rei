@@ -831,7 +831,21 @@ class PlanShellExecutionTest {
         "reopen",
         "unselected",
         "wrong-owner",
-        "abort-save"
+        "abort-save",
+        "old-audit",
+        "stopped-audit",
+        "audit-digest",
+        "audit-target",
+        "proposal-audit",
+        "audit-reopen",
+        "audit-s",
+        "audit-c",
+        "audit-boot-gap",
+        "repo-evidence",
+        "multi-evidence",
+        "lifecycle",
+        "legacy-record",
+        "repo-rerun"
       })
   void fixedReview(String mode) throws Exception {
     reviewFixture = new dev.mikoto2000.rei.fixedreview.ReviewFixture(mode);

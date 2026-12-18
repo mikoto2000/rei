@@ -29,6 +29,18 @@ import tools.jackson.databind.json.JsonMapper;
 
 public final class ReviewFixture {
   private final String mode;
+
+  private boolean auditing() {
+    return mode.contains("audit") || mode.equals("evaluation");
+  }
+
+  private boolean proposing() {
+    return mode.equals("proposal-audit") && auditingDone;
+  }
+
+  private volatile int round = 1;
+  private volatile boolean auditingDone;
+
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private ReviewService service;
   private ReadingRun selected;
@@ -67,18 +79,21 @@ public final class ReviewFixture {
               "sha256",
               src.path("sha256").asString(),
               "quote",
-              path.equals("docs/b.md") ? "second" : "original"));
+              path.equals("docs/b.md")
+                  ? "second"
+                  : round == 2 || round == 3 ? "corrected" : "original"));
     }
     if (mode.equals("invalid-reference")) refs.clear();
     result.put("references", refs);
     result.put("scope", scope);
-    if (reviewed != null && mode.equals("evaluation")) {
+    if (reviewed != null && auditing() && !auditingDone) {
       var subagent = new HashMap<>((Map<?, ?>) normal.get("subagent"));
       var copy = new HashMap<Object, Object>(subagent);
       copy.put("summary", "PASS " + reviewed);
       result.put("subagent", copy);
       result.put("conclusion", "PASS " + reviewed);
-    } else if (reviewed != null && Set.of("proposal", "abort-save").contains(mode)) {
+    } else if (reviewed != null
+        && (proposing() || Set.of("proposal", "abort-save").contains(mode))) {
       result.put(
           "proposals",
           List.of(
@@ -107,6 +122,59 @@ public final class ReviewFixture {
                   "referenceId",
                   "source-1")));
     }
+    if (round == 2)
+      result.put(
+          "findings",
+          List.of(
+              Map.of(
+                  "referenceId",
+                  "source-1",
+                  "criterion",
+                  "accuracy",
+                  "location",
+                  "docs/a.md:1",
+                  "severity",
+                  "high",
+                  "quote",
+                  "corrected",
+                  "message",
+                  "unsupported",
+                  "previous",
+                  finding,
+                  "resolution",
+                  "RESOLVED")));
+    if (round == 3) result.put("findings", List.of());
+    if (mode.equals("multi-evidence")) {
+      result.put(
+          "findings",
+          List.of(
+              Map.of(
+                  "referenceId",
+                  "source-1",
+                  "criterion",
+                  "accuracy",
+                  "location",
+                  "docs/a.md:1",
+                  "quote",
+                  "original",
+                  "message",
+                  "same",
+                  "severity",
+                  "high"),
+              Map.of(
+                  "referenceId",
+                  "source-1",
+                  "criterion",
+                  "accuracy",
+                  "location",
+                  "docs/a.md:2",
+                  "quote",
+                  "second",
+                  "message",
+                  "same",
+                  "severity",
+                  "high")));
+    }
     return result;
   }
 
@@ -123,7 +191,13 @@ public final class ReviewFixture {
   }
 
   private JsonNode prepare(String id, String rev) {
-    var ticket = call(0, "plan", id, "--rev", rev, "--profile", "personal").path("plan");
+    var planned = call(0, "plan", id, "--rev", rev, "--profile", "personal");
+    if (mode.startsWith("repo-")) {
+      assertThat(planned.path("scope").path("declaredRepository").asString()).isEqualTo("repo");
+      assertThat(planned.path("scope").path("gitVerification").asString()).isEqualTo("UNVERIFIED");
+      assertThat(planned.path("manifest").get(0).path("path").asString()).isEqualTo("docs/a.md");
+    }
+    var ticket = planned.path("plan");
     assertThat(call(0, "plan", id, "--rev", rev, "--profile", "personal").path("plan"))
         .isEqualTo(ticket);
     return ticket;
@@ -213,13 +287,16 @@ public final class ReviewFixture {
                 "request",
                 "input-1",
                 "--target",
-                mode.equals("repository") ? "repo@" + "1".repeat(40) : "v1",
+                (mode.equals("repository") || mode.startsWith("repo-"))
+                    ? "repo@" + "1".repeat(40)
+                    : "v1",
                 "--source",
                 "docs/a.md",
                 "--criterion",
                 "accuracy"));
-    if (mode.equals("repository")) args.addAll(List.of("--kind", "REPOSITORY"));
-    if (mode.equals("evaluation")) args.add("--evaluate");
+    if (mode.equals("repository") || mode.startsWith("repo-"))
+      args.addAll(List.of("--kind", "REPOSITORY"));
+    if (auditing()) args.add("--evaluate");
     return call(0, args.toArray(String[]::new)).path("id").asString();
   }
 
@@ -271,6 +348,61 @@ public final class ReviewFixture {
     try (var boot = new ParentBoot(db, repo.parentOrigin(), dir)) {
       service =
           new ReviewService(source, boot, plans, clock, this::selection, changes::reviewProposal);
+      if (mode.equals("legacy-record")) {
+        var history = new ReviewHistory(source, boot);
+        var key = Review.hash("before-r98");
+        var job =
+            new ReviewHistory.Job(
+                key,
+                1,
+                UUID.randomUUID().toString(),
+                "before",
+                selection(owner),
+                new Review.Spec(
+                    "DOCUMENT", "old", List.of("docs/a.md"), List.of("accuracy"), false),
+                "REVIEW",
+                null,
+                null,
+                null);
+        var version =
+            new ReviewHistory.Version(
+                "legacy-reference",
+                "legacy-digest",
+                "old-operation",
+                12L,
+                List.of(new ReviewHistory.Index("before-id", "old-index", "RESOLVED", 1, null)),
+                null,
+                null);
+        history.exclusive(() -> {
+          history.start(job);
+          return history.save(
+              new ReviewHistory.Entry(
+                  job, 2, "ACCEPTED", null, version, "legacy-receipt", null, null, null));
+        });
+        var saved =
+            business.queryForObject("SELECT event FROM review_events WHERE seq=2", String.class);
+        assertThat(saved).doesNotContain("format", "manifest", "confirmations", "basis");
+        var legacy = call(0, "status", key);
+        assertThat(legacy.path("legacyFindings").get(0).path("id").asString())
+            .isEqualTo("before-id");
+        assertThat(legacy.path("proof").asString()).isEqualTo("UNVERIFIED");
+        assertThat(legacy.path("receiptRecorded").asBoolean()).isTrue();
+        assertThat(legacy.has("report")).isFalse();
+        call(
+            6,
+            "propose-fix",
+            key,
+            "--rev",
+            "1",
+            "--digest",
+            "legacy-digest",
+            "--finding",
+            "before-id");
+        call(6, "run", key, "--rev", "1", "--plan", "other");
+        assertThat(total("SELECT count(*) FROM review_events")).isEqualTo(2);
+        assertThat(wire).isEmpty();
+        return;
+      }
       if (mode.equals("different-database")) {
         var other = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("other.db"));
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
@@ -300,6 +432,7 @@ public final class ReviewFixture {
         Files.writeString(path, "original\n# Concepts\n- A: First concept");
         Files.writeString(path.resolveSibling("b.md"), "second\n# Prerequisites\n- A\n- B");
       }
+      if (mode.equals("multi-evidence")) Files.writeString(path, "original\nsecond");
       if (mode.equals("large")) Files.writeString(path, "original " + "a".repeat(28000));
       if (mode.equals("concurrent")) {
         var barrier = new java.util.concurrent.CyclicBarrier(2);
@@ -451,6 +584,22 @@ public final class ReviewFixture {
       reviewed = digest;
       if (mode.equals("restore-backup"))
         business.update("VACUUM INTO ?", root.resolve("before-accept.db").toString());
+      if (mode.equals("multi-evidence")) {
+        assertThat(
+                total("SELECT count(distinct json_extract(finding,'$.id')) FROM review_findings"))
+            .isEqualTo(2);
+        assertThat(done.path("report").path("findings").get(1).path("quoteHash").asString())
+            .isEqualTo(Review.hash("second"));
+        attemptChange(id, digest);
+        ledger(1, 1, 0);
+        return;
+      }
+      if (mode.equals("repo-evidence")) {
+        assertThat(done.path("scope").path("gitVerification").asString()).isEqualTo("UNVERIFIED");
+        assertThat(done.path("scope").path("declaredSha").asString()).isEqualTo("1".repeat(40));
+        assertThat(done.path("manifest").get(0).path("digest").asString())
+            .isEqualTo(Review.hash("original"));
+      }
       assertThat(total("SELECT count(*) FROM review_findings")).isOne();
       ledger(1, 0, 0);
       if (mode.equals("repository")) assertThat(done.toString()).contains("No build");
@@ -577,10 +726,12 @@ public final class ReviewFixture {
         assertThat(wire).hasSize(1);
         return;
       }
-      if (mode.equals("evaluation")) {
+      String evaluationId = null;
+      if (auditing()) {
         call(3, "accept", id, "--rev", "1", "--digest", digest);
         String audit =
             call(0, "evaluate", id, "--rev", "1", "--digest", digest).path("id").asString();
+        evaluationId = audit;
         var other = prepare(audit, "1");
         call(3, "run", audit, "--rev", "1", "--plan", other.path("plan").asString());
         assertThat(
@@ -589,6 +740,7 @@ public final class ReviewFixture {
                     .asString())
             .isEqualTo("EVALUATED");
         ledger(2, 0, 0);
+        auditingDone = true;
       }
       if (mode.equals("race")) {
         var barrier = new java.util.concurrent.CyclicBarrier(2);
@@ -606,9 +758,215 @@ public final class ReviewFixture {
       attemptChange(id, digest);
       assertThat(call(0, "run", id, "--rev", "1", "--plan", plan).path("state").asString())
           .isEqualTo("ACCEPTED");
-      int n = mode.equals("evaluation") ? 2 : 1;
+      int n = auditing() ? 2 : 1;
       ledger(n, 1, 0);
       assertThat(wire).hasSize(n);
+      if (auditing() && !mode.equals("evaluation") && !mode.equals("audit-reopen")) {
+        String proposalId = null;
+        if (proposing()) {
+          proposalId =
+              call(0, "propose-fix", id, "--rev", "1", "--digest", digest, "--finding", finding)
+                  .path("id")
+                  .asString();
+          var ticket2 = prepare(proposalId, "1");
+          call(0, "run", proposalId, "--rev", "1", "--plan", approve(ticket2));
+          ledger(3, 1, 1);
+        }
+        if (mode.equals("old-audit"))
+          call(
+              0,
+              "rerun",
+              id,
+              "--rev",
+              "1",
+              "--key",
+              "history",
+              "--target",
+              "v1",
+              "--source",
+              "docs/a.md",
+              "--criterion",
+              "accuracy");
+        if (mode.equals("stopped-audit")) call(0, "stop", id, "--rev", "1");
+        var before = call(0, "status", id, "--rev", "1");
+        assertThat(before.has("report")).isTrue();
+        String auditSlot =
+            business.queryForObject(
+                "SELECT slot FROM review_jobs WHERE id=?", String.class, evaluationId);
+        String approvalReceipt =
+            business.queryForObject(
+                "SELECT json_extract(event,'$.receipt') FROM review_events WHERE state='ACCEPTED'",
+                String.class);
+        if (mode.equals("audit-digest") || mode.equals("audit-target") || mode.equals("audit-c")) {
+          business.execute("DROP TRIGGER review_events_UPDATE");
+          String key =
+              mode.equals("audit-digest")
+                  ? "$.result.digest"
+                  : mode.equals("audit-target") ? "$.job.from.revision" : "$.state";
+          business.update(
+              "UPDATE review_events SET event=json_set(event,?,?) WHERE id=? AND state='EVALUATED'",
+              key,
+              mode.equals("audit-target") ? (Object) 2 : "wrong",
+              evaluationId);
+        } else if (mode.equals("audit-s")) {
+          String op =
+              business.queryForObject(
+                  "SELECT json_extract(event,'$.result.operation') FROM review_events WHERE state='EVALUATED'",
+                  String.class);
+          storage.transaction(c -> {
+            try (var st =
+                c.prepareStatement(
+                    "UPDATE delegation_operations SET validated_ref=NULL WHERE id=?")) {
+              st.setString(1, op);
+              assertThat(st.executeUpdate()).isOne();
+              return true;
+            }
+          });
+        } else
+          Files.move(
+              dir.resolve("review-" + auditSlot + ".1000000"), root.resolve("lost-eval-proof"));
+        var after = call(0, "status", id, "--rev", "1");
+        assertThat(after.has("report")).isFalse();
+        assertThat(after.path("proof").asString()).isEqualTo("UNVERIFIED");
+        assertThat(after.path("receiptRecorded").asBoolean()).isTrue();
+        assertThat(before.path("proof").asString()).isEqualTo("MATCHED");
+        assertThat(
+                business.queryForObject(
+                    "SELECT json_extract(event,'$.receipt') FROM review_events WHERE state='ACCEPTED'",
+                    String.class))
+            .isEqualTo(approvalReceipt);
+        call(6, "propose-fix", id, "--rev", "1", "--digest", digest, "--finding", finding);
+        if (proposalId != null) {
+          var saved = call(0, "status", proposalId);
+          assertThat(saved.has("report")).isFalse();
+          assertThat(saved.path("proposalRecorded").asBoolean()).isTrue();
+          ledger(3, 1, 1);
+        }
+        assertThat(wire).hasSize(proposing() ? 3 : 2);
+        return;
+      }
+      if (mode.equals("repo-rerun")) {
+        for (int next = 2; next <= 3; next++) {
+          if (next == 3) Files.writeString(path, "original changed");
+          String rev = Integer.toString(next);
+          call(
+              0,
+              "rerun",
+              id,
+              "--rev",
+              Integer.toString(next - 1),
+              "--key",
+              "repo" + rev,
+              "--kind",
+              "REPOSITORY",
+              "--target",
+              "repo@" + "2".repeat(40),
+              "--source",
+              "docs/a.md",
+              "--criterion",
+              "accuracy");
+          var nextTicket = prepare(id, rev);
+          var result = call(0, "run", id, "--rev", rev, "--plan", approve(nextTicket));
+          var item = result.path("report").path("findings").get(0);
+          assertThat(item.path("id").asString()).isEqualTo(finding);
+          assertThat(item.path("state").asString()).isEqualTo(next == 2 ? "CONTINUING" : "CHANGED");
+          assertThat(item.path("evidence").path("gitVerification").asString())
+              .isEqualTo("UNVERIFIED");
+          assertThat(item.path("evidence").path("declaredSha").asString())
+              .isEqualTo("2".repeat(40));
+          ledger(next, 1, 0);
+        }
+        assertThat(
+                total(
+                    "SELECT count(distinct json_extract(event,'$.manifest[0].digest')) FROM review_revisions"))
+            .isEqualTo(2);
+        assertThat(
+                total("SELECT count(distinct json_extract(job,'$.spec.target')) FROM review_jobs"))
+            .isEqualTo(2);
+        assertThat(wire).hasSize(3);
+      }
+      if (mode.equals("lifecycle")) {
+        String secondProof = null;
+        for (int current = 2; current <= 4; current++) {
+          round = current;
+          Files.writeString(path, current == 4 ? "original" : "corrected");
+          var rev = Integer.toString(current);
+          call(
+              0,
+              "rerun",
+              id,
+              "--rev",
+              Integer.toString(current - 1),
+              "--key",
+              "r" + rev,
+              "--target",
+              "v1",
+              "--source",
+              "docs/a.md",
+              "--criterion",
+              "accuracy");
+          var updated = prepare(id, rev);
+          var status = call(0, "run", id, "--rev", rev, "--plan", approve(updated));
+          var item = status.path("report").path("findings").get(0);
+          assertThat(item.path("id").asString()).isEqualTo(finding);
+          if (current == 2) {
+            var md = status.path("digest").asString();
+            assertThat(item.path("state").asString()).isEqualTo("RESOLUTION_PROPOSED");
+            secondProof = item.path("proposal").path("proof").asString();
+            String[] confirm = {
+              "confirm-resolution",
+              id,
+              "--rev",
+              rev,
+              "--digest",
+              md,
+              "--finding",
+              finding,
+              "--proof",
+              secondProof
+            };
+            call(6, confirm);
+            var receipt = call(0, "accept", id, "--rev", rev, "--digest", md);
+            assertThat(
+                    call(0, "status", id)
+                        .path("report")
+                        .path("findings")
+                        .get(0)
+                        .path("lifecycle")
+                        .asString())
+                .isEqualTo("OPEN");
+            confirm[9] = "wrong";
+            call(6, confirm);
+            confirm[9] = secondProof;
+            assertThat(call(0, confirm)).isEqualTo(call(0, confirm));
+            assertThat(call(0, "accept", id, "--rev", rev, "--digest", md)).isEqualTo(receipt);
+            assertThat(
+                    total(
+                        "SELECT count(*) FROM review_events WHERE state='RESOLUTION_CONFIRMED' AND json_extract(event,'$.confirmations[0].proof') IS NOT NULL"))
+                .isOne();
+          } else {
+            assertThat(item.path("state").asString())
+                .isEqualTo(current == 3 ? "UNEVALUATED" : "REOPENED");
+            assertThat(item.path("lifecycle").asString())
+                .isEqualTo(current == 3 ? "RESOLVED" : "OPEN");
+          }
+          assertThat(wire).hasSize(current);
+          ledger(current, 2, 0);
+        }
+        assertThat(
+                call(0, "status", id, "--rev", "2")
+                    .path("report")
+                    .path("findings")
+                    .get(0)
+                    .path("proposal")
+                    .path("proof")
+                    .asString())
+            .isEqualTo(secondProof);
+        assertThat(
+                total(
+                    "SELECT count(*) FROM review_revisions WHERE json_extract(event,'$.manifest[0].digest') IS NOT NULL"))
+            .isEqualTo(4);
+      }
       if (mode.equals("receipt")) {
         business.execute("DROP TRIGGER review_events_UPDATE");
         business.update(
@@ -662,7 +1020,7 @@ public final class ReviewFixture {
           "--key",
           "input-2",
           "--target",
-          "v2",
+          "v1",
           "--source",
           "docs/a.md",
           "--criterion",
@@ -735,7 +1093,7 @@ public final class ReviewFixture {
             .isOne();
       }
     }
-    if (mode.equals("reopen")) {
+    if (mode.equals("reopen") || mode.equals("audit-reopen")) {
       try (var again =
           new ParentBoot(new StorageDatabase(root.resolve("data")), repo.parentOrigin(), dir)) {
         service =
@@ -745,7 +1103,8 @@ public final class ReviewFixture {
         assertThat(status.path("digest").asString()).isEqualTo(reviewed);
         assertThat(status.path("active").asBoolean()).isFalse();
         call(6, "propose-fix", id, "--rev", "1", "--digest", reviewed, "--finding", finding);
-        ledger(1, 1, 0);
+        ledger(auditing() ? 2 : 1, 1, 0);
+        if (auditing()) assertThat(status.path("proof").asString()).isEqualTo("MATCHED");
       }
     }
   }
