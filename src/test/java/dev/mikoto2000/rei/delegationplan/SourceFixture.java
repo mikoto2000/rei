@@ -121,12 +121,15 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
             java.nio.file.Files.delete(file);
       }
     }
-    if (mode.equals("source-audit-disguise"))
+    if (java.util.Set.of("source-audit-disguise", "source-audit-tables", "source-audit-all")
+        .contains(mode))
       db.transaction(c -> {
         try (var q = c.createStatement()) {
           q.execute("DELETE FROM delegation_host_events");
           q.execute("DELETE FROM delegation_host_calls");
-          q.execute("UPDATE delegation_attempts SET plan_ref='app-v1:other'");
+          if (!mode.endsWith("disguise")) q.execute("DELETE FROM delegation_host_limits");
+          if (!mode.endsWith("tables"))
+            q.execute("UPDATE delegation_attempts SET plan_ref='app-v1:other'");
           return null;
         }
       });
@@ -569,7 +572,9 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
         !"source-strict".equals(mode),
         "source-limit".equals(mode) || shrink ? 1 : 2,
         "source-no-wait".equals(mode) ? 0 : policyMillis,
-        policyEnd == null ? end : policyEnd);
+        mode.equals("source-peek-absent") && policyMillis == 10000
+            ? null
+            : policyEnd == null ? end : policyEnd);
   }
 
   public ParentActivation select(ReadingRun owner, String agent, String plan) {
@@ -635,7 +640,7 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     if (!mode.startsWith("source-peek-")) return;
     boolean wall = mode.endsWith("wall");
     var elapsed = java.time.Duration.ofSeconds(wall ? 31 : 9);
-    policyMillis = 10000;
+    policyMillis = mode.endsWith("zero") ? 0 : 10000;
     time = 11000000000L;
     adjustable.advance(elapsed);
     org.assertj.core.api.Assertions.assertThatThrownBy(inspect::run)
