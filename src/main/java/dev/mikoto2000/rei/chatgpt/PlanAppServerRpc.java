@@ -533,14 +533,11 @@ public final class PlanAppServerRpc {
             }
             if (answer == null) throw ChatGptException.of(PROTOCOL);
             if (disclosure != null) {
-              var endpoint = (HostToolRequest.Channel) session;
-              Integer included = endpoint.includedTokens(turn, requested.call());
+              var effects = responseSlot.effects();
+              Integer included = effects.includedTokens();
               HostToolRequest.check(
                   included == null || usage != null && included >= 0 && included <= usage);
-              disclosure.completed(
-                  endpoint.covers(turn, requested.call(), "parent"),
-                  endpoint.covers(turn, requested.call(), "response"),
-                  included);
+              disclosure.completed(effects.parent(), effects.response(), included);
             }
             return outcome(PlanSseAssembler.State.COMPLETED, answer, null);
           }

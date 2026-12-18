@@ -11,16 +11,15 @@ import java.util.Map;
 public record HostToolRequest(String thread, String turn, String call, String rpc) {
   /** Opt-in by a trusted transport. Ordinary process channels cannot prove request liveness. */
   public interface Channel extends PlanAppServerRpc.Session {
-    /** Capture the exact outstanding request generation on this connection, once. */
+    /**
+     * Bind once to the generation captured at poll, never look up a replacement by RPC id. Any
+     * invalidation while queued or parsing must make the original reply unavailable.
+     */
     Reply bind(HostToolRequest request);
-
-    /** Independently attributed part of the turn total. Never a second charge. */
-    default Integer includedTokens(String turn, String call) {
-      return null;
-    }
-
-    boolean covers(String turn, String call, String effect);
   }
+
+  /** The two independent effects and the subset already included in turn usage. */
+  public record Effects(boolean parent, boolean response, Integer includedTokens) {}
 
   /**
    * One non-transferable generation. The endpoint serializes consumption with invalidation, EOF,
@@ -33,6 +32,9 @@ public record HostToolRequest(String thread, String turn, String call, String rp
     boolean disconnected();
 
     boolean submit(String frame, Runnable fence);
+
+    /** Evidence for this submission only, read together under the same generation fence. */
+    Effects effects();
   }
 
   public interface Handler {

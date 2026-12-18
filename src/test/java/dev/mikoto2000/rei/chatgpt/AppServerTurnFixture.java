@@ -60,12 +60,23 @@ public final class AppServerTurnFixture {
                 parameters + "\"item\":{\"id\":\"call_1\",\"type\":\"dynamicToolCall\"," + tool;
 
             private long generation;
+            private Long delivered;
             private boolean submitted;
             private boolean authorized;
 
             public HostToolRequest.Reply bind(HostToolRequest request) {
-              final long originalGeneration = generation;
+              final long originalGeneration = java.util.Objects.requireNonNull(delivered);
+              delivered = null;
               return new HostToolRequest.Reply() {
+                public synchronized HostToolRequest.Effects effects() {
+                  HostToolRequest.check(
+                      originalGeneration == generation && submitted && sent && !eof);
+                  return new HostToolRequest.Effects(
+                      covers(request.thread(), request.turn(), request.call(), "parent"),
+                      covers(request.thread(), request.turn(), request.call(), "response"),
+                      includedTokens());
+                }
+
                 public synchronized boolean disconnected() {
                   return eof;
                 }
@@ -107,13 +118,14 @@ public final class AppServerTurnFixture {
                   && request.equals(new HostToolRequest("thread-1", "turn-1", "call_1", "0"));
             }
 
-            public Integer includedTokens(String turn, String call) {
+            private Integer includedTokens() {
               return mode.equals("source-no-tokens")
                   ? null
                   : mode.equals("source-bad-subtotal") ? 99 : 30;
             }
 
-            public boolean covers(String turn, String call, String effect) {
+            private boolean covers(String thread, String turn, String call, String effect) {
+              HostToolRequest.check(thread.equals("thread-1"));
               if (mode.equals("source-only-p")) return effect.equals("parent");
               if (mode.equals("source-only-d")) return effect.equals("response");
               return !mode.equals("source-forge")
@@ -274,8 +286,13 @@ public final class AppServerTurnFixture {
                 if ("elapsed".equals(mode)) return "";
               }
               String reply = replies.poll();
-              if (reply != null && reply.contains("\"item/tool/call\"") && mode.equals("source-rpc-bind")) generation++;
-              if (reply != null && reply.contains("\"turn/completed\"") && mode.equals("source-rpc-proof")) generation++;
+              if (reply != null && reply.contains("\"item/tool/call\"")) {
+                delivered = generation;
+                if (mode.equals("source-rpc-bind")) generation++;
+              }
+              if (reply != null
+                  && reply.contains("\"turn/completed\"")
+                  && mode.equals("source-rpc-proof")) generation++;
               if (TURN.equals(reply)) turnAccepted = true;
               if (reply == null && source && !sent && !interrupted) {
                 waiting = true;
