@@ -45,7 +45,15 @@ public final class ReviewTools {
             && Boolean.TRUE.equals(state.get("active"))
             && "REVIEW".equals(state.get("purpose"))
             && state.get("report") instanceof Review.Report);
-    return (Review.Report) state.get("report");
+    var report = (Review.Report) state.get("report");
+    var revisions = new java.util.HashSet<Integer>();
+    for (var finding : report.findings()) {
+      revisions.add(finding.evidence().revision());
+      if (finding.proposal() != null) revisions.add(finding.proposal().evidence().revision());
+    }
+    revisions.remove(rev);
+    for (int previous : revisions) Review.allowed(permit.allowed("result", id, previous));
+    return report;
   }
 
   @Tool(

@@ -17,6 +17,13 @@ public final class Review {
 
   public record Spec(
       String kind, String target, List<String> paths, List<String> criteria, boolean evaluation) {
+    void checkDeclaration() {
+      if ("REPOSITORY".equals(kind)) {
+        String repository = scope().declaredRepository();
+        check(!repository.isBlank() && repository.equals(repository.strip()));
+      }
+    }
+
     Scope scope() {
       if (!"REPOSITORY".equals(kind))
         return new Scope(kind, target, null, null, "NOT_APPLICABLE", paths, criteria);
@@ -78,7 +85,12 @@ public final class Review {
       String declaredSha,
       String gitVerification,
       List<String> paths,
-      List<String> criteria) {}
+      List<String> criteria) {
+    public Scope {
+      paths = List.copyOf(paths);
+      criteria = List.copyOf(criteria);
+    }
+  }
 
   public record Material(String source, String path, String digest, String series) {}
 

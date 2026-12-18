@@ -126,7 +126,8 @@ final class ReviewHistory {
   private final JdbcTemplate jdbc;
   final JdbcClient db;
   private final TransactionTemplate tx;
-  private static final String WRITER = "rei_fixed_review_v1";
+  private static final String LEGACY_WRITER = "rei_fixed_review_v1";
+  private static final String WRITER = "rei_fixed_review_v2";
 
   ReviewHistory(DataSource source, ParentBoot boot) {
     this.source = source;
@@ -166,6 +167,13 @@ final class ReviewHistory {
           FROM review_revisions r,json_each(r.event,'$.result.findings') f
           """);
       for (String table : List.of("review_jobs", "review_events")) {
+        // Retain v1 triggers on upgraded C databases. A v1-only connection cannot append.
+        jdbc.execute(
+            "CREATE TRIGGER IF NOT EXISTS "
+                + table
+                + "_INSERT_v2 BEFORE INSERT ON "
+                + table
+                + " WHEN rei_fixed_review_v2() IS NOT 1 BEGIN SELECT RAISE(ABORT,'review writer'); END");
         for (String op : List.of("INSERT", "UPDATE", "DELETE")) {
           String guard = op.equals("INSERT") ? " WHEN rei_fixed_review_v1() IS NOT 1" : "";
           jdbc.execute(
@@ -193,22 +201,31 @@ final class ReviewHistory {
                 (ConnectionCallback<T>)
                     c -> {
                       var nativeConnection = c.unwrap(SQLiteConnection.class);
-                      Function.create(
-                          nativeConnection,
-                          WRITER,
-                          new Function() {
-                            @Override
-                            protected void xFunc() throws SQLException {
-                              result(1);
-                            }
-                          },
-                          0);
+                      register(nativeConnection, LEGACY_WRITER);
                       try {
-                        return work.get();
+                        register(nativeConnection, WRITER);
+                        try {
+                          return work.get();
+                        } finally {
+                          Function.destroy(nativeConnection, WRITER);
+                        }
                       } finally {
-                        Function.destroy(nativeConnection, WRITER);
+                        Function.destroy(nativeConnection, LEGACY_WRITER);
                       }
                     })));
+  }
+
+  private static void register(SQLiteConnection connection, String name) throws SQLException {
+    Function.create(
+        connection,
+        name,
+        new Function() {
+          @Override
+          protected void xFunc() throws SQLException {
+            result(1);
+          }
+        },
+        0);
   }
 
   static String slotFor(String id, int rev) {

@@ -147,6 +147,7 @@ public final class ReviewService {
   }
 
   Map<String, Object> request(ReadingRun owner, String key, Spec spec) {
+    spec.checkDeclaration();
     check(valid(key, 128));
     return history.exclusive(() -> {
       var choice = select(owner);
@@ -493,7 +494,7 @@ public final class ReviewService {
     }
     if (j.spec().kind().equals("REPOSITORY"))
       instruction +=
-          " The repository and Git SHA are declarations only, UNVERIFIED. Review only the supplied material digests, without discovery, builds or tests.";
+          " The repository and Git SHA are declarations only, UNVERIFIED. Review only the supplied material digests, without discovery, builds or tests. Reserved criterion literal covers only absence of the old text and presence of its replacement in that file. Report any additional verification needed as unverified.";
     return instruction + "\n" + j.purpose() + " " + json(j.spec()) + " " + json(j.from());
   }
 
@@ -824,6 +825,17 @@ public final class ReviewService {
         out.put("current", head);
         if (raw.result() != null) {
           var doc = read(owner, raw, false);
+          if (raw.job().from() != null) {
+            Link link = raw.job().from();
+            out.put("from", link);
+            if ("PROPOSE".equals(raw.job().purpose())) {
+              var source = history.raw(link.id(), link.revision());
+              boolean sourceCurrent = history.head(link.id()) == link.revision();
+              if (sourceCurrent) current(source.equals(history.latest(link.id(), link.revision())));
+              out.put("sourceCurrent", sourceCurrent);
+              out.put("sourceActive", boot.reviewActive(source.job().key()));
+            }
+          }
           out.put("proof", "MATCHED");
           out.put("receiptRecorded", raw.receipt() != null);
           out.put("proposalRecorded", raw.result().change() != null);
@@ -873,7 +885,13 @@ public final class ReviewService {
     return history.exclusive(() -> {
       var now = history.raw(id, rev);
       history.verify(now);
-      if (now.state().equals("CANCELLED") || now.receipt() != null) return summary(now);
+      // A successor pins this exact image. Stopping a completed evaluator closes its
+      // activation, but the EVALUATED event remains evidence for a historical receipt.
+      if (history.head(id) != rev
+          || !now.job().supported()
+          || now.state().equals("CANCELLED")
+          || now.state().equals("EVALUATED")
+          || now.receipt() != null) return summary(now);
       return summary(history.save(now.transition("CANCELLED")));
     });
   }
@@ -887,6 +905,7 @@ public final class ReviewService {
   }
 
   Map<String, Object> rerun(ReadingRun owner, String id, int rev, String key, Spec spec) {
+    spec.checkDeclaration();
     check(valid(key, 128) && rev > 0 && rev < 16);
     var prior =
         history.exclusive(() -> {

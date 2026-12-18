@@ -35,7 +35,7 @@ public final class ReviewFixture {
   }
 
   private boolean proposing() {
-    return mode.equals("proposal-audit") && auditingDone;
+    return mode.startsWith("proposal-audit") && auditingDone;
   }
 
   private volatile int round = 1;
@@ -348,6 +348,48 @@ public final class ReviewFixture {
     try (var boot = new ParentBoot(db, repo.parentOrigin(), dir)) {
       service =
           new ReviewService(source, boot, plans, clock, this::selection, changes::reviewProposal);
+      if (mode.equals("blank-repo")) {
+        call(
+            2,
+            "request",
+            "invalid",
+            "--target",
+            " @" + "a".repeat(40),
+            "--kind",
+            "REPOSITORY",
+            "--source",
+            "docs/a.md",
+            "--criterion",
+            "literal");
+        assertThat(total("SELECT count(*) FROM review_jobs")).isZero();
+        return;
+      }
+      if (mode.equals("writer-guard")) {
+        String key = request();
+        try (var connection = source.getConnection();
+            var statement = connection.createStatement()) {
+          org.sqlite.Function.create(
+              connection,
+              "rei_fixed_review_v1",
+              new org.sqlite.Function() {
+                @Override
+                protected void xFunc() throws java.sql.SQLException {
+                  result(1);
+                }
+              },
+              0);
+          for (String sql :
+              List.of(
+                  "INSERT INTO review_events SELECT id,rev,2,state,event FROM review_events",
+                  "INSERT INTO review_jobs SELECT 'old',rev,owner,project,session,principal,'s','p','a','r',job FROM review_jobs")) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> statement.executeUpdate(sql))
+                .isInstanceOf(java.sql.SQLException.class)
+                .hasMessageContaining("rei_fixed_review_v2");
+          }
+        }
+        assertThat(call(0, "status", key).path("state").asString()).isEqualTo("DRAFT");
+        return;
+      }
       if (mode.equals("legacy-record")) {
         var history = new ReviewHistory(source, boot);
         var key = Review.hash("before-r98");
@@ -726,6 +768,40 @@ public final class ReviewFixture {
         assertThat(wire).hasSize(1);
         return;
       }
+      if (mode.equals("old-stop") || mode.equals("past-permit")) {
+        call(
+            0,
+            "rerun",
+            id,
+            "--rev",
+            "1",
+            "--key",
+            "input-2",
+            "--target",
+            "other",
+            "--source",
+            "docs/a.md",
+            "--criterion",
+            "accuracy");
+        if (mode.equals("old-stop")) {
+          int events = total("SELECT count(*) FROM review_events WHERE rev=1");
+          call(0, "stop", id, "--rev", "1");
+          assertThat(total("SELECT count(*) FROM review_events WHERE rev=1")).isEqualTo(events);
+        }
+        var second = prepare(id, "2");
+        var result = call(0, "run", id, "--rev", "2", "--plan", approve(second));
+        assertThat(result.path("findings").size()).isEqualTo(2);
+        var tools = new ReviewTools(service, () -> selected, (command, request, rev) -> rev == 2);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> tools.fixedReviewResult(id, 2))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThat(
+                new ReviewTools(service, () -> selected, (command, request, rev) -> true)
+                    .fixedReviewResult(id, 2)
+                    .findings())
+            .hasSize(2);
+        ledger(2, 0, 0);
+        return;
+      }
       String evaluationId = null;
       if (auditing()) {
         call(3, "accept", id, "--rev", "1", "--digest", digest);
@@ -771,6 +847,26 @@ public final class ReviewFixture {
           var ticket2 = prepare(proposalId, "1");
           call(0, "run", proposalId, "--rev", "1", "--plan", approve(ticket2));
           ledger(3, 1, 1);
+        }
+        if (mode.equals("audit-stop-child")) {
+          call(0, "stop", evaluationId, "--rev", "1");
+          var parent = call(0, "status", id, "--rev", "1");
+          assertThat(parent.path("proof").asString()).isEqualTo("MATCHED");
+          assertThat(parent.has("receipt")).isTrue();
+          call(6, "propose-fix", id, "--rev", "1", "--digest", digest, "--finding", finding);
+          ledger(2, 1, 0);
+          return;
+        }
+        if (mode.equals("proposal-audit-stop")) {
+          call(0, "stop", id, "--rev", "1");
+          var saved = call(0, "status", proposalId);
+          assertThat(saved.path("from").path("finding").asString()).isEqualTo(finding);
+          assertThat(saved.path("sourceCurrent").asBoolean()).isTrue();
+          assertThat(saved.path("sourceActive").asBoolean(true)).isFalse();
+          assertThat(saved.path("proof").asString()).isEqualTo("MATCHED");
+          assertThat(saved.has("change")).isTrue();
+          ledger(3, 1, 1);
+          return;
         }
         if (mode.equals("old-audit"))
           call(
