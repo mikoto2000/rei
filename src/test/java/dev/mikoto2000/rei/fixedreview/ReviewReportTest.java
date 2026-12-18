@@ -22,7 +22,7 @@ class ReviewReportTest {
 
   @Test void missingEvidenceAndWrongLocationNeverBecomeFacts() {
     for(String bad:List.of(json.replace("literal","absent"),json.replace("a.md:1","a.md:2"),
-        json.replace("accuracy","new"),json.replace("source-1","source-2"),json.replace("HASH","HASH")+"{}"))
+        json.replace("accuracy","new"),json.replace("source-1","source-2"),json+"{}"))
       assertThatThrownBy(()->review(bad,List.of())).isInstanceOf(IllegalArgumentException.class);
   }
 

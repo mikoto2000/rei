@@ -24,7 +24,7 @@ public record DelegationCliResult(int exitCode, Envelope envelope) {
     }
   }
 
-  static DelegationCliResult completed(Object value) {
+  public static DelegationCliResult completed(Object value) {
     if (value instanceof DelegationConfiguration.Report report && !report.valid()) {
       var problem = report.problem();
       var reason =
@@ -62,7 +62,7 @@ public record DelegationCliResult(int exitCode, Envelope envelope) {
     return make(Code.OK, Code.OK.name(), value, List.of(), null);
   }
 
-  static DelegationCliResult failed(RuntimeException error) {
+  public static DelegationCliResult failed(RuntimeException error) {
     var problem = DelegationProblem.find(error);
     var code = problem == null ? Code.INTERNAL_ERROR : problem.code();
     var detail =

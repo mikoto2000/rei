@@ -786,6 +786,15 @@ class PlanShellExecutionTest {
     scenario(false, false, false, null, null, true);
   }
 
+  private dev.mikoto2000.rei.fixedreview.ReviewFixture reviewFixture;
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"document"})
+  void fixedReview(String mode) throws Exception {
+    reviewFixture=new dev.mikoto2000.rei.fixedreview.ReviewFixture(mode);
+    scenario(false,false,false,null,null,false);
+  }
+
   private void scenario(
       boolean disconnect,
       boolean grouped,
@@ -827,6 +836,7 @@ class PlanShellExecutionTest {
                 JSON.readTree(JSON.readTree(body).path("input").get(0).path("content").asString());
             var source = input.path("sources").get(0);
             var result = review(source);
+            if(reviewFixture!=null)result=reviewFixture.response(input,result);
             byte[] bytes =
                 ManagedPlanClientFixture.stream(
                         (grouped && !disconnect && wire.size() == 1)
@@ -1249,6 +1259,13 @@ class PlanShellExecutionTest {
             .as(output.toString())
             .isZero();
         output.getBuffer().setLength(0);
+        if(reviewFixture!=null){
+          reviewFixture.exercise(root,db,fixedPlans,clock,
+              dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
+                  "review-command","test-shell",project,projects.currentContext().id()),
+              new ApprovalCommand(approvals,projects),wire,onReceipt,shell);
+          return;
+        }
         if ("source-no-wait".equals(appMode) || "source-strict".equals(appMode)) {
           assertThat(shell.execute(plan)).as(output.toString()).isEqualTo(4);
           assertThat(wire).isEmpty();

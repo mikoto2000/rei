@@ -978,7 +978,7 @@ public final class SqliteDelegationLedger
       });
       if (parent != null) {
           parent.beforeHandoff();
-          if(parent.subject().startsWith("review/v1/"))database.read(c->{
+          if(parent.subject().startsWith("review/v1/"))database.transaction(c->{
             parent.check(c,lease.attempt());
             ReviewEvidence.requireIssued(database,c,lease.attempt(),operation.id());
             return null;

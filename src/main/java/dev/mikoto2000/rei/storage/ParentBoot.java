@@ -288,7 +288,7 @@ public final class ParentBoot
   }
 
   /** The same installation mutex orders review receipts with revocation and stop. */
-  public boolean manages(StorageDatabase candidate){return installed() && db==candidate;}
+  public boolean manages(StorageDatabase candidate){return installed() && candidate.parentBoot().get()==this;}
 
   public <T> T reviewFence(java.util.function.Supplier<T> action){
     return installationFence(action);
