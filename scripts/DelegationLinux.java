@@ -16,6 +16,7 @@ public class DelegationLinux {
         "storage.HostDisclosureTest",
         "subagent.delegation.PlanShellExecutionTest#oneFixedSource(java.lang.String)",
         "subagent.delegation.PlanShellExecutionTest#sourceStops(java.lang.String)",
+        "subagent.delegation.PlanShellExecutionTest#sourceReview(java.lang.String)",
         "subagent.delegation.PlanShellExecutionTest#sourceAccounting(java.lang.String)",
         "dot.DotCapacityTest",
         "dot.DotCommandRequestTest",

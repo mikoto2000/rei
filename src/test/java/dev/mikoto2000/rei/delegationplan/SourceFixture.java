@@ -60,6 +60,8 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
   private volatile boolean currentActor = true;
   private volatile boolean shrink;
   private volatile boolean issue = true;
+  private volatile long policyMillis = 30000;
+  private volatile Instant policyEnd;
   private final java.util.List<String> points = new java.util.concurrent.CopyOnWriteArrayList<>();
 
   public long nanos() {
@@ -79,6 +81,128 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     if (java.util.Set.of(
             "source-pre-stop", "source-revoke-p", "source-shrink", "source-denied-issue")
         .contains(mode)) assertThat(points).contains("approved").doesNotContain("claimed");
+  }
+
+  public void review(
+      dev.mikoto2000.rei.storage.SqliteDelegationLedger ledger,
+      ReadingRun owner,
+      String id,
+      java.util.function.Supplier<Object> budget)
+      throws Exception {
+    boolean forged = mode.equals("source-forge");
+    boolean audit = mode.startsWith("source-audit-");
+    boolean partial =
+        java.util.Set.of("source-only-p", "source-only-d", "source-neither").contains(mode);
+    if (!forged && !audit && !partial) return;
+    var show = new PlanAttemptAdministration(ledger, adjustable);
+    var display = dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.SHOW;
+    var action = dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action.STOP;
+    var scope = PlanDisclosure.scope(owner);
+    String sqlChange =
+        switch (mode) {
+          case "source-forge" ->
+              "UPDATE delegation_operations SET state='TERMINAL' WHERE ordinal=2";
+          case "source-audit-result" ->
+              "UPDATE delegation_operations SET result_ref=validated_ref WHERE ordinal=1";
+          case "source-audit-validated" ->
+              "UPDATE delegation_operations SET validated_ref=result_ref WHERE ordinal=1";
+          case "source-audit-usage" -> "UPDATE delegation_app_sessions SET observed_tokens=40";
+          case "source-audit-state" ->
+              "UPDATE delegation_attempts SET state='UNKNOWN',epoch=epoch+1 WHERE id IN (SELECT attempt FROM delegation_host_calls)";
+          case "source-audit-history" -> "DELETE FROM delegation_host_events WHERE stage='ADOPTED'";
+          case "source-audit-coverage" ->
+              "DELETE FROM delegation_host_events WHERE stage='COVERAGE'";
+          case "source-audit-frame" ->
+              "UPDATE delegation_host_calls SET frame=(SELECT result_ref FROM delegation_operations WHERE ordinal=1)";
+          case "source-audit-approval" ->
+              "UPDATE delegation_shell_activations SET approval='other'";
+          case "source-audit-state-tail" ->
+              "DELETE FROM delegation_host_events WHERE seq=(SELECT min(seq) FROM delegation_host_events)";
+          case "source-audit-raw-frame" ->
+              "UPDATE delegation_host_calls SET frame='sensitive-untrusted-value'";
+          case "source-audit-missing-op" ->
+              "UPDATE delegation_operations SET payload_digest='foreign' WHERE ordinal=2";
+          case "source-audit-digest" ->
+              "UPDATE delegation_snapshots SET body=zeroblob(size) WHERE id||':'||digest=(SELECT validated_ref FROM delegation_operations WHERE ordinal=1)";
+          case "source-audit-stop" -> "UPDATE delegation_parent_roots SET stop_version=0";
+          case "source-audit-payer" ->
+              "UPDATE delegation_attempts SET registration='different' WHERE id IN (SELECT attempt FROM delegation_host_calls)";
+          case "source-audit-root" -> "UPDATE delegation_parent_roots SET boot='old'";
+          default -> null;
+        };
+    if (sqlChange != null)
+      db.transaction(c -> {
+        try (var q = c.createStatement()) {
+          q.execute(sqlChange);
+          try (var changed = q.executeQuery("SELECT changes()")) {
+            assertThat(changed.next()).isTrue();
+            assertThat(changed.getInt(1)).isOne();
+          }
+          return null;
+        }
+      });
+    if (mode.equals("source-audit-witness") || mode.equals("source-audit-replace")) {
+      var file = path.resolve("independent/source-" + activation.root() + ".2");
+      if (mode.endsWith("replace")) java.nio.file.Files.writeString(file, "other");
+      else java.nio.file.Files.delete(file);
+    }
+    var status = show.apply(owner, id, display);
+    var amounts = StorageDatabase.JSON.valueToTree(budget.get());
+    assertThat(status.toString() + amounts)
+        .doesNotContain("sensitive-untrusted-value", "original", "fixtureexample");
+    if (!partial && !mode.equals("source-audit-closed")) {
+      String payer =
+          db.read(c -> {
+            try (var q = c.createStatement();
+                var r = q.executeQuery("SELECT payer FROM delegation_host_calls")) {
+              r.next();
+              return r.getString(1);
+            }
+          });
+      org.assertj.core.api.Assertions.assertThatThrownBy(
+              () -> new dev.mikoto2000.rei.storage.PlanShellActivations(db).suspend(payer, true))
+          .isInstanceOf(Exception.class);
+    }
+    boolean consistent = partial || mode.equals("source-audit-closed");
+    if (forged) {
+      boot.close();
+      org.assertj.core.api.Assertions.assertThatThrownBy(this::reopen)
+          .isInstanceOf(Exception.class);
+    }
+    assertThat(status.runtime().get("evidence")).isEqualTo(consistent ? "MATCHED" : "INCONSISTENT");
+    assertThat(status.operations()).allMatch(op -> !op.adopted() && op.summary() == null);
+    assertThat(amounts.at("/host/evidence").asText()).isEqualTo(status.runtime().get("evidence"));
+    if (!consistent) {
+      assertThat(amounts.path("unconfirmedExternal").asInt()).isEqualTo(2);
+      assertThat(amounts.path("observedTokenSubtotal").asInt()).isEqualTo(70);
+    }
+    assertThat(
+            ledger.inspect(
+                new dev.mikoto2000.rei.storage.SqliteDelegationLedger.Scope(
+                    scope.project(), "foreign", scope.principal()),
+                id))
+        .isEmpty();
+    assertThat(
+            ledger.inspect(
+                new dev.mikoto2000.rei.storage.SqliteDelegationLedger.Scope(
+                    scope.project(), scope.session(), "foreign"),
+                id))
+        .isEmpty();
+    if (!forged) {
+      show.apply(owner, id, action);
+      boot.close();
+      assertThat(show.apply(owner, id, display).runtime()).containsEntry("evidence", "UNVERIFIED");
+      if (consistent) reopen();
+      else
+        org.assertj.core.api.Assertions.assertThatThrownBy(this::reopen)
+            .isInstanceOf(Exception.class);
+    }
+  }
+
+  private void reopen() throws Exception {
+    try (var fresh = new ParentBoot(db, repo.parentOrigin(), path.resolve("independent"))) {
+      assertThat(fresh.installed()).isTrue();
+    }
   }
 
   private final Path path;
@@ -117,6 +241,30 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
               + " database="
               + java.nio.file.Files.size(path.resolve("data/storage.db")));
     }
+    if (mode.equals("source-rpc-recycle") || mode.equals("source-rpc-vanish")) {
+      assertThat(host.path("writeAttempts").asInt()).isOne();
+      assertThat(host.path("writeStatus").asText()).isEqualTo("REFUSED");
+    }
+    if (mode.equals("source-rpc-throw")
+        || mode.equals("source-rpc-cut")
+        || mode.equals("source-written-lost")) {
+      assertThat(host.path("writeAttempts").asInt()).isOne();
+      assertThat(host.path("writeStatus").asText()).isEqualTo("UNKNOWN");
+    }
+    if (mode.equals("source-time-write") || mode.equals("source-claim-stop")) {
+      assertThat(host.path("writeAttempts").asInt(-1)).isZero();
+      assertThat(points).contains("claimed").doesNotContain("written");
+    }
+    if (mode.startsWith("source-time-")) {
+      assertThat(host.path("waitUntil").asLong())
+          .isLessThanOrEqualTo(end.minusSeconds(230).toEpochMilli());
+    }
+    if (mode.equals("source-rollback-effect")
+        || mode.equals("source-rollback-adopt")
+        || mode.equals("source-prior-adopt")) {
+      assertThat(host.path("evidence").asText()).isEqualTo("INCONSISTENT");
+      assertThat(row.path("observedTokenSubtotal").asInt()).isEqualTo(70);
+    }
     assertThat(host.path("grantDebits").asInt(-1)).isZero();
     assertThat(host.path("adoptions").asInt(-1)).isEqualTo(success ? 1 : 0);
     assertThat(host.path("writes").asInt(-1)).isEqualTo(points.contains("written") ? 1 : 0);
@@ -147,9 +295,15 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
     }
     if (java.util.Set.of("source-no-tokens", "source-usage-fail", "source-disconnect")
         .contains(mode)) assertThat(row.path("observedTokenSubtotal").isNull()).isTrue();
+  }
+
+  public void verifyRecovery(String id) throws Exception {
     if (mode.equals("source-new-boot")
         || mode.equals("source-restore")
         || mode.equals("source-proof-missing")
+        || mode.equals("source-rollback-effect")
+        || mode.equals("source-rollback-adopt")
+        || mode.equals("source-prior-adopt")
         || mode.equals("source-rollback")) {
       var owned =
           db.read(c -> {
@@ -217,6 +371,28 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
           return null;
         }
       });
+    if (mode.equals("source-rollback-effect") || mode.equals("source-rollback-adopt")) {
+      db.transaction(c -> {
+        try (var q = c.createStatement()) {
+          if (mode.endsWith("effect"))
+            q.execute(
+                "CREATE TRIGGER fail_commit BEFORE INSERT ON delegation_host_events WHEN NEW.seq<0 AND EXISTS(SELECT 1 FROM delegation_operations WHERE ordinal=2 AND state='TERMINAL') BEGIN SELECT RAISE(ABORT,'after independent effect witness'); END");
+          else
+            q.execute(
+                "CREATE TRIGGER fail_commit BEFORE INSERT ON delegation_host_events WHEN NEW.seq<0 AND EXISTS(SELECT 1 FROM delegation_attempts WHERE state='COMPLETE') BEGIN SELECT RAISE(ABORT,'after independent adoption witness'); END");
+          return null;
+        }
+      });
+    }
+    if (mode.equals("source-prior-adopt")) {
+      db.transaction(c -> {
+        try (var q = c.createStatement()) {
+          q.execute(
+              "CREATE TRIGGER damage AFTER UPDATE OF state ON delegation_operations WHEN NEW.ordinal=1 AND NEW.state='TERMINAL' BEGIN UPDATE delegation_snapshots SET body=zeroblob(size) WHERE id||':'||digest=NEW.result_ref; END");
+          return null;
+        }
+      });
+    }
     if (java.util.Set.of("source-usage-fail", "source-terminal-fail").contains(mode))
       db.transaction(c -> {
         try (var st = c.createStatement()) {
@@ -279,8 +455,8 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
         issue,
         !"source-strict".equals(mode),
         "source-limit".equals(mode) || shrink ? 1 : 2,
-        "source-no-wait".equals(mode) ? 0 : 30000,
-        end);
+        "source-no-wait".equals(mode) ? 0 : policyMillis,
+        policyEnd == null ? end : policyEnd);
   }
 
   public ParentActivation select(ReadingRun owner, String agent, String plan) {
@@ -334,7 +510,28 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
 
   public void checkpoint(String point) {
     points.add(point);
+    if (mode.startsWith("source-time-")) {
+      if (point.equals("pending")) {
+        policyMillis = 10000;
+        if (mode.endsWith("wall")) policyEnd = adjustable.instant().plusSeconds(7);
+        return;
+      }
+      if (point.equals("idle")) {
+        policyMillis = mode.endsWith("many") ? 5000 : 30000;
+        policyEnd = null;
+      }
+      if (point.equals("approved") && mode.endsWith("many")) policyMillis = 30000;
+      if (point.equals("claimed") && mode.endsWith("write")) time = 10000000000L;
+      if (point.equals("written") && mode.endsWith("response")) time = 15000000000L;
+    }
     System.out.println(mode + " " + point + " " + System.nanoTime());
+    if (point.equals("claimed") && mode.equals("source-prior-write")) {
+      try {
+        java.nio.file.Files.delete(path.resolve("independent/source-" + activation.root() + ".2"));
+      } catch (java.io.IOException e) {
+        throw new AssertionError(e);
+      }
+    }
     if (point.equals("requested") && mode.equals("source-denied-request")) shrink = true;
     if (point.equals("approved") && mode.equals("source-lease-drift"))
       db.transaction(c -> {
@@ -411,6 +608,13 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
         }
       });
       checked.orTimeout(10, java.util.concurrent.TimeUnit.SECONDS).join();
+      if (mode.equals("source-time-edge")) time = 9999999999L;
+      if (mode.equals("source-time-again")) time = 10000000001L;
+      if (mode.equals("source-time-wall")) {
+        adjustable.advance(java.time.Duration.ofMinutes(-5));
+        time = 7000000000L;
+      }
+      if (mode.equals("source-time-many")) time = 5000000000L;
       if (mode.equals("source-clock-edge")) time = 29_999_999_999L;
       if (mode.equals("source-expired")) advance.run();
       if (mode.equals("source-rollback-clock"))

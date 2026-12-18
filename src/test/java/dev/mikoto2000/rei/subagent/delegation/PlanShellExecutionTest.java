@@ -457,6 +457,49 @@ class PlanShellExecutionTest {
     oneFixedSource(mode);
   }
 
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "forge",
+        "audit-result",
+        "audit-validated",
+        "audit-usage",
+        "audit-state",
+        "audit-history",
+        "audit-coverage",
+        "audit-witness",
+        "audit-replace",
+        "audit-frame",
+        "audit-approval",
+        "audit-root",
+        "audit-closed",
+        "audit-state-tail",
+        "audit-raw-frame",
+        "audit-missing-op",
+        "audit-digest",
+        "audit-stop",
+        "audit-payer",
+        "rollback-effect",
+        "rollback-adopt",
+        "prior-adopt",
+        "prior-write",
+        "time-again",
+        "time-edge",
+        "time-many",
+        "time-write",
+        "time-wall",
+        "time-response",
+        "rpc-recycle",
+        "rpc-vanish",
+        "rpc-throw",
+        "rpc-cut",
+        "rpc-call",
+        "rpc-thread"
+      })
+  void sourceReview(String mode) throws Exception {
+    oneFixedSource(mode);
+  }
+
   private dev.mikoto2000.rei.delegationplan.SourceFixture sourceHost;
 
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
@@ -1469,17 +1512,19 @@ class PlanShellExecutionTest {
           assertThat(wire).allSatisfy(frame -> assertThat(frame).doesNotContain("original"));
           sourceHost.checkHuman();
           boolean success =
-              Set.of(
-                      "source-pre",
-                      "source-repeat",
-                      "source-human",
-                      "source-no-tokens",
-                      "source-new-boot",
-                      "source-receive-again",
-                      "source-clock-edge",
-                      "source-pre-missing",
-                      "source-while-waiting")
-                  .contains(appMode);
+              appMode.startsWith("source-audit-")
+                  || Set.of("source-time-edge", "source-time-response").contains(appMode)
+                  || Set.of(
+                          "source-pre",
+                          "source-repeat",
+                          "source-human",
+                          "source-no-tokens",
+                          "source-new-boot",
+                          "source-receive-again",
+                          "source-clock-edge",
+                          "source-pre-missing",
+                          "source-while-waiting")
+                      .contains(appMode);
           assertThat(exit == 0).as(output.toString()).isEqualTo(success);
           assertThat(wire).hasSize(appMode.equals("source-limit") ? 0 : 1);
           assertThat(
@@ -1536,6 +1581,12 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.disclosure(stoppingOwner, id, "response"))
               .isInstanceOf(RuntimeException.class);
+          sourceHost.verifyRecovery(id);
+          sourceHost.review(
+              ledger,
+              stoppingOwner,
+              id,
+              () -> fixedPlans.budget(stoppingOwner, "usage", id, null, null, null, null));
           return;
         }
         if (claudeMode) {
