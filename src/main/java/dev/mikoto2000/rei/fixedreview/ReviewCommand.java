@@ -17,10 +17,18 @@ import picocli.CommandLine.Option;
 @CommandLine.Command(name="review")
 public final class ReviewCommand implements Callable<Integer>{
   private final ReviewService service;
+  private final LegacyReviews legacy;
   private final Supplier<ReadingRun> owner;
   public ReviewCommand(){this(null,null);}
   public ReviewCommand(ReviewService service,Supplier<ReadingRun> owner){
-    this.service=service;this.owner=owner;
+    this(service,owner,null);
+  }
+  public ReviewCommand(ReviewService service,Supplier<ReadingRun> owner,LegacyReviews legacy){
+    this.service=service;this.owner=owner;this.legacy=legacy;
+  }
+  /** Register on the trusted host's Shell only. Do not publish a production default. */
+  public static void install(CommandLine shell,ReviewService service,Supplier<ReadingRun> owner,LegacyReviews legacy){
+    shell.addSubcommand("review",new ReviewCommand(service,owner,legacy));
   }
   @CommandLine.Spec private CommandLine.Model.CommandSpec command;
   @CommandLine.Parameters(arity="0..3") private List<String> words=List.of();
@@ -59,10 +67,14 @@ public final class ReviewCommand implements Callable<Integer>{
     check((profile!=null)==action.equals("plan") && (plan!=null)==action.equals("run")
         && (finding!=null)==action.equals("propose-fix") && (key!=null)==action.equals("rerun")
         && (digest!=null)==Set.of("accept","evaluate","propose-fix").contains(action)
-        && (action.equals("request")?revision==0:action.equals("status")?revision>=0:revision>0));
+        && (Set.of("request","legacy").contains(action)?revision==0:action.equals("status")?revision>=0:revision>0));
     var selected=owner.get();
     var input=spec?new Review.Spec(tutorial?"TUTORIAL":kind==null?"DOCUMENT":kind,target,sources,criteria,evaluation):null;
     return switch(action){
+      case "legacy"->{
+        Review.allowed(legacy!=null);
+        yield service.legacy(selected,id,legacy);
+      }
       case "request"->service.request(selected,id,input);
       case "plan"->service.plan(selected,id,revision,profile);
       case "run"->service.run(selected,id,revision,plan);

@@ -46,6 +46,15 @@ class ExternalReviewHistoryTest {
     assertThrows(IllegalArgumentException.class,
         () -> reopened.startContinuation(owner(), "again", path, "note.txt", "old"));
     assertEquals(2, reopened.list("project").size());
+    var history=new dev.mikoto2000.rei.fixedreview.LegacyReviews(reopened,(run,item)->run.runId().equals(item.runId()));
+    var archived=history.read(owner(),"old");
+    assertEquals("old",archived.id());
+    assertEquals("saved-change",archived.change());
+    assertEquals("legacy:old:1",archived.findings().getFirst().id());
+    assertTrue(archived.continuationClaimed());
+    assertEquals(archived,history.read(owner(),"old"));
+    var unknown=new dev.mikoto2000.rei.fixedreview.LegacyReviews(reopened,(run,item)->false);
+    assertThrows(IllegalArgumentException.class,()->unknown.read(owner(),"old"));
   }
 
   /** 教材について、残る委譲状態の保存を伝えることを確認する。 */

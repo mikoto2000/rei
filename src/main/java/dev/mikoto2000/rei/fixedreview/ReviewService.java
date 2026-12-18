@@ -76,6 +76,12 @@ public final class ReviewService {
     return out;
   }
 
+  LegacyReviews.Archive legacy(ReadingRun owner,String id,LegacyReviews archive){
+    var chosen=select(owner);
+    allowed(chosen.epoch()>0 && clock.millis()<chosen.expires());
+    return archive.read(owner,id);
+  }
+
   Map<String,Object> request(ReadingRun owner,String key,Spec spec){
     check(valid(key,128));
     return history.exclusive(()->{
@@ -158,8 +164,7 @@ public final class ReviewService {
           && replacement!=null && !replacement.isBlank() && !replacement.equals(file.text()) && !replacement.contains("\0")
           && replacement.getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=65536);
     }else{
-      check(j.purpose().equals("EVALUATE") && items.isEmpty() && "PASS".equals(field(body,"conclusion",16))
-          && j.from().digest().equals(field(body,"evaluatedDigest",64)));
+      check(j.purpose().equals("EVALUATE") && items.isEmpty() && ("PASS "+j.from().digest()).equals(field(body,"conclusion",69)));
     }
     return new Document(new Report(field(body,"conclusion",2048),List.of(),List.of()),src,replacement,proof);
   }
@@ -225,7 +230,7 @@ public final class ReviewService {
 
   private static String task(Job j,Document dependency){
     String instruction=switch(j.purpose()){
-      case "EVALUATE"->"Independently evaluate the fixed review. Return evaluatedDigest and PASS only with complete evidence. Review: "+json(dependency.report());
+      case "EVALUATE"->"Independently evaluate the fixed review. Use conclusion and summary PASS followed by one space and the evaluated digest only with complete evidence. Review: "+json(dependency.report());
       case "PROPOSE"->"Propose exactly one replacement in proposals with finding, path, sha256 and replacement. No execution. "+json(target(dependency,j.from()));
       default->"Review only listed sources in order. Each finding requires referenceId, criterion, location (path:line), severity and message. Cite one unique quote per file. List unverified checks.";
     };
@@ -264,7 +269,10 @@ public final class ReviewService {
     var start=history.exclusive(()->{
       var e=latest(owner,id,rev);
       current(e.ticket()!=null && e.ticket().plan().plan().equals(plan));
-      if(e.result()!=null)return new Start(e,List.of(),List.of());
+      if(e.result()!=null){
+        read(owner,e,true);
+        return new Start(e,List.of(),List.of());
+      }
       current(e.state().equals("WAITING_APPROVAL"));
       var j=e.job();
       var dependency=dependency(owner,j);
@@ -313,7 +321,7 @@ public final class ReviewService {
   Map<String,Object> project(ReadingRun owner,String id,int rev){
     history.exclusive(()->{
       var e=latest(owner,id,rev);
-      if(e.result()!=null)return e;
+      if(e.result()!=null){read(owner,e,false);return e;}
       current(e.state().equals("RUNNING"));
       var j=e.job();
       var doc=read(owner,e,true);
