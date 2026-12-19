@@ -110,7 +110,7 @@ public class ContextCompressionConfiguration {
   @Bean
   public ConversationSummaryRepository conversationSummaryRepository(
       @org.springframework.beans.factory.annotation.Value("${rei.data-dir}") String directory) {
-    return new ConversationSummaryRepository(java.nio.file.Path.of(directory));
+    return new SelectionHistoryRepository(java.nio.file.Path.of(directory));
   }
 
   /** モデルへ渡す文脈の管理で用いる元のツールの結果保存先を返す。 */
@@ -173,6 +173,7 @@ public class ContextCompressionConfiguration {
             new LlmConversationCompressor(models, properties),
             events,
             publisher);
+    assembler.setOriginalSelector(new OriginalHistorySelector(new LlmImportanceScorer(models, properties), estimator));
     assembler.setReviewTools(reviewTools.getIfAvailable());
     assembler.setReadingDelivery(readingDelivery);
     assembler.setRequireReviewCoverage(delivery.getReviewLedger().isRequireCoverage());

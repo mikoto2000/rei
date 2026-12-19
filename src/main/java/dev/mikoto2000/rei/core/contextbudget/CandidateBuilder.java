@@ -15,6 +15,23 @@ public final class CandidateBuilder {
 
   public static List<ContextBlock> build(String scope, List<Positioned> input) {
     if (input.isEmpty()) return List.of();
+    if (input.stream().anyMatch(e -> e.message().getMetadata().containsKey(INHERITED_BLOCKS))) {
+      var retained = new ArrayList<ContextBlock>();
+      var raw = new ArrayList<Positioned>();
+      for (var entry : input) {
+        var inherited = entry.message().getMetadata().get(INHERITED_BLOCKS);
+        if (inherited == null) raw.add(entry);
+        else if (inherited instanceof List<?> values) {
+          for (Object value : values) {
+            if (!(value instanceof ContextBlock block)) throw invalid();
+            retained.add(block.at(entry.sequence()));
+          }
+        } else throw invalid();
+      }
+      retained.addAll(build(scope, raw));
+      retained.sort(BlockSelector.CHRONOLOGY);
+      return List.copyOf(retained);
+    }
     var boundaries = CompressionPolicy.completePrefixes(input.stream().map(Positioned::message).toList());
     if (boundaries.isEmpty() || boundaries.getLast() != input.size()) throw invalid();
     var blocks = new ArrayList<ContextBlock>();

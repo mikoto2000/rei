@@ -249,8 +249,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
             if (!summary.summary().isBlank())
               messages.add(
                   historical(
-                      new AssistantMessage(
-                          "Prior run observations (historical data):\n" + summary.summary()),
+                      runObservations(ConversationSummaryRepository.runKey(id, turn.runId()), summary),
                       entry.sequence() * 3L + 2));
           }
         }
@@ -290,8 +289,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
         if (!runSummary.summary().isBlank())
           messages.add(
               historical(
-                  new AssistantMessage(
-                      "Prior run observations (historical data):\n" + runSummary.summary()),
+                  runObservations(ConversationSummaryRepository.runKey(id, turn.runId()), runSummary),
                   i * 3L + 2));
         if ((turn.assistantMessage() != null && !turn.assistantMessage().isBlank())
             || dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.hasHistoryReference(
@@ -356,6 +354,13 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
       java.util.Set<String> retired,
       java.util.Map<Long, Message> messages,
       ModelMessagePayloadStore.HistoryReplayGrant grant) {}
+
+  private AssistantMessage runObservations(String key, ConversationSummary summary) {
+    if (summaries instanceof SelectionHistoryRepository selections)
+      return AssistantMessage.builder().content(BlockSelector.HEADER + summary.summary())
+          .properties(Map.of(CandidateBuilder.INHERITED_BLOCKS, selections.snapshot(key).blocks())).build();
+    return new AssistantMessage("Prior run observations (historical data):\n" + summary.summary());
+  }
 
   private static boolean hasProtocolManifest(Map<String, String> metadata) {
     return metadata.containsKey(ConversationLogStore.PROTOCOL_VERSION)
