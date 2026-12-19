@@ -282,4 +282,65 @@ class InventoryTest {
     assertThat(after.path("metrics")).isEqualTo(before.path("metrics"));
     assertThat(after.at("/media/C")).isNotEqualTo(before.at("/media/C"));
   }
+
+  @Test
+  void oldAndFixedProposalsShareOnlyTheStoredProposalContract() throws Exception {
+    var copy = storage();
+    var c = copy.resolve("memory-consolidation.db");
+    var db = new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:sqlite:" + c);
+    var service =
+        new dev.mikoto2000.rei.core.TextChangeSetService(
+            new dev.mikoto2000.rei.core.TextChangeSetRepository(db));
+    var root = Files.createDirectory(temp.resolve("synthetic")).toRealPath();
+    Files.writeString(root.resolve("sample.md"), "old-secret");
+    var project = new dev.mikoto2000.rei.core.project.ProjectContext(CLAIM, "private", root);
+    var legacy =
+        service.propose(
+            project,
+            new dev.mikoto2000.rei.core.TextChangeSetService.Request(
+                "sample.md", "old-secret", "new-secret"));
+    var tx =
+        new org.springframework.transaction.support.TransactionTemplate(
+            new org.springframework.jdbc.datasource.DataSourceTransactionManager(db));
+    var fixed =
+        tx.execute(status -> {
+          try {
+            return service.reviewProposal(
+                db, project.id(), root.toString(), "sample.md", "old-secret", "new-secret");
+          } catch (java.io.IOException failure) {
+            throw new java.io.UncheckedIOException(failure);
+          }
+        });
+    assertThat(fixed).isNotEqualTo(legacy.id());
+    assertThat(service.inspect(project, fixed).proposalSha256()).isEqualTo(legacy.proposalSha256());
+    seal(copy, 40);
+    var result = report(copy, 40);
+    assertThat(result.at("/metrics/migrations").asInt(-1)).isOne();
+    assertThat(result.at("/metrics/verifiedChangeBindings").asInt(-1)).isEqualTo(2);
+    assertThat(result.at("/comparison/changeBinding/equivalence").asText()).isEqualTo("EQUIVALENT");
+    assertThat(result.at("/comparison/changeBinding/rehearsal").asText()).isEqualTo("CANDIDATE");
+    assertThat(result.at("/comparison/directImplementation/rehearsal").asText())
+        .isEqualTo("UNREPLACED");
+    assertThat(result.at("/comparison/liveRuntime/rehearsal").asText()).isEqualTo("HOLD");
+    assertThat(result.at("/migration").asText()).isEqualTo("HOLD");
+    assertThat(result.toString())
+        .doesNotContain("secret", "sample.md", legacy.proposalSha256(), fixed);
+    sql(c, "UPDATE text_change_sets SET proposed='drift'");
+    var changed = report(copy, 40);
+    assertThat(changed.at("/comparison/changeBinding/rehearsal").asText()).isEqualTo("HOLD");
+    assertThat(changed.path("holds").toString()).contains("CHANGE_BINDING");
+    assertThat(Files.readString(root.resolve("sample.md"))).isEqualTo("old-secret");
+  }
+
+  @Test
+  void missingRecordsCannotQualifyAnUnrelatedContract() throws Exception {
+    var copy = storage();
+    seal(copy, 40);
+    var data = report(copy, 40);
+    assertThat(data.path("comparison").toString()).doesNotContain("CANDIDATE");
+    assertThat(data.at("/metrics/observedSubtotal").isMissingNode()).isTrue();
+    assertThat(data.at("/metrics/unknownUsage").asInt(-1)).isZero();
+    assertThat(data.at("/metrics/grantDebits").asInt(-1)).isZero();
+    assertThat(data.at("/metrics/legacyAllPlan").asInt(-1)).isZero();
+  }
 }

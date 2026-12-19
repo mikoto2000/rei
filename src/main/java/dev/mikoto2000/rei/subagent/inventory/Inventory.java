@@ -15,15 +15,24 @@ record Inventory(
     Map<String, String> media,
     Map<String, Long> metrics,
     List<String> missing,
-    List<String> holds) {
+    List<String> holds,
+    Map<String, Comparison> comparison) {
   static Inventory assess(
       Connection db, int version, Map<String, String> media, java.util.Set<String> issues)
       throws SQLException {
     var facts = new Facts(db);
     for (String name : List.of("C", "M")) if (!media.containsKey(name)) facts.missing.add(name);
-    facts.measure(
-        "migrations",
-        "SELECT count(*) FROM S.storage_migrations WHERE version=(SELECT user_version FROM pragma_user_version('S')) AND status='COMPLETE'");
+    try (var q =
+        db.prepareStatement(
+            "SELECT count(*) FROM S.storage_migrations WHERE version=? AND status='COMPLETE'")) {
+      q.setInt(1, version);
+      try (var row = q.executeQuery()) {
+        if (row.next()) facts.values.put("migrations", row.getLong(1));
+      }
+    } catch (SQLException unavailable) {
+      if (unavailable.getErrorCode() != 1) throw unavailable;
+      facts.missing.add("migrations");
+    }
     facts.measure(
         "pristine",
         "SELECT pristine FROM S.delegation_rollout_origin WHERE singleton=1 AND pristine IN (0,1)");
@@ -72,6 +81,21 @@ record Inventory(
         "unadoptedResponses",
         "unvalidatedResults",
         "dotMissing");
+    boolean bound = false;
+    if (facts.values.getOrDefault("changes", 0L) > 0) {
+      try {
+        long verified = Comparison.verify(db);
+        if (verified >= 0) facts.values.put("verifiedChangeBindings", verified);
+        bound =
+            verified > 0
+                && verified == facts.values.get("changes")
+                && facts.values.getOrDefault("migrations", 0L) == 1;
+      } catch (SQLException unavailable) {
+        if (unavailable.getErrorCode() != 1) throw unavailable;
+        facts.missing.add("verifiedChangeBindings");
+      }
+      if (!bound) reasons.add("CHANGE_BINDING");
+    }
     return new Inventory(
         version,
         label,
@@ -79,7 +103,8 @@ record Inventory(
         new TreeMap<>(media),
         facts.values,
         List.copyOf(facts.missing),
-        List.copyOf(reasons));
+        List.copyOf(reasons),
+        Comparison.routes(bound));
   }
 
   private static final class Facts {
