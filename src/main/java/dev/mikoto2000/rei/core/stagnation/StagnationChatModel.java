@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.core.stagnation;
 
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.llm.OutputLimitDetector;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -368,10 +369,15 @@ public final class StagnationChatModel implements ChatModel {
                 context.checkModelTokenBudget();
                 var outbound = context.prepareInference(projectTools(invocationPrompt, context));
                 context.captureModelInput(outbound);
+                context.beforeParentModel();
                 invoked.set(true);
                 sent.set(outbound);
                 return StreamTimeoutRetry.stream(
-                    delegate, outbound, context, maxStreamTimeoutRetries, aggregate::set);
+                    delegate,
+                    outbound,
+                    context,
+                    context.parentCommands() == null ? maxStreamTimeoutRetries : 0,
+                    aggregate::set);
               })
               : Mono.fromCallable(
                       () -> {
@@ -399,10 +405,15 @@ public final class StagnationChatModel implements ChatModel {
                     context.checkModelTokenBudget();
                     var outbound = context.prepareInference(projectTools(projected, context));
                     context.captureModelInput(outbound);
+                    context.beforeParentModel();
                     invoked.set(true);
                     sent.set(outbound);
                     return StreamTimeoutRetry.stream(
-                        delegate, outbound, context, maxStreamTimeoutRetries, aggregate::set);
+                        delegate,
+                        outbound,
+                        context,
+                        context.parentCommands() == null ? maxStreamTimeoutRetries : 0,
+                        aggregate::set);
                   });
       Flux<ChatResponse> response = requests;
       return response
@@ -604,10 +615,11 @@ public final class StagnationChatModel implements ChatModel {
 
   /** Keep recovery on ledger work rather than profile switches, report rewrites or final prose. */
   private Prompt reviewRecoveryPrompt(Prompt prompt, RunExecutionContext context) {
-    if (assemblePrompt == null
-        || !(prompt.getOptions() instanceof ToolCallingChatOptions options)) return prompt;
+    if (assemblePrompt == null || !(prompt.getOptions() instanceof ToolCallingChatOptions options))
+      return prompt;
     var toolContext = options.getToolContext();
-    if (toolContext == null || !Boolean.TRUE.equals(toolContext.get(REVIEW_RECOVERY))) return prompt;
+    if (toolContext == null || !Boolean.TRUE.equals(toolContext.get(REVIEW_RECOVERY)))
+      return prompt;
     var required = reviewRecoveryTools.apply(context.runContext());
     var availableCallbacks = options.getToolCallbacks();
     if (required == null || required.isEmpty() || availableCallbacks == null) return prompt;
@@ -743,8 +755,12 @@ public final class StagnationChatModel implements ChatModel {
     toolContext.put("rei.contextSequenceOffset", context.nextContextSegment());
     List<ToolCallback> callbacks = new ArrayList<>();
     var configuredCallbacks = options.getToolCallbacks();
+    var owner = context.runContext();
+    boolean limitedTools = owner != null && owner.toolScope() != ToolScope.STANDARD;
     if (configuredCallbacks != null)
-      for (ToolCallback callback : configuredCallbacks) callbacks.add(observe(callback, context));
+      for (ToolCallback callback : configuredCallbacks)
+        if (!limitedTools || owner.toolScope().permits(callback.getToolDefinition().name()))
+          callbacks.add(observe(callback, context));
     String fingerprint = null;
     if (configuredContext != null
         && configuredContext.containsKey(
@@ -782,7 +798,7 @@ public final class StagnationChatModel implements ChatModel {
                 .toolContext(toolContext)
                 .toolCallbacks(dev.mikoto2000.rei.llm.StableToolDefinitions.callbacks(callbacks))
                 .build());
-    if (discoveryStart != null && context.toolDiscovery() == null)
+    if (!limitedTools && discoveryStart != null && context.toolDiscovery() == null)
       context.setToolDiscovery(discoveryStart.apply(prepared, context));
     return prepared;
   }

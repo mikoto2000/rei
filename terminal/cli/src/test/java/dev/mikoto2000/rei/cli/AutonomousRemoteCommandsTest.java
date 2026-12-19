@@ -94,6 +94,8 @@ class AutonomousRemoteCommandsTest {
     assertEquals("/api/v1/autonomous/drafts/generate", generated.path());
     assertEquals(Map.of(), generated.body());
     assertEquals(Duration.ofSeconds(180), generated.mutationTimeout());
+    assertEquals(
+        Map.of("webSearch", true), route("/autonomous", "generate", "--web-search").body());
     var regenerated = route("/autonomous", "regenerate", "id", "--revision", "3");
     assertEquals("/api/v1/autonomous/drafts/id/regenerate", regenerated.path());
     assertEquals(Map.of("expectedRevision", 3), regenerated.body());

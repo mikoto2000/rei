@@ -3,6 +3,7 @@ package dev.mikoto2000.rei.bluesky;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.mikoto2000.rei.richtext.BlueskyRichText;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -52,11 +53,10 @@ class DefaultBlueskyApiClientTest {
   @Test
   void extractLinkFacetsReturnsUtf8ByteIndexes() {
     String text = "日本語 https://example.com/abc test";
-    List<DefaultBlueskyApiClient.LinkFacet> facets =
-        DefaultBlueskyApiClient.extractLinkFacets(text);
+    List<BlueskyRichText.LinkFacet> facets = BlueskyRichText.extractLinkFacets(text);
 
     assertEquals(1, facets.size());
-    DefaultBlueskyApiClient.LinkFacet facet = facets.getFirst();
+    BlueskyRichText.LinkFacet facet = facets.getFirst();
     assertEquals("https://example.com/abc", facet.uri());
     assertEquals(
         "日本語 ".getBytes(java.nio.charset.StandardCharsets.UTF_8).length, facet.byteStart());
@@ -84,10 +84,10 @@ class DefaultBlueskyApiClientTest {
   @Test
   void extractTagFacetsReturnsUtf8ByteIndexes() {
     String text = "日本語 #ハッシュタグ test";
-    List<DefaultBlueskyApiClient.TagFacet> facets = DefaultBlueskyApiClient.extractTagFacets(text);
+    List<BlueskyRichText.TagFacet> facets = BlueskyRichText.extractTagFacets(text);
 
     assertEquals(1, facets.size());
-    DefaultBlueskyApiClient.TagFacet facet = facets.getFirst();
+    BlueskyRichText.TagFacet facet = facets.getFirst();
     assertEquals("ハッシュタグ", facet.tag());
     assertEquals(
         "日本語 ".getBytes(java.nio.charset.StandardCharsets.UTF_8).length, facet.byteStart());
@@ -100,10 +100,10 @@ class DefaultBlueskyApiClientTest {
   @Test
   void extractTagFacetsRecognizesHashtagAfterMultibyteTextWithoutSpace() {
     String text = "メッセージ送信可能。#MicrosoftTeams";
-    List<DefaultBlueskyApiClient.TagFacet> facets = DefaultBlueskyApiClient.extractTagFacets(text);
+    List<BlueskyRichText.TagFacet> facets = BlueskyRichText.extractTagFacets(text);
 
     assertEquals(1, facets.size());
-    DefaultBlueskyApiClient.TagFacet facet = facets.getFirst();
+    BlueskyRichText.TagFacet facet = facets.getFirst();
     assertEquals("MicrosoftTeams", facet.tag());
   }
 
@@ -125,11 +125,11 @@ class DefaultBlueskyApiClientTest {
   @Test
   void extractMentionFacetsReturnsUtf8ByteIndexesWhenHandleCanBeResolved() {
     String text = "日本語 @alice.bsky.social hello";
-    List<DefaultBlueskyApiClient.MentionFacet> facets =
-        DefaultBlueskyApiClient.extractMentionFacets(text, handle -> "did:plc:alice");
+    List<BlueskyRichText.MentionFacet> facets =
+        BlueskyRichText.extractMentionFacets(text, handle -> "did:plc:alice");
 
     assertEquals(1, facets.size());
-    DefaultBlueskyApiClient.MentionFacet facet = facets.getFirst();
+    BlueskyRichText.MentionFacet facet = facets.getFirst();
     assertEquals("alice.bsky.social", facet.handle());
     assertEquals("did:plc:alice", facet.did());
     assertEquals(

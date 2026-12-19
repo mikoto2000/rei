@@ -18,6 +18,31 @@ import org.springframework.ai.tool.definition.ToolDefinition;
 /** ツール繰り返し補助の結果と状態の契約を検証するテスト。 */
 class ToolLoopSupportTest {
   @Test
+  void durableParentContinuationCannotFallThroughToLegacyDispatch() {
+    var ref =
+        new dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Ref(
+            "assistant", "a".repeat(64));
+    var saved =
+        new RunContinuation.PendingTools(
+            "",
+            List.of(
+                new org.springframework.ai.chat.messages.AssistantMessage.ToolCall(
+                    "saved", "function", "delegateTask", "{}")),
+            List.of(),
+            java.util.Set.of(),
+            2,
+            ref,
+            0,
+            null);
+    var other =
+        org.mockito.Mockito.mock(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.class);
+    assertThatThrownBy(
+            () -> new ToolLoopSupport().executePending(new Prompt("resume"), saved, other))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("Original parent admission");
+  }
+
+  @Test
   void legacyPendingToolsCannotBeUpgradedIntoAProtectedProtocolRun() {
     var store =
         org.mockito.Mockito.mock(dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.class);
@@ -233,6 +258,7 @@ class ToolLoopSupportTest {
             result.conversationHistory().getLast();
     assertThat(feedback.getResponses()).hasSize(2);
     assertThat(feedback.getResponses().getFirst()).isEqualTo(saved);
+    assertThat(feedback.getResponses().getLast().id()).isEqualTo("retry");
     assertThat(Boolean.TRUE.equals(feedback.getMetadata().get("rei.fileBudgetRecovery")))
         .isEqualTo(recovery);
     assertThat(result.returnDirect()).isFalse();

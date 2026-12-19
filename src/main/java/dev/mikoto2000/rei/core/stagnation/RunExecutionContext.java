@@ -32,7 +32,7 @@ import java.util.UUID;
  *
  * <p>One user run, explicitly passed in ToolContext across reactive scheduler boundaries.
  */
-public class RunExecutionContext {
+public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInputRecovery {
   private volatile org.springframework.ai.model.tool.ToolCallingChatOptions modelOptions;
   private volatile dev.mikoto2000.rei.llm.RunLlmConnection acceptedConnection;
   private volatile List<dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ReplayReference>
@@ -300,8 +300,7 @@ public class RunExecutionContext {
                 dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY)
             instanceof dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Origin origin)
         || !origin.owner().equals(exchange.ownerKey())
-        || prompt.getInstructions().isEmpty()
-        || prompt.getInstructions().size() > 256)
+        || prompt.getInstructions().isEmpty())
       throw new IllegalStateException("Protocol input snapshot ownership mismatch");
     var input =
         new ArrayList<dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History.Entry>();
@@ -467,7 +466,41 @@ public class RunExecutionContext {
           dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History protocolHistory,
       @com.fasterxml.jackson.annotation.JsonInclude(
               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-          dev.mikoto2000.rei.llm.RunLlmConnection connection) {
+          dev.mikoto2000.rei.llm.RunLlmConnection connection,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+          boolean rebuildInput) {
+    public ProgressState(
+        InformationLedger.State information,
+        OutputLimitRunBudget.Snapshot budget,
+        int acquisitionOnlyIterations,
+        int unknownIterations,
+        int unknownReplanNotices,
+        Continuity continuity,
+        dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History protocolHistory,
+        dev.mikoto2000.rei.llm.RunLlmConnection connection) {
+      this(
+          information,
+          budget,
+          acquisitionOnlyIterations,
+          unknownIterations,
+          unknownReplanNotices,
+          continuity,
+          protocolHistory,
+          connection,
+          false);
+    }
+
+    /** Returns the saved counters used to prepare a checkpoint handoff. */
+    public Map<String, Integer> handoffProgressCounters() {
+      var detector = continuity == null ? null : continuity.detector();
+      var evaluator = continuity == null ? null : continuity.evaluator();
+      return Map.of(
+          "noProgress", detector == null ? 0 : detector.stagnationCount(),
+          "replansUsed", budget == null ? 0 : budget.stagnationReplans(),
+          "restorationUsed", evaluator == null ? 0 : evaluator.restorationReads());
+    }
+
     public ProgressState(
         InformationLedger.State information,
         OutputLimitRunBudget.Snapshot budget,
@@ -541,7 +574,8 @@ public class RunExecutionContext {
             unknownReplanNotices,
             null,
             protocolHistory,
-            connection);
+            connection,
+            rebuildInput);
       var d = c.detector();
       var batch = c.resumeBatch();
       return new ProgressState(
@@ -578,7 +612,25 @@ public class RunExecutionContext {
                       batch.reviewPageKeys(),
                       false)),
           protocolHistory,
-          connection);
+          connection,
+          rebuildInput);
+    }
+
+    /** Preserve task progress while starting a new model conversation input. */
+    public ProgressState withNewModelInput(
+        dev.mikoto2000.rei.modeloptions.AcceptedRunOptions selection) {
+      if (!(selection instanceof dev.mikoto2000.rei.llm.RunLlmConnection current))
+        throw new IllegalArgumentException("A captured Run connection is required");
+      return new ProgressState(
+          information,
+          budget,
+          acquisitionOnlyIterations,
+          unknownIterations,
+          unknownReplanNotices,
+          continuity,
+          null,
+          current,
+          true);
     }
 
     /**
@@ -898,11 +950,12 @@ public class RunExecutionContext {
                 resumeReviewPageKeys,
                 reconciliationHandoffUsed)),
         protocolHistory,
-        acceptedConnection);
+        acceptedConnection,
+        rebuildInput && protocolHistory == null);
   }
 
   /** 保存済みの状態を引き継ぐため、進捗を復元する。 */
-  public synchronized void restoreProgress(
+  public synchronized int restoreProgress(
       ProgressState saved,
       List<dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ReplayReference> references) {
     if (saved != null) restoreConnection(saved.connection());
@@ -911,9 +964,10 @@ public class RunExecutionContext {
         || references == null
         || references.isEmpty()) {
       restoreProgress(saved);
-      return;
+      return 0;
     }
     var history = saved.protocolHistory();
+    var protectedEntries = history.protectedEntries();
     var context = modelOptions == null ? null : modelOptions.getToolContext();
     if (context == null
         || runContext == null
@@ -929,7 +983,7 @@ public class RunExecutionContext {
             .equals(
                 dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Scope.forOwner(runContext))
         || !origin.endpoint().equals(history.origin().endpoint())
-        || references.size() != history.protectedEntries().size())
+        || references.size() != protectedEntries.size())
       throw new IllegalStateException("Protocol checkpoint compatibility mismatch");
     var messages = new ArrayList<org.springframework.ai.chat.messages.Message>();
     String checkpoint = references.getFirst().owner();
@@ -938,7 +992,7 @@ public class RunExecutionContext {
       if (pointer.kind()
               != dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ReferenceKind.CHECKPOINT
           || !checkpoint.equals(pointer.owner())
-          || !pointer.reference().equals(history.protectedEntries().get(index).reference()))
+          || !pointer.reference().equals(protectedEntries.get(index).reference()))
         throw new IllegalStateException("Protocol checkpoint authority mismatch");
       messages.add(
           exchange
@@ -946,7 +1000,8 @@ public class RunExecutionContext {
               .load(exchange.scope(), pointer.reference(), pointer.kind(), pointer.owner()));
     }
     messages.clear();
-    for (var entry : history.replayEntries())
+    var replayEntries = history.replayEntries();
+    for (var entry : replayEntries)
       messages.add(
           exchange
               .store()
@@ -955,8 +1010,37 @@ public class RunExecutionContext {
                   entry,
                   dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ReferenceKind.CHECKPOINT,
                   checkpoint));
-    if (!dev.mikoto2000.rei.modelmessage.ModelMessageTransactions.completeProtocol(messages))
-      throw new IllegalStateException("Protocol checkpoint requires tool outcome reconciliation");
+    int omittedCalls = 0;
+    if (!dev.mikoto2000.rei.modelmessage.ModelMessageTransactions.completeProtocol(messages)) {
+      int tail =
+          dev.mikoto2000.rei.modelmessage.ModelMessageTransactions.incompleteToolTail(messages);
+      if (tail < 0 || pendingApprovalTools != null || pendingInferenceInput)
+        throw new IllegalStateException("Protocol checkpoint requires tool outcome reconciliation");
+      omittedCalls =
+          ((org.springframework.ai.chat.messages.AssistantMessage) messages.get(tail))
+              .getToolCalls()
+              .size();
+      var omitted =
+          replayEntries.subList(tail, replayEntries.size()).stream()
+              .map(entry -> entry.reference())
+              .collect(java.util.stream.Collectors.toSet());
+      if (replayEntries.subList(0, tail).stream()
+          .anyMatch(entry -> omitted.contains(entry.reference())))
+        throw new IllegalStateException("Protocol checkpoint requires tool outcome reconciliation");
+      history = history.withoutReferences(omitted);
+      references =
+          references.stream().filter(pointer -> !omitted.contains(pointer.reference())).toList();
+      messages.subList(tail, messages.size()).clear();
+      messages.add(
+          org.springframework.ai.chat.messages.SystemMessage.builder()
+              .text(
+                  "An incomplete tool-call batch was removed from the restored conversation. "
+                      + "The saved operation records still apply. Check recorded outcomes and current state "
+                      + "before continuing. Do not repeat completed operations. Ask the user before "
+                      + "retrying a side effect whose outcome is unknown.")
+              .metadata(java.util.Map.of("rei.resumeContext", true))
+              .build());
+    }
     var grant = exchange.store().restoreReplayGrant(exchange, references, origin);
     var previousOptions = modelOptions;
     var restored = new java.util.HashMap<>(context);
@@ -975,6 +1059,7 @@ public class RunExecutionContext {
               new dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History(
                   1, exchange.run(), origin, history.entries(), history.input())));
       resumeMessages = List.copyOf(messages);
+      return omittedCalls;
     } catch (RuntimeException | Error failure) {
       modelOptions = previousOptions;
       throw failure;
@@ -986,6 +1071,7 @@ public class RunExecutionContext {
     finishResumeBatch();
     reviewPageReconciled = false;
     reconciliationHandoffUsed = false;
+    rebuildInput = saved != null && saved.rebuildInput();
     if (saved == null) {
       evaluator.restoreInformation(null);
       return;
@@ -1116,6 +1202,12 @@ public class RunExecutionContext {
 
   public synchronized boolean isResumedContext() {
     return resumedContext;
+  }
+
+  private boolean rebuildInput;
+
+  public synchronized boolean rebuildsModelInput() {
+    return rebuildInput;
   }
 
   /** A depleted resumed execution must use its handed-off evidence before broad discovery. */
@@ -1411,7 +1503,8 @@ public class RunExecutionContext {
   }
 
   /** 実行の停滞への対処で用いる取り出し待機中承認ツール一覧を返す。 */
-  public dev.mikoto2000.rei.core.chat.RunContinuation.PendingTools takePendingApprovalTools() {
+  public synchronized dev.mikoto2000.rei.core.chat.RunContinuation.PendingTools
+      takePendingApprovalTools() {
     var pending = pendingApprovalTools;
     pendingApprovalTools = null;
     return pending;
@@ -1510,7 +1603,8 @@ public class RunExecutionContext {
   }
 
   /** 照合キー。 */
-  public static final String KEY = RunExecutionContext.class.getName();
+  public static final String KEY =
+      dev.mikoto2000.rei.context.ModelInputRecovery.EXECUTION_CONTEXT_KEY;
 
   /** 権限一覧。 */
   private ToolPermissions toolPermissions;
@@ -1643,6 +1737,9 @@ public class RunExecutionContext {
 
   /** 後続の操作を進められるか判断するため、ツール権限を確認する。 */
   public void checkToolPermission(String name, String input) {
+    if (runContext != null && !runContext.toolScope().permits(name))
+      throw new dev.mikoto2000.rei.core.policy.ToolPermissionException(
+          name, dev.mikoto2000.rei.core.policy.PermissionDecision.DENY);
     if (toolPermissions != null) {
       toolPermissions.authorize().accept(name, input);
       return;
@@ -1733,6 +1830,35 @@ public class RunExecutionContext {
   /** 実行の識別子。 */
   private final String runId;
 
+  private volatile dev.mikoto2000.rei.toolcontract.ParentCommands parentCommands;
+
+  /**
+   * Installed by the durable parent host before its first inference, never from ToolContext data.
+   */
+  public synchronized void bindParent(dev.mikoto2000.rei.toolcontract.ParentCommands commands) {
+    checkActive();
+    if (parentCommands != null
+        || runContext() == null
+        || !runId.equals(commands.parent())
+        || !runId.equals(runContext().runId()))
+      throw new IllegalStateException("Invalid parent binding");
+    parentCommands = commands;
+  }
+
+  public dev.mikoto2000.rei.toolcontract.ParentCommands parentCommands() {
+    return parentCommands;
+  }
+
+  public void beforeParentModel() {
+    var commands = parentCommands;
+    if (commands != null) commands.beforeModel();
+  }
+
+  private void stopParent() {
+    var commands = parentCommands;
+    if (commands != null) commands.stop();
+  }
+
   /** 予算。 */
   private final OutputLimitRunBudget budget;
 
@@ -1820,7 +1946,21 @@ public class RunExecutionContext {
   }
 
   /** 実行の停滞への対処に関するpreserveツールの結果一覧を処理する。 */
-  public synchronized void preserveToolResults(
+  public void preserveToolResults(List<org.springframework.ai.chat.messages.Message> messages) {
+    var commands = parentCommands;
+    if (commands == null) {
+      saveToolResults(messages);
+      return;
+    }
+    if (!(messages.getLast()
+        instanceof org.springframework.ai.chat.messages.ToolResponseMessage results))
+      throw new IllegalStateException("Missing delegated Tool results");
+    commands.checkpoint(
+        results.getResponses().stream().map(r -> r.responseData()).toList(),
+        () -> saveToolResults(messages));
+  }
+
+  private synchronized void saveToolResults(
       List<org.springframework.ai.chat.messages.Message> messages) {
     // Commit the completed batch's counters before taking the existing atomic checkpoint.
     endIteration();
@@ -2090,6 +2230,13 @@ public class RunExecutionContext {
         return remainingSharedLlmCalls();
       }
 
+      @Override
+      public void recordLocalTokens(Integer increment) {
+        budget.recordLocalTokens(increment);
+        if (increment != null && budget.tokenExceeded())
+          throw new ExecutionStoppedException(TOKEN_BUDGET_EXCEEDED);
+      }
+
       /** トークン数による実行予算の制限が有効かどうかを返す。 */
       public boolean tokenLimitEnabled() {
         return budget.tokenLimitEnabled();
@@ -2135,7 +2282,8 @@ public class RunExecutionContext {
   public synchronized void recordTotalTokens(Integer tokens) {
     checkActive();
     budget.recordTotalTokens(tokens);
-    if (budget.usageUnknown()) throw new ExecutionStoppedException(TOKEN_USAGE_UNKNOWN);
+    if (budget.tokenLimitEnabled() && budget.usageUnknown())
+      throw new ExecutionStoppedException(TOKEN_USAGE_UNKNOWN);
     if (budget.tokenExceeded()) throw new ExecutionStoppedException(TOKEN_BUDGET_EXCEEDED);
   }
 
@@ -2210,26 +2358,37 @@ public class RunExecutionContext {
   }
 
   /** 実行の停滞への対処で利用した資源や登録を解放し、利用を終了する。 */
-  public synchronized void close() {
-    closed = true;
-    pending.clear();
+  public void close() {
+    stopParent();
+    synchronized (this) {
+      closed = true;
+      pending.clear();
+    }
   }
 
   /** 実行の停滞への対処に関するexpireを処理する。 */
-  public synchronized void expire() {
-    close();
-    if (interventions != null) interventions.discardAndFinish();
+  public void expire() {
+    stopParent();
+    synchronized (this) {
+      closed = true;
+      pending.clear();
+      if (interventions != null) interventions.discardAndFinish();
+    }
   }
 
   /** 対象の実行をキャンセルする。 */
-  public synchronized void cancel() {
-    if (completed) return;
-    cancelled = true;
-    close();
-    int discarded = interventions == null ? 0 : interventions.discardAndFinish();
-    if (discarded > 0)
-      org.slf4j.LoggerFactory.getLogger(RunExecutionContext.class)
-          .info("Cancelled run {}: discarded {} pending guidance", runId, discarded);
+  public void cancel() {
+    stopParent();
+    synchronized (this) {
+      if (completed) return;
+      cancelled = true;
+      closed = true;
+      pending.clear();
+      int discarded = interventions == null ? 0 : interventions.discardAndFinish();
+      if (discarded > 0)
+        org.slf4j.LoggerFactory.getLogger(RunExecutionContext.class)
+            .info("Cancelled run {}: discarded {} pending guidance", runId, discarded);
+    }
   }
 
   /** 実行の停滞への対処において、キャンセル済みかどうかを判定する。 */
@@ -2238,9 +2397,12 @@ public class RunExecutionContext {
   }
 
   /** 実行結果を後続の処理へ引き渡すため、実行を完了させる。 */
-  public synchronized void completeRun() {
-    checkActive();
-    completed = true;
+  public void completeRun() {
+    stopParent();
+    synchronized (this) {
+      checkActive();
+      completed = true;
+    }
   }
 
   /** 後続の操作を進められるか判断するため、活動中を確認する。 */

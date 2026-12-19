@@ -10,6 +10,7 @@ public final class LlmModelName {
     if (value == null) return UNKNOWN;
     String name = value.strip();
     return !name.contains("://") && name.matches("[A-Za-z0-9][A-Za-z0-9._:/@+\\-]{0,127}")
-        ? name : UNKNOWN;
+        ? name
+        : UNKNOWN;
   }
 }

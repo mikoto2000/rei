@@ -1279,7 +1279,6 @@ dev.mikoto2000.rei.dot.DotResumeService -> dev.mikoto2000.rei.temporal.AgentSche
 dev.mikoto2000.rei.dot.DotResumeService -> dev.mikoto2000.rei.temporal.PersistentAgentScheduler
 dev.mikoto2000.rei.dot.DotResumeService -> dev.mikoto2000.rei.temporal.PersistentAgentScheduler$Entry
 dev.mikoto2000.rei.dot.DotResumeService -> dev.mikoto2000.rei.temporal.ScheduledAgentTask
-dev.mikoto2000.rei.dot.DotTools -> dev.mikoto2000.rei.core.stagnation.RunExecutionContext
 dev.mikoto2000.rei.episode.EpisodeDenseIndex -> dev.mikoto2000.rei.llm.ModelCallBudget
 dev.mikoto2000.rei.episode.EpisodeDenseIndex -> dev.mikoto2000.rei.llm.ModelCallBudgetScope
 dev.mikoto2000.rei.episode.EpisodeDenseIndex -> dev.mikoto2000.rei.memory.service.AutoSleepExecution

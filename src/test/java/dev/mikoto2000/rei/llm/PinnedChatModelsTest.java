@@ -63,6 +63,95 @@ class PinnedChatModelsTest {
   }
 
   @Test
+  void inferenceAndDiscoveryUseTheConstrainedDnsAndDoNotFollowRedirects() throws Exception {
+    try (var fixture = new Fixture();
+        var destination = new Fixture()) {
+      var blocked = new AtomicBoolean();
+      var redirects = new java.util.concurrent.atomic.AtomicInteger();
+      fixture.server.createContext(
+          "/v1/models",
+          exchange -> {
+            redirects.incrementAndGet();
+            exchange
+                .getResponseHeaders()
+                .set(
+                    "Location",
+                    "http://127.0.0.1:"
+                        + destination.server.getAddress().getPort()
+                        + "/v1/chat/completions");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+          });
+      var dns =
+          LocalDelegationNetwork.restrictedDns(host -> {
+            assertThat(host).isEqualTo("fixture.local");
+            return List.of(
+                java.net.InetAddress.ofLiteral(blocked.get() ? "203.0.113.7" : "127.0.0.1"));
+          });
+      try (var models =
+          new PinnedChatModels(pin -> null, pin -> {}, null, 2, (pin, model) -> model, dns)) {
+        var pin = fixture.pin("local", "fixture-model", LlmAuthentication.NONE, "fixture.local");
+        infer(models.model(pin), pin);
+        assertThat(fixture.bodies).hasSize(1);
+        assertThatThrownBy(() -> models.models(pin)).hasMessageContaining("302");
+        assertThat(redirects).hasValue(1);
+        assertThat(destination.bodies).isEmpty();
+      }
+      blocked.set(true);
+      try (var models =
+          new PinnedChatModels(pin -> null, pin -> {}, null, 2, (pin, model) -> model, dns)) {
+        var pin = fixture.pin("local", "fixture-model", LlmAuthentication.NONE, "fixture.local");
+        assertThatThrownBy(() -> models.models(pin)).hasMessageContaining("LOCAL_ENDPOINT_DENIED");
+        assertThatThrownBy(() -> infer(models.model(pin), pin))
+            .isInstanceOf(RuntimeException.class);
+        assertThat(fixture.bodies).hasSize(1);
+        assertThat(redirects).hasValue(1);
+      }
+    }
+  }
+
+  @Test
+  void localTransportBypassesTheSystemProxy() throws Exception {
+    var previous = java.net.ProxySelector.getDefault();
+    var selected = new java.util.concurrent.atomic.AtomicInteger();
+    java.net.ProxySelector.setDefault(
+        new java.net.ProxySelector() {
+          @Override
+          public List<java.net.Proxy> select(java.net.URI uri) {
+            if (!"fixture.local".equals(uri.getHost()))
+              return previous == null ? List.of(java.net.Proxy.NO_PROXY) : previous.select(uri);
+            selected.incrementAndGet();
+            return List.of(
+                new java.net.Proxy(
+                    java.net.Proxy.Type.HTTP, new java.net.InetSocketAddress("127.0.0.1", 1)));
+          }
+
+          @Override
+          public void connectFailed(
+              java.net.URI uri, java.net.SocketAddress address, java.io.IOException failure) {
+            if (previous != null) previous.connectFailed(uri, address, failure);
+          }
+        });
+    try (var fixture = new Fixture();
+        var models =
+            new PinnedChatModels(
+                pin -> null,
+                pin -> {},
+                null,
+                2,
+                (pin, model) -> model,
+                LocalDelegationNetwork.restrictedDns(
+                    host -> List.of(java.net.InetAddress.ofLiteral("127.0.0.1"))))) {
+      var pin = fixture.pin("local", "fixture-model", LlmAuthentication.NONE, "fixture.local");
+      infer(models.model(pin), pin);
+      assertThat(fixture.bodies).hasSize(1);
+      assertThat(selected).hasValue(0);
+    } finally {
+      java.net.ProxySelector.setDefault(previous);
+    }
+  }
+
+  @Test
   void cachedModelsKeepTheirOwnReceiverAndReadTheFreshKey() throws Exception {
     try (var first = new Fixture();
         var second = new Fixture()) {
@@ -249,6 +338,10 @@ class PinnedChatModelsTest {
     }
 
     RunLlmConnection pin(String profile, String model, LlmAuthentication auth) {
+      return pin(profile, model, auth, "127.0.0.1");
+    }
+
+    RunLlmConnection pin(String profile, String model, LlmAuthentication auth, String host) {
       return new RunLlmConnection(
           profile,
           true,
@@ -260,7 +353,7 @@ class PinnedChatModelsTest {
               profile,
               1,
               LlmApiType.CHAT_COMPLETIONS,
-              "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
+              "http://" + host + ":" + server.getAddress().getPort() + "/v1",
               profile,
               model,
               new LlmCapabilities(ReasoningReplayMode.NONE, 36, Set.of()),

@@ -438,7 +438,8 @@ public final class ToolLoopSupport {
         return rejectedBatch(prompt, context.unavailableToolCorrection(call.id(), call.name()));
       }
     }
-    if (!context.hasApprovalContinuation()
+    if (context.parentCommands() == null
+        && !context.hasApprovalContinuation()
         && output.getToolCalls().stream()
             .noneMatch(call ->
                 context.supportsArgumentCorrection(call.name(), schema(prompt, call.name()))))
@@ -537,6 +538,8 @@ public final class ToolLoopSupport {
       RunContinuation.PendingTools pending,
       dev.mikoto2000.rei.core.stagnation.RunExecutionContext context,
       boolean replay) {
+    if (replay && pending.schemaVersion() == 2 && context.parentCommands() == null)
+      throw new IllegalStateException("Original parent admission required for continuation");
     if (replay && exchange(prompt) != null) {
       var boundary = exchange(prompt);
       prompt =
@@ -630,6 +633,8 @@ public final class ToolLoopSupport {
       if (!completed.get(i).id().equals(pending.calls().get(i).id())
           || !completed.get(i).name().equals(pending.calls().get(i).name()))
         throw new IllegalArgumentException("Saved Tool prefix mismatch");
+    if (replay && pending.schemaVersion() != 2 && context.parentCommands() != null)
+      throw new IllegalStateException("Legacy requests lack parent command receipts");
     var calls = new java.util.ArrayList<>(pending.calls().subList(0, completed.size()));
     calls.addAll(
         FileReadContinuation.inherit(
@@ -642,6 +647,31 @@ public final class ToolLoopSupport {
             pending.argumentCorrections(),
             pending.assistantReference(),
             pending.completedReference());
+    var commands = context.parentCommands();
+    if (commands != null) {
+      if (original == null
+          || !original.getToolCalls().equals(pending.calls())
+          || !argumentCorrections.isEmpty()
+          || callbacks.size() != toolCallbacks.size())
+        throw new IllegalStateException("Unprovable parent batch");
+      for (var item : pending.calls()) {
+        if (!"function".equals(item.type()))
+          throw new IllegalArgumentException("Unsupported parent request");
+        context.validateToolArguments(
+            item.name(),
+            item.arguments(),
+            callbacks.get(item.name()).getToolDefinition().inputSchema());
+      }
+      var ref = java.util.Objects.requireNonNull(pending.assistantReference());
+      commands.accept(
+          ref.id() + ":" + ref.sha256(),
+          pending.calls().stream()
+              .map(c ->
+                  new dev.mikoto2000.rei.toolcontract.ParentCommands.Call(
+                      c.id(), c.name(), c.arguments()))
+              .toList(),
+          completed.stream().map(r -> r.responseData()).toList());
+    }
     // 承認待ちに入る前に成功した呼び出しは再実行せず、未完了の続きだけを処理する。
     for (int i = completed.size(); i < pending.calls().size(); i++) {
       var call = pending.calls().get(i);
@@ -672,11 +702,14 @@ public final class ToolLoopSupport {
           var values = new java.util.HashMap<String, Object>();
           if (options.getToolContext() != null) values.putAll(options.getToolContext());
           values.put("toolCallId", call.id());
-          String result =
-              callbacks
-                  .get(call.name())
-                  .call(
-                      call.arguments(), new org.springframework.ai.chat.model.ToolContext(values));
+          java.util.function.Supplier<String> invoke =
+              () ->
+                  callbacks
+                      .get(call.name())
+                      .call(
+                          call.arguments(),
+                          new org.springframework.ai.chat.model.ToolContext(values));
+          String result = commands == null ? invoke.get() : commands.invoke(i, invoke);
           completed.add(
               new org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse(
                   call.id(), call.name(), result));
@@ -699,6 +732,7 @@ public final class ToolLoopSupport {
           if (cause instanceof dev.mikoto2000.rei.core.policy.ToolPermissionException permission
               && permission.approvalId() != null) {
             // 必要な承認が得られるまで、成功済みの結果と未実行の操作を保存して中断する。
+            if (commands != null) commands.waitForApproval(i);
             if (context.suspendForApproval(
                 permission.approvalId(),
                 prompt.getInstructions(),
@@ -707,7 +741,9 @@ public final class ToolLoopSupport {
                     pending.calls(),
                     java.util.List.copyOf(completed),
                     argumentCorrections,
+                    commands != null ? 2 : pending.schemaVersion(),
                     pending.assistantReference(),
+                    completed.size(),
                     preserveApprovalPrefix(
                         prompt, pending, completed, argumentCorrections, savedPrefix))))
               throw new RunWaitingException();

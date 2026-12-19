@@ -284,7 +284,7 @@ public final class DurableSubAgentRepository {
       throw new IllegalArgumentException("Invalid child page");
     return db
         .sql(
-            "SELECT snapshot FROM subagent_checkpoints WHERE json_extract(snapshot,'$.project')=? AND json_extract(snapshot,'$.root')=? AND json_extract(snapshot,'$.session')=? ORDER BY id LIMIT ? OFFSET ?")
+            "SELECT snapshot FROM subagent_checkpoints WHERE json_extract(snapshot,'$.project')=? AND json_extract(snapshot,'$.root')=? AND json_extract(snapshot,'$.session')=? AND json_extract(snapshot,'$.baseline') NOT GLOB 'dag/v2/*' ORDER BY id LIMIT ? OFFSET ?")
         .params(owner.projectId(), root(owner), owner.conversationId(), limit, offset)
         .query(String.class)
         .list()
@@ -465,7 +465,86 @@ public final class DurableSubAgentRepository {
                 null));
   }
 
-  /** 補助エージェントへの委譲に関する所有者失われたを処理する。 */
+  synchronized void unknownUsage(String id, String run) {
+    update(
+        owned(id, run),
+        s ->
+            copy(
+                s,
+                s.status(),
+                run,
+                s.consumedCalls(),
+                s.consumedTokens(),
+                true,
+                s.operations(),
+                s.result(),
+                s.resultHash(),
+                s.ownerPid(),
+                s.ownerStart()));
+  }
+
+  /** Only called from a guarded replay of a protected, already adopted response. */
+  synchronized void projectDag(Checkpoint saved, String result) {
+    if (!saved.baseline().startsWith("dag/v2/")
+        || saved.graphId() == null
+        || saved.run() == null
+        || !"UNKNOWN".equals(saved.status())
+        || saved.result() != null
+        || !saved.operations().isEmpty()
+        || result.length() > 65536
+        || !result.equals(CredentialRedactor.redact(result)))
+      throw new IllegalStateException("Not a missing DAG projection");
+    update(
+        saved,
+        s ->
+            copy(
+                s,
+                "COMPLETED",
+                s.run(),
+                s.consumedCalls(),
+                s.consumedTokens(),
+                s.usageUnknown(),
+                s.operations(),
+                result,
+                hash(result),
+                0,
+                null));
+  }
+
+  /** A single M read snapshot per fence, with bounded 1+16 keys. */
+  String graphDigest(java.util.Map<String, Checkpoint> rows) {
+    verifyGraph(rows);
+    return hash(
+        rows.values().stream()
+            .sorted(java.util.Comparator.comparing(Checkpoint::id))
+            .map(row -> hash(encode(row)))
+            .collect(java.util.stream.Collectors.joining()));
+  }
+
+  void verifyGraph(java.util.Map<String, Checkpoint> expected) {
+    if (expected.isEmpty()) return;
+    var rows =
+        db.sql("SELECT id,revision,snapshot FROM subagent_checkpoints WHERE id IN (:ids)")
+            .param("ids", expected.keySet())
+            .query((r, i) -> {
+              var row = decode(r.getString(3));
+              if (!row.equals(expected.get(r.getString(1))) || r.getLong(2) != row.revision())
+                throw new IllegalStateException("DAG checkpoint changed");
+              return row.id();
+            })
+            .list();
+    if (rows.size() != expected.size()) throw new IllegalStateException("Missing DAG checkpoint");
+  }
+
+  Checkpoint graphRow(dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String id) {
+    return get(AgentRunContext.class.cast(owner), id);
+  }
+
+  void claimGraphRow(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String id, long revision, String receipt) {
+    claim(AgentRunContext.class.cast(owner), id, revision, receipt);
+  }
+
   public synchronized void ownerLost(String id, String run) {
     var saved = owned(id, run);
     update(

@@ -44,7 +44,21 @@ public final class SubAgentDagService {
    * @param nodes 要素一覧
    * @param revision 改訂番号
    */
-  public record Outcome(String graphId, String status, List<NodeResult> nodes, long revision) {
+  public record Outcome(
+      String graphId,
+      String status,
+      List<NodeResult> nodes,
+      long revision,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          DagDelegation.Progress progress,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          String integrity) {
+    public Outcome(String graphId, String status, List<NodeResult> nodes, long revision) {
+      this(graphId, status, nodes, revision, null, null);
+    }
+
     /** 受け取った情報からOutcomeを作成する。 */
     public Outcome {
       nodes = List.copyOf(nodes);
@@ -59,8 +73,14 @@ public final class SubAgentDagService {
    * @param spec 仕様
    * @param children 子の一覧
    */
-  private record SavedPlan(
-      int version, String graphId, SubAgentDagSpec spec, Map<String, String> children) {
+  record SavedPlan(
+      int version,
+      String graphId,
+      SubAgentDagSpec spec,
+      Map<String, String> children,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          DagDelegation.Binding binding) {
     /** 受け取った情報からSavedPlanを作成する。 */
     public SavedPlan {
       children = Map.copyOf(children);
@@ -96,7 +116,10 @@ public final class SubAgentDagService {
       String graphId,
       Map<String, String> children,
       Duration timeout,
-      boolean failFast) {}
+      boolean failFast,
+      DagDelegation dispatch) {}
+
+  private final Clock clock;
 
   /** 保存や受け渡しに用いるデータ形式の変換。 */
   private final ObjectMapper json = new ObjectMapper();
@@ -109,6 +132,7 @@ public final class SubAgentDagService {
       SubAgentRegistry registry,
       ParallelSubAgentDelegator parallel,
       Clock clock) {
+    this.clock = clock;
     this.dagEnabled = () -> properties.isDurableEnabled() && properties.isDagEnabled();
     this.durableTokenLimit = () -> properties.getDurableMaxTotalTokens();
     this.dagTimeout = () -> properties.getDagTimeout();
@@ -118,28 +142,103 @@ public final class SubAgentDagService {
     this.runGraphWave =
         owner ->
             (budget, wave) ->
-                parallel.delegate(
-                    wave.requests(),
-                    budget,
-                    (request, reservation) ->
-                        runner.runGraphChild(
-                            owner,
-                            wave.graphId(),
-                            wave.children().get(request.id()),
-                            request.context(),
-                            reservation),
-                    wave.timeout(),
-                    wave.failFast());
+                wave.dispatch() != null
+                    ? wave.dispatch()
+                        .wave(
+                            wave.requests(),
+                            selected ->
+                                parallel.managed(
+                                    selected,
+                                    budget,
+                                    wave.dispatch(),
+                                    wave.timeout(),
+                                    wave.failFast()))
+                    : parallel.delegate(
+                        wave.requests(),
+                        budget,
+                        (request, reservation) ->
+                            runner.runGraphChild(
+                                owner,
+                                wave.graphId(),
+                                wave.children().get(request.id()),
+                                request.context(),
+                                reservation),
+                        wave.timeout(),
+                        wave.failFast());
   }
 
   /** 依頼を受け付け、実行を担当する処理へ引き渡す。 */
   public Outcome submit(RunExecutionContext run, SubAgentDagSpec spec) {
+    return submit(run, spec, null);
+  }
+
+  /** Host selection is a Java capability, never supplied by graph Tool arguments. */
+  public DagDelegation select(
+      RunExecutionContext run,
+      SubAgentDagSpec spec,
+      String checkpoint,
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Installation installation,
+      dev.mikoto2000.rei.subagent.delegation.DelegationAdministration admin,
+      dev.mikoto2000.rei.toolcontract.StandingPlanDispatch external,
+      Map<String, dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.Input> routes,
+      Runnable authority) {
+    var parent = owner(run);
+    if (!"SHELL".equals(parent.sourceName())
+        || run.parentCommands() != null
+        || durableTokenLimit.getAsLong() != 0
+        || run.sharedLlmReservation().tokenLimitEnabled())
+      throw new IllegalArgumentException("Standalone, call-bounded shell DAG required");
+    var selected =
+        new DagDelegation(
+            repository,
+            new DagDelegation.Host(
+                parent,
+                run.sharedLlmReservation(),
+                () -> {
+                  run.checkActive();
+                  if (run.runContext() != parent
+                      || !dagEnabled.getAsBoolean()
+                      || durableTokenLimit.getAsLong() != 0)
+                    throw new IllegalStateException("DAG owner changed");
+                },
+                run::bindParent,
+                dispatch -> submit(run, spec, dispatch),
+                id -> get(parent, id)),
+            spec,
+            checkpoint,
+            installation,
+            admin,
+            external,
+            routes,
+            authority,
+            clock,
+            dagTimeout.get());
+    bindHistory(installation);
+    return selected;
+  }
+
+  private volatile dev.mikoto2000.rei.toolcontract.ParentCommands.Installation history;
+
+  /** Supply read-only historical verification after a boot change. Never opens a graph. */
+  public void bindHistory(
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Installation installation) {
+    if (!installation.installed())
+      throw new IllegalStateException("Unavailable parent installation");
+    history = installation;
+  }
+
+  private Outcome submit(RunExecutionContext run, SubAgentDagSpec spec, DagDelegation dispatch) {
     var owner = owner(run);
     if (spec == null) throw new IllegalArgumentException("Child DAG required");
     var definitions = new LinkedHashMap<String, SubAgentDefinition>();
     var children = new LinkedHashMap<String, String>();
     int maximum = 0;
     for (var node : spec.nodes()) {
+      if (dispatch != null) {
+        children.put(node.id(), UUID.randomUUID().toString());
+        maximum += dispatch.slots(node);
+        continue;
+      }
       var definition =
           registry
               .findById(node.agent())
@@ -152,9 +251,16 @@ public final class SubAgentDagService {
     int calls = Math.min(maximum, parent.remaining());
     long tokens = durableTokenLimit.getAsLong();
     if (tokens == 0 && parent.tokenLimitEnabled()) tokens = Long.MAX_VALUE;
-    String id = UUID.randomUUID().toString();
-    var plan = new SavedPlan(1, id, spec, children);
-    String encoded = encode(plan), baseline = baseline(owner, spec);
+    String id = dispatch == null ? UUID.randomUUID().toString() : dispatch.id();
+    var plan =
+        new SavedPlan(
+            dispatch == null ? 1 : 2,
+            id,
+            spec,
+            children,
+            dispatch == null ? null : dispatch.binding());
+    String encoded = encode(plan),
+        baseline = dispatch == null ? baseline(owner, spec) : DagDelegation.baseline(encoded);
     long cap = tokens;
     var graph =
         repository.atomic(() -> {
@@ -180,25 +286,67 @@ public final class SubAgentDagService {
                 node.agent(),
                 node.task(),
                 node.context(),
-                Math.min(1000, definition.maxSteps()),
+                dispatch == null ? Math.min(1000, definition.maxSteps()) : dispatch.slots(node),
                 cap,
-                resolveBaseline.apply(definition, owner));
+                dispatch == null ? resolveBaseline.apply(definition, owner) : baseline);
           }
+          if (dispatch != null && !group.context().equals(encoded))
+            throw new IllegalArgumentException("DAG input changed");
           return group;
         });
-    return execute(run, graph, plan, false);
+    return execute(run, graph, plan, false, dispatch);
   }
 
   /** 指定された対象の情報を、呼び出し元が参照できる形で返す。 */
   public Outcome get(AgentRunContext owner, String id) {
     var graph = repository.get(owner, id);
+    if (!graph.baseline().startsWith("dag/v2/")) return view(owner, id, graph, null);
+    if (!"GRAPH".equals(graph.kind())
+        || !id.equals(graph.id())
+        || !"EXCLUSIVE".equals(owner.modeName())
+        || !"SHELL".equals(owner.sourceName()))
+      throw new IllegalArgumentException("Exclusive shell graph owner required");
+    try {
+      var saved = plan(graph);
+      var rows = new TreeMap<String, DurableSubAgentRepository.Checkpoint>();
+      rows.put(id, graph);
+      for (String child : saved.children().values()) rows.put(child, repository.get(owner, child));
+      var digest = repository.graphDigest(rows);
+      var verifier = history;
+      String integrity =
+          verifier == null
+              ? "UNVERIFIED"
+              : verifier.inspectDag(
+                  owner.projectId(), owner.conversationId(), saved.binding().root(), digest);
+      var result = view(owner, id, graph, integrity);
+      repository.verifyGraph(rows);
+      return result;
+    } catch (RuntimeException damaged) {
+      return new Outcome(id, graph.status(), List.of(), graph.revision(), null, "INCONSISTENT");
+    }
+  }
+
+  private Outcome view(
+      AgentRunContext owner,
+      String id,
+      DurableSubAgentRepository.Checkpoint graph,
+      String integrity) {
     var manifest = plan(graph);
+    var progress =
+        manifest.version() == 2 ? DagDelegation.progress(owner, repository, graph, manifest) : null;
     var current = results(owner, manifest, true);
     if (graph.result() == null)
-      return new Outcome(id, graph.status(), results(owner, plan(graph), false), graph.revision());
+      return new Outcome(
+          id,
+          graph.status(),
+          results(owner, manifest, manifest.version() == 2 && !"RUNNING".equals(graph.status())),
+          graph.revision(),
+          progress,
+          integrity);
     try {
       var saved = json.readValue(graph.result(), Outcome.class);
-      if (!saved.graphId().equals(id)
+      if (manifest.version() == 2 && !saved.nodes().equals(current)
+          || !saved.graphId().equals(id)
           || saved.nodes().size() != current.size()
           || saved.nodes().stream()
               .anyMatch(n ->
@@ -208,7 +356,7 @@ public final class SubAgentDagService {
                               && c.childId().equals(n.childId())
                               && (!n.status().equals("COMPLETED") || c.equals(n)))))
         throw new IllegalArgumentException("DAG result identity changed");
-      return new Outcome(id, saved.status(), current, graph.revision());
+      return new Outcome(id, saved.status(), current, graph.revision(), progress, integrity);
     } catch (java.io.IOException error) {
       throw new IllegalArgumentException("DAG receipt unavailable");
     }
@@ -220,10 +368,14 @@ public final class SubAgentDagService {
     if (!("subagent graph resume " + id + " " + revision).equals(run.userRequest().strip()))
       throw new IllegalArgumentException("Exact current human DAG resume request required");
     var graph = repository.get(owner, id);
+    if (graph.baseline().startsWith("dag/v2/")) {
+      if (graph.revision() != revision) throw new IllegalArgumentException("DAG revision changed");
+      return get(owner, id);
+    }
     var plan = plan(graph);
     if (graph.revision() != revision || !graph.baseline().equals(baseline(owner, plan.spec())))
       throw new IllegalArgumentException("DAG revision or definition/Git baseline changed");
-    return execute(run, graph, plan, true);
+    return execute(run, graph, plan, true, null);
   }
 
   /** 要求された処理を実行する。 */
@@ -231,7 +383,8 @@ public final class SubAgentDagService {
       RunExecutionContext run,
       DurableSubAgentRepository.Checkpoint saved,
       SavedPlan plan,
-      boolean resuming) {
+      boolean resuming,
+      DagDelegation dispatch) {
     var owner = owner(run);
     String execution = UUID.randomUUID().toString();
     repository.claim(owner, saved.id(), saved.revision(), execution);
@@ -276,6 +429,7 @@ public final class SubAgentDagService {
     long deadline = System.nanoTime() + dagTimeout.get().toNanos();
     String forced = null;
     try {
+      if (dispatch != null) dispatch.open(plan, execution, saved);
       var scope = AgentRunScope.open(owner);
       try (scope) {
         for (int wave = 0; wave < 16; wave++) {
@@ -285,12 +439,15 @@ public final class SubAgentDagService {
           var failed = new HashSet<String>();
           for (var node : inventory) {
             if (node.status().equals("COMPLETED")) completed.add(node.id());
-            else if (node.status().equals("FAILED")) failed.add(node.id());
+            else if (node.status().equals("FAILED")
+                || dispatch != null
+                    && Set.of("UNKNOWN", "CANCELLED", "TIMEOUT").contains(node.status()))
+              failed.add(node.id());
           }
           if (inventory.stream()
               .anyMatch(node ->
                   node.status().equals("RUNNING")
-                      || !resuming && node.status().equals("UNKNOWN"))) {
+                      || dispatch == null && !resuming && node.status().equals("UNKNOWN"))) {
             forced = "UNKNOWN";
             break;
           }
@@ -314,7 +471,10 @@ public final class SubAgentDagService {
                     .orElseThrow();
             requests.add(
                 new ParallelSubAgentDelegator.Request(
-                    nodeId, node.agent(), node.task(), context(owner, node, plan)));
+                    nodeId,
+                    node.agent(),
+                    node.task(),
+                    dispatch == null ? context(owner, node, plan) : null));
           }
           var batch =
               runGraphWave
@@ -326,7 +486,17 @@ public final class SubAgentDagService {
                           saved.id(),
                           plan.children(),
                           Duration.ofNanos(Math.min(left, Duration.ofSeconds(120).toNanos())),
-                          plan.spec().failurePolicy() == SubAgentDagSpec.FailurePolicy.FAIL_FAST));
+                          plan.spec().failurePolicy() == SubAgentDagSpec.FailurePolicy.FAIL_FAST,
+                          dispatch));
+          if (dispatch != null && (dispatch.closing() || dispatch.uncertain())) {
+            dispatch.stop();
+            repository.atomic(() -> {
+              if (dispatch.uncertain()) repository.unknownUsage(saved.id(), execution);
+              repository.ownerLost(saved.id(), execution);
+              return null;
+            });
+            return get(owner, saved.id());
+          }
           if (batch.status() == ParallelSubAgentDelegator.Status.REJECTED) {
             forced = "BUSY";
             break;
@@ -357,13 +527,18 @@ public final class SubAgentDagService {
                     node -> node.status().equals("UNKNOWN") || node.status().equals("RUNNING"))
             || state.maxTokens() > 0 && state.usageUnknown()) status = "UNKNOWN";
         var outcome = new Outcome(saved.id(), status, nodes, state.revision());
-        repository.complete(
-            saved.id(),
-            execution,
-            Set.of("COMPLETED", "CANCELLED", "TIMEOUT", "UNKNOWN").contains(status)
-                ? status
-                : "FAILED",
-            encode(outcome));
+        Runnable complete =
+            () ->
+                repository.complete(
+                    saved.id(),
+                    execution,
+                    Set.of("COMPLETED", "CANCELLED", "TIMEOUT", "UNKNOWN")
+                            .contains(outcome.status())
+                        ? outcome.status()
+                        : "FAILED",
+                    encode(outcome));
+        if (dispatch == null) complete.run();
+        else dispatch.aggregate(outcome, complete);
         return get(owner, saved.id());
       }
     } catch (java.util.concurrent.CancellationException cancelled) {
@@ -385,7 +560,8 @@ public final class SubAgentDagService {
       if (!Objects.equals(child.graphId(), plan.graphId()) || !child.agent().equals(node.agent()))
         throw new IllegalArgumentException("DAG child ownership changed");
       String status = child.status();
-      if (status.equals("COMPLETED")) {
+      if (plan.version() == 2) DagDelegation.verify(plan, node, child);
+      else if (status.equals("COMPLETED")) {
         try {
           status =
               new SubAgentResultParser()
@@ -440,7 +616,13 @@ public final class SubAgentDagService {
       throw new IllegalArgumentException("DAG checkpoint required");
     try {
       var plan = json.readValue(graph.context(), SavedPlan.class);
-      if (plan.version() != 1
+      if ((plan.version() == 2
+              ? plan.binding() == null
+                  || !graph.baseline().equals(DagDelegation.baseline(graph.context()))
+                  || !plan.binding().parent().equals(graph.parentRun())
+              : plan.version() != 1
+                  || plan.binding() != null
+                  || graph.baseline().startsWith("dag/v2/"))
           || !graph.id().equals(plan.graphId())
           || plan.children().size() != plan.spec().nodes().size()
           || !plan.children()

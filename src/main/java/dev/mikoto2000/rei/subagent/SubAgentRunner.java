@@ -9,6 +9,8 @@ import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventPublisher;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.ToolEventCallbackDecorator;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -154,7 +156,10 @@ public final class SubAgentRunner {
   /** 補助エージェントへの委譲で用いる永続化された子を返す。 */
   public DurableSubAgentRepository.Checkpoint durableChild(AgentRunContext owner, String id) {
     if (durable == null) throw new IllegalArgumentException("Durable SubAgents disabled");
-    return durable.get(owner, id);
+    var child = durable.get(owner, id);
+    if (child.baseline().startsWith("dag/v2/"))
+      throw new IllegalArgumentException("Use getSubAgentGraph for managed DAG history");
+    return child;
   }
 
   /** 現在の状態と保存された記録の整合を取るため、永続化されたを照合する。 */
@@ -214,7 +219,8 @@ public final class SubAgentRunner {
         reservation,
         saved,
         owner,
-        currentExecutionLimits.get());
+        currentExecutionLimits.get(),
+        null);
   }
 
   /** 補助エージェントへの委譲において、明示的なに該当するか判定する。 */
@@ -277,7 +283,8 @@ public final class SubAgentRunner {
         reservation,
         saved,
         owner,
-        currentExecutionLimits.get());
+        currentExecutionLimits.get(),
+        null);
   }
 
   /** タスク実行一覧。 */
@@ -540,7 +547,104 @@ public final class SubAgentRunner {
           durable.create(
               parent, agent, task, context, calls, tokens, durableBaseline(definition, parent));
     }
-    return runInternal(agent, task, context, reservation, checkpoint, parent, executionLimits);
+    return runInternal(
+        agent, task, context, reservation, checkpoint, parent, executionLimits, null);
+  }
+
+  private record PinnedLocal(
+      dev.mikoto2000.rei.subagent.delegation.AuthorizedRequest<LocalAgentBackend.Config> request,
+      ChatModel model,
+      java.util.function.Function<
+              dev.mikoto2000.rei.tooldelivery.ReadingRun, ToolCallingChatOptions>
+          options) {}
+
+  public static dev.mikoto2000.rei.tooldelivery.ReadingRun shellDelegationOwner(
+      String run, String session, java.nio.file.Path root, String project) {
+    return new AgentRunContext(run, session, root, project);
+  }
+
+  /** Rebind the saved activation without widening the currently selected Shell permissions. */
+  public static dev.mikoto2000.rei.tooldelivery.ReadingRun shellDelegationOwner(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun selected, String runId) {
+    requireShellDelegationOwner(selected);
+    var run = (AgentRunContext) selected;
+    return new AgentRunContext(
+        runId,
+        run.conversationId(),
+        run.projectRoot(),
+        run.projectId(),
+        run.requestSource(),
+        run.mode(),
+        run.voiceInput(),
+        run.responseStyle(),
+        run.toolScope());
+  }
+
+  public static dev.mikoto2000.rei.tooldelivery.ReadingRun standingChild(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun selected, String child) {
+    requireStandingParent(selected);
+    var run = (AgentRunContext) selected;
+    return new AgentRunContext(
+        child,
+        run.conversationId(),
+        run.projectRoot(),
+        run.projectId(),
+        run.requestSource(),
+        run.mode(),
+        run.voiceInput(),
+        run.responseStyle(),
+        run.toolScope());
+  }
+
+  /** Restore only the selected manual Shell authority for a fixed, host-owned parent run. */
+  public static void withImplementationOwner(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun selected,
+      String id,
+      java.util.function.Consumer<dev.mikoto2000.rei.tooldelivery.ReadingRun> action) {
+    var parent = (AgentRunContext) shellDelegationOwner(selected, id);
+    try (var scope = AgentRunScope.open(parent)) {
+      requireStandingParent(parent);
+      action.accept(parent);
+    }
+  }
+
+  public static void requireStandingParent(dev.mikoto2000.rei.tooldelivery.ReadingRun selected) {
+    if (!(selected instanceof AgentRunContext owner)
+        || AgentRunScope.current() != owner
+        || owner.projectId() == null
+        || owner.conversationId().startsWith("subagent:")
+        || owner.requestSource() == AgentRunContext.RequestSource.MCP
+        || owner.mode() != AgentRunContext.Mode.EXCLUSIVE)
+      throw new DelegationProblem(Code.EXECUTION_OWNER_DENIED);
+  }
+
+  public static void requireShellDelegationOwner(dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {
+    if (AgentRunScope.current() != null
+        || !(owner instanceof AgentRunContext run)
+        || run.requestSource() != AgentRunContext.RequestSource.SHELL
+        || run.projectId() == null) throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
+  }
+
+  SubAgentResult runPinned(
+      dev.mikoto2000.rei.subagent.delegation.AuthorizedRequest<LocalAgentBackend.Config> request,
+      ChatModel model,
+      java.util.function.Function<
+              dev.mikoto2000.rei.tooldelivery.ReadingRun, ToolCallingChatOptions>
+          options) {
+    request.checkActive();
+    return runInternal(
+        request.definition().id(),
+        request.task(),
+        null,
+        request.childId() != null
+            ? dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.localStream(
+                request.reservation(), request::reserve)
+            : dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation.class.cast(
+                request.reservation()),
+        null,
+        AgentRunContext.class.cast(request.parent()),
+        currentExecutionLimits.get(),
+        new PinnedLocal(request, model, options));
   }
 
   /** 依頼された操作を進めるため、内部を実行する。 */
@@ -551,77 +655,93 @@ public final class SubAgentRunner {
       dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation reservation,
       DurableSubAgentRepository.Checkpoint checkpoint,
       AgentRunContext parent,
-      ExecutionLimits executionLimits) {
+      ExecutionLimits executionLimits,
+      PinnedLocal pinned) {
     var taskRuns = taskRunsProvider == null ? this.taskRuns : taskRunsProvider.get();
     var taskLifecycle =
         taskLifecycleProvider == null ? this.taskLifecycle : taskLifecycleProvider.get();
-    String runId = UUID.randomUUID().toString();
+    var manual =
+        pinned == null || pinned.request().manualOwner() == null
+            ? null
+            : AgentRunContext.class.cast(pinned.request().manualOwner()).asReadOnly();
+    String admitted = pinned == null ? null : pinned.request().childId();
+    String runId =
+        admitted != null
+            ? admitted
+            : manual == null ? UUID.randomUUID().toString() : manual.runId();
+    boolean textResult = pinned != null && pinned.request().textResult();
     var claimed =
         checkpoint == null
             ? null
             : durable.claim(parent, checkpoint.id(), checkpoint.revision(), runId);
     var effectiveReservation =
-        claimed == null
-            ? (reservation == null && parent == null
-                ? StandaloneSubAgentBudget.create(executionLimits.standalone())
-                : reservation)
-            : new dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation() {
-              /** 補助エージェントへの委譲で判断に用いる試行予約の条件を確認する。 */
-              public boolean tryReserve() {
-                return durable.reserve(claimed.id(), runId) && reservation.tryReserve();
-              }
+        admitted != null
+            ? reservation
+            : claimed == null
+                ? (reservation == null && parent == null
+                    ? StandaloneSubAgentBudget.create(executionLimits.standalone())
+                    : reservation)
+                : new dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation() {
+                  /** 補助エージェントへの委譲で判断に用いる試行予約の条件を確認する。 */
+                  public boolean tryReserve() {
+                    return durable.reserve(claimed.id(), runId) && reservation.tryReserve();
+                  }
 
-              /** 補助エージェントへの委譲で用いる残量を返す。 */
-              public int remaining() {
-                var current = durable.get(parent, claimed.id());
-                return Math.min(
-                    reservation.remaining(), current.maxCalls() - current.consumedCalls());
-              }
+                  /** 補助エージェントへの委譲で用いる残量を返す。 */
+                  public int remaining() {
+                    var current = durable.get(parent, claimed.id());
+                    return Math.min(
+                        reservation.remaining(), current.maxCalls() - current.consumedCalls());
+                  }
 
-              /** トークン数による実行予算の制限が有効かどうかを返す。 */
-              public boolean tokenLimitEnabled() {
-                return claimed.maxTokens() > 0 || reservation.tokenLimitEnabled();
-              }
+                  /** トークン数による実行予算の制限が有効かどうかを返す。 */
+                  public boolean tokenLimitEnabled() {
+                    return claimed.maxTokens() > 0 || reservation.tokenLimitEnabled();
+                  }
 
-              /** 補助エージェントへの委譲において、トークン残量なしに該当するか判定する。 */
-              public boolean tokenExhausted() {
-                var current = durable.get(parent, claimed.id());
-                return current.maxTokens() > 0
-                        && (current.usageUnknown()
-                            || current.consumedTokens() >= current.maxTokens())
-                    || reservation.tokenExhausted();
-              }
+                  /** 補助エージェントへの委譲において、トークン残量なしに該当するか判定する。 */
+                  public boolean tokenExhausted() {
+                    var current = durable.get(parent, claimed.id());
+                    return current.maxTokens() > 0
+                            && (current.usageUnknown()
+                                || current.consumedTokens() >= current.maxTokens())
+                        || reservation.tokenExhausted();
+                  }
 
-              /** 補助エージェントへの委譲において、使用状況不明に該当するか判定する。 */
-              public boolean usageUnknown() {
-                return durable.get(parent, claimed.id()).usageUnknown()
-                    || reservation.usageUnknown();
-              }
+                  /** 補助エージェントへの委譲において、使用状況不明に該当するか判定する。 */
+                  public boolean usageUnknown() {
+                    return durable.get(parent, claimed.id()).usageUnknown()
+                        || reservation.usageUnknown();
+                  }
 
-              /** 使用したトークン数を実行予算へ記録する。 */
-              public void recordTotalTokens(Integer tokens) {
-                durable.tokens(claimed.id(), runId, tokens);
-                reservation.recordTotalTokens(tokens);
-              }
-            };
+                  /** 使用したトークン数を実行予算へ記録する。 */
+                  public void recordTotalTokens(Integer tokens) {
+                    durable.tokens(claimed.id(), runId, tokens);
+                    reservation.recordTotalTokens(tokens);
+                  }
+                };
     var auxiliaryBudget = auxiliaryBudget(effectiveReservation);
     Instant started = clock.instant();
     long nanos = System.nanoTime();
     String parentId = parent == null ? null : parent.runId();
     var owner =
-        new AgentRunContext(
-            runId,
-            "subagent:" + runId,
-            parent == null ? Path.of(".") : parent.projectRoot(),
-            parent == null ? null : parent.projectId(),
-            parent == null ? AgentRunContext.RequestSource.SHELL : parent.requestSource(),
-            parent == null ? AgentRunContext.Mode.EXCLUSIVE : parent.mode(),
-            parent != null && parent.voiceInput());
+        manual == null
+            ? new AgentRunContext(
+                runId,
+                "subagent:" + runId,
+                parent == null ? Path.of(".") : parent.projectRoot(),
+                parent == null ? null : parent.projectId(),
+                parent == null ? AgentRunContext.RequestSource.SHELL : parent.requestSource(),
+                parent == null ? AgentRunContext.Mode.EXCLUSIVE : parent.mode(),
+                parent != null && parent.voiceInput())
+            : manual;
     AtomicBoolean stopped = new AtomicBoolean();
     var subscriptions = Disposables.composite();
     CompletableFuture<SubAgentResult> completion = new CompletableFuture<>();
+    var denial = new java.util.concurrent.atomic.AtomicReference<DelegationProblem>();
     var repairAttempts = new AtomicInteger();
-    var modelRetries = new BoundedToolLoop.ModelRetries(executionLimits.modelRetries());
+    var modelRetries =
+        new BoundedToolLoop.ModelRetries(admitted == null ? executionLimits.modelRetries() : 0);
     var toolRetries = new SubAgentReadToolRetries(executionLimits.readRetries());
     List<List<ValidationError>> validationHistory = new CopyOnWriteArrayList<>();
     Consumer<SubAgentResult> complete =
@@ -666,11 +786,15 @@ public final class SubAgentRunner {
         () -> {
           if (stopped.get() || Thread.currentThread().isInterrupted())
             throw new CancellationException();
+          if (pinned != null) pinned.request().checkActive();
         };
     boolean tracked =
-        taskRuns != null && taskLifecycle != null && parent != null && parent.projectId() != null;
+        taskRuns != null
+            && taskLifecycle != null
+            && (manual != null || parent != null && parent.projectId() != null);
     try {
-      if (tracked)
+      if (tracked && manual != null) taskRuns.register(owner);
+      else if (tracked)
         taskRuns.registerChild(owner, parent, agent, claimed == null ? null : claimed.id());
     } catch (RuntimeException | Error failure) {
       if (claimed != null) durable.ownerLost(claimed.id(), runId);
@@ -691,7 +815,10 @@ public final class SubAgentRunner {
             events.subAgentLifecycle(
                 AgentEventType.SUBAGENT_STARTED, parentId, runId, agent, task, "RUNNING", 0, null));
         subscriptions.add(onCancel.apply(parentId, cancel));
-        var definition = registry.findById(agent);
+        var definition =
+            pinned == null
+                ? registry.findById(agent)
+                : java.util.Optional.of(pinned.request().definition());
         if (parent != null && parent.conversationId().startsWith("subagent:")) {
           finish.accept(SubAgentResult.Status.FAILED, "Recursive delegation is prohibited");
         } else if (definition.isEmpty()) {
@@ -700,6 +827,7 @@ public final class SubAgentRunner {
           finish.accept(SubAgentResult.Status.FAILED, "Task is required");
         } else if (!stopped.get()) {
           try {
+            check.run();
             var d = definition.get();
             policy.validate(d.requestedTools());
             var effective = policy.effectiveTools(d.requestedTools());
@@ -715,13 +843,16 @@ public final class SubAgentRunner {
                             evidence,
                             d.inheritApprovals() ? parent : null,
                             toolRetries,
-                            auxiliaryBudget))
+                            auxiliaryBudget,
+                            pinned == null ? name -> {} : pinned.request()::checkTool))
                     .toList();
             if (callbacks.size() != effective.size())
               throw new IllegalStateException("Tool unavailable");
             var factory = runOptionsFactory;
             var selectedOptions =
-                factory == null ? options.apply(d.model()) : factory.apply(d.model(), owner);
+                pinned != null
+                    ? pinned.options().apply(owner)
+                    : factory == null ? options.apply(d.model()) : factory.apply(d.model(), owner);
             ToolCallingChatOptions runOptions =
                 selectedOptions
                     .mutate()
@@ -739,13 +870,16 @@ public final class SubAgentRunner {
                         new SystemMessage(
                             dev.mikoto2000.rei.core.configuration.ToolUsagePolicy.appendTo(
                                     d.systemPrompt())
-                                + SubAgentOutputPrompt.instructions(d)),
+                                + (textResult
+                                    ? "\n\nReturn a plain text result."
+                                    : SubAgentOutputPrompt.instructions(d))),
                         new UserMessage(input)),
                     runOptions);
-            ChatModel model = models.apply(d.model());
+            ChatModel model = pinned == null ? models.apply(d.model()) : pinned.model();
             ToolLoopSupport.requireNoDefaultTools(model);
             subscriptions.add(
                 validatedRun(
+                        textResult,
                         model,
                         prompt,
                         d,
@@ -774,6 +908,7 @@ public final class SubAgentRunner {
                     .subscribe(
                         complete,
                         error -> {
+                          if (pinned != null) denial.set(DelegationProblem.find(error));
                           if (error instanceof SubAgentValidationException invalid) {
                             log.warn(
                                 "SubAgent {} result validation failed: {} errors",
@@ -819,6 +954,7 @@ public final class SubAgentRunner {
                           finish.accept(status, LocalDelegationFailure.describe(error, false));
                         }));
           } catch (RuntimeException error) {
+            if (pinned != null) denial.set(DelegationProblem.find(error));
             finish.accept(
                 SubAgentResult.Status.FAILED, LocalDelegationFailure.describe(error, true));
           }
@@ -885,6 +1021,8 @@ public final class SubAgentRunner {
                     case CANCELLED -> dev.mikoto2000.rei.application.run.RunStatus.CANCELLED;
                     default -> dev.mikoto2000.rei.application.run.RunStatus.FAILED;
                   });
+        var refused = denial.get();
+        if (refused != null) throw refused;
         return claimed == null ? result : result.withDurableTask(claimed.id());
       }
     } finally {
@@ -915,6 +1053,7 @@ public final class SubAgentRunner {
 
   /** 補助エージェントへの委譲で用いる検証済み実行を返す。 */
   private Mono<Validated> validatedRun(
+      boolean textResult,
       ChatModel model,
       Prompt prompt,
       SubAgentDefinition definition,
@@ -933,6 +1072,13 @@ public final class SubAgentRunner {
                     () -> {
                       check.run();
                       if (deliveryAssembler != null) deliveryAssembler.requireReviewed(owner);
+                      if (textResult) {
+                        if (outcome.output() == null
+                            || outcome.output().isBlank()
+                            || outcome.output().length() > 262144)
+                          throw new IllegalArgumentException("Invalid text result");
+                        return Mono.just(new Validated(outcome.output(), null));
+                      }
                       var json = parser.parse(outcome.output());
                       var validation = validator.validate(definition, json);
                       if (!validation.valid())
@@ -989,6 +1135,7 @@ public final class SubAgentRunner {
                                   + " Return only the corrected JSON. validation diagnostics:\n"
                                   + diagnostics));
                       return validatedRun(
+                          false,
                           model,
                           new Prompt(messages, prompt.getOptions()),
                           definition,
@@ -1033,7 +1180,8 @@ public final class SubAgentRunner {
       SubAgentEvidence evidence,
       AgentRunContext approvalParent,
       SubAgentReadToolRetries retries,
-      dev.mikoto2000.rei.llm.ModelCallBudget modelBudget) {
+      dev.mikoto2000.rei.llm.ModelCallBudget modelBudget,
+      java.util.function.Consumer<String> liveTool) {
     // Child tool events use the existing API; lifecycle envelopes provide parent correlation.
     ToolCallback observed = new ToolEventCallbackDecorator(callback, events, publisher);
     return dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.preservePolicy(
@@ -1072,6 +1220,7 @@ public final class SubAgentRunner {
                             authorizeChildTool
                                 .apply(owner, approvalParent)
                                 .accept(callback.getToolDefinition().name(), input);
+                          liveTool.accept(callback.getToolDefinition().name());
                         };
                     String result =
                         retries.call(

@@ -115,6 +115,7 @@ class ContextHistoryAdvisorTest {
     "COMPLETED,false,mediaPdf",
     "FAILED,false,mediaPng",
     "COMPLETED,false,completedTool",
+    "COMPLETED,true,completedToolRebuild",
     "FAILED,false,completedTool",
     "COMPLETED,false,completedToolName",
     "COMPLETED,false,completedToolId",
@@ -128,6 +129,9 @@ class ContextHistoryAdvisorTest {
     "COMPLETED,true,covered",
     "COMPLETED,true,coveredPinned",
     "COMPLETED,true,coveredPinnedPlain",
+    "COMPLETED,true,retired",
+    "COMPLETED,false,retired",
+    "COMPLETED,false,retiredPartial",
     "COMPLETED,true,missing",
     "COMPLETED,true,count",
     "COMPLETED,true,range",
@@ -333,6 +337,14 @@ class ContextHistoryAdvisorTest {
                     dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY,
                         origin))
             .build();
+    if (scenario.equals("completedToolRebuild")) {
+      var execution =
+          org.mockito.Mockito.mock(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.class);
+      org.mockito.Mockito.when(execution.rebuildsModelInput()).thenReturn(true);
+      var context = new java.util.HashMap<>(options.getToolContext());
+      context.put(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, execution);
+      options = options.mutate().toolContext(null).toolContext(context).build();
+    }
     AssistantMessage checkpointMessage = null;
     if (scenario.equals("checkpointGrant")) {
       var sourceRun =
@@ -371,6 +383,26 @@ class ContextHistoryAdvisorTest {
     }
     var loads = new java.util.concurrent.atomic.AtomicInteger();
     var summaries = new ConversationSummaryRepository(dir);
+    if (scenario.startsWith("retired")) {
+      var scope = previousExchange.scope();
+      payloads.releaseHistory(
+          scope,
+          "turn:old",
+          scenario.equals("retiredPartial")
+              ? java.util.List.of(userRef)
+              : java.util.List.of(userRef, assistantRef));
+      var archived = new AgentRunContext("archived", "chat", dir, "project");
+      var laterArchive = new AgentRunContext("later-archive", "chat", dir, "project");
+      var archiveTime =
+          logs.readConversation("chat").getLast().timestamp().toInstant().plusSeconds(1);
+      turns.start(archived, "archived input", archiveTime);
+      turns.finish(archived, ConversationTurnStore.Status.CANCELLED, null);
+      turns.start(laterArchive, "failed input", archiveTime.plusSeconds(1));
+      turns.finish(laterArchive, ConversationTurnStore.Status.FAILED, null);
+      summaries.save(
+          dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey("chat/log", archived.runId()),
+          new ConversationSummary("old generation summary", 10, java.time.Instant.now()));
+    }
     if (scenario.equals("legacyApi"))
       options = org.springframework.ai.model.tool.ToolCallingChatOptions.builder().build();
     if (scenario.equals("count"))
@@ -450,14 +482,16 @@ class ContextHistoryAdvisorTest {
           .isEqualTo(original);
       return;
     }
-    if (java.util.Set.of("missing", "count", "range", "version", "scope", "missingLog")
+    if (java.util.Set.of(
+            "missing", "count", "range", "version", "scope", "missingLog", "retiredPartial")
         .contains(scenario)) {
       org.assertj.core.api.Assertions.assertThatThrownBy(() -> advisor.before(request, null))
           .isInstanceOf(IllegalStateException.class)
           .hasMessage("Model message persistence rejected");
       return;
     }
-    if (scenario.startsWith("completedTool") && !scenario.equals("completedTool")) {
+    if (scenario.startsWith("completedTool")
+        && !java.util.Set.of("completedTool", "completedToolRebuild").contains(scenario)) {
       org.assertj.core.api.Assertions.assertThatThrownBy(() -> advisor.before(request, null))
           .isInstanceOf(IllegalStateException.class)
           .hasMessageNotContaining("PRIVATE_RESULT")
@@ -467,6 +501,19 @@ class ContextHistoryAdvisorTest {
       return;
     }
     var projected = advisor.before(request, null).prompt();
+    if (scenario.equals("retired")) {
+      assertThat(projected.getInstructions())
+          .extracting(Message::getText)
+          .contains("old display request", "old display answer", "current request")
+          .doesNotContain(
+              "old actual input", "old actual answer", "old generation summary", "failed input");
+      assertThat(
+              ((org.springframework.ai.model.tool.ToolCallingChatOptions) projected.getOptions())
+                  .getToolContext())
+          .doesNotContainKey(
+              dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.HISTORY_GRANT_CONTEXT_KEY);
+      return;
+    }
     if (checkpointMessage != null) {
       var grant =
           (dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.HistoryReplayGrant)
@@ -547,7 +594,8 @@ class ContextHistoryAdvisorTest {
           .isEqualTo(original);
       return;
     }
-    if (scenario.equals("completedTool") && status == ConversationTurnStore.Status.COMPLETED) {
+    if (java.util.Set.of("completedTool", "completedToolRebuild").contains(scenario)
+        && status == ConversationTurnStore.Status.COMPLETED) {
       assertThat(projected.getContents())
           .contains(
               "old display request",
