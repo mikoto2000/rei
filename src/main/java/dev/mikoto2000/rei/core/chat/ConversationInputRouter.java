@@ -15,6 +15,7 @@ import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * 会話への入力を実行状況に応じて振り分け、新規実行や追加入力として受け付ける。
@@ -23,6 +24,17 @@ import java.util.function.Consumer;
  */
 public final class ConversationInputRouter {
   private ChatRunAdmission chatRunAdmission;
+  private Predicate<AgentRunContext> shellFailureAnnouncement = context -> true;
+
+  /** Provide the Shell's audio route when the same router also handles explicit resume. */
+  public void setShellFailureAnnouncement(Predicate<AgentRunContext> allowed) {
+    shellFailureAnnouncement = Objects.requireNonNull(allowed);
+  }
+
+  public boolean allowsShellFailureAnnouncement(AgentRunContext context) {
+    return context.requestSource() == AgentRunContext.RequestSource.SHELL
+        && shellFailureAnnouncement.test(context);
+  }
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   public void setChatRunAdmission(ChatRunAdmission admission) {
@@ -45,6 +57,12 @@ public final class ConversationInputRouter {
   public interface Runner {
     /** 要求された処理を実行する。 */
     void execute(AgentRunContext context, String prompt, UserInterventionQueue queue);
+  }
+
+  @FunctionalInterface
+  public interface ResultRunner {
+    ChatExecutionResult execute(
+        AgentRunContext context, String prompt, UserInterventionQueue queue);
   }
 
   /** 会話の実行に必要な購読を扱う。 */
@@ -128,7 +146,7 @@ public final class ConversationInputRouter {
   private final Executor executor;
 
   /** 実行の担当。 */
-  private final Runner runner;
+  private final ResultRunner runner;
 
   /** プロジェクト実行待ち。 */
   private final ProjectRunQueue projectQueue;
@@ -177,7 +195,11 @@ public final class ConversationInputRouter {
    * @param execution 実行処理
    */
   private record Slot(
-      AgentRunContext context, String prompt, UserInterventionQueue queue, Runner execution) {}
+      AgentRunContext context,
+      String prompt,
+      UserInterventionQueue queue,
+      Runner execution,
+      Runnable afterCleanup) {}
 
   /** 会話の実行を利用するため、指定を補って共通の初期化へ引き渡す。 */
   public ConversationInputRouter(Executor executor, Runner runner) {
@@ -189,6 +211,19 @@ public final class ConversationInputRouter {
       Executor executor,
       Runner runner,
       BiConsumer<AgentRunContext, UserInterventionQueue.Entry> received) {
+    this(
+        executor,
+        received,
+        (context, prompt, queue) -> {
+          runner.execute(context, prompt, queue);
+          return null;
+        });
+  }
+
+  public ConversationInputRouter(
+      Executor executor,
+      BiConsumer<AgentRunContext, UserInterventionQueue.Entry> received,
+      ResultRunner runner) {
     this.executor = executor;
     this.runner = runner;
     this.received = received;
@@ -303,6 +338,26 @@ public final class ConversationInputRouter {
    */
   public Disposition submit(AgentRunContext context, String prompt, Consumer<Runnable> lifecycle) {
     return enqueue(slot(context, prompt), lifecycle);
+  }
+
+  /** Report whether an untracked chat finally failed, after releasing its execution resources. */
+  public Disposition submitWithFailureOutcome(
+      AgentRunContext context,
+      String prompt,
+      Consumer<Runnable> lifecycle,
+      Consumer<Boolean> completed) {
+    var failed = new java.util.concurrent.atomic.AtomicBoolean();
+    var slot =
+        new Slot(
+            context,
+            prompt,
+            new UserInterventionQueue(entry -> received.accept(context, entry)),
+            (owner, text, queue) -> {
+              var result = runner.execute(owner, text, queue);
+              failed.set(result != null && result.failed());
+            },
+            () -> completed.accept(failed.get()));
+    return enqueue(slot, lifecycle);
   }
 
   /** 承認後の会話を、同じ実行の追加入力を受け付けるキューで続行する。 */
@@ -420,7 +475,7 @@ public final class ConversationInputRouter {
 
   /** 会話の実行で用いるslotを返す。 */
   private Slot slot(AgentRunContext context, String prompt) {
-    return slot(context, prompt, runner);
+    return slot(context, prompt, runner::execute);
   }
 
   /** 続行処理にも通常実行と同じ追加入力キューを用意する。 */
@@ -429,7 +484,8 @@ public final class ConversationInputRouter {
         context,
         prompt,
         new UserInterventionQueue(entry -> received.accept(context, entry)),
-        execution);
+        execution,
+        () -> {});
   }
 
   /** 実行順序を管理するため、会話入力入力の振り分けを実行待ちに登録する。 */
@@ -536,6 +592,7 @@ public final class ConversationInputRouter {
             .warn("Run cleanup observer unavailable: {}", failure.getClass().getSimpleName());
       }
     changed();
+    slot.afterCleanup().run();
   }
 
   /** 会話の実行に関する変更済みを処理する。 */

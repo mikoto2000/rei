@@ -100,6 +100,42 @@ class ActiveRunNarrationTest {
     verifyNoInteractions(narrator);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(AgentRunContext.RequestSource.class)
+  void failingChatBehindAnotherEntryPointDoesNotScheduleShellNarration(
+      AgentRunContext.RequestSource source) {
+    var jobs = new ArrayList<Runnable>();
+    var executor = mock(ExecutorService.class);
+    doAnswer(
+            call -> {
+              jobs.add(call.getArgument(0));
+              return null;
+            })
+        .when(executor)
+        .execute(any());
+    var execution = mock(ChatExecutionService.class);
+    when(execution.execute(any(), anyString(), any()))
+        .thenReturn(ChatExecutionResult.failed("fixture failure"));
+    var narrator = mock(ChatResponseNarrator.class);
+    var router =
+        new AgentRunConfiguration()
+            .conversationInputRouter(
+                executor,
+                execution,
+                narrator,
+                new AgentEventFactory(Clock.systemUTC()),
+                event -> {});
+    // A child of a Shell Run can inherit SHELL without being submitted from the Shell entry point.
+    var context = new AgentRunContext("other-run", "session", Path.of("."), "project", source);
+    router.submit(context, "fixture");
+
+    jobs.removeFirst().run();
+
+    verify(execution).execute(org.mockito.ArgumentMatchers.eq(context), anyString(), any());
+    assertThat(jobs).isEmpty();
+    verifyNoInteractions(narrator);
+  }
+
   /** 会話の実行で、指定した条件に対する結果と状態の変化を確認する。 */
   @Test
   void completedRunIsRemovedBeforeQueuedNarration() {
