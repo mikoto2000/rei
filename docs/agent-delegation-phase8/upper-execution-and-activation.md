@@ -1,5 +1,7 @@
 # 8-A　上位実行と Activation
 
+適用範囲は[最終総括](phase-08-final-assessment.md)と[要求別の証拠](phase-08-evidence.md)を参照。設計上の候補と未選択の拡張は提供能力に含めない。
+
 C1 は [単一開始の root](implementation-progress/review-r73-r77.md#r73) を継承し、[C2 の node](implementation-progress/review-r73-r77.md#r77) による発火枠の再作成を禁止する。
 
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。[R64 の呼出経路と排他順序](implementation-progress/review-r63-r67.md#r64)を維持し、任意 callback からの再入を拒否する。

@@ -18,23 +18,25 @@ Goal 行は [R74 の限定能力](implementation-progress/review-r73-r77.md#r74)
 
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。Local は一購読の能力と[使用量の方式](implementation-progress/review-r63-r67.md#r65)を別々に確認する。実接続は未実証。
 
-[統合時の比較](../agent-delegation-phase1/implementation-progress/phase-07-b-backend-sharing.md)を起点に、管理された新経路だけを比較する。**済** は現実装、**試** は製品 Fixture の既存証拠、**実** は範囲を限定した実体確認、A〜F は Phase 8 案、10 は Copilot 後続、**無** は非対応、**禁** は契約上許可しない操作、**未** は未検証。空白を許可と解釈しない。
+## 現行の管理経路
+
+[Phase 7 統合時の比較](../agent-delegation-phase1/implementation-progress/phase-07-b-backend-sharing.md)からの差を反映した。[試験・判定](phase-08-evidence.md)と[実配備条件](phase-08-final-assessment.md)を参照。試は制御した製品経路、無はこの構成で提供しない能力、禁は許可しない操作。手動の試験は親からの実行権を与えない。
 
 | 利用形態 | Rei Local | plan-http | codex-app-server | codex-cli | claude-code | copilot |
 |---|---|---|---|---|---|---|
-| 手動 | 済・試 | 済・試 | 済・試 | 済・試 | 済・試 | 済・試 |
-| 親 Run | 旧済、v1 A | 限定済、A | 無 | 無 | 無 | 10-E 候補 |
-| Standing Grant | 外部用は不要 | 一系統済、B | 無 | 無 | 無 | 10-E 要審査 |
-| Goal | C1 | B＋C1 | 無 | 無 | 無 | 未 |
-| DAG | C2 | B＋C2 | 無 | 無 | 無 | 未 |
-| [Scheduler](implementation-progress/phase-08-c3.md) | 試・固定1購読 | 試・管理 Grant、固定資料1枠 | 無 | 無 | 無 | 無 |
-| Dot / 固定 Job | C4 | B＋C4 | 無 | 無 | 無 | 未 |
-| 固定 Snapshot | host 入力、外部契約対象外 | 済・試 HTTP | 済・試 RPC | 済・試 stdin | 済・試 stdin | 済・試 SDK |
-| ホスト Tool | 済・許可制 | 無 | 現行禁、D 候補 | 禁 | 禁 | 禁、10-D |
-| 任意の直接 FS | 禁 | 禁 | 禁・隔離未 | 禁・隔離未 | 禁・隔離未 | 禁・隔離未 |
-| review request | E 条件付 | E 先行 | E 固定のみ候補 | E 固定のみ候補 | E 固定のみ候補 | E 固定のみ候補 |
-| 隔離実装 | F 提案のみ、適用はホスト | 無 | 無 | 新経路無 | 新経路無 | 10-F |
-| 外部 Session 継続 | 対象外 | 無 | 無 | 無 | 無 | 10-E |
+| 手動 | 試 | 試 | 試 | 試 | 試 | 試・JVM |
+| 親 Run | 試・Tool なし | 試・固定 | 無 | 無 | 無 | 無 |
+| Standing Grant | 外部用は不要 | 試・single と管理 multi | 無 | 無 | 無 | 無 |
+| Goal | 試・逐次 | 試・逐次 | 無 | 無 | 無 | 無 |
+| DAG | 試・依存入力可 | 試・後続は順序のみ | 無 | 無 | 無 | 無 |
+| Scheduler | 試・固定1購読 | 試・管理 Grant、固定資料1枠 | 無 | 無 | 無 | 無 |
+| Dot / 固定 Job | 試・一名 | 試・一名 | 無 | 無 | 無 | 無 |
+| 固定 Snapshot | host 入力 | 試・HTTP | 試・RPC | 試・stdin | 試・stdin | 試・SDK |
+| ホスト Tool | 既存許可制、上記の管理子では無 | 無 | D の制御 RPC のみ試、実機禁 | 禁 | 禁 | 禁 |
+| 任意の直接 FS | 禁 | 禁 | 禁 | 禁 | 禁 | 禁 |
+| 8-E 固定レビュー依頼 | 無 | 試・手動 | 無 | 無 | 無 | 無 |
+| 8-F 隔離実装 | 試・提案と評価、適用は Host | 無 | 無 | 無 | 無 | 無 |
+| 外部 Session 継続 | 対象外 | 無 | 無 | 無 | 無 | 無 |
 | 既存 Session / 自律権を暗黙継承 | 禁 | 禁 | 禁 | 禁 | 禁 | 禁 |
 
 ## 組合せの検証

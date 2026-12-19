@@ -859,6 +859,16 @@ class PlanShellExecutionTest {
     scenario(false, false, false, null, null, false);
   }
 
+  @org.junit.jupiter.api.Test
+  void acceptedReviewProceedsToIndependentImplementationAndMerge() throws Exception {
+    fixedReview("proposal-audit-merge");
+  }
+
+  @org.junit.jupiter.api.Test
+  void stoppingReviewFencesItsApprovedImplementation() throws Exception {
+    fixedReview("proposal-audit-interrupted");
+  }
+
   private void scenario(
       boolean disconnect,
       boolean grouped,

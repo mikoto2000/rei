@@ -1,5 +1,9 @@
 # 永続化・発行順序・復旧
 
+適用範囲は[最終総括](phase-08-final-assessment.md)と[要求別の証拠](phase-08-evidence.md)を参照。設計上の候補と未選択の拡張は提供能力に含めない。
+
+最終版の S は schema 40。以下の 35〜39 は各段階の設計基準や導入当時の世代を表す。C の業務別形式と S の schema 番号は別管理である。
+
 8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。S は schema 40。C の形式2・旧 writer 排除・独立評価・停止後の過去受領の再照合を適用する。
 
 schema 40 のまま [R93 の効果別終端と保存順序](implementation-progress/review-r93-r97.md#r93) を適用する。追加開示の旧記録に独立証跡を遡及生成しない。
@@ -20,7 +24,7 @@ schema 39 の配送・旧 writer 保護と C 側の世代は[8-C4 の実装記�
 
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。S と C の対応に加え、[R63 の所有実体](implementation-progress/review-r63-r67.md#r63)を検査する。8-A の時点では schema 36 のまま、旧 Local 使用量は小計と不明を表示する。
 
-本書の追加名は物理設計案。DDL と migration は未実装。基準は [Phase 1-F](../agent-delegation-phase1/phase1-f/persistence-design.md)と schema 35。DB をまたぐ FK や transport と DB の単一 commit に依存しない。
+以下は 8-0 時点の物理設計案。最終回帰は S の schema 40 と業務別の保存形式を使用し、[横断検証](implementation-progress/review-r108-r112.md)で複数媒体を照合した。当初の基準は [Phase 1-F](../agent-delegation-phase1/phase1-f/persistence-design.md)と schema 35。DB をまたぐ FK や transport と DB の単一 commit に依存しない。
 
 ## 正本と writer
 

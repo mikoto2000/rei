@@ -14,6 +14,8 @@ public class DelegationLinux {
         "implementation.SelectionTest",
         "implementation.ImplementationWorkflowTest",
         "fixedreview.ReviewIdentityTest",
+        "subagent.delegation.PlanShellExecutionTest#acceptedReviewProceedsToIndependentImplementationAndMerge",
+        "subagent.delegation.PlanShellExecutionTest#stoppingReviewFencesItsApprovedImplementation",
         "subagent.delegation.PlanShellExecutionTest#fixedReview(java.lang.String)",
         "chatgpt.HostToolRequestTest",
         "chatgpt.PlanAppServerRpcTest",

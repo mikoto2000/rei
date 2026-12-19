@@ -1,5 +1,7 @@
 # 利用者操作と Tool の境界
 
+適用範囲は[最終総括](phase-08-final-assessment.md)と[要求別の証拠](phase-08-evidence.md)を参照。設計上の候補と未選択の拡張は提供能力に含めない。
+
 8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。人が受領後に一件ずつ confirm-resolution を行う。親 Tool の結果取得には引用元各版の許可を要する。
 
 追加開示では [R94 の照合状態](implementation-progress/review-r93-r97.md#r94) を確認する。保存状態 COMPLETE からの成果再提示はしない。
@@ -20,7 +22,7 @@
 
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。通常配布では親を一般開放しない。root の照会・照合は発行や再接続を許可しない。
 
-[既存 Shell](../agent-delegation-phase1/implementation-progress/phase-05-product.md)を基準にする。以下は新契約の**設計案**。既存と明記した動詞以外は未実装。実行例として扱わない。入力 ID は常に認証済み Project / Session / principal と突合する。
+[既存 Shell](../agent-delegation-phase1/implementation-progress/phase-05-product.md)を基準にする。以下の操作表は 8-0 時点の**設計案**。当時の未実装候補を含む。実装済みのコマンドと引数は[各段階の実装記録](implementation-progress/README.md)を参照する。入力 ID は常に認証済み Project / Session / principal と突合する。
 
 ## 共通の送受信
 

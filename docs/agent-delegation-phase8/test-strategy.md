@@ -1,5 +1,7 @@
 # Phase 8 受け入れ試験
 
+適用範囲は[最終総括](phase-08-final-assessment.md)と[要求別の証拠](phase-08-evidence.md)を参照。設計上の候補と未選択の拡張は提供能力に含めない。
+
 8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。異なる引用位置・曖昧な照合・未評価を挟む再発・停止済み評価・片側復元・Git 宣言と実体の直積を確認する。
 
 8-D の障害注入に DB の片側復元、同一 boot 内の証跡欠損、別スレッドの期限切れ、配送世代の交代を含める。[R93〜R97 の再検証](implementation-progress/review-r93-r97-verification.md)
@@ -16,7 +18,7 @@ C2・A1・B2・CX は [反例と実測](implementation-progress/review-r78-r82-v
 
 8-C2 の適用範囲は[単独 DAG の限定 Host](implementation-progress/phase-08-c2.md)。C2・A1・B2・CX、R77 の試験と適用外の組合せは[統合と検証](implementation-progress/phase-08-c2-verification.md)を参照。
 
-C1・A2・B2・CX は [R74 の対応表](implementation-progress/review-r73-r77.md#r74) と [R73〜R76 の障害注入](implementation-progress/review-r73-r77-verification.md) で具体化した。C2 では [R77](implementation-progress/review-r73-r77.md#r77) の並列予約・受領・停止を追加検証する。
+C1・A2・B2・CX は [R74 の対応表](implementation-progress/review-r73-r77.md#r74) と [R73〜R76 の障害注入](implementation-progress/review-r73-r77-verification.md) で具体化した。C2 では [R77](implementation-progress/review-r73-r77.md#r77) の並列予約・受領・停止を単独 DAG で検証した。
 
 C1、A2、B2、CX の実施範囲と結果は [Goal 統合の検証](implementation-progress/phase-08-c1-verification.md)を参照。
 

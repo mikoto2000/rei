@@ -15,4 +15,4 @@
 
 この文書群は実装・移行実行・外部 Runtime の利用・実データ削除の計画を定義する。各操作の実行は依頼書と個別承認・検証に従う。
 
-上位機能と業務の次のレビュー対象は [Phase 8-0 設計索引](../../agent-delegation-phase8/README.md)を参照する。
+上位機能と業務は [Phase 8 最終総括](../../agent-delegation-phase8/phase-08-final-assessment.md)、[Phase 9 実装順](phase-09-roadmap.md)と [Phase 8 設計索引](../../agent-delegation-phase8/README.md)を参照する。

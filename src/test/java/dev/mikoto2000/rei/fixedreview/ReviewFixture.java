@@ -6,6 +6,7 @@ import dev.mikoto2000.rei.checkpoint.CheckpointProperties;
 import dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository;
 import dev.mikoto2000.rei.core.policy.ApprovalCommand;
 import dev.mikoto2000.rei.delegationplan.PlanShellExecution;
+import dev.mikoto2000.rei.implementation.ImplementationWorkflowTest;
 import dev.mikoto2000.rei.storage.ParentBoot;
 import dev.mikoto2000.rei.storage.StorageDatabase;
 import dev.mikoto2000.rei.testsupport.AdjustableClock;
@@ -345,6 +346,8 @@ public final class ReviewFixture {
         new dev.mikoto2000.rei.core.TextChangeSetService(
             new dev.mikoto2000.rei.core.TextChangeSetRepository(source));
     String id;
+    String completedId = null;
+    ImplementationWorkflowTest completed = null;
     try (var boot = new ParentBoot(db, repo.parentOrigin(), dir)) {
       service =
           new ReviewService(source, boot, plans, clock, this::selection, changes::reviewProposal);
@@ -867,10 +870,41 @@ public final class ReviewFixture {
                   .asString();
           var ticket2 = prepare(proposalId, "1");
           call(0, "run", proposalId, "--rev", "1", "--plan", approve(ticket2));
-          if (mode.equals("proposal-audit-stop"))
-            dev.mikoto2000.rei.implementation.ImplementationWorkflowTest.handoff(
-                selected, root, db, source, boot, service, id, digest, finding);
           ledger(3, 1, 1);
+          if (Set.of("proposal-audit-stop", "proposal-audit-merge", "proposal-audit-interrupted")
+              .contains(mode)) {
+            var delivery =
+                ImplementationWorkflowTest.handoff(
+                    selected, root, db, source, boot, service, id, digest, finding);
+            if (!mode.equals("proposal-audit-stop")) {
+              var receipt = call(0, "status", id).get("receipt").asString();
+              var change = call(0, "status", proposalId).get("change").asString();
+              var approvalId = delivery.approveHandoff(id, digest, finding, receipt, change);
+              assertThat(approvalId).isNotEqualTo(receipt);
+              assertThat(total("SELECT count(*) FROM implementation_events WHERE state='APPROVED'"))
+                  .isOne();
+              if (mode.equals("proposal-audit-interrupted")) {
+                call(0, "stop", id, "--rev", "1");
+                delivery.refuseStoppedOrigin(approvalId);
+                assertThat(total("SELECT count(*) FROM implementation_events WHERE state='MERGED'"))
+                    .isZero();
+                ledger(3, 1, 1);
+              } else {
+                delivery.deliver(approvalId, dir);
+                assertThat(call(0, "status", id).get("receipt").asString()).isEqualTo(receipt);
+                assertThat(
+                        business.queryForObject(
+                            "SELECT id FROM text_change_sets WHERE status='PROPOSED'",
+                            String.class))
+                    .isEqualTo(change);
+                completedId = id;
+                completed = delivery;
+              }
+              assertThat(wire).hasSize(3);
+              assertThat(Files.readString(path)).isEqualTo("original");
+              return;
+            }
+          }
         }
         if (mode.equals("audit-stop-child")) {
           call(0, "stop", evaluationId, "--rev", "1");
@@ -1193,6 +1227,35 @@ public final class ReviewFixture {
         assertThat(wire).hasSize(2);
         ledger(2, 1, 1);
         assertThat(Files.readString(path)).isEqualTo("original");
+      }
+    } finally {
+      if (completed != null) {
+        storage = new StorageDatabase(root.resolve("data"));
+        try (var again = new ParentBoot(storage, repo.parentOrigin(), dir)) {
+          service =
+              new ReviewService(
+                  source, again, plans, clock, this::selection, changes::reviewProposal);
+          var saved = call(0, "status", completedId);
+          assertThat(saved.get("digest").asString()).isEqualTo(reviewed);
+          assertThat(saved.get("proof").asString()).isEqualTo("MATCHED");
+          completed.verifyReopened(storage, again, service);
+          assertThat(wire).hasSize(3);
+          assertThat(total("SELECT count(*) FROM review_events WHERE state='ACCEPTED'")).isOne();
+          assertThat(total("SELECT count(*) FROM checkpoint_parent_commands WHERE state='SAVED'"))
+              .isEqualTo(5);
+          assertThat(count("SELECT count(*) FROM delegation_parent_roots WHERE state='CLOSED'"))
+              .isEqualTo(5);
+          assertThat(count("SELECT count(*) FROM delegation_parent_admissions WHERE adopted=1"))
+              .isEqualTo(5);
+          assertThat(
+                  count(
+                      "SELECT count(*) FROM delegation_operations WHERE state='TERMINAL' AND observed_tokens=34"))
+              .isEqualTo(3);
+          assertThat(count("SELECT count(*) FROM delegation_operations WHERE state='POSSIBLE'"))
+              .isZero();
+          System.out.println(
+              "handoff-ledger review=3 observed=102 local=2 tokens=20 adopted=5 possible=0 merged=1");
+        }
       }
     }
     if (mode.equals("restore-backup")) {

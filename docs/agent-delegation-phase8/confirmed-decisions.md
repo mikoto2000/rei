@@ -2,7 +2,7 @@
 
 ## P8-U1　独立評価者の最低条件
 
-**利用者が C 案を採用。評価主体の独立性を必須とし、異なる実効モデルの要求だけを評価 Policy で指定可能にする。** [A・B の比較と当初の推奨](user-decision-points.md)を履歴として残す。[U1〜U4](../agent-delegation-phase1/confirmed-decisions.md)を変更しない。8-F の実装、実効モデルや配備能力の実証、個々の成果の受領・Git 操作の承認は別途必要。
+**利用者が C 案を採用。評価主体の独立性を必須とし、異なる実効モデルの要求だけを評価 Policy で指定可能にする。** [A・B の比較と当初の推奨](user-decision-points.md)を履歴として残す。[U1〜U4](../agent-delegation-phase1/confirmed-decisions.md)を変更しない。8-F の合成環境での実装は完了。実効モデルや配備能力の実証、個々の成果の受領・Git 操作の承認は別途必要。
 
 ### 変更できない条件
 
@@ -12,4 +12,4 @@
 
 ## 技術設計と実証範囲
 
-選定方式は [8-F の R61](isolated-implementation-workflow-design.md#r61-選定と実効モデルの再照合) に定義する。v1 Policy の `evaluation.model-diversity` を allowed / preferred（既定）/ required とし、SAME / DISTINCT / UNKNOWN を比較する設計。これは実装向け技術選定であり、利用者判断は上記 C。現行の設定では未実装。証明不足時に止める対象は該当評価・受領・Git。8-A に評価機能への依存は追加しない。
+選定方式は [8-F の R61](isolated-implementation-workflow-design.md#r61-選定と実効モデルの再照合) に定義する。v1 Policy の `evaluation.model-diversity` を allowed / preferred（既定）/ required とし、SAME / DISTINCT / UNKNOWN を比較する設計。これは実装向け技術選定であり、利用者判断は上記 C。[DelegationConfigLoader](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java) と [Selection](../../src/main/java/dev/mikoto2000/rei/implementation/Selection.java) に実装済み。合成環境での選定・検証は[8-F](implementation-progress/phase-08-f-verification.md)と[横断試験](implementation-progress/review-r108-r112.md)を参照。証明不足時に止める対象は該当評価・受領・Git。8-A に評価機能への依存は追加しない。

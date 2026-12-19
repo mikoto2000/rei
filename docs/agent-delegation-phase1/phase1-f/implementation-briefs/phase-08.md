@@ -1,5 +1,7 @@
 # Phase 8 実装依頼書 — 上位機能と隔離 Workflow
 
+[最終総括](../../../agent-delegation-phase8/phase-08-final-assessment.md)と[要求・証拠対応表](../../../agent-delegation-phase8/phase-08-evidence.md)に採用範囲、R34 七判断、R37 四認可、未代替の能力を記録した。以下の当初要求は保持する。
+
 この文書は Phase 8 全体の要求を保持する。[Phase 8-0 の分割計画案](../../../agent-delegation-phase8/implementation-roadmap.md)をレビューし、承認された単位の依頼書を使って、指定された範囲だけを実装してください。依頼開始時に Git を fetch し、承認済みの前段成果を基準にした専用ブランチ・Worktree を用意してください。起点 SHA と対象入口を記録してください。
 
 | 項目 | 条件 |

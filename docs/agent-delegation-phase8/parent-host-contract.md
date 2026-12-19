@@ -1,5 +1,7 @@
 # 親 Run を選択する Host の接続契約（R67）
 
+適用範囲は[最終総括](phase-08-final-assessment.md)と[要求別の証拠](phase-08-evidence.md)を参照。設計上の候補と未選択の拡張は提供能力に含めない。
+
 追加開示の権限は元の boot・root・応答先に限る。停止・復元後の診断から再生成しない。[親の停止と照合](implementation-progress/review-r93-r97.md#r93)
 
 8-D の選択は隔離構成だけに許す。既存の親や member、Grant の選択を拡張しない。 [8-D の適用条件](implementation-progress/phase-08-d.md#範囲と信頼境界)

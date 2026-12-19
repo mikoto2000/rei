@@ -1,5 +1,7 @@
 # 8-D　R37 ホスト Tool と追加開示の設計レビュー
 
+適用範囲は[最終総括](phase-08-final-assessment.md)と[要求別の証拠](phase-08-evidence.md)を参照。設計上の候補と未選択の拡張は提供能力に含めない。
+
 [R93〜R96 の確定点](implementation-progress/review-r93-r97.md) を適用する。四認可を保ち、承認待機中の閲覧にも期限の縮小を適用する。元の配送世代を失えば開示できない。
 
 初回実装では本人の単発計画と専用 Channel に絞った。実機での有効化条件は未達。 [8-D の適用条件](implementation-progress/phase-08-d.md#送信前の四認可)

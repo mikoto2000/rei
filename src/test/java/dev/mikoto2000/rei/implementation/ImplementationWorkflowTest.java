@@ -303,9 +303,22 @@ public class ImplementationWorkflowTest {
   void independentReceiptAndSeparateGitDecisions() throws Exception {
     measure = true;
     tested();
+    finishDelivery(root.resolve("proof"));
+  }
+
+  private void finishDelivery(Path proofs) throws Exception {
     cli(6, "accept", artifact, sha("absent"));
     var evaluation = cli(0, "evaluate", artifact).get("evaluation").asText();
     assertThat(cli(0, "evaluate", artifact).get("evaluation").asText()).isEqualTo(evaluation);
+    var assessed = cli(0, "status");
+    assertThat(assessed.path("state").asText()).isEqualTo("EVALUATED");
+    assertThat(assessed.path("checks").asText()).isEqualTo("VERIFIED_CHECKS");
+    var basis = assessed.path("assessment").path("answers").get(0).path("basis");
+    assertThat(basis.path("criterionDigest").asText()).isEqualTo(sha(description));
+    assertThat(basis.path("literalVerified").asBoolean()).isTrue();
+    assertThat(basis.path("quote").asText()).isEqualTo("+after");
+    assertThat(basis.path("version").asText()).isEqualTo(sha(replacement));
+    cli(6, "commit", artifact, ManagedGit.SOURCE, base);
     cli(0, "accept", artifact, evaluation);
     git.refs(base, base);
     String commit = cli(0, "commit", artifact, ManagedGit.SOURCE, base).get("commit").asText();
@@ -361,7 +374,7 @@ public class ImplementationWorkflowTest {
             "MERGE_OBJECT",
             "MERGED");
     for (int n = 1; n <= sequence.size(); n++) {
-      assertThat(root.resolve("proof/implementation-" + request + "." + n)).isRegularFile();
+      assertThat(proofs.resolve("implementation-" + request + "." + n)).isRegularFile();
     }
     var history =
         boot.reviewFence(() ->
@@ -442,7 +455,7 @@ public class ImplementationWorkflowTest {
     });
   }
 
-  public static void handoff(
+  public static ImplementationWorkflowTest handoff(
       ReadingRun selected,
       Path fixture,
       StorageDatabase storage,
@@ -458,6 +471,7 @@ public class ImplementationWorkflowTest {
     test.repo = test.root.resolve("synthetic.git");
     test.owner = selected;
     test.data = source;
+    test.c = JdbcClient.create(source);
     test.db = storage;
     test.boot = parent;
     test.review = service;
@@ -475,6 +489,71 @@ public class ImplementationWorkflowTest {
     test.cli(6, "run", sha("not approved"));
     assertThat(test.calls.get()).isZero();
     test.git.refs(test.base, test.base);
+    return test;
+  }
+
+  private com.fasterxml.jackson.databind.JsonNode origin;
+  private String completedMerge;
+
+  public String approveHandoff(
+      String id, String digest, String finding, String receipt, String change) throws Exception {
+    var status = cli(0, "status");
+    origin = status.path("review");
+    assertThat(origin.path("request").asText()).isEqualTo(id);
+    assertThat(origin.path("revision").asInt()).isOne();
+    assertThat(origin.path("result").asText()).isEqualTo(digest);
+    assertThat(origin.path("finding").path("id").asText()).isEqualTo(finding);
+    assertThat(origin.path("receipt").asText()).isEqualTo(receipt);
+    assertThat(origin.path("change").asText()).isEqualTo(change);
+    assertThat(origin.path("evaluation").asText()).isNotBlank();
+    assertThat(origin.path("criteria").get(0).asText()).isEqualTo("accuracy");
+    var source = origin.path("manifest").get(0);
+    assertThat(source.path("path").asText()).isEqualTo("docs/a.md");
+    assertThat(source.path("digest").asText()).isEqualTo(sha("original"));
+    assertThat(origin.path("baseline").asText()).isEqualTo(source.path("digest").asText());
+    assertThat(status.path("manifest").path("note.txt")).isEqualTo(origin.path("baseline"));
+    cli(6, "run", receipt);
+    assertThat(calls.get()).isZero();
+    return cli(0, "approve-run", status.get("plan").asText()).get("approval").asText();
+  }
+
+  public void deliver(String approval, Path proofs) throws Exception {
+    var patch = cli(0, "run", approval).get("patch").asText();
+    assertThat(cli(0, "run", approval).path("patch").asText()).isEqualTo(patch);
+    assertThat(cli(0, "diff").get("diff").asText()).contains("+after");
+    artifact = cli(0, "test", patch).get("artifact").asText();
+    git.refs(base, base);
+    finishDelivery(proofs);
+    var result = cli(0, "status");
+    assertThat(result.get("review")).isEqualTo(origin);
+    completedMerge = result.get("merge").asText();
+    assertThat(git.bare("show", completedMerge + ":note.txt").strip()).isEqualTo("after");
+  }
+
+  public void refuseStoppedOrigin(String approval) throws Exception {
+    cli(6, "run", approval);
+    assertThat(cli(0, "status").path("current").asText()).isEqualTo("HELD");
+    assertThat(cli(0, "cancel").path("stopped").asBoolean()).isTrue();
+    assertThat(cli(0, "status").path("state").asText()).isEqualTo("STOPPED");
+    git.refs(base, base);
+    assertThat(calls.get()).isZero();
+  }
+
+  public void verifyReopened(
+      StorageDatabase storage,
+      ParentBoot parent,
+      dev.mikoto2000.rei.fixedreview.ReviewService service)
+      throws Exception {
+    db = storage;
+    boot = parent;
+    review = service;
+    var saved = cli(0, "status");
+    assertThat(saved.get("review")).isEqualTo(origin);
+    assertThat(saved.get("state").asText()).isEqualTo("MERGED");
+    assertThat(saved.get("merge").asText()).isEqualTo(completedMerge);
+    assertThat(saved.get("artifact").asText()).isEqualTo(artifact);
+    assertThat(saved.has("usageEvidence")).isFalse();
+    assertThat(calls.get()).isEqualTo(2);
   }
 
   @Test

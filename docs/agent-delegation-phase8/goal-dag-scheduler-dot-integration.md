@@ -1,5 +1,7 @@
 # 8-C　Caller ごとの接続
 
+適用範囲は[最終総括](phase-08-final-assessment.md)と[要求別の証拠](phase-08-evidence.md)を参照。設計上の候補と未選択の拡張は提供能力に含めない。
+
 各 Caller の固有責務と共通契約の適用範囲は[8-C4 の実装記録](implementation-progress/phase-08-c4.md#四つの-caller-の再評価)を参照。実環境 NOT READY。
 
 管理対象の発火では [未起票と結果不明](implementation-progress/review-r83-r87.md#r84-拒否と不明) を分ける。当回停止と将来分取消を独立に扱い、[各検査点で先行回を照合](implementation-progress/review-r83-r87.md#r86-現在性と時刻)する。

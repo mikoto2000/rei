@@ -1,5 +1,7 @@
 # Workflow と切替・復旧・旧データの処分
 
+[R111 の工程とゲート](phase-09-roadmap.md)を適用する。以下の Release U0・U1 は GO、U2・U3 は HOLD、U4 は HOLD・別承認。利用者判断 U1〜U4 は不変。
+
 ## 公開 Workflow
 
 初回は [8-F の限定経路](../../agent-delegation-phase8/isolated-implementation-workflow-design.md)と[P8-U1=C](../../agent-delegation-phase8/confirmed-decisions.md)を適用する。
