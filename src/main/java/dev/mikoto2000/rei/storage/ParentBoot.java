@@ -327,6 +327,12 @@ public final class ParentBoot
     lifetime.begin(key, image, now, expires, tick);
   }
 
+  public ImplementationLifetime.StopStage implementationStopStage(
+      String key, ImplementationLifetime.StopStage advance) {
+    require(advance == ImplementationLifetime.StopStage.OPEN || inside() && installed());
+    return lifetime.stopStage(key, advance);
+  }
+
   /** Independent, generation-specific stop fence. Never reconstruct a missing business event. */
   public boolean implementationCancelled(String generation, boolean request) {
     require(generation.matches("[a-f0-9]{64}"));
@@ -341,7 +347,7 @@ public final class ParentBoot
   }
 
   /** Only close existing roots for this owner. Delayed open is denied by the business fence. */
-  public void closeImplementation(String project, String session, String slot) {
+  public boolean closeImplementation(String project, String session, String slot) {
     var roots =
         installationFence(() -> {
           var keys =
@@ -384,6 +390,7 @@ public final class ParentBoot
           return keys;
         });
     for (var key : roots) stop(key);
+    return !roots.isEmpty();
   }
 
   public boolean reviewActive(Key key) {

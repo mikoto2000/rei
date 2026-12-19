@@ -18,6 +18,7 @@ import dev.mikoto2000.rei.fixedreview.ReviewService;
 import dev.mikoto2000.rei.implementation.ImplementationHistory.History;
 import dev.mikoto2000.rei.implementation.ImplementationHistory.Turn;
 import dev.mikoto2000.rei.implementation.ImplementationHost.Registration;
+import dev.mikoto2000.rei.storage.ImplementationLifetime.StopStage;
 import dev.mikoto2000.rei.storage.ParentBoot;
 import dev.mikoto2000.rei.storage.StorageDatabase;
 import dev.mikoto2000.rei.subagent.SubAgentRunner;
@@ -101,8 +102,7 @@ public final class ImplementationService {
     SubAgentRunner.requireShellDelegationOwner(owner);
     capable(host != null);
     check(revision > 0 && revision <= 24, 2);
-    if (Set.of("request", "status", "cancel", "reconcile").contains(op))
-      allowed(host.permits(owner, op));
+    if (Set.of("status", "cancel", "reconcile").contains(op)) allowed(host.permits(owner, op));
     if (op.equals("request")) {
       check(valid(id) && (args.size() == 1 || args.size() == 5), 2);
       String key = hash("implementation-request/v1", owner.projectId(), owner.conversationId(), id);
@@ -197,6 +197,7 @@ public final class ImplementationService {
     Object request(String delivery, List<String> args) {
       h = history.load(owner, id);
       if (h.rev() == revision) live();
+      else allowed(host.permits(owner, op));
       var reg = host.current(owner);
       capable(reg != null);
       reg.verify(owner, history.clock.millis());
@@ -239,17 +240,7 @@ public final class ImplementationService {
         same(h.event("REQUESTED").body().equals(json(r)));
         return summary();
       }
-      if (h.rev() > 0)
-        allowed(
-            !boot.implementationCancelled(
-                hash(
-                    "implementation-generation/v1",
-                    owner.projectId(),
-                    owner.conversationId(),
-                    "local-shell",
-                    id,
-                    h.rev()),
-                false));
+      if (h.rev() > 0) allowed(!stopped());
       same(
           revision == h.rev() + 1
               && (h.rev() == 0
@@ -276,17 +267,25 @@ public final class ImplementationService {
     }
 
     String generation() {
+      return generation(revision);
+    }
+
+    String generation(int number) {
       return hash(
           "implementation-generation/v1",
           owner.projectId(),
           owner.conversationId(),
           "local-shell",
           id,
-          revision);
+          number);
     }
 
     boolean stopped() {
-      return h.has("STOPPED") || boot.implementationCancelled(generation(), false);
+      String key = generation(h.rev());
+      return h.has("STOPPED")
+          || boot.implementationCancelled(key, false)
+          || boot.implementationCancelled(hash(key, "confirmed"), false)
+          || boot.implementationStopStage(key, StopStage.OPEN) != StopStage.OPEN;
     }
 
     void observe(boolean authorized) {
@@ -322,6 +321,17 @@ public final class ImplementationService {
               && (!h.has("EVALUATING") || host.permits(owner, "evaluate"))
               && (!h.has("ACCEPTED") || host.permits(owner, "accept"));
       observe(permitted && admin.safetyRevision(false).equals(r.author().binding().revision()));
+      checkBinding(r.author());
+      if (h.has("EVALUATING")) checkBinding(plan().selection().evaluator());
+    }
+
+    void checkBinding(ImplementationHost.Actor actor) {
+      try {
+        local.checkActor(actor);
+      } catch (RuntimeException lost) {
+        observe(false);
+        throw lost;
+      }
     }
 
     // Read-only custody check. An earlier decision never supplies authority to the successor.
@@ -354,8 +364,14 @@ public final class ImplementationService {
       live();
       preservePrevious();
       var r = request();
-      observe(admin.safetyRevision(true).equals(r.host().author().binding().revision()));
-      local.checkActor(r.host().author());
+      String config;
+      try {
+        config = admin.safetyRevision(true);
+      } catch (RuntimeException invalid) {
+        observe(false);
+        throw invalid;
+      }
+      observe(config.equals(r.host().author().binding().revision()));
       if (r.from() != null) {
         var f = r.from();
         same(
@@ -364,7 +380,6 @@ public final class ImplementationService {
       }
       if (h.has("PLANNED")) {
         same(plan().selection().equals(Selection.decide(r.host())));
-        if (h.has("EVALUATING")) local.checkActor(plan().selection().evaluator());
       }
       if (h.has("ALLOCATING")) ownerWitness(false);
       if (h.has("COMMITTED")) publication("COMMIT");
@@ -550,7 +565,8 @@ public final class ImplementationService {
       if (stopped()) {
         data.put(
             "stop",
-            boot.implementationCancelled(hash(generation(), "confirmed"), false)
+            boot.implementationCancelled(generation(), false)
+                    && boot.implementationCancelled(hash(generation(), "confirmed"), false)
                 ? "CONFIRMED"
                 : "REQUESTED");
         data.put("executionStop", "UNCONFIRMED");
@@ -741,7 +757,7 @@ public final class ImplementationService {
             }
             h.expect("TESTED");
             var choice = plan().selection();
-            local.checkActor(choice.evaluator());
+            checkBinding(choice.evaluator());
             var g = git();
             return g.locked(() -> {
               checkArtifact(g);
@@ -810,35 +826,63 @@ public final class ImplementationService {
     Object cancel(List<String> args) {
       check(args.isEmpty(), 2);
       var result = new LinkedHashMap<String, Object>();
-      boot.reviewFence(() -> {
-        allowed(host.permits(owner, "cancel"));
-        history.stopOwner(owner, id, revision);
-        boot.implementationCancelled(generation(), true);
-        result.put("id", id);
-        result.put("revision", revision);
-        result.put("stopped", true);
-        result.put("stop", "REQUESTED");
-        result.put("executionStop", "UNCONFIRMED");
-        try {
-          h = history.load(owner, id);
-          if (!h.has("STOPPED")) append("STOPPED", decision(h.previous()));
-          result.put("business", "RECORDED");
-        } catch (RuntimeException incomplete) {
-          result.put("business", "HELD");
-        }
-        return null;
-      });
+      String key = generation();
+      String receipt = hash(key, "confirmed");
+      var target =
+          boot.reviewFence(() -> {
+            allowed(host.permits(owner, "cancel"));
+            var scope = history.stopOwner(owner, id, revision);
+            try {
+              var stage = boot.implementationStopStage(key, StopStage.OPEN);
+              boolean confirmed = boot.implementationCancelled(receipt, false);
+              if (!boot.implementationCancelled(key, false)) {
+                same(!scope.recorded() && !confirmed && stage == StopStage.OPEN);
+                boot.implementationCancelled(key, true);
+              }
+              same(stage != StopStage.CONFIRMED || confirmed);
+              boot.implementationStopStage(key, StopStage.REQUESTED);
+            } catch (RuntimeException gap) {
+              result.put("current", "HELD");
+            }
+            result.put("id", id);
+            result.put("revision", revision);
+            result.put("stopped", true);
+            result.put("stop", "REQUESTED");
+            result.put("executionStop", "UNCONFIRMED");
+            try {
+              h = history.load(owner, id);
+              if (!h.has("STOPPED")) append("STOPPED", decision(h.previous()));
+              result.put("business", "RECORDED");
+            } catch (RuntimeException incomplete) {
+              result.put("business", "HELD");
+            }
+            return scope;
+          });
       // Never hold the installation mutex over child cancellation or model callbacks.
-      try {
-        for (String purpose : List.of("EVALUATING", "RUNNING")) {
-          boot.closeImplementation(
-              owner.projectId(), owner.conversationId(), Turn.slot(id, revision, purpose));
+      for (String purpose : List.of("EVALUATING", "RUNNING")) {
+        try {
+          var slot = Turn.slot(id, revision, purpose);
+          boolean closed =
+              boot.closeImplementation(owner.projectId(), owner.conversationId(), slot);
+          same(closed || !target.slots().contains(slot));
+        } catch (RuntimeException unconfirmed) {
+          result.put("current", "HELD");
         }
-        probe.accept("STOP_DELIVERED");
-        boot.reviewFence(() -> boot.implementationCancelled(hash(generation(), "confirmed"), true));
-        result.put("stop", "CONFIRMED");
-      } catch (RuntimeException unconfirmed) {
-        result.put("current", "HELD");
+      }
+      if (!result.containsKey("current")) {
+        try {
+          probe.accept("STOP_DELIVERED");
+          boot.reviewFence(() -> {
+            same(boot.implementationCancelled(key, false));
+            if (boot.implementationStopStage(key, StopStage.OPEN) == StopStage.CONFIRMED)
+              same(boot.implementationCancelled(receipt, false));
+            boot.implementationCancelled(receipt, true);
+            return boot.implementationStopStage(key, StopStage.CONFIRMED);
+          });
+          result.put("stop", "CONFIRMED");
+        } catch (RuntimeException unconfirmed) {
+          result.put("current", "HELD");
+        }
       }
       return result;
     }

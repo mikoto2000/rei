@@ -1070,7 +1070,7 @@ public class ImplementationWorkflowTest {
       var path = root.resolve("proof/implementation-" + request + "." + j);
       Files.move(path, path.resolveSibling("lost-" + j));
     }
-    cli(6, "cancel");
+    cli(5, "cancel");
     cli(6, "run", approval);
     assertThat(calls.get()).isZero();
   }
@@ -1254,5 +1254,93 @@ public class ImplementationWorkflowTest {
     assertThat(prior).doesNotExist();
     assertThat(calls.get()).isOne();
     git.refs(base, base);
+  }
+
+  String generationKey() {
+    return Evidence.hash(
+        "implementation-generation/v1",
+        owner.projectId(),
+        owner.conversationId(),
+        "local-shell",
+        request,
+        revision);
+  }
+
+  @Test
+  void missingStopIntentCannotReopenOrBeRecreated() throws Exception {
+    var approval = approved();
+    c.sql(
+            "CREATE TRIGGER block_receipt BEFORE INSERT ON implementation_events WHEN NEW.state='STOPPED' BEGIN SELECT RAISE(ABORT,'lost'); END")
+        .update();
+    assertThat(cli(0, "cancel").path("stop").asText()).isEqualTo("CONFIRMED");
+    var intent = root.resolve("proof/implementation-stop-" + generationKey());
+    Files.move(intent, intent.resolveSibling("missing-intent"));
+    cli(3, "run", approval);
+    assertThat(cli(0, "status").path("current").asText()).isEqualTo("HELD");
+    revision = 2;
+    registerRepository(Files.createDirectory(root.resolve("replacement")), "new base\n");
+    cli(3, "request", spec());
+    revision = 1;
+    assertThat(cli(0, "cancel").path("current").asText()).isEqualTo("HELD");
+    assertThat(intent).doesNotExist();
+    assertThat(calls.get()).isZero();
+  }
+
+  @Test
+  void authorProfileRestorationCannotResurrectApproval() throws Exception {
+    var approval = approved();
+    admin.denyProfile("pro", true);
+    assertThat(cli(0, "status").path("current").asText()).isEqualTo("HELD");
+    admin.denyProfile("pro", false);
+    cli(6, "run", approval);
+    assertThat(calls.get()).isZero();
+  }
+
+  @Test
+  void evaluatorProfileRestorationCannotResurrectAcceptance() throws Exception {
+    tested();
+    var proof = cli(0, "evaluate", artifact).path("evaluation").asText();
+    admin.denyProfile("eval", true);
+    assertThat(cli(0, "status").path("current").asText()).isEqualTo("HELD");
+    admin.denyProfile("eval", false);
+    cli(6, "accept", artifact, proof);
+    git.refs(base, base);
+  }
+
+  @Test
+  void requestDenialInvalidatesOldApproval() throws Exception {
+    var approval = approved();
+    denied = "request";
+    cli(3, "request", spec());
+    denied = "";
+    cli(6, "run", approval);
+    assertThat(calls.get()).isZero();
+  }
+
+  @Test
+  void restoredLifetimeAloneDoesNotEraseAnObservedExpiry() throws Exception {
+    var approval = approved();
+    var file = root.resolve("proof/implementation-lifetime-" + generationKey());
+    var original = Files.readString(file);
+    var previous = clock;
+    clock = Clock.fixed(java.time.Instant.ofEpochMilli(host.expires()), java.time.ZoneOffset.UTC);
+    cli(3, "run", approval);
+    Files.writeString(file, original);
+    clock = previous;
+    cli(3, "run", approval);
+    assertThat(calls.get()).isZero();
+  }
+
+  @Test
+  void confirmedStopDoesNotReconstructLostConfirmation() throws Exception {
+    var approval = approved();
+    assertThat(cli(0, "cancel").path("stop").asText()).isEqualTo("CONFIRMED");
+    var receipt =
+        root.resolve("proof/implementation-stop-" + Evidence.hash(generationKey(), "confirmed"));
+    Files.move(receipt, receipt.resolveSibling("missing-confirmation"));
+    assertThat(cli(0, "cancel").path("current").asText()).isEqualTo("HELD");
+    assertThat(receipt).doesNotExist();
+    cli(6, "run", approval);
+    assertThat(calls.get()).isZero();
   }
 }

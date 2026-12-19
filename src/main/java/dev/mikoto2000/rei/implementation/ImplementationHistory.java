@@ -157,7 +157,9 @@ final class ImplementationHistory {
   }
 
   // Stop authenticates the generation, not the proposal, protected bodies or adoption receipts.
-  void stopOwner(ReadingRun owner, String id, int rev) {
+  record StopTarget(boolean recorded, List<String> slots) {}
+
+  StopTarget stopOwner(ReadingRun owner, String id, int rev) {
     var events = rows(id);
     same(!events.isEmpty() && events.size() <= 512 && events.getLast().rev() == rev);
     for (var row : events.reversed()) {
@@ -168,12 +170,18 @@ final class ImplementationHistory {
               && row.principal().equals("local-shell"));
       try {
         boot.implementationWitness(id, row.seq(), hash(row), false);
-        return;
+        return new StopTarget(
+            events.stream().anyMatch(e -> e.rev() == rev && e.state().equals("STOPPED")),
+            events.stream()
+                .filter(e -> e.rev() == rev && e.turn().slot() != null)
+                .map(e -> e.turn().slot())
+                .toList());
       } catch (IllegalStateException missing) {
         // An earlier independently witnessed event of this same revision also proves ownership.
       }
     }
-    throw new Failure(6);
+    throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+        dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.OWNERSHIP_UNAVAILABLE);
   }
 
   History load(ReadingRun owner, String id) {

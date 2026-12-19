@@ -44,6 +44,34 @@ public final class ImplementationLifetime {
     }
   }
 
+  // A lost marker never reopens a generation or licenses reconstruction of the missing proof.
+  public enum StopStage {
+    OPEN,
+    REQUESTED,
+    CONFIRMED
+  }
+
+  synchronized StopStage stopStage(String key, StopStage advance) {
+    var file = path(key);
+    try {
+      if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return StopStage.OPEN;
+      require(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= 128);
+      String record = Files.readString(file);
+      var stage =
+          record.endsWith(" CONFIRMED")
+              ? StopStage.CONFIRMED
+              : record.endsWith(" REQUESTED") ? StopStage.REQUESTED : StopStage.OPEN;
+      if (advance.ordinal() <= stage.ordinal()) return stage;
+      require(advance.ordinal() == stage.ordinal() + 1);
+      try (var out = FileChannel.open(file, StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS)) {
+        ParentBoot.write(out, " " + advance.name());
+      }
+      return advance;
+    } catch (IOException failure) {
+      throw new IllegalStateException("Cannot verify stop", failure);
+    }
+  }
+
   /** Sample clocks inside the lock so parallel observations cannot arrive in reverse order. */
   public synchronized State observe(
       String key,
@@ -59,6 +87,7 @@ public final class ImplementationLifetime {
       require(parts.length >= 2 && parts[0].equals(image));
       if (parts.length == 3) {
         require(parts[2].equals("EXPIRED") || parts[2].equals("REVOKED"));
+        clocks.put(key, new Window(0, 0));
         return State.valueOf(parts[2]);
       }
       require(parts.length == 2);
@@ -85,7 +114,6 @@ public final class ImplementationLifetime {
       try (var out = FileChannel.open(file, StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS)) {
         ParentBoot.write(out, " " + end.name());
       }
-      clocks.remove(key);
       return end;
     } catch (IOException failure) {
       clocks.put(key, new Window(0, 0));
