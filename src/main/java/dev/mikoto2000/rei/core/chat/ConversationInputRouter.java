@@ -32,7 +32,8 @@ public final class ConversationInputRouter {
   }
 
   public boolean allowsShellFailureAnnouncement(AgentRunContext context) {
-    return shellFailureAnnouncement.test(context);
+    return context.requestSource() == AgentRunContext.RequestSource.SHELL
+        && shellFailureAnnouncement.test(context);
   }
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)

@@ -4,6 +4,8 @@ import dev.mikoto2000.rei.core.project.ProjectService;
 import dev.mikoto2000.rei.output.CommandOutput;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletionStage;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -37,9 +39,12 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
   private Function<String, List<ToolApprovalRepository.Request>> listContinuations;
 
   private Function<DecisionTarget, ToolApprovalRepository.Request> decideContinuation;
-  private Function<String, java.util.concurrent.CompletionStage<Boolean>> continuedRunFailure =
-      runId -> null;
-  private Supplier<java.util.function.Consumer<java.util.concurrent.CompletionStage<Boolean>>>
+  private BiFunction<
+          DecisionTarget,
+          BiConsumer<CompletionStage<Optional<Boolean>>, Boolean>,
+          ToolApprovalRepository.Request>
+      decideShellContinuation;
+  private Supplier<BiConsumer<CompletionStage<Optional<Boolean>>, Boolean>>
       shellContinuationOutcome = () -> null;
   private Function<String, Optional<String>> continuationState = id -> Optional.empty();
   private BiFunction<String, String, Optional<ApprovalContinuationService.InferenceView>>
@@ -57,12 +62,15 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
                     decision.project(), decision.id(), decision.approved(), decision.continueRun());
     this.continuationState = service == null ? id -> Optional.empty() : service::state;
     this.inferenceView = service == null ? (project, id) -> Optional.empty() : service::inference;
-    this.continuedRunFailure = service == null ? runId -> null : service::continuedRunFailure;
+    this.decideShellContinuation =
+        service == null
+            ? null
+            : (decision, outcome) ->
+                service.decideInShell(decision.project(), decision.id(), outcome);
   }
 
   public void setShellContinuationOutcome(
-      Supplier<java.util.function.Consumer<java.util.concurrent.CompletionStage<Boolean>>>
-          observer) {
+      Supplier<BiConsumer<CompletionStage<Optional<Boolean>>, Boolean>> observer) {
     shellContinuationOutcome = observer;
   }
 
@@ -193,7 +201,6 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
               .apply(project, request.id())
               .ifPresent(view -> printInference(writer, view));
         if (continueRun) {
-          observeContinuation(request.runId());
           writer.println(
               "続行受付: "
                   + continuationState.apply(request.id()).orElse("UNKNOWN")
@@ -206,19 +213,6 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
       return 2;
     } finally {
       writer.flush();
-    }
-  }
-
-  private void observeContinuation(String runId) {
-    var observer = shellContinuationOutcome.get();
-    if (observer != null) {
-      try {
-        var outcome = continuedRunFailure.apply(runId);
-        if (outcome != null) observer.accept(outcome);
-      } catch (RuntimeException unavailable) {
-        org.slf4j.LoggerFactory.getLogger(ApprovalCommand.class)
-            .debug("Continued Run notification outcome unavailable", unavailable);
-      }
     }
   }
 
@@ -236,6 +230,10 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
     if (continueRequested && operation == null)
       throw new IllegalStateException("Approval continuation unavailable");
     var target = new DecisionTarget(project, approvalId, approved, continueRequested);
+    if (continueRequested) {
+      var observer = shellContinuationOutcome.get();
+      if (observer != null) return decideShellContinuation.apply(target, observer);
+    }
     return operation == null ? decideApproval.apply(target) : operation.apply(target);
   }
 

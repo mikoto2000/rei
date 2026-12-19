@@ -644,11 +644,7 @@ public class ReiApplication {
         && approval.getCommand()
             instanceof dev.mikoto2000.rei.core.policy.ApprovalCommand command) {
       command.setShellOutput(writer);
-      command.setShellContinuationOutcome(() -> {
-        var outcome = ChatResponseNarrator.currentCommandOutcome();
-        // The original Shell invocation owns the Run's failure announcement.
-        return outcome == null ? null : failure -> outcome.accept(failure, false);
-      });
+      command.setShellContinuationOutcome(ChatResponseNarrator::currentCommandOutcome);
     }
     if (work != null
         && work.getCommand() instanceof dev.mikoto2000.rei.workcontext.WorkCommand command)
@@ -676,8 +672,11 @@ public class ReiApplication {
       CommandLine cmd, Terminal terminal, ExecutorService commandExecutor, String... args)
       throws IOException {
     var outcome = new java.util.concurrent.atomic.AtomicReference<CommandRunOutcome>();
-    java.util.function.BiConsumer<java.util.concurrent.CompletionStage<Boolean>, Boolean> observe =
-        (failure, announceFailure) -> outcome.set(new CommandRunOutcome(failure, announceFailure));
+    java.util.function.BiConsumer<
+            java.util.concurrent.CompletionStage<java.util.Optional<Boolean>>, Boolean>
+        observe =
+            (failure, announceFailure) ->
+                outcome.set(new CommandRunOutcome(failure, announceFailure));
     if (args.length > 0
         && ("llm".equals(args[0])
             || ("resume".equals(args[0]) && args.length == 1)
@@ -745,21 +744,24 @@ public class ReiApplication {
   }
 
   private record CommandRunOutcome(
-      java.util.concurrent.CompletionStage<Boolean> failed, boolean announceFailure) {}
+      java.util.concurrent.CompletionStage<java.util.Optional<Boolean>> failed,
+      boolean announceFailure) {}
 
   private void finishCommandNotification(CommandRunOutcome outcome, boolean completion) {
     if (outcome == null) {
       if (completion) notifyCommandCompletion.run();
       return;
     }
-    java.util.function.Consumer<Boolean> announce =
+    java.util.function.Consumer<java.util.Optional<Boolean>> announce =
         failed -> {
-          if (failed && (!outcome.announceFailure() || soundNotificationService.notifyRunFailure()))
+          if (failed.isEmpty()) return;
+          if (failed.get()
+              && (!outcome.announceFailure() || soundNotificationService.notifyRunFailure()))
             return;
           if (completion) notifyCommandCompletion.run();
         };
     var settled = outcome.failed().toCompletableFuture();
-    if (completion && settled.isDone()) announce.accept(settled.getNow(false));
+    if (completion && settled.isDone()) announce.accept(settled.getNow(java.util.Optional.empty()));
     else settled.thenAcceptAsync(announce, Thread::startVirtualThread);
   }
 

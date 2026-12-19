@@ -2,6 +2,7 @@ package dev.mikoto2000.rei.checkpoint;
 
 import dev.mikoto2000.rei.core.project.ProjectService;
 import dev.mikoto2000.rei.output.CommandOutput;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiConsumer;
@@ -42,14 +43,16 @@ public class ResumeCommand implements Callable<Integer> {
         String project,
         String task,
         Consumer<String> beforeSubmit,
-        BiConsumer<CompletionStage<Boolean>, Boolean> observeFailure);
+        BiConsumer<CompletionStage<Optional<Boolean>>, Boolean> observeFailure);
   }
 
   private final ResumeFromShell resumeFromShell;
 
-  private Supplier<BiConsumer<CompletionStage<Boolean>, Boolean>> shellRunOutcome = () -> null;
+  private Supplier<BiConsumer<CompletionStage<Optional<Boolean>>, Boolean>> shellRunOutcome =
+      () -> null;
 
-  public void setShellRunOutcome(Supplier<BiConsumer<CompletionStage<Boolean>, Boolean>> observer) {
+  public void setShellRunOutcome(
+      Supplier<BiConsumer<CompletionStage<Optional<Boolean>>, Boolean>> observer) {
     shellRunOutcome = observer;
   }
 

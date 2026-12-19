@@ -14,6 +14,7 @@ import dev.mikoto2000.rei.ui.shell.sound.ChatResponseNarrator;
 import dev.mikoto2000.rei.ui.shell.sound.SoundNotificationService;
 import dev.mikoto2000.rei.vectordocument.AsyncVectorDocumentService;
 import java.io.IOException;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.jline.terminal.Terminal;
@@ -111,7 +112,7 @@ class ReiApplicationCommandNotificationTest {
   @Test
   void deferredRunOutcomeDoesNotSuppressAnUnrelatedCommand() throws IOException {
     enableSilentNotifications();
-    var failure = new java.util.concurrent.CompletableFuture<Boolean>();
+    var failure = new java.util.concurrent.CompletableFuture<Optional<Boolean>>();
     @CommandLine.Command(name = "resume")
     class ResumeFixture implements Runnable {
       @CommandLine.Parameters String task;
@@ -140,7 +141,7 @@ class ReiApplicationCommandNotificationTest {
     verify(soundNotificationService, never()).notify(Mockito.anyString());
 
     app.executeInterruptibly(cmd, terminal, commandExecutor, "fixture");
-    failure.complete(true);
+    failure.complete(Optional.of(true));
     verify(soundNotificationService, Mockito.timeout(3000)).notify("タスクが失敗しました。詳細を確認してください");
     verify(soundNotificationService).notify("コマンド実行が完了しました");
   }
@@ -248,17 +249,19 @@ class ReiApplicationCommandNotificationTest {
     chatResponseNarrator = new ChatResponseNarrator(soundNotificationService);
   }
 
-  @Test
-  void declinedFailureRouteDoesNotUseTheCommandCompletionSound() throws IOException {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void unknownOrDeclinedFailureDoesNotUseTheCommandCompletionSound(boolean unknown)
+      throws IOException {
     enableSilentNotifications();
-    var failed = new java.util.concurrent.CompletableFuture<Boolean>();
+    var failed = new java.util.concurrent.CompletableFuture<Optional<Boolean>>();
     @CommandLine.Command(name = "resume")
     class VoiceResumeFixture implements Runnable {
       @CommandLine.Parameters String task;
 
       @Override
       public void run() {
-        ChatResponseNarrator.currentCommandOutcome().accept(failed, false);
+        ChatResponseNarrator.currentCommandOutcome().accept(failed, unknown);
       }
     }
     var command =
@@ -268,7 +271,7 @@ class ReiApplicationCommandNotificationTest {
         .thenAnswer(
             invocation -> invocation.<java.util.concurrent.Future<Integer>>getArgument(0).get());
     newApp().executeInterruptibly(command, terminal, commandExecutor, "resume", "voice-task");
-    failed.complete(true);
+    failed.complete(unknown ? Optional.empty() : Optional.of(true));
     verify(soundNotificationService, Mockito.after(200).never()).notify(Mockito.anyString());
   }
 

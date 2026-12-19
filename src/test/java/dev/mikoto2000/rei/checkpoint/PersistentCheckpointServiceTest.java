@@ -452,7 +452,7 @@ class PersistentCheckpointServiceTest {
               ignored -> {},
               (failure, announceFailure) -> {
                 assertFalse(announceFailure);
-                failure.thenAccept(outcome::complete);
+                failure.thenAccept(result -> outcome.complete(result.orElseThrow()));
               });
       assertFalse(outcome.isDone());
       queue.removeFirst().run();

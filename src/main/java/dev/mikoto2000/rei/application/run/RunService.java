@@ -7,7 +7,10 @@ import dev.mikoto2000.rei.event.AgentEventBus;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.ErrorInformation;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Predicate;
@@ -41,6 +44,7 @@ public class RunService implements AutoCloseable {
   private final java.util.Map<String, AgentEvent> terminalEvents = new java.util.HashMap<>();
 
   private final Map<String, CompletableFuture<RunStatus>> observedOutcomes = new HashMap<>();
+  private final Set<String> shellFailureAnnouncers = new HashSet<>();
 
   /** 購読。 */
   private final AgentEventBus.Subscription subscription;
@@ -130,13 +134,29 @@ public class RunService implements AutoCloseable {
     });
   }
 
-  public CompletionStage<Boolean> failedOutcome(String runId) {
-    return terminalOutcome(runId).thenApply(status -> status == RunStatus.FAILED);
+  /**
+   * An unknown outcome has no announcement. Other outcomes select failure or command completion.
+   */
+  public CompletionStage<Optional<Boolean>> shellCommandFailureOutcome(String runId) {
+    return terminalOutcome(runId)
+        .thenApply(status ->
+            status == RunStatus.UNKNOWN
+                ? Optional.empty()
+                : Optional.of(status == RunStatus.FAILED));
+  }
+
+  /** Claim the single in-process failure announcer while this Run can still finish. */
+  public boolean claimShellFailureAnnouncement(String runId) {
+    return atomically(
+        () -> !registry.get(runId).status().isTerminal() && shellFailureAnnouncers.add(runId));
   }
 
   /** Drop an observation when the caller rolls back admission. */
   public void forgetTerminalOutcome(String runId) {
-    runAtomically(() -> observedOutcomes.remove(runId));
+    runAtomically(() -> {
+      observedOutcomes.remove(runId);
+      shellFailureAnnouncers.remove(runId);
+    });
   }
 
   private boolean transitionTerminal(String runId, RunStatus status, RunFailure failure) {
@@ -165,6 +185,7 @@ public class RunService implements AutoCloseable {
       var expired = registry.purgeExpired();
       expired.forEach(queuedCancellation::remove);
       expired.forEach(observedOutcomes::remove);
+      expired.forEach(shellFailureAnnouncers::remove);
       if (bus != null) {
         expired.forEach(bus::purgeRun);
         bus.purgeExpired(registry.runIds());
@@ -443,6 +464,7 @@ public class RunService implements AutoCloseable {
       terminalEvents.clear();
       executing.clear();
       observedOutcomes.clear();
+      shellFailureAnnouncers.clear();
     });
   }
 }

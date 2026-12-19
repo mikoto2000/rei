@@ -648,7 +648,8 @@ public class PersistentCheckpointService implements AutoCloseable {
       String project,
       String task,
       java.util.function.Consumer<String> beforeSubmit,
-      java.util.function.BiConsumer<java.util.concurrent.CompletionStage<Boolean>, Boolean>
+      java.util.function.BiConsumer<
+              java.util.concurrent.CompletionStage<java.util.Optional<Boolean>>, Boolean>
           observeFailure) {
     return resumeChecked(
         project,
@@ -756,7 +757,8 @@ public class PersistentCheckpointService implements AutoCloseable {
       boolean rebuildInput,
       java.util.function.Consumer<String> beforeSubmit,
       Runnable entry,
-      java.util.function.BiConsumer<java.util.concurrent.CompletionStage<Boolean>, Boolean>
+      java.util.function.BiConsumer<
+              java.util.concurrent.CompletionStage<java.util.Optional<Boolean>>, Boolean>
           observeFailure) {
     if (!checkpointsEnabled.getAsBoolean())
       throw new CheckpointException(
@@ -852,7 +854,7 @@ public class PersistentCheckpointService implements AutoCloseable {
                       : next.toolScope());
       var registry = runs.getIfAvailable();
       var runner = lifecycle.getIfAvailable();
-      boolean announceFailure;
+      boolean announceFailure = false;
       var untrackedFailure =
           observeFailure != null && runner == null
               ? new java.util.concurrent.CompletableFuture<Boolean>()
@@ -886,10 +888,13 @@ public class PersistentCheckpointService implements AutoCloseable {
             };
         var inputs = router.getObject();
         announceFailure = observeFailure != null && inputs.allowsShellFailureAnnouncement(context);
+        if (announceFailure && runner != null)
+          announceFailure = runner.claimShellFailureAnnouncement(run);
         if (untrackedFailure == null) inputs.submit(context, prompt, resumeWork);
         else
           inputs.submitWithFailureOutcome(context, prompt, resumeWork, untrackedFailure::complete);
       } catch (RuntimeException | Error e) {
+        if (announceFailure && runner != null) runner.forgetTerminalOutcome(run);
         if (registry != null) registry.forget(run);
         if (rebuildInput && active.containsKey(run)) {
           try {
@@ -905,7 +910,9 @@ public class PersistentCheckpointService implements AutoCloseable {
       if (observeFailure != null) {
         try {
           observeFailure.accept(
-              untrackedFailure == null ? runner.failedOutcome(run) : untrackedFailure,
+              untrackedFailure == null
+                  ? runner.shellCommandFailureOutcome(run)
+                  : untrackedFailure.thenApply(java.util.Optional::of),
               announceFailure);
         } catch (RuntimeException unavailable) {
           org.slf4j.LoggerFactory.getLogger(PersistentCheckpointService.class)

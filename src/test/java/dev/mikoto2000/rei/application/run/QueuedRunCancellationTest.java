@@ -12,6 +12,10 @@ import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.util.Optional;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -34,14 +38,49 @@ class QueuedRunCancellationTest {
             new CommandCancellationService(),
             id -> false)) {
       var outcome = runs.terminalOutcome("run").toCompletableFuture();
+      var announcement = runs.shellCommandFailureOutcome("run").toCompletableFuture();
       runs.execute(
           owner,
           () -> {
             runs.finishMissingTerminal(owner, status);
             assertEquals(status, runs.get("run").status());
             assertFalse(outcome.isDone());
+            assertFalse(announcement.isDone());
           });
       assertEquals(status, outcome.join());
+      assertEquals(
+          status == RunStatus.FAILED ? Optional.of(true) : Optional.empty(), announcement.join());
+    }
+  }
+
+  @Test
+  void concurrentClaimsAllowOneAnnouncerEvenWhenTheRunAlreadyHasObservers() throws Exception {
+    var clock = Clock.systemUTC();
+    var registry = new RunRegistry(clock);
+    var bus = new InMemoryAgentEventBus();
+    var owner = new AgentRunContext("run", "session", Path.of("."), "p");
+    registry.register(owner);
+    try (var runs =
+            new RunService(
+                registry,
+                bus,
+                new AgentEventFactory(clock),
+                new CommandCancellationService(),
+                id -> false);
+        var workers = Executors.newFixedThreadPool(2)) {
+      var observer = runs.shellCommandFailureOutcome(owner.runId()).toCompletableFuture();
+      var ready = new CyclicBarrier(2);
+      java.util.concurrent.Callable<Boolean> claim =
+          () -> {
+            ready.await(5, TimeUnit.SECONDS);
+            return runs.claimShellFailureAnnouncement(owner.runId());
+          };
+      var first = workers.submit(claim);
+      var second = workers.submit(claim);
+      assertTrue(first.get(5, TimeUnit.SECONDS) ^ second.get(5, TimeUnit.SECONDS));
+      runs.execute(owner, () -> runs.finishMissingTerminal(owner, RunStatus.FAILED));
+      assertEquals(Optional.of(true), observer.join());
+      assertFalse(runs.claimShellFailureAnnouncement(owner.runId()));
     }
   }
 
