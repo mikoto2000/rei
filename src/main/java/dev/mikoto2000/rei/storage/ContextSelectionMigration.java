@@ -39,6 +39,13 @@ final class ContextSelectionMigration {
       }
     }
     var keys = new HashSet<>(known);
+    var scopes = new java.util.HashMap<String, ContextSourceReconciliation.Scope>();
+    for (String conversation : known) {
+      scopes.put(conversation, new ContextSourceReconciliation.Scope(conversation, "turn", "", ""));
+      scopes.put(
+          conversation + "/log",
+          new ContextSourceReconciliation.Scope(conversation, "log", "", ""));
+    }
     for (String conversation : known) {
       keys.add(conversation + "/log");
       String project = StorageObjectRegistry.scope(conversation);
@@ -52,7 +59,17 @@ final class ContextSelectionMigration {
           while (rows.next()) {
             String run = rows.getString(1);
             keys.add(conversation + "/run/" + run);
+            scopes.put(
+                conversation + "/run/" + run,
+                new ContextSourceReconciliation.Scope(conversation, "run", run, ""));
             if (Set.of("FAILED", "CANCELLED").contains(rows.getString(2))) {
+              scopes.put(
+                  dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(conversation, run),
+                  new ContextSourceReconciliation.Scope(conversation, "turn", "", run));
+              scopes.put(
+                  dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(
+                      conversation + "/log", run),
+                  new ContextSourceReconciliation.Scope(conversation, "log", "", run));
               keys.add(
                   dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(conversation, run));
               keys.add(
@@ -69,6 +86,7 @@ final class ContextSelectionMigration {
         for (Path dir : dirs) inventory(db, root, dir.resolve("state/context/summaries"), keys);
       }
     }
+    ContextSourceReconciliation.apply(db, root, scopes);
     verify(db);
   }
 
@@ -83,9 +101,14 @@ final class ContextSelectionMigration {
           while ((line = lines.readLine()) != null) {
             if (line.isBlank()) continue;
             // Parse only the identity; never interpret displayed text as a protocol payload.
-            var row = StorageDatabase.JSON.readTree(line);
-            if (row.path("conversationId").isTextual())
-              known.add(row.path("conversationId").textValue());
+            try {
+              var row = StorageDatabase.JSON.readTree(line);
+              if (row != null && row.path("conversationId").isTextual())
+                known.add(row.path("conversationId").textValue());
+            } catch (com.fasterxml.jackson.core.JsonProcessingException malformed) {
+              // The ordinary log reader skips malformed lines. Reconciliation diagnoses
+              // missing explicit positions without turning that policy into a global outage.
+            }
           }
         }
       }

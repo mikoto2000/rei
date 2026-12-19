@@ -44,6 +44,19 @@ final class ContextSelectionStorage {
     });
   }
 
+  long sourceThrough(String scope) {
+    return database.read(db -> {
+      try (var query =
+          db.prepareStatement(
+              "SELECT verified_through,gaps FROM context_selection_rebuild WHERE scope=?")) {
+        query.setString(1, scope);
+        try (var rows = query.executeQuery()) {
+          return rows.next() && !"[]".equals(rows.getString(2)) ? rows.getLong(1) : Long.MAX_VALUE;
+        }
+      }
+    });
+  }
+
   void commit(
       String scope,
       long expectedRevision,
@@ -57,52 +70,84 @@ final class ContextSelectionStorage {
     database.withWriterLock(() -> {
       verifySources.run();
       database.transaction(db -> {
-        long existing = 0;
-        try (var query =
-            db.prepareStatement("SELECT revision FROM context_selections WHERE scope=?")) {
-          query.setString(1, scope);
-          try (var rows = query.executeQuery()) {
-            if (rows.next()) existing = rows.getLong(1);
-          }
-        }
-        if (existing != expectedRevision || revision != expectedRevision + 1)
-          throw new IllegalStateException("Context selection revision changed");
-        try (var write =
-            db.prepareStatement(
-                "INSERT INTO context_selections VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision,through_sequence=excluded.through_sequence,record=excluded.record")) {
-          write.setString(1, scope);
-          write.setLong(2, revision);
-          write.setLong(3, through);
-          write.setString(4, record);
-          write.executeUpdate();
-        }
-        try (var update =
-            db.prepareStatement(
-                "UPDATE context_selection_legacy SET scope=?,status=? WHERE path=? AND (scope IS NULL OR scope=?)")) {
-          update.setString(1, scope);
-          update.setString(2, state);
-          update.setString(3, legacyPath);
-          update.setString(4, scope);
-          update.executeUpdate();
-        }
-        try (var delete =
-            db.prepareStatement(
-                "DELETE FROM object_references WHERE kind='CONTEXT_SELECTION' AND owner=?")) {
-          delete.setString(1, scope);
-          delete.executeUpdate();
-        }
-        for (var conversation : conversations.entrySet()) {
-          try (var protect =
-              db.prepareStatement(
-                  "INSERT OR IGNORE INTO object_references SELECT id,'CONTEXT_SELECTION',? FROM stored_objects WHERE scope=? AND conversation_key=? AND kind='RAW_RESULT' AND status='AVAILABLE'")) {
-            protect.setString(1, scope);
-            protect.setString(2, conversation.getValue());
-            protect.setString(3, conversation.getKey());
-            protect.executeUpdate();
-          }
-        }
+        writeRecord(
+            db,
+            scope,
+            expectedRevision,
+            revision,
+            through,
+            record,
+            legacyPath,
+            state,
+            conversations);
         return null;
       });
     });
+  }
+
+  /** SQL transition shared by the production transaction and crash-recovery verification. */
+  static void writeRecord(
+      java.sql.Connection db,
+      String scope,
+      long expectedRevision,
+      long revision,
+      long through,
+      String record,
+      String legacyPath,
+      String state,
+      Map<String, String> conversations)
+      throws java.sql.SQLException {
+    try (var barrier =
+        db.prepareStatement(
+            "SELECT verified_through,gaps FROM context_selection_rebuild WHERE scope=?")) {
+      barrier.setString(1, scope);
+      try (var rows = barrier.executeQuery()) {
+        if (rows.next() && !"[]".equals(rows.getString(2)) && through > rows.getLong(1))
+          throw new IllegalStateException("Context selection source gap blocks cursor advancement");
+      }
+    }
+    long existing = 0;
+    try (var query = db.prepareStatement("SELECT revision FROM context_selections WHERE scope=?")) {
+      query.setString(1, scope);
+      try (var rows = query.executeQuery()) {
+        if (rows.next()) existing = rows.getLong(1);
+      }
+    }
+    if (existing != expectedRevision || revision != expectedRevision + 1)
+      throw new IllegalStateException("Context selection revision changed");
+    try (var write =
+        db.prepareStatement(
+            "INSERT INTO context_selections VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision,through_sequence=excluded.through_sequence,record=excluded.record")) {
+      write.setString(1, scope);
+      write.setLong(2, revision);
+      write.setLong(3, through);
+      write.setString(4, record);
+      write.executeUpdate();
+    }
+    try (var update =
+        db.prepareStatement(
+            "UPDATE context_selection_legacy SET scope=?,status=? WHERE path=? AND (scope IS NULL OR scope=?)")) {
+      update.setString(1, scope);
+      update.setString(2, state);
+      update.setString(3, legacyPath);
+      update.setString(4, scope);
+      update.executeUpdate();
+    }
+    try (var delete =
+        db.prepareStatement(
+            "DELETE FROM object_references WHERE kind='CONTEXT_SELECTION' AND owner=?")) {
+      delete.setString(1, scope);
+      delete.executeUpdate();
+    }
+    for (var conversation : conversations.entrySet()) {
+      try (var protect =
+          db.prepareStatement(
+              "INSERT OR IGNORE INTO object_references SELECT id,'CONTEXT_SELECTION',? FROM stored_objects WHERE scope=? AND conversation_key=? AND kind='RAW_RESULT' AND status='AVAILABLE'")) {
+        protect.setString(1, scope);
+        protect.setString(2, conversation.getValue());
+        protect.setString(3, conversation.getKey());
+        protect.executeUpdate();
+      }
+    }
   }
 }

@@ -91,6 +91,10 @@ public final class StorageDatabase {
     return new ContextSelectionStorage(this).read(scope);
   }
 
+  public long contextSelectionSourceThrough(String scope) {
+    return new ContextSelectionStorage(this).sourceThrough(scope);
+  }
+
   /** Legacy positions are inventory metadata, never successful selection positions. */
   public long legacyContextThrough(String relativePath) {
     return new ContextSelectionStorage(this).legacyThrough(relativePath);

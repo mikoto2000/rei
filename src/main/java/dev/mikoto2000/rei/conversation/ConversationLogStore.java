@@ -467,7 +467,9 @@ public class ConversationLogStore {
   public List<ConversationLogEntry> readProject(String projectId) {
     var entries = new ArrayList<ConversationLogEntry>();
     visitProject(projectId, entries::add);
-    entries.sort(Comparator.comparing(ConversationLogEntry::timestamp));
+    entries.sort(
+        Comparator.comparing(
+            ConversationLogEntry::timestamp, Comparator.nullsFirst(Comparator.naturalOrder())));
     return entries;
   }
 
@@ -574,7 +576,9 @@ public class ConversationLogStore {
     } catch (IOException e) {
       log.warn("Failed to read conversation log directory: {}", directory, e);
     }
-    entries.sort(Comparator.comparing(ConversationLogEntry::timestamp));
+    entries.sort(
+        Comparator.comparing(
+            ConversationLogEntry::timestamp, Comparator.nullsFirst(Comparator.naturalOrder())));
     return entries;
   }
 

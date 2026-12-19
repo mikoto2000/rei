@@ -180,16 +180,80 @@ public final class ModelMessagePayloadStore {
     String owner = metadata.get(HISTORY_OWNER);
     identifier(owner);
     var ref = new Ref(metadata.get(HISTORY_ID), metadata.get(HISTORY_HASH));
-    return transaction(db -> {
-      byte[] bytes = read(db, scope, ref);
-      if (scalar(
-              db,
-              "SELECT COUNT(*) FROM model_message_references WHERE payload_id=? AND kind='HISTORY' AND owner=?",
-              ref.id(),
-              owner)
-          != 1) throw rejected();
-      return java.util.Optional.of(codec.decode(bytes));
-    });
+    return transaction(db -> java.util.Optional.of(readPublishedHistory(db, scope, ref, owner)));
+  }
+
+  private static Message readPublishedHistory(Connection db, Scope scope, Ref ref, String owner)
+      throws SQLException {
+    byte[] bytes = read(db, scope, ref);
+    if (scalar(
+            db,
+            "SELECT COUNT(*) FROM model_message_references WHERE payload_id=? AND kind='HISTORY' AND owner=?",
+            ref.id(),
+            owner)
+        != 1) throw rejected();
+    return new ModelMessageCodec().decode(bytes);
+  }
+
+  /** Local startup inspection only: produces diagnostics, never replay authority or a new store. */
+  public static String inspectHistorySource(
+      Connection db,
+      String project,
+      String conversation,
+      String run,
+      String role,
+      java.util.Map<String, String> metadata)
+      throws SQLException {
+    if (!hasHistoryReference(metadata)) return null;
+    if (role == null || run == null) return "MALFORMED_PROTOCOL_REFERENCE";
+    String id = metadata.get(HISTORY_ID);
+    String hash = metadata.get(HISTORY_HASH);
+    String owner = metadata.get(HISTORY_OWNER);
+    try {
+      identifier(id);
+      identifier(owner);
+      if (hash == null || !hash.matches("[0-9a-f]{64}")) return "MALFORMED_PROTOCOL_REFERENCE";
+    } catch (IllegalStateException invalid) {
+      return "MALFORMED_PROTOCOL_REFERENCE";
+    }
+    if (db == null) return "MISSING_PROTOCOL_DATABASE";
+    try (var exists = db.createStatement();
+        var tables =
+            exists.executeQuery(
+                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('model_message_payloads','model_message_references','model_message_receipts')")) {
+      if (tables.getInt(1) != 3) return "MISSING_PROTOCOL_SCHEMA";
+    }
+    try (var query =
+        db.prepareStatement(
+            "SELECT project,root_path,conversation,run,message_key FROM model_message_payloads WHERE id=?")) {
+      query.setString(1, id);
+      try (var rows = query.executeQuery()) {
+        if (!rows.next()) return "MISSING_PROTOCOL_PAYLOAD";
+        if (!project.equals(rows.getString(1))
+            || !conversation.equals(rows.getString(3))
+            || !run.equals(rows.getString(4))) return "PROTOCOL_SCOPE_MISMATCH";
+        var scope = new Scope(project, rows.getString(2), conversation);
+        try {
+          var message = readPublishedHistory(db, scope, new Ref(id, hash), owner);
+          if (!role.equalsIgnoreCase(message.getMessageType().name()))
+            return "PROTOCOL_ROLE_MISMATCH";
+        } catch (IllegalStateException | IllegalArgumentException invalid) {
+          return "INVALID_OR_UNPUBLISHED_PROTOCOL_PAYLOAD";
+        }
+        if (scalar(
+                db,
+                "SELECT COUNT(*) FROM model_message_receipts WHERE project=? AND root_path=? AND conversation=? AND run=? AND message_key=? AND payload_id=? AND sha256=?",
+                project,
+                scope.root(),
+                conversation,
+                run,
+                rows.getString(5),
+                id,
+                hash)
+            != 1) return "PROTOCOL_RECEIPT_MISMATCH";
+      }
+    }
+    return null;
   }
 
   /**
@@ -770,6 +834,31 @@ public final class ModelMessagePayloadStore {
           db,
           "SELECT project,root_path,conversation,run,message_key,payload_id,sha256 FROM model_message_receipts LIMIT 0");
       return null;
+    });
+  }
+
+  /**
+   * Resolve physical identity only from one exact, owned, published source; ambiguity is not
+   * guessed.
+   */
+  public java.util.Optional<Ref> findRunSource(Scope scope, String run, Message message) {
+    validate(scope);
+    identifier(run);
+    byte[] bytes = codec.encode(message);
+    String hash = digest(bytes);
+    return transaction(db -> {
+      try (var query =
+          db.prepareStatement(
+              "SELECT p.id FROM model_message_payloads p WHERE p.project=? AND p.root_path=? AND p.conversation=? AND p.run=? AND p.sha256=? AND EXISTS(SELECT 1 FROM model_message_references r WHERE r.payload_id=p.id AND r.kind='RUN' AND r.owner=?) LIMIT 2")) {
+        bind(query, scope.project(), scope.root(), scope.conversation(), run, hash, run);
+        try (var rows = query.executeQuery()) {
+          if (!rows.next()) return java.util.Optional.<Ref>empty();
+          var ref = new Ref(rows.getString(1), hash);
+          if (rows.next()) return java.util.Optional.<Ref>empty();
+          if (!java.util.Arrays.equals(bytes, read(db, scope, ref))) throw rejected();
+          return java.util.Optional.of(ref);
+        }
+      }
     });
   }
 

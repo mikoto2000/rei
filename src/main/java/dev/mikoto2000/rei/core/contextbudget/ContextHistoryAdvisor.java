@@ -77,7 +77,15 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
       dev.mikoto2000.rei.conversation.ConversationLogStore logs,
       java.util.function.Supplier<dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore>
           payloads) {
-    this.readTurns = conversation -> turns.read(conversation);
+    this.readTurns =
+        conversation -> {
+          // The public compatibility read retains its original metadata contract.
+          var positioned =
+              summaries instanceof SelectionHistoryRepository
+                  ? turns.readForContext(conversation)
+                  : null;
+          return positioned == null || positioned.isEmpty() ? turns.read(conversation) : positioned;
+        };
     this.readLegacyMemory = id -> memory.get(id);
     this.rememberInput = (id, messages) -> memory.add(id, messages);
     this.rememberOutput = (id, message) -> memory.add(id, message);
@@ -219,7 +227,10 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
               && !dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.hasHistoryReference(
                   modelMetadata)
               && entry.timestamp() != null) {
-            var previousTurn = timeline.floorEntry(entry.timestamp().toInstant());
+            var previousTurn =
+                entry.timestamp() == null
+                    ? null
+                    : timeline.floorEntry(entry.timestamp().toInstant());
             if (previousTurn != null && ambiguousProtocolTimes.contains(previousTurn.getKey()))
               throw new IllegalStateException("Model message persistence rejected");
             var savedTurn = previousTurn == null ? null : previousTurn.getValue();
@@ -284,13 +295,14 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
               .throughSequence();
       for (int i = 0; i < history.size(); i++) {
         var turn = history.get(i);
+        long ordinal = contextOrdinal(turn, i);
         if (owner != null && owner.runId().equals(turn.runId())) continue;
         if (cancelled.hides(turn.runId())) continue;
         if (turn.request() != null && !turn.request().isBlank())
           messages.add(
               sourced(
                   new UserMessage(turn.request()),
-                  i * 3L + 1,
+                  ordinal * 3L + 1,
                   "turn:" + turn.runId() + ":request"));
         var runSummary = summaries.read(ConversationSummaryRepository.runKey(id, turn.runId()));
         if (!runSummary.summary().isBlank())
@@ -298,7 +310,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
               historical(
                   runObservations(
                       ConversationSummaryRepository.runKey(id, turn.runId()), runSummary),
-                  i * 3L + 2));
+                  ordinal * 3L + 2));
         if ((turn.assistantMessage() != null && !turn.assistantMessage().isBlank())
             || dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.hasHistoryReference(
                 turn.metadata())) {
@@ -309,13 +321,13 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
               sourced(
                   restore(
                       owner,
-                      i * 3L + 3 > through ? turn.metadata() : Map.of(),
+                      ordinal * 3L + 3 > through ? turn.metadata() : Map.of(),
                       "assistant",
                       AssistantMessage.builder()
                           .content(java.util.Objects.toString(turn.assistantMessage(), ""))
                           .properties(properties)
                           .build()),
-                  i * 3L + 3,
+                  ordinal * 3L + 3,
                   "turn:" + turn.runId() + ":assistant"));
         }
       }
@@ -364,6 +376,17 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
       java.util.Map<Long, Message> messages,
       ModelMessagePayloadStore.HistoryReplayGrant grant) {}
 
+  private static long contextOrdinal(ConversationTurnStore.Turn turn, int fallback) {
+    String ordinal = turn.metadata().get(ConversationTurnStore.CONTEXT_ORDINAL);
+    try {
+      long value = ordinal == null ? fallback : Long.parseLong(ordinal);
+      if (value < 0 || value > (Long.MAX_VALUE - 3) / 3) throw new NumberFormatException();
+      return value;
+    } catch (NumberFormatException malformed) {
+      throw new ContextCompressionException(ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
+    }
+  }
+
   private void requireSourceCoverage(
       String conversation,
       Prompt prompt,
@@ -402,8 +425,15 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
       if (last < needed)
         throw new ContextCompressionException(
             ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
-    } else if (legacy > 0 && turns.size() < (legacy - 1) / 3 + 1)
-      throw new ContextCompressionException(ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
+    } else {
+      for (int index = 0; index < turns.size(); index++)
+        if (contextOrdinal(turns.get(index), index) != index)
+          throw new ContextCompressionException(
+              ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
+      if (legacy > 0 && turns.size() < (legacy - 1) / 3 + 1)
+        throw new ContextCompressionException(
+            ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
+    }
   }
 
   private AssistantMessage runObservations(String key, ConversationSummary summary) {
