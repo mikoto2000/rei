@@ -919,4 +919,70 @@ public class ImplementationWorkflowTest {
     }
     git.refs(base, base);
   }
+
+  @Test
+  void stopWithMissingEvidenceClosesAdmissionAndPreservesGap() throws Exception {
+    var approval = approved();
+    var missing = root.resolve("proof/implementation-"+request+".2");
+    var backup = Files.move(missing,missing.resolveSibling("old"));
+    var stop = cli(0,"cancel");
+    assertThat(stop.path("stopped").asBoolean()).isTrue();
+    assertThat(stop.path("stop").asText()).isEqualTo("CONFIRMED");
+    assertThat(stop.has("spec")).isFalse();
+    assertThat(missing).doesNotExist();
+    Files.move(backup,missing);
+    cli(3,"run",approval);
+    assertThat(cli(0,"cancel").path("stop").asText()).isEqualTo("CONFIRMED");
+    assertThat(calls.get()).isZero();
+  }
+
+  @Test
+  void cancelledWithLostReceiptCanBePresentedAgain() throws Exception {
+    var approval = approved();
+    c.sql("CREATE TRIGGER block_stop BEFORE INSERT ON implementation_events WHEN NEW.state='STOPPED' BEGIN SELECT RAISE(ABORT,'lost'); END").update();
+    assertThat(cli(0,"cancel").path("stop").asText()).isEqualTo("CONFIRMED");
+    c.sql("DROP TRIGGER block_stop").update();
+    cli(3,"run",approval);
+    cli(0,"cancel");
+    cli(0,"cancel");
+    assertThat(c.sql("SELECT count(*) FROM implementation_events WHERE state='STOPPED'").query(Integer.class).single()).isOne();
+    assertThat(calls.get()).isZero();
+  }
+
+  @Test
+  void observedExpiryCannotBeRolledBack() throws Exception {
+    var approval = approved();
+    var previous = clock;
+    clock = Clock.fixed(java.time.Instant.ofEpochMilli(host.expires()), java.time.ZoneOffset.UTC);
+    assertThat(cli(0,"status").path("current").asText()).isEqualTo("HELD");
+    clock = previous;
+    boot.close();
+    boot = new ParentBoot(db,new PersistentCheckpointRepository(data,new CheckpointProperties()).parentOrigin(),root.resolve("proof"));
+    cli(3,"run",approval);
+    cli(0,"cancel");
+    assertThat(calls.get()).isZero();
+  }
+
+  boolean omitBasis;
+  @Test
+  void unsupportedEvaluationNeedsAnAnchor() throws Exception {
+    tested();
+    omitBasis=true;
+    var result = cli(0,"evaluate",artifact);
+    assertThat(result.path("assessment").path("passed").asBoolean()).isFalse();
+    cli(3,"accept",artifact,result.get("evaluation").asText());
+    cli(0,"reject",artifact,result.get("evaluation").asText());
+    git.refs(base,base);
+  }
+
+  @Test
+  void nextRevisionCannotClaimRejectedRepository() throws Exception {
+    verdict="FAILED";
+    tested();
+    var evaluation=cli(0,"evaluate",artifact).get("evaluation").asText();
+    cli(0,"reject",artifact,evaluation);
+    revision=2;
+    cli(6,"request",spec());
+    assertThat(calls.get()).isEqualTo(2);
+  }
 }
