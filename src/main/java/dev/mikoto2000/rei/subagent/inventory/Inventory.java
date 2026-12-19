@@ -16,6 +16,7 @@ record Inventory(
     Map<String, Long> metrics,
     List<String> missing,
     List<String> holds,
+    Map<String, UsageInventory.Summary> accounting,
     Map<String, Comparison> comparison) {
   static Inventory assess(
       Connection db, int version, Map<String, String> media, java.util.Set<String> issues)
@@ -37,6 +38,7 @@ record Inventory(
         "pristine",
         "SELECT pristine FROM S.delegation_rollout_origin WHERE singleton=1 AND pristine IN (0,1)");
     facts.authority();
+    var accounting = new UsageInventory().collect(db, facts.values, facts.missing);
     facts.snapshots();
     facts.history();
     facts.compareWitnesses(issues);
@@ -53,8 +55,9 @@ record Inventory(
     if (version < 37 || facts.missing.contains("legacyAllPlan")) reasons.add("ALL_PLAN");
     facts.flag(reasons, "ALL_PLAN", "legacyAllPlan");
     facts.flag(reasons, "REGISTRATION_REVIEW", "multiRegistrationScopes");
+    if (accounting.containsKey("HOST")) reasons.add("HOST_INDEPENDENT_EVIDENCE");
     facts.flag(reasons, "HOST_INDEPENDENT_EVIDENCE", "hostCalls");
-    facts.flag(reasons, "JOURNAL", "journalConflicts");
+    facts.flag(reasons, "JOURNAL", "journalConflicts", "missingJournals", "unattributedJournals");
     facts.flag(reasons, "BILLING_SCOPE", "legacyAttributed", "legacyScopes", "deniedScopes");
     facts.flag(
         reasons,
@@ -116,6 +119,7 @@ record Inventory(
         facts.values,
         List.copyOf(facts.missing),
         List.copyOf(reasons),
+        accounting,
         Comparison.routes(bound, candidate));
   }
 
@@ -198,19 +202,6 @@ record Inventory(
           GROUP BY exposure_scope HAVING count(DISTINCT registration)>1)
           """);
       measure(
-          "journalConflicts",
-          """
-          SELECT count(*) FROM S.delegation_operations o JOIN S.delegation_attempts a ON o.attempt_id=a.id
-          LEFT JOIN S.delegation_cli_processes x ON x.operation=o.id
-          LEFT JOIN S.delegation_claude_processes y ON y.operation=o.id
-          LEFT JOIN S.delegation_copilot_sessions c ON c.operation=o.id
-          LEFT JOIN S.delegation_app_sessions p ON p.operation=o.id
-          WHERE (x.operation IS NOT NULL AND a.plan_ref NOT LIKE 'cli-v1:%')
-             OR (y.operation IS NOT NULL AND a.plan_ref NOT LIKE 'claude-v1:%')
-             OR (c.operation IS NOT NULL AND a.plan_ref NOT LIKE 'copilot-v1:%')
-             OR (p.operation IS NOT NULL AND a.plan_ref NOT LIKE 'app-v1:%')
-          """);
-      measure(
           "operationUsageMissing",
           "SELECT count(*) FROM S.delegation_operations WHERE observed_tokens IS NULL");
       measure("operationSubtotal", "SELECT sum(observed_tokens) FROM S.delegation_operations");
@@ -218,34 +209,6 @@ record Inventory(
       measure(
           "operationGaps",
           "SELECT count(*) FROM S.delegation_operations o LEFT JOIN S.delegation_attempts a ON o.attempt_id=a.id WHERE a.id IS NULL OR o.epoch>a.epoch");
-      measure(
-          "unknownUsage",
-          """
-          SELECT count(*) FROM S.delegation_operations o LEFT JOIN S.delegation_attempts a ON a.id=o.attempt_id
-          WHERE o.observed_tokens IS NULL OR a.plan_ref LIKE 'copilot-v1:%'
-          OR a.plan_ref LIKE 'cli-v1:%' OR a.plan_ref LIKE 'claude-v1:%' OR a.plan_ref LIKE 'app-v1:source:%'
-          """);
-      measure(
-          "observedSubtotal",
-          """
-          SELECT sum(CASE
-            WHEN a.plan_ref LIKE 'cli-v1:%' THEN x.subtotal
-            WHEN a.plan_ref LIKE 'claude-v1:%' THEN y.subtotal
-            WHEN a.plan_ref LIKE 'copilot-v1:%' THEN c.observed_tokens
-            WHEN a.plan_ref LIKE 'app-v1:%' THEN p.observed_tokens
-            ELSE o.observed_tokens END)
-          FROM S.delegation_operations o JOIN S.delegation_attempts a ON a.id=o.attempt_id
-          LEFT JOIN S.delegation_cli_processes x ON x.operation=o.id
-          LEFT JOIN S.delegation_claude_processes y ON y.operation=o.id
-          LEFT JOIN S.delegation_copilot_sessions c ON c.operation=o.id
-          LEFT JOIN S.delegation_app_sessions p ON p.operation=o.id
-          """);
-      measure(
-          "unconfirmedExternal",
-          """
-          SELECT count(*) FROM S.delegation_operations o LEFT JOIN S.delegation_copilot_sessions c ON c.operation=o.id
-           WHERE o.state='POSSIBLE' OR (CASE WHEN json_valid(c.usage_samples) THEN json_type(c.usage_samples,'$.afterClose') END) IS NOT NULL
-          """);
       measure("possible", "SELECT count(*) FROM S.delegation_operations WHERE state='POSSIBLE'");
       measure("terminal", "SELECT count(*) FROM S.delegation_operations WHERE state='TERMINAL'");
       measure(

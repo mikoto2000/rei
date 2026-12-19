@@ -626,4 +626,80 @@ class InventoryTest {
         .isEqualTo(5);
     assertThat(Files.readString(file)).isEqualTo("not-a-database");
   }
+
+  private Path usage() throws Exception {
+    return storage(
+        "INSERT INTO delegation_exposure VALUES('scope',1,0)",
+        """
+        INSERT INTO delegation_attempts(id,project,session,principal,admission,digest,plan_ref,snapshot_ref,snapshot_digest,
+        profile_revision,registration,model,exposure_scope,deadline,payload_digests,binding_digest,state,epoch)
+        SELECT name,'project','session','actor',name,'digest',name,'missing','bad',
+        'revision','reg','model','scope',100,'[]','bind','UNKNOWN',1
+        FROM (SELECT 'cli-v1:a' AS name UNION ALL SELECT 'app-v1:b' UNION ALL SELECT 'copilot-v1:c'
+        UNION ALL SELECT 'app-v1:source:d' UNION ALL SELECT 'review-v1:e' UNION ALL SELECT 'claude-v1:f')
+        """,
+        """
+        INSERT INTO delegation_operations VALUES
+        ('a','cli-v1:a',1,1,'x',1,'POSSIBLE',NULL,NULL,NULL),
+        ('b','app-v1:b',1,1,'x',1,'TERMINAL','raw',7,NULL),
+        ('c','copilot-v1:c',1,1,'x',1,'TERMINAL','raw',9,NULL),
+        ('d','app-v1:source:d',1,1,'x',1,'TERMINAL','raw',NULL,NULL),
+        ('child','app-v1:source:d',2,1,'x',1,'TERMINAL','raw',5,NULL),
+        ('e','review-v1:e',1,1,'x',1,'TERMINAL','raw',3,NULL),
+        ('f','claude-v1:f',1,1,'x',1,'TERMINAL','raw',NULL,NULL)
+        """,
+        "INSERT INTO delegation_app_sessions(operation,instance,stage,observed_tokens) VALUES('d','one','LAUNCH',70)",
+        "INSERT INTO delegation_copilot_sessions(operation,instance,session,client_turn,stage,observed_tokens,usage_samples) VALUES('c','two','s','t','LAUNCH',9,'{\"afterClose\":{}}')",
+        "INSERT INTO delegation_claude_processes(operation,instance) VALUES('f','three')");
+  }
+
+  @Test
+  void distinguishesAbsentJournalAbsentSampleAndUnconfirmedExposure() throws Exception {
+    Path copy = usage();
+    seal(copy, 40);
+    var before = fingerprint(copy);
+    var data = report(copy, 40);
+    var m = data.path("metrics");
+    assertThat(m.path("observedSubtotal").asLong(-1)).isEqualTo(89);
+    assertThat(m.path("missingJournals").asLong(-1)).isEqualTo(2);
+    assertThat(m.path("usageUnreported").asLong(-1)).isOne();
+    assertThat(m.path("unconfirmedExternal").asLong(-1)).isEqualTo(2);
+    assertThat(m.path("unknownUsage").asLong(-1)).isEqualTo(5);
+    assertThat(data.at("/accounting/APP/observedSubtotal").asLong(-1)).isEqualTo(7);
+    assertThat(data.at("/accounting/HOST/observedSubtotal").asLong(-1)).isEqualTo(70);
+    assertThat(data.at("/accounting/HOST/unknownUsage").asLong(-1)).isOne();
+    assertThat(data.at("/accounting/HOST/exposure").asText()).isEqualTo("UNVERIFIED");
+    assertThat(data.at("/accounting/CLAUDE/observedSubtotal").isNumber()).isFalse();
+    assertThat(data.at("/accounting/COPILOT/unknownUsage").asLong(-1)).isOne();
+    assertThat(data.at("/accounting/HTTP/observedSubtotal").asLong(-1)).isEqualTo(3);
+    assertThat(data.path("holds").toString()).contains("JOURNAL", "HOST_INDEPENDENT_EVIDENCE");
+    assertThat(fingerprint(copy)).isEqualTo(before);
+  }
+
+  @Test
+  void absentTableDoesNotEraseOtherBackendsOrMeanZero() throws Exception {
+    var copy = usage();
+    sql(copy.resolve("storage.db"), "DROP TABLE delegation_claude_processes");
+    seal(copy, 40);
+    var data = report(copy, 40);
+    assertThat(data.at("/metrics/observedSubtotal").asInt(-1)).isEqualTo(89);
+    assertThat(data.path("missing").toString()).contains("CLAUDE");
+    assertThat(data.at("/accounting/CLAUDE/missingJournals").isNumber()).isFalse();
+    assertThat(data.at("/accounting/CLAUDE/usageUnreported").isNumber()).isFalse();
+    assertThat(data.at("/metrics/usageUnreported").isMissingNode()).isTrue();
+  }
+
+  @Test
+  void foreignAndOrphanJournalsCannotAuthenticateAnObservation() throws Exception {
+    var copy = usage();
+    sql(
+        copy.resolve("storage.db"),
+        "INSERT INTO delegation_cli_processes(operation,instance,subtotal) VALUES('e','bad',777),('lost','orphan',999)");
+    seal(copy, 40);
+    var data = report(copy, 40);
+    assertThat(data.at("/metrics/unattributedJournals").asInt(-1)).isEqualTo(2);
+    assertThat(data.at("/metrics/observedSubtotal").asInt(-1)).isEqualTo(86);
+    assertThat(data.at("/metrics/operationSubtotal").asInt(-1)).isEqualTo(24);
+    assertThat(data.path("holds").toString()).contains("JOURNAL");
+  }
 }
