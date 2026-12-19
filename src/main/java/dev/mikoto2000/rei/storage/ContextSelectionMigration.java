@@ -22,6 +22,21 @@ final class ContextSelectionMigration {
       sql.execute(
           "CREATE TABLE IF NOT EXISTS context_selection_legacy(path TEXT PRIMARY KEY,sha256 TEXT NOT NULL,legacy_through INTEGER NOT NULL,scope TEXT,status TEXT NOT NULL)");
     }
+    var available = summaryFiles(root);
+    try (var sql = db.createStatement();
+        var rows = sql.executeQuery("SELECT path FROM context_selection_legacy")) {
+      while (rows.next()) {
+        Path source = root.resolve(rows.getString(1)).normalize();
+        if (!source.startsWith(root))
+          throw new IOException("Unsafe legacy selection inventory path");
+        available.add(source);
+      }
+    }
+    if (available.isEmpty()) {
+      ContextSourceReconciliation.apply(db, root, java.util.Map.of());
+      verify(db);
+      return;
+    }
     var known = new HashSet<String>();
     try (var sql = db.createStatement();
         var rows = sql.executeQuery("SELECT session_id FROM sessions")) {
@@ -38,16 +53,20 @@ final class ContextSelectionMigration {
         }
       }
     }
-    var keys = new HashSet<>(known);
     var scopes = new java.util.HashMap<String, ContextSourceReconciliation.Scope>();
     for (String conversation : known) {
-      scopes.put(conversation, new ContextSourceReconciliation.Scope(conversation, "turn", "", ""));
-      scopes.put(
+      remember(
+          root,
+          available,
+          scopes,
+          conversation,
+          new ContextSourceReconciliation.Scope(conversation, "turn", "", ""));
+      remember(
+          root,
+          available,
+          scopes,
           conversation + "/log",
           new ContextSourceReconciliation.Scope(conversation, "log", "", ""));
-    }
-    for (String conversation : known) {
-      keys.add(conversation + "/log");
       String project = StorageObjectRegistry.scope(conversation);
       String key = StorageObjectRegistry.key(conversation);
       try (var query =
@@ -58,36 +77,80 @@ final class ContextSelectionMigration {
         try (var rows = query.executeQuery()) {
           while (rows.next()) {
             String run = rows.getString(1);
-            keys.add(conversation + "/run/" + run);
-            scopes.put(
+            remember(
+                root,
+                available,
+                scopes,
                 conversation + "/run/" + run,
                 new ContextSourceReconciliation.Scope(conversation, "run", run, ""));
             if (Set.of("FAILED", "CANCELLED").contains(rows.getString(2))) {
-              scopes.put(
+              remember(
+                  root,
+                  available,
+                  scopes,
                   dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(conversation, run),
                   new ContextSourceReconciliation.Scope(conversation, "turn", "", run));
-              scopes.put(
+              remember(
+                  root,
+                  available,
+                  scopes,
                   dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(
                       conversation + "/log", run),
                   new ContextSourceReconciliation.Scope(conversation, "log", "", run));
-              keys.add(
-                  dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(conversation, run));
-              keys.add(
-                  dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(
-                      conversation + "/log", run));
             }
           }
         }
       }
     }
-    inventory(db, root, root.resolve("state/context/summaries"), keys);
+    inventory(db, root, root.resolve("state/context/summaries"), scopes.keySet());
     if (Files.isDirectory(projects, LinkOption.NOFOLLOW_LINKS)) {
       try (var dirs = Files.newDirectoryStream(projects)) {
-        for (Path dir : dirs) inventory(db, root, dir.resolve("state/context/summaries"), keys);
+        for (Path dir : dirs)
+          inventory(db, root, dir.resolve("state/context/summaries"), scopes.keySet());
       }
     }
     ContextSourceReconciliation.apply(db, root, scopes);
     verify(db);
+  }
+
+  private static void remember(
+      Path root,
+      Set<Path> available,
+      java.util.Map<String, ContextSourceReconciliation.Scope> scopes,
+      String key,
+      ContextSourceReconciliation.Scope scope) {
+    String project = StorageObjectRegistry.scope(key);
+    Path directory =
+        (project.isEmpty() ? root : root.resolve("projects").resolve(project))
+            .resolve("state/context/summaries");
+    if (available.contains(directory.resolve(StorageObjectRegistry.key(key) + ".json")))
+      scopes.put(key, scope);
+  }
+
+  private static Set<Path> summaryFiles(Path root) throws IOException {
+    var files = new HashSet<Path>();
+    summaryFiles(root.resolve("state/context/summaries"), files);
+    Path projects = root.resolve("projects");
+    if (Files.isDirectory(projects, LinkOption.NOFOLLOW_LINKS)) {
+      try (var directories = Files.newDirectoryStream(projects)) {
+        for (Path directory : directories) {
+          StorageBackup.requireSafePath(directory);
+          summaryFiles(directory.resolve("state/context/summaries"), files);
+        }
+      }
+    }
+    return files;
+  }
+
+  private static void summaryFiles(Path directory, Set<Path> result) throws IOException {
+    StorageBackup.requireSafePath(directory);
+    if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return;
+    try (var files = Files.newDirectoryStream(directory, "*.json")) {
+      for (Path file : files) {
+        StorageBackup.requireSafePath(file);
+        result.add(file);
+      }
+    }
   }
 
   private static void discoverLogs(Path directory, Set<String> known) throws IOException {
