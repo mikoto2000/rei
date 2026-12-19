@@ -1,15 +1,13 @@
 package dev.mikoto2000.rei.storage;
 
 import dev.mikoto2000.rei.context.CancelledTaskHistory;
-import dev.mikoto2000.rei.conversation.ConversationLogEntry;
-import dev.mikoto2000.rei.conversation.ConversationLogStore;
+import dev.mikoto2000.rei.context.ContextLogHistory;
 import dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -54,7 +52,7 @@ final class ContextSourceReconciliation {
         var attempts = new ArrayList<CancelledTaskHistory.Attempt>();
         for (var turn : turns) {
           var value = turn.value();
-          if (ConversationLogStore.BEHAVIOR_NOTIFICATION.equals(value.path("source").asText()))
+          if (ContextLogHistory.BEHAVIOR_NOTIFICATION.equals(value.path("source").asText()))
             continue;
           var time = value.get("createdAt");
           attempts.add(
@@ -126,7 +124,11 @@ final class ContextSourceReconciliation {
       throws SQLException, IOException {
     long expected = 0;
     for (var turn : turns) {
-      long position = Math.addExact(Math.multiplyExact(turn.ordinal(), 3), 1);
+      if (turn.ordinal() < 0 || turn.ordinal() > (Long.MAX_VALUE - 3) / 3) {
+        gaps.add(new Gap(0, "turn", "INVALID_TURN_ORDINAL"));
+        continue;
+      }
+      long position = turn.ordinal() * 3 + 1;
       if (turn.ordinal() != expected)
         gaps.add(new Gap(expected * 3 + 1, "turn:" + expected, "MISSING_TURN_ORDINAL"));
       expected = turn.ordinal() + 1;
@@ -173,11 +175,9 @@ final class ContextSourceReconciliation {
             .resolve("conversations");
     StorageBackup.requireSafePath(directory);
     // Use the ordinary reader's ordering, legacy sequence allocation and malformed-line policy.
-    var logs =
-        new ConversationLogStore(directory, Clock.systemUTC(), StorageDatabase.JSON)
-            .readConversation(scope.conversation());
+    var logs = ContextLogHistory.read(directory, scope.conversation(), StorageDatabase.JSON);
     long expected = 1;
-    var byRun = new HashMap<String, List<ConversationLogEntry>>();
+    var byRun = new HashMap<String, List<ContextLogHistory.Row>>();
     var hiddenAt = visibility.indexedTimestampFilter();
     var completed =
         turns.stream()
@@ -185,13 +185,17 @@ final class ContextSourceReconciliation {
             .map(t -> t.value().path("runId").asText())
             .collect(java.util.stream.Collectors.toSet());
     for (var row : logs) {
-      long position = Math.addExact(Math.multiplyExact(row.sequence(), 3), 1);
+      if (row.sequence() > (Long.MAX_VALUE - 3) / 3) {
+        gaps.add(new Gap(0, "log", "INVALID_LOG_SEQUENCE"));
+        continue;
+      }
+      long position = row.sequence() * 3 + 1;
       if (position > required) break;
       if (row.sequence() != expected)
         gaps.add(new Gap(expected * 3 + 1, "log:" + expected, "MISSING_OR_DUPLICATE_LOG_SEQUENCE"));
       expected = row.sequence() + 1;
       String run = row.metadata().get(ModelMessagePayloadStore.HISTORY_RUN);
-      if (ConversationLogStore.PROTOCOL_SPEAKER.equals(row.speaker())) {
+      if (ContextLogHistory.PROTOCOL_SPEAKER.equals(row.speaker())) {
         if (run != null) byRun.computeIfAbsent(run, ignored -> new ArrayList<>()).add(row);
         if (run == null || visibility.hides(run) || !completed.contains(run)) continue;
         String reason =
@@ -204,26 +208,39 @@ final class ContextSourceReconciliation {
                 row.metadata());
         if (reason != null) gaps.add(new Gap(position, "log:" + row.sequence(), reason));
       } else if (hiddenAt.test(row.timestamp() == null ? null : row.timestamp().toInstant())
-          && !ConversationLogStore.BEHAVIOR_NOTIFICATION.equals(row.source())) {
+          && !ContextLogHistory.BEHAVIOR_NOTIFICATION.equals(row.source())) {
         // Archived display records are deliberately absent from automatic context.
         continue;
       }
     }
     if (required >= expected * 3 + 1)
       gaps.add(new Gap(expected * 3 + 1, "log:" + expected, "MISSING_LOG_RANGE"));
+    var nativeRuns = new java.util.HashSet<String>();
     for (var turn : turns) {
       String run = turn.value().path("runId").asText();
-      if (visibility.hides(run)) continue;
+      if (visibility.hides(run) || !"COMPLETED".equals(turn.value().path("status").asText()))
+        continue;
       var metadata = metadata(turn.value().path("metadata"));
-      if (!metadata.containsKey(ConversationLogStore.PROTOCOL_VERSION)) continue;
+      if (java.util.Set.of(
+              ContextLogHistory.PROTOCOL_VERSION,
+              ContextLogHistory.PROTOCOL_FIRST,
+              ContextLogHistory.PROTOCOL_LAST,
+              ContextLogHistory.PROTOCOL_COUNT)
+          .stream()
+          .noneMatch(metadata::containsKey)) continue;
+      if (!nativeRuns.add(run)) gaps.add(new Gap(0, "run:" + run, "DUPLICATE_PROTOCOL_RUN"));
       try {
-        long first = Long.parseLong(metadata.get(ConversationLogStore.PROTOCOL_FIRST));
-        long last = Long.parseLong(metadata.get(ConversationLogStore.PROTOCOL_LAST));
-        int count = Integer.parseInt(metadata.get(ConversationLogStore.PROTOCOL_COUNT));
+        long first = Long.parseLong(metadata.get(ContextLogHistory.PROTOCOL_FIRST));
+        long last = Long.parseLong(metadata.get(ContextLogHistory.PROTOCOL_LAST));
+        int count = Integer.parseInt(metadata.get(ContextLogHistory.PROTOCOL_COUNT));
         if (first <= 0
+            || first > (Long.MAX_VALUE - 3) / 3
+            || last > (Long.MAX_VALUE - 3) / 3
+            || !run.equals(metadata.get(ModelMessagePayloadStore.HISTORY_RUN))
+            || metadata.getOrDefault(ModelMessagePayloadStore.HISTORY_ENDPOINT, "").isBlank()
             || last < first
             || count < 1
-            || !"1".equals(metadata.get(ConversationLogStore.PROTOCOL_VERSION)))
+            || !"1".equals(metadata.get(ContextLogHistory.PROTOCOL_VERSION)))
           throw new NumberFormatException();
         if (first * 3 + 1 > required) continue;
         var rows = byRun.getOrDefault(run, List.of());

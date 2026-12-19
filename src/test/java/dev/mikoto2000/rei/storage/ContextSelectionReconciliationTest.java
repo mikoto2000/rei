@@ -141,6 +141,83 @@ class ContextSelectionReconciliationTest {
     }
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"FAILED", "CANCELLED"})
+  void archivedMissingProtocolDoesNotBecomeAVisibleSourceGap(String terminal) throws Exception {
+    session();
+    summary("chat/log", 10);
+    var turns = new ConversationTurnStore(root);
+    var archived = new AgentRunContext("archived", "chat", root);
+    var time = Instant.parse("2026-01-01T00:00:00Z");
+    turns.start(archived, "archived request", time);
+    turns.finish(archived, ConversationTurnStore.Status.valueOf(terminal), "archived display");
+    var later = new AgentRunContext("later", "chat", root);
+    turns.start(later, "visible request", time.plusSeconds(1));
+    turns.finish(later, ConversationTurnStore.Status.COMPLETED, "visible response");
+    var logs =
+        new dev.mikoto2000.rei.conversation.ConversationLogStore(
+            root.resolve("conversations"),
+            java.time.Clock.fixed(time.plusSeconds(2), java.time.ZoneOffset.UTC),
+            StorageDatabase.JSON);
+    var reference =
+        java.util.Map.of(
+            "rei.modelMessage.id",
+            "missing-payload",
+            "rei.modelMessage.sha256",
+            "a".repeat(64),
+            "rei.modelMessage.historyOwner",
+            "archived-owner",
+            "rei.modelMessage.run",
+            "archived",
+            "rei.modelMessage.role",
+            "assistant");
+    var manifest = logs.appendProtocolHistory("chat", "archived", java.util.List.of(reference));
+    turns.recordMetadata(archived, manifest);
+    logs.append("chat", "user", "visible request");
+    logs.append("chat", "assistant", "visible response");
+    try (var gate = new StorageMigrationCoordinator(root)) {
+      gate.prepare();
+      assertThat(audit("chat/log")).isEqualTo("[]");
+      assertThat(state("chat/log")).isEqualTo("PENDING:10");
+      assertThat(new StorageDatabase(root).contextSelectionSourceThrough("chat/log"))
+          .isEqualTo(Long.MAX_VALUE);
+    }
+  }
+
+  @Test
+  void successfulCursorAndRebuildProgressCommitTogetherWithoutCopyingTheOldTarget()
+      throws Exception {
+    seedTurns();
+    try (var gate = new StorageMigrationCoordinator(root)) {
+      gate.prepare();
+      var db = new StorageDatabase(root);
+      assertThat(db.contextSelection("chat")).isNull();
+      assertThat(state("chat")).isEqualTo("PENDING:9");
+      db.commitContextSelection(
+          "chat",
+          0,
+          1,
+          3,
+          "{\"scope\":\"chat\",\"revision\":1,\"throughSequence\":3}",
+          "unused",
+          "PARTIAL",
+          java.util.Map.of(),
+          () -> {});
+      assertThat(state("chat")).isEqualTo("PARTIAL:9");
+      db.commitContextSelection(
+          "chat",
+          1,
+          2,
+          9,
+          "{\"scope\":\"chat\",\"revision\":2,\"throughSequence\":9}",
+          "unused",
+          "COMPLETE",
+          java.util.Map.of(),
+          () -> {});
+      assertThat(state("chat")).isEqualTo("COMPLETE:9");
+    }
+  }
+
   private void seedTurns() throws Exception {
     session();
     summary("chat", 9);

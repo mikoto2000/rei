@@ -66,6 +66,47 @@ class LegacySelectionCoverageTest {
     }
   }
 
+  @Test
+  void deletingAConcreteTurnAfterProjectionStopsTheRealHistoryEntryWithoutCursorProgress()
+      throws Exception {
+    try (var gate = new StorageMigrationCoordinator(root)) {
+      gate.prepare();
+      var turns = new dev.mikoto2000.rei.conversation.SqliteConversationTurnStore(root);
+      for (int index = 0; index < 3; index++) {
+        var owner =
+            new dev.mikoto2000.rei.core.chat.AgentRunContext("run" + index, "conversation", root);
+        turns.start(
+            owner, "request" + index, Instant.parse("2026-01-01T00:00:00Z").plusSeconds(index));
+        turns.finish(owner, ConversationTurnStore.Status.COMPLETED, "answer" + index);
+      }
+      var repository = ContextCompressionConfiguration.selectedRepository(root);
+      var advisor =
+          new ContextHistoryAdvisor(
+              turns, WindowedConversationMemory.builder().build(), repository);
+      var request =
+          ChatClientRequest.builder()
+              .prompt(new Prompt("current"))
+              .context(
+                  Map.of(
+                      org.springframework.ai.chat.client.advisor.api.MemoryAdvisor.CONVERSATION_ID,
+                      "conversation"))
+              .build();
+      assertThat(advisor.before(request, null).prompt().getContents())
+          .contains("request0", "request1", "request2");
+      new dev.mikoto2000.rei.storage.StorageDatabase(root)
+          .transaction(db -> {
+            try (var q = db.createStatement()) {
+              q.execute("DELETE FROM turns WHERE ordinal=1");
+            }
+            return null;
+          });
+      assertThatThrownBy(() -> advisor.before(request, null))
+          .isInstanceOf(IllegalStateException.class)
+          .hasStackTraceContaining("source is missing at ordinal 1");
+      assertThat(repository.snapshot("conversation").throughSequence()).isZero();
+    }
+  }
+
   private static ConversationLogEntry entry(long sequence, String speaker, String text) {
     return new ConversationLogEntry(
         "conversation",

@@ -133,6 +133,13 @@ final class ContextSelectionStorage {
       update.setString(4, scope);
       update.executeUpdate();
     }
+    try (var update =
+        db.prepareStatement(
+            "UPDATE context_selection_rebuild SET state=CASE WHEN ?>=required_through THEN 'COMPLETE' ELSE 'PARTIAL' END WHERE scope=? AND gaps='[]'")) {
+      update.setLong(1, through);
+      update.setString(2, scope);
+      update.executeUpdate();
+    }
     try (var delete =
         db.prepareStatement(
             "DELETE FROM object_references WHERE kind='CONTEXT_SELECTION' AND owner=?")) {

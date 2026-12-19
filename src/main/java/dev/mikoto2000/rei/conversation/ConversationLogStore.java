@@ -22,11 +22,16 @@ import org.springframework.stereotype.Component;
 /** 会話ログの記録を保持し、後続の処理で参照できるようにする。 */
 @Component
 public class ConversationLogStore {
-  public static final String PROTOCOL_SPEAKER = "protocol";
-  public static final String PROTOCOL_VERSION = "rei.modelMessage.historyVersion";
-  public static final String PROTOCOL_FIRST = "rei.modelMessage.historyFirst";
-  public static final String PROTOCOL_LAST = "rei.modelMessage.historyLast";
-  public static final String PROTOCOL_COUNT = "rei.modelMessage.historyCount";
+  public static final String PROTOCOL_SPEAKER =
+      dev.mikoto2000.rei.context.ContextLogHistory.PROTOCOL_SPEAKER;
+  public static final String PROTOCOL_VERSION =
+      dev.mikoto2000.rei.context.ContextLogHistory.PROTOCOL_VERSION;
+  public static final String PROTOCOL_FIRST =
+      dev.mikoto2000.rei.context.ContextLogHistory.PROTOCOL_FIRST;
+  public static final String PROTOCOL_LAST =
+      dev.mikoto2000.rei.context.ContextLogHistory.PROTOCOL_LAST;
+  public static final String PROTOCOL_COUNT =
+      dev.mikoto2000.rei.context.ContextLogHistory.PROTOCOL_COUNT;
 
   /** Commit internal body-free pointers in the existing monotonic log sequence domain. */
   public java.util.Map<String, String> appendProtocolHistory(
@@ -163,7 +168,8 @@ public class ConversationLogStore {
   public ConversationLogStore(Path directory, Clock clock, ObjectMapper objectMapper) {
     this.directory = directory;
     this.clock = clock;
-    this.readEntry = line -> objectMapper.readValue(line, ConversationLogEntry.class);
+    this.readEntry =
+        line -> fromSource(dev.mikoto2000.rei.context.ContextLogHistory.parse(objectMapper, line));
     this.writeEntry = entry -> objectMapper.writeValueAsString(entry);
   }
 
@@ -253,7 +259,8 @@ public class ConversationLogStore {
   }
 
   /** 作業習慣通知。 */
-  public static final String BEHAVIOR_NOTIFICATION = "BEHAVIOR_NOTIFICATION";
+  public static final String BEHAVIOR_NOTIFICATION =
+      dev.mikoto2000.rei.context.ContextLogHistory.BEHAVIOR_NOTIFICATION;
 
   /**
    * 対象を特定できるよう、通知を探す。
@@ -439,24 +446,40 @@ public class ConversationLogStore {
           readDirectory(directoryFor(conversationId)).stream()
               .filter(entry -> conversationId.equals(entry.conversationId()))
               .toList();
-      var result = new ArrayList<ConversationLogEntry>();
-      long legacySequence = 0;
-      // Legacy records retain their established order and files. New appends always have explicit
-      // cursors.
-      for (var entry : entries)
-        if (entry.sequence() == 0)
-          result.add(
-              new ConversationLogEntry(
-                  entry.conversationId(),
-                  entry.scope(),
-                  entry.speaker(),
-                  entry.timestamp(),
-                  entry.content(),
-                  ++legacySequence));
-      entries.stream().filter(e -> e.sequence() > 0).forEach(result::add);
-      result.sort(Comparator.comparingLong(ConversationLogEntry::sequence));
-      return List.copyOf(result);
+      return dev.mikoto2000.rei.context.ContextLogHistory.normalize(
+              entries.stream().map(ConversationLogStore::toSource).toList(), conversationId)
+          .stream()
+          .map(ConversationLogStore::fromSource)
+          .toList();
     }
+  }
+
+  private static dev.mikoto2000.rei.context.ContextLogHistory.Row toSource(
+      ConversationLogEntry entry) {
+    return new dev.mikoto2000.rei.context.ContextLogHistory.Row(
+        entry.conversationId(),
+        entry.scope(),
+        entry.speaker(),
+        entry.timestamp(),
+        entry.content(),
+        entry.sequence(),
+        entry.source(),
+        entry.sourceId(),
+        entry.metadata());
+  }
+
+  private static ConversationLogEntry fromSource(
+      dev.mikoto2000.rei.context.ContextLogHistory.Row entry) {
+    return new ConversationLogEntry(
+        entry.conversationId(),
+        entry.scope(),
+        entry.speaker(),
+        entry.timestamp(),
+        entry.content(),
+        entry.sequence(),
+        entry.source(),
+        entry.sourceId(),
+        entry.metadata());
   }
 
   /**
@@ -469,7 +492,8 @@ public class ConversationLogStore {
     visitProject(projectId, entries::add);
     entries.sort(
         Comparator.comparing(
-            ConversationLogEntry::timestamp, Comparator.nullsFirst(Comparator.naturalOrder())));
+            ConversationLogEntry::timestamp,
+            dev.mikoto2000.rei.context.ContextLogHistory.timestampOrder()));
     return entries;
   }
 
@@ -578,7 +602,8 @@ public class ConversationLogStore {
     }
     entries.sort(
         Comparator.comparing(
-            ConversationLogEntry::timestamp, Comparator.nullsFirst(Comparator.naturalOrder())));
+            ConversationLogEntry::timestamp,
+            dev.mikoto2000.rei.context.ContextLogHistory.timestampOrder()));
     return entries;
   }
 
