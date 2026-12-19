@@ -41,6 +41,19 @@ response cannot advance the cursor. Expiry retains successful earlier chunks and
 the unresolved observation barrier. A different completed Run or a later assembly
 starts its own deadline; shared call/token budgets and retry backoff are unchanged.
 
+The same guard also crosses the selection-specific storage boundary. It is checked
+after the writer lock is acquired, after original-source rereading/verification,
+and immediately before the transaction calls the physical JDBC commit. Expiry
+after SQL rolls the whole transaction back; expiry before SQL leaves storage
+untouched. The timeout is preserved as `summary_timeout`, rather than reported as
+a successful save or a generic storage failure. IO is not forcibly interrupted,
+and an already-started physical commit is not undone.
+
+The existing ordinary selection commit and general transaction APIs are preserved.
+Only the deadline-bearing selection path requires the additive `GuardedCommit`
+capability, which the production SQLite adapter supplies. An older custom Commit
+adapter cannot silently discard a requested guard: that path fails before writing.
+
 A pending observation constrains the conversation compression cursor to its preceding
 position until that Run's target is processed. If source proof is incomplete, this is
 also a projection barrier: earlier complete conversation data can be processed and a

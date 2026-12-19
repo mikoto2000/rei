@@ -117,6 +117,34 @@ public final class StorageDatabase {
       String state,
       java.util.Map<String, String> conversations,
       Runnable verifySources) {
+    commitContextSelection(
+        scope,
+        expectedRevision,
+        revision,
+        through,
+        record,
+        legacyPath,
+        state,
+        conversations,
+        verifySources,
+        () -> {});
+  }
+
+  /**
+   * Selection-specific optional, repeatable validity guard. It must not perform storage work. Other
+   * transaction callers keep their original API.
+   */
+  public void commitContextSelection(
+      String scope,
+      long expectedRevision,
+      long revision,
+      long through,
+      String record,
+      String legacyPath,
+      String state,
+      java.util.Map<String, String> conversations,
+      Runnable verifySources,
+      Runnable beforeCommit) {
     new ContextSelectionStorage(this)
         .commit(
             scope,
@@ -127,7 +155,8 @@ public final class StorageDatabase {
             legacyPath,
             state,
             conversations,
-            verifySources);
+            verifySources,
+            beforeCommit);
   }
 
   /**
@@ -358,6 +387,10 @@ public final class StorageDatabase {
 
   /** データ保存の共通処理で用いる一連の更新を返す。 */
   public <T> T transaction(Work<T> work) {
+    return transactionGuarded(work, null);
+  }
+
+  <T> T transactionGuarded(Work<T> work, Runnable beforeCommit) {
     synchronized (state) {
       if (state.transaction)
         throw new IllegalStateException("Nested storage transactions are not supported");
@@ -373,6 +406,7 @@ public final class StorageDatabase {
             connection.setAutoCommit(false);
             requireCurrentSchema(connection);
             T result = work.run(connection);
+            if (beforeCommit != null) beforeCommit.run();
             connection.commit();
             return result;
           } catch (Exception | Error error) {

@@ -862,10 +862,14 @@ public class ContextAssembler {
                 previousSelection,
                 committing,
                 through,
-                () -> committing.forEach(verifySelectedSources));
+                () -> committing.forEach(verifySelectedSources),
+                deadline == null ? null : deadline::check);
           } else summaries.save(segment.key, summary);
         } catch (RuntimeException storage) {
           RunCancellation.propagate(storage);
+          if (storage instanceof ContextCompressionException classified
+              && classified.reason() == ContextCompressionException.Reason.TIMEOUT)
+            throw classified;
           throw ContextCompressionException.storageFailure(storage);
         }
       }

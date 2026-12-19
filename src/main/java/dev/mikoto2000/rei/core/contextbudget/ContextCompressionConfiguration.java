@@ -119,7 +119,7 @@ public class ContextCompressionConfiguration {
         root,
         db::contextSelection,
         db::legacyContextThrough,
-        db::commitContextSelection,
+        (SelectionHistoryRepository.GuardedCommit) db::commitContextSelection,
         db::contextSelectionSourceThrough);
   }
 

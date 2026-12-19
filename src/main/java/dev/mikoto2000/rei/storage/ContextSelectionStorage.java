@@ -110,22 +110,27 @@ final class ContextSelectionStorage {
       String legacyPath,
       String state,
       Map<String, String> conversations,
-      Runnable verifySources) {
+      Runnable verifySources,
+      Runnable beforeCommit) {
     database.withWriterLock(() -> {
+      if (beforeCommit != null) beforeCommit.run();
       verifySources.run();
-      database.transaction(db -> {
-        writeRecord(
-            db,
-            scope,
-            expectedRevision,
-            revision,
-            through,
-            record,
-            legacyPath,
-            state,
-            conversations);
-        return null;
-      });
+      if (beforeCommit != null) beforeCommit.run();
+      database.transactionGuarded(
+          db -> {
+            writeRecord(
+                db,
+                scope,
+                expectedRevision,
+                revision,
+                through,
+                record,
+                legacyPath,
+                state,
+                conversations);
+            return null;
+          },
+          beforeCommit);
     });
   }
 

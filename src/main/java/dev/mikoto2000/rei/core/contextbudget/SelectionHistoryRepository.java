@@ -28,6 +28,50 @@ public final class SelectionHistoryRepository extends ConversationSummaryReposit
         Runnable verifySources);
   }
 
+  /**
+   * Optional guarded commit capability; ordinary Commit lambdas retain their contract. The
+   * repeatable guard must be side-effect-free and is checked under the writer lock, after source
+   * verification, and immediately before physical commit.
+   */
+  @FunctionalInterface
+  public interface GuardedCommit extends Commit {
+    void saveGuarded(
+        String scope,
+        long expectedRevision,
+        long revision,
+        long through,
+        String record,
+        String legacyPath,
+        String state,
+        java.util.Map<String, String> sourceConversations,
+        Runnable verifySources,
+        Runnable beforeCommit);
+
+    @Override
+    default void save(
+        String scope,
+        long expectedRevision,
+        long revision,
+        long through,
+        String record,
+        String legacyPath,
+        String state,
+        java.util.Map<String, String> sourceConversations,
+        Runnable verifySources) {
+      saveGuarded(
+          scope,
+          expectedRevision,
+          revision,
+          through,
+          record,
+          legacyPath,
+          state,
+          sourceConversations,
+          verifySources,
+          () -> {});
+    }
+  }
+
   private final Path root;
 
   public SelectionHistoryRepository(
@@ -113,6 +157,16 @@ public final class SelectionHistoryRepository extends ConversationSummaryReposit
       List<ContextBlock> blocks,
       long through,
       Runnable verifySources) {
+    return commit(scope, expected, blocks, through, verifySources, null);
+  }
+
+  public ContextSelectionSnapshot commit(
+      String scope,
+      ContextSelectionSnapshot expected,
+      List<ContextBlock> blocks,
+      long through,
+      Runnable verifySources,
+      Runnable beforeCommit) {
     requireSourceRange(scope, through);
     if (!scope.equals(expected.scope()) || through <= expected.throughSequence())
       throw new IllegalArgumentException("Invalid selection cursor");
@@ -137,16 +191,32 @@ public final class SelectionHistoryRepository extends ConversationSummaryReposit
       conversations.put(ContextFiles.key(conversation), project);
     }
     try {
-      write.save(
-          scope,
-          expected.revision(),
-          next.revision(),
-          through,
-          JSON.writeValueAsString(next),
-          legacyPath(scope),
-          next.state(),
-          conversations,
-          verifySources);
+      String encoded = JSON.writeValueAsString(next);
+      if (beforeCommit != null) {
+        if (!(write instanceof GuardedCommit guarded))
+          throw new IllegalStateException("Selection storage does not support guarded commits");
+        guarded.saveGuarded(
+            scope,
+            expected.revision(),
+            next.revision(),
+            through,
+            encoded,
+            legacyPath(scope),
+            next.state(),
+            conversations,
+            verifySources,
+            beforeCommit);
+      } else
+        write.save(
+            scope,
+            expected.revision(),
+            next.revision(),
+            through,
+            encoded,
+            legacyPath(scope),
+            next.state(),
+            conversations,
+            verifySources);
     } catch (java.io.IOException error) {
       throw new IllegalStateException("Cannot persist original history selection", error);
     }

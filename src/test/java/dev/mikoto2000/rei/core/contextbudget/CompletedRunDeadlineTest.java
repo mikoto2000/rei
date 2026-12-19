@@ -28,6 +28,61 @@ import org.springframework.ai.openai.OpenAiChatOptions;
 @Tag("integration")
 class CompletedRunDeadlineTest {
   @TempDir Path root;
+  private String savingBoundary = "none";
+
+  @org.junit.jupiter.api.Test
+  void ordinarySqliteAndCustomCommitContractsRemainAvailable() throws Exception {
+    try (var gate = new StorageMigrationCoordinator(root)) {
+      gate.prepare();
+      var database = new dev.mikoto2000.rei.storage.StorageDatabase(root);
+      var verifications = new java.util.concurrent.atomic.AtomicInteger();
+      String ordinaryRecord =
+          ContextBlock.encode(Map.of("scope", "ordinary", "revision", 1, "throughSequence", 1));
+      database.commitContextSelection(
+          "ordinary",
+          0,
+          1,
+          1,
+          ordinaryRecord,
+          "unused",
+          "COMPLETE",
+          Map.of(),
+          verifications::incrementAndGet);
+      assertThat(database.contextSelection("ordinary")).isEqualTo(ordinaryRecord);
+      assertThat(verifications.get()).isEqualTo(1);
+      int ordinaryResult = database.transaction(connection -> 42);
+      assertThat(ordinaryResult).isEqualTo(42);
+      var encoded = new java.util.concurrent.atomic.AtomicReference<String>();
+      var writes = new java.util.concurrent.atomic.AtomicInteger();
+      SelectionHistoryRepository.Commit ordinary =
+          (scope, expected, revision, through, record, path, state, conversations, verify) -> {
+            verify.run();
+            encoded.set(record);
+            writes.incrementAndGet();
+          };
+      var repository =
+          new SelectionHistoryRepository(root, scope -> encoded.get(), path -> 0, ordinary);
+      String scope = "custom";
+      var blocks =
+          CandidateBuilder.build(
+              scope, List.of(new CandidateBuilder.Positioned(1, new AssistantMessage("original"))));
+      repository.commit(scope, repository.snapshot(scope), blocks, 1);
+      String prior = encoded.get();
+      org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+              repository.commit(scope, repository.snapshot(scope), blocks, 2, () -> {}, () -> {}))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("guarded commits");
+      assertThat(writes.get()).isEqualTo(1);
+      assertThat(encoded.get()).isEqualTo(prior);
+    }
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"lock", "source", "sql"})
+  void savingBoundaryCannotCommitAfterTheSharedDeadline(String phase) throws Exception {
+    savingBoundary = phase;
+    completedRunChunksShareOneDeadlineAndNextRunGetsItsOwn(false);
+  }
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
@@ -67,7 +122,33 @@ class CompletedRunDeadlineTest {
     }
     try (var gate = new StorageMigrationCoordinator(root)) {
       gate.prepare();
-      var repo = ContextCompressionConfiguration.selectedRepository(root);
+      var now = new AtomicLong();
+      var beforeSave = new java.util.concurrent.atomic.AtomicReference<String>();
+      var afterSave = new java.util.concurrent.atomic.AtomicReference<String>();
+      var repo =
+          savingBoundary.equals("none")
+              ? ContextCompressionConfiguration.selectedRepository(root)
+              : dev.mikoto2000.rei.storage.SelectionCommitBoundaryFixture.repository(
+                  root,
+                  now,
+                  savingBoundary,
+                  () -> {
+                    var scope =
+                        ModelMessagePayloadStore.Scope.forOwner(
+                            new AgentRunContext("old", "chat", root));
+                    var original =
+                        store.contextPrefix(scope, "old", 1_000_000_003L).sources().get(1);
+                    assertThat(original.message().getText()).isEqualTo("timed source old 2");
+                    try {
+                      Files.writeString(
+                          root.resolve("original-reread-observed.txt"),
+                          original.message().getText());
+                    } catch (java.io.IOException error) {
+                      throw new IllegalStateException(error);
+                    }
+                  },
+                  beforeSave,
+                  afterSave);
       var properties = new ContextCompressionProperties();
       properties.setThreshold(1);
       properties.setHardLimit(100000);
@@ -91,6 +172,7 @@ class CompletedRunDeadlineTest {
             }
           };
       var tools = new ToolResultCompressor(new RawToolResultStore(root), estimator, 8000, 2000);
+      var emitted = new ArrayList<dev.mikoto2000.rei.event.AgentEvent>();
       var assembler =
           new ContextAssembler(
               properties,
@@ -100,12 +182,11 @@ class CompletedRunDeadlineTest {
               (previous, messages, max, prompt) -> {
                 throw new AssertionError("No prose fallback");
               },
-              null,
-              null);
-      var now = new AtomicLong();
+              new dev.mikoto2000.rei.event.AgentEventFactory(java.time.Clock.systemUTC()),
+              emitted::add);
       assembler.setCompressionNanoTime(now::get);
       var sends = new ArrayList<Send>();
-      Duration delay = Duration.ofMillis(600);
+      Duration delay = savingBoundary.equals("none") ? Duration.ofMillis(600) : Duration.ZERO;
       assembler.setOriginalSelector(
           new OriginalHistorySelector(
               (blocks, text, output, remaining, prompt, budget) -> {
@@ -159,6 +240,70 @@ class CompletedRunDeadlineTest {
         var projected =
             assembler.assemble(
                 advisor.before(request, null).prompt(), "chat", owner.runId(), () -> {});
+        if (!savingBoundary.equals("none")) {
+          assertThat(repo.snapshot(oldKey).throughSequence()).isEqualTo(1_000_000_001L);
+          assertThat(afterSave.get()).isEqualTo(beforeSave.get()).isNotNull();
+          try (var connection =
+                  java.sql.DriverManager.getConnection(
+                      "jdbc:sqlite:" + root.resolve("storage.db"));
+              var query = connection.createStatement();
+              var rows =
+                  query.executeQuery(
+                      "SELECT revision,through_sequence,record FROM context_selections WHERE scope='chat/run/old'")) {
+            assertThat(rows.next()).isTrue();
+            assertThat(rows.getLong(1)).isEqualTo(1);
+            assertThat(rows.getLong(2)).isEqualTo(1_000_000_001L);
+            assertThat(rows.getString(3))
+                .isEqualTo(
+                    new dev.mikoto2000.rei.storage.StorageDatabase(root).contextSelection(oldKey));
+          }
+          assertThat(repo.snapshot(otherKey).throughSequence()).isZero();
+          assertThat(repo.snapshot("chat").throughSequence()).isEqualTo(3);
+          var failed =
+              emitted.stream()
+                  .filter(event ->
+                      event.type()
+                          == dev.mikoto2000.rei.event.AgentEventType.CONTEXT_COMPRESSION_FAILED)
+                  .map(
+                      event -> (dev.mikoto2000.rei.event.ContextCompressionPayload) event.payload())
+                  .toList();
+          assertThat(failed)
+              .anySatisfy(payload -> {
+                assertThat(payload.summaryThroughSequence()).isEqualTo(1_000_000_002L);
+                assertThat(payload.reason()).isEqualTo("summary_timeout");
+              });
+          assertThat(
+                  emitted.stream()
+                      .filter(event ->
+                          event.type()
+                              == dev.mikoto2000.rei.event.AgentEventType
+                                  .CONTEXT_COMPRESSION_COMPLETED)
+                      .map(event ->
+                          (dev.mikoto2000.rei.event.ContextCompressionPayload) event.payload()))
+              .noneSatisfy(payload ->
+                  assertThat(payload.summaryThroughSequence()).isEqualTo(1_000_000_002L));
+          Files.writeString(
+              root.resolve("storage-boundary-result.json"),
+              ContextBlock.encode(
+                  Map.of(
+                      "phase",
+                      savingBoundary,
+                      "oldThrough",
+                      repo.snapshot(oldKey).throughSequence(),
+                      "conversationThrough",
+                      repo.snapshot("chat").throughSequence(),
+                      "reason",
+                      "summary_timeout",
+                      "before",
+                      beforeSave.get(),
+                      "after",
+                      afterSave.get())));
+          System.out.println(
+              "Saving boundary "
+                  + savingBoundary
+                  + ": timeout, exact SQLite scope state unchanged, prior cursor retained");
+          break;
+        }
         assertThat(repo.snapshot(oldKey).throughSequence()).isEqualTo(1_000_000_001L + boundary);
         assertThat(
                 repo.snapshot(ConversationSummaryRepository.runKey("chat", owner.runId()))
