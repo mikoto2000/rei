@@ -2,18 +2,19 @@ package dev.mikoto2000.rei.llm;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.mikoto2000.rei.modeloptions.ModelOptions;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.openai.responses.OpenAiResponsesChatOptions;
-import dev.mikoto2000.rei.modeloptions.ModelOptions;
 
 class ImportanceScoringRequestTest {
   @ParameterizedTest
@@ -21,27 +22,60 @@ class ImportanceScoringRequestTest {
   void noneIsSentOnlyByBoundScoringPlanAndConversationRemainsLow(String support) {
     var requests = new CopyOnWriteArrayList<JsonNode>();
     var json = new ObjectMapper();
-    var properties = ResponsesProductionGateTest.properties(LlmFeature.CHAT,
-        Map.of("model", "gpt-6.2-sol", "max-output-tokens", "2048", "model-capabilities.reasoning-none", support));
-    var provider = LlmModelProvider.forResponsesProductionTransport(org.mockito.Mockito.mock(ChatModel.class), properties,
-        List.of(http -> http.interceptor(chain -> {
-          var bytes = new okio.Buffer(); chain.request().body().writeTo(bytes);
-          requests.add(json.readTree(bytes.readByteArray()));
-          String body = "{\"id\":\"fixture\",\"object\":\"response\",\"created_at\":0,\"status\":\"completed\",\"model\":\"gpt-6.2-sol\",\"output\":[{\"type\":\"message\",\"id\":\"final\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"[]\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens_details\":{\"reasoning_tokens\":0}}}";
-          return new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("owned fixture")
-              .body(okhttp3.ResponseBody.create(body, okhttp3.MediaType.get("application/json"))).build();
-        })));
+    var properties =
+        ResponsesProductionGateTest.properties(
+            LlmFeature.CHAT,
+            Map.of(
+                "model",
+                "gpt-6.2-sol",
+                "max-output-tokens",
+                "2048",
+                "model-capabilities.reasoning-none",
+                support));
+    var provider =
+        LlmModelProvider.forResponsesProductionTransport(
+            org.mockito.Mockito.mock(ChatModel.class),
+            properties,
+            List.of(http ->
+                http.interceptor(chain -> {
+                  var bytes = new okio.Buffer();
+                  chain.request().body().writeTo(bytes);
+                  requests.add(json.readTree(bytes.readByteArray()));
+                  String body =
+                      "{\"id\":\"fixture\",\"object\":\"response\",\"created_at\":0,\"status\":\"completed\",\"model\":\"gpt-6.2-sol\",\"output\":[{\"type\":\"message\",\"id\":\"final\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"[]\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens_details\":{\"reasoning_tokens\":0}}}";
+                  return new okhttp3.Response.Builder()
+                      .request(chain.request())
+                      .protocol(okhttp3.Protocol.HTTP_1_1)
+                      .code(200)
+                      .message("owned fixture")
+                      .body(
+                          okhttp3.ResponseBody.create(
+                              body, okhttp3.MediaType.get("application/json")))
+                      .build();
+                })));
     var normal = (OpenAiResponsesChatOptions) provider.requestOptions(LlmFeature.CHAT, null, false);
     var plan = provider.scoringRequest(LlmFeature.CHAT, null);
-    var scoring = plan.singleRequest(plan.options(), Map.of("rei.modelCallPurpose", "context-importance"));
+    var scoring =
+        ModelOptions.singleRequest(
+            plan.options(), Map.of("rei.modelCallPurpose", "context-importance"));
     plan.model().call(new Prompt(List.of(new UserMessage("score candidates")), scoring));
-    provider.chatModel(LlmFeature.CHAT).call(new Prompt(List.of(new UserMessage("ordinary")), ModelOptions.singleRequest(normal)));
+    provider
+        .chatModel(LlmFeature.CHAT)
+        .call(new Prompt(List.of(new UserMessage("ordinary")), ModelOptions.singleRequest(normal)));
     assertThat(requests).hasSize(2);
-    assertThat(requests.getFirst().at("/reasoning/effort").asText()).isEqualTo(support.equals("supported") ? "none" : "low");
+    assertThat(requests.getFirst().at("/reasoning/effort").asText())
+        .isEqualTo(support.equals("supported") ? "none" : "low");
     assertThat(requests.getLast().at("/reasoning/effort").asText()).isEqualTo("low");
     assertThat(normal.getReasoningEffort()).isEqualTo("low");
     var forged = normal.mutate().reasoningEffort("none").build();
-    assertThatThrownBy(() -> provider.chatModel(LlmFeature.CHAT).call(new Prompt(List.of(new UserMessage("fake")), ModelOptions.singleRequest(forged, Map.of("rei.modelCallPurpose", "context-importance")))))
+    assertThatThrownBy(() ->
+            provider
+                .chatModel(LlmFeature.CHAT)
+                .call(
+                    new Prompt(
+                        List.of(new UserMessage("fake")),
+                        ModelOptions.singleRequest(
+                            forged, Map.of("rei.modelCallPurpose", "context-importance")))))
         .isInstanceOf(IllegalArgumentException.class);
     assertThat(requests).hasSize(2);
   }

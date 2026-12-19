@@ -86,6 +86,40 @@ public final class StorageDatabase {
     read(connection -> null);
   }
 
+  /** Read the versioned context selection only after the startup gate has prepared storage. */
+  public String contextSelection(String scope) {
+    return new ContextSelectionStorage(this).read(scope);
+  }
+
+  /** Legacy positions are inventory metadata, never successful selection positions. */
+  public long legacyContextThrough(String relativePath) {
+    return new ContextSelectionStorage(this).legacyThrough(relativePath);
+  }
+
+  /** Commit the opaque selection record, position, rebuild state and source protection together. */
+  public void commitContextSelection(
+      String scope,
+      long expectedRevision,
+      long revision,
+      long through,
+      String record,
+      String legacyPath,
+      String state,
+      java.util.Map<String, String> conversations,
+      Runnable verifySources) {
+    new ContextSelectionStorage(this)
+        .commit(
+            scope,
+            expectedRevision,
+            revision,
+            through,
+            record,
+            legacyPath,
+            state,
+            conversations,
+            verifySources);
+  }
+
   /**
    * A live managed account needs an independent installation witness outside the restored data
    * directory.

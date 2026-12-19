@@ -9,8 +9,12 @@ import org.springframework.ai.chat.messages.UserMessage;
 
 /** Reuses the protocol's complete transaction boundaries; never repairs an incomplete exchange. */
 public final class CandidateBuilder {
+  public static final String SOURCE_RECORD = "rei.context.source-record";
+  public static final String SOURCE_UNAVAILABLE = "rei.context.source-unavailable";
   public static final String INHERITED_BLOCKS = "rei.context.originalBlocks";
+
   public record Positioned(long sequence, Message message) {}
+
   private CandidateBuilder() {}
 
   public static List<ContextBlock> build(String scope, List<Positioned> input) {
@@ -32,7 +36,8 @@ public final class CandidateBuilder {
       retained.sort(BlockSelector.CHRONOLOGY);
       return List.copyOf(retained);
     }
-    var boundaries = CompressionPolicy.completePrefixes(input.stream().map(Positioned::message).toList());
+    var boundaries =
+        CompressionPolicy.completePrefixes(input.stream().map(Positioned::message).toList());
     if (boundaries.isEmpty() || boundaries.getLast() != input.size()) throw invalid();
     var blocks = new ArrayList<ContextBlock>();
     int from = 0;
@@ -52,21 +57,37 @@ public final class CandidateBuilder {
           }
         } else fields.add(copy(entry.message()));
       }
-      if (!fields.isEmpty()) blocks.add(ContextBlock.create(scope, input.get(from).sequence(), input.get(end - 1).sequence(), fields));
+      if (!fields.isEmpty())
+        blocks.add(
+            ContextBlock.create(
+                scope, input.get(from).sequence(), input.get(end - 1).sequence(), fields));
       from = end;
     }
     return List.copyOf(blocks);
   }
 
   private static ContextBlock.OriginalMessage copy(Message message) {
-    if (message instanceof UserMessage user && !user.getMedia().isEmpty()) throw invalid();
-    var calls = message instanceof AssistantMessage assistant
-        ? assistant.getToolCalls().stream().map(c -> new ContextBlock.Call(c.id(), c.type(), c.name(), c.arguments())).toList()
-        : List.<ContextBlock.Call>of();
-    var results = message instanceof ToolResponseMessage tool
-        ? tool.getResponses().stream().map(r -> new ContextBlock.Result(r.id(), r.name(), r.responseData())).toList()
-        : List.<ContextBlock.Result>of();
-    return new ContextBlock.OriginalMessage(message.getMessageType().name(), message.getText(), calls, results);
+    if (Boolean.TRUE.equals(message.getMetadata().get(SOURCE_UNAVAILABLE))
+        || message instanceof UserMessage user && !user.getMedia().isEmpty())
+      throw new ContextCompressionException(ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
+    var calls =
+        message instanceof AssistantMessage assistant
+            ? assistant.getToolCalls().stream()
+                .map(c -> new ContextBlock.Call(c.id(), c.type(), c.name(), c.arguments()))
+                .toList()
+            : List.<ContextBlock.Call>of();
+    var results =
+        message instanceof ToolResponseMessage tool
+            ? tool.getResponses().stream()
+                .map(r -> new ContextBlock.Result(r.id(), r.name(), r.responseData()))
+                .toList()
+            : List.<ContextBlock.Result>of();
+    return new ContextBlock.OriginalMessage(
+        message.getMessageType().name(),
+        message.getText(),
+        calls,
+        results,
+        message.getMetadata().get(SOURCE_RECORD) instanceof String locator ? locator : null);
   }
 
   private static ContextCompressionException invalid() {

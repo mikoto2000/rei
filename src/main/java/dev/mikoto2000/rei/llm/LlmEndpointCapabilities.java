@@ -162,7 +162,7 @@ public record LlmEndpointCapabilities(
               Capability.VISION,
               Capability.FILE_INPUT,
               Capability.REASONING_EFFORT,
-        Capability.REASONING_NONE,
+              Capability.REASONING_NONE,
               Capability.STRUCTURED_OUTPUT)) transport.put(capability, Support.SUPPORTED);
       transport.put(Capability.CHAT_COMPLETIONS, Support.UNSUPPORTED);
       for (var capability :

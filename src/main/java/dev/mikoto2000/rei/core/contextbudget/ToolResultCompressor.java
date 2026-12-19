@@ -25,6 +25,7 @@ public class ToolResultCompressor {
   private final SaveRawResult saveRaw;
 
   private final BiFunction<String, String, RawToolResultStore.Result> readRaw;
+  private final BiFunction<String, String, RawToolResultStore.Result> readSource;
 
   /** 概算。 */
   private final TokenEstimator estimator;
@@ -50,9 +51,67 @@ public class ToolResultCompressor {
     this.saveRaw =
         (conversation, run, name, call, raw) -> store.save(conversation, run, name, call, raw);
     this.readRaw = (conversation, ref) -> store.read(conversation, ref);
+    this.readSource = store::readVerifiedSource;
     this.estimator = estimator;
     this.threshold = threshold;
     this.tokens = tokens;
+  }
+
+  /** Register exact large results before scoring; a projection reference cannot author new text. */
+  ContextBlock sourceReferences(ContextBlock source) {
+    var references = new HashMap<>(source.references());
+    for (int m = 0; m < source.messages().size(); m++) {
+      var message = source.messages().get(m);
+      for (int r = 0; r < message.results().size(); r++) {
+        var result = message.results().get(r);
+        String coordinate = m + ":" + r;
+        if (estimator.text(result.text()) > threshold && !references.containsKey(coordinate))
+          references.put(
+              coordinate,
+              saveRaw.save(
+                  ContextBlock.conversation(source.scope()),
+                  "selection-source:" + source.id(),
+                  result.name(),
+                  result.id(),
+                  result.text()));
+      }
+    }
+    var block = source.withReferences(references);
+    verifySourceReferences(block);
+    return block;
+  }
+
+  void verifySourceReferences(ContextBlock source) {
+    try {
+      for (var reference : source.references().entrySet()) {
+        String[] coordinates = reference.getKey().split(":");
+        var result =
+            source
+                .messages()
+                .get(Integer.parseInt(coordinates[0]))
+                .results()
+                .get(Integer.parseInt(coordinates[1]));
+        var stored =
+            readSource.apply(ContextBlock.conversation(source.scope()), reference.getValue());
+        if (!java.util.Objects.equals(stored.toolCallId(), result.id())
+            || !java.util.Objects.equals(stored.toolName(), result.name())
+            || !java.util.Objects.equals(stored.rawResult(), result.text()))
+          throw new IllegalStateException("Original result reference mismatch");
+      }
+    } catch (RuntimeException failure) {
+      Throwable cause = failure;
+      for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
+        if (cause instanceof java.util.concurrent.CancellationException cancelled) throw cancelled;
+        if (cause instanceof InterruptedException
+            || cause instanceof java.io.InterruptedIOException) {
+          Thread.currentThread().interrupt();
+          throw new java.util.concurrent.CancellationException();
+        }
+      }
+      if (Thread.currentThread().isInterrupted())
+        throw new java.util.concurrent.CancellationException();
+      throw new ContextCompressionException(ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
+    }
   }
 
   /** モデルへ渡す文脈の管理に関するpreserveを処理する。 */

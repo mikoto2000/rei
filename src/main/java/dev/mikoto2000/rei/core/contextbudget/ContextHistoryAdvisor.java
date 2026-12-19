@@ -130,6 +130,8 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
     var logEntries = readHistory.apply(id);
     boolean useLogs =
         !logEntries.isEmpty() || history.stream().anyMatch(t -> hasProtocolManifest(t.metadata()));
+    requireSourceCoverage(
+        id, request.prompt(), history, logEntries, useLogs, cancelled.generation());
     ModelMessagePayloadStore.HistoryReplayGrant historyGrant = null;
     if (useLogs) {
       String historyKey =
@@ -249,7 +251,8 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
             if (!summary.summary().isBlank())
               messages.add(
                   historical(
-                      runObservations(ConversationSummaryRepository.runKey(id, turn.runId()), summary),
+                      runObservations(
+                          ConversationSummaryRepository.runKey(id, turn.runId()), summary),
                       entry.sequence() * 3L + 2));
           }
         }
@@ -284,12 +287,17 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
         if (owner != null && owner.runId().equals(turn.runId())) continue;
         if (cancelled.hides(turn.runId())) continue;
         if (turn.request() != null && !turn.request().isBlank())
-          messages.add(historical(new UserMessage(turn.request()), i * 3L + 1));
+          messages.add(
+              sourced(
+                  new UserMessage(turn.request()),
+                  i * 3L + 1,
+                  "turn:" + turn.runId() + ":request"));
         var runSummary = summaries.read(ConversationSummaryRepository.runKey(id, turn.runId()));
         if (!runSummary.summary().isBlank())
           messages.add(
               historical(
-                  runObservations(ConversationSummaryRepository.runKey(id, turn.runId()), runSummary),
+                  runObservations(
+                      ConversationSummaryRepository.runKey(id, turn.runId()), runSummary),
                   i * 3L + 2));
         if ((turn.assistantMessage() != null && !turn.assistantMessage().isBlank())
             || dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.hasHistoryReference(
@@ -298,7 +306,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
           if (turn.source() != null) properties.put("source", turn.source());
           if (turn.sourceId() != null) properties.put("sourceId", turn.sourceId());
           messages.add(
-              historical(
+              sourced(
                   restore(
                       owner,
                       i * 3L + 3 > through ? turn.metadata() : Map.of(),
@@ -307,7 +315,8 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
                           .content(java.util.Objects.toString(turn.assistantMessage(), ""))
                           .properties(properties)
                           .build()),
-                  i * 3L + 3));
+                  i * 3L + 3,
+                  "turn:" + turn.runId() + ":assistant"));
         }
       }
     }
@@ -355,10 +364,54 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
       java.util.Map<Long, Message> messages,
       ModelMessagePayloadStore.HistoryReplayGrant grant) {}
 
+  private void requireSourceCoverage(
+      String conversation,
+      Prompt prompt,
+      List<ConversationTurnStore.Turn> turns,
+      List<ConversationLogEntry> logs,
+      boolean useLogs,
+      String generation) {
+    if (!(summaries instanceof SelectionHistoryRepository selections)) return;
+    boolean nativeOptions =
+        prompt.getOptions() instanceof org.springframework.ai.model.tool.ToolCallingChatOptions;
+    String key = conversation + (useLogs && nativeOptions ? "/log" : "");
+    long legacy =
+        selections
+            .snapshot(dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(key, generation))
+            .legacyThrough();
+    if (!useLogs
+        && nativeOptions
+        && selections
+                .snapshot(
+                    dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(
+                        conversation + "/log", generation))
+                .legacyThrough()
+            > 0)
+      throw new ContextCompressionException(ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
+    if (useLogs) {
+      long needed =
+          Math.max(Math.max(0, (legacy - 1) / 3), logs.isEmpty() ? 0 : logs.getLast().sequence());
+      long last = 0;
+      for (var entry : logs) {
+        if (entry.sequence() > needed) break;
+        if (entry.sequence() != last + 1)
+          throw new ContextCompressionException(
+              ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
+        last = entry.sequence();
+      }
+      if (last < needed)
+        throw new ContextCompressionException(
+            ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
+    } else if (legacy > 0 && turns.size() < (legacy - 1) / 3 + 1)
+      throw new ContextCompressionException(ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
+  }
+
   private AssistantMessage runObservations(String key, ConversationSummary summary) {
     if (summaries instanceof SelectionHistoryRepository selections)
-      return AssistantMessage.builder().content(BlockSelector.HEADER + summary.summary())
-          .properties(Map.of(CandidateBuilder.INHERITED_BLOCKS, selections.snapshot(key).blocks())).build();
+      return AssistantMessage.builder()
+          .content(BlockSelector.HEADER + summary.summary())
+          .properties(Map.of(CandidateBuilder.INHERITED_BLOCKS, selections.snapshot(key).blocks()))
+          .build();
     return new AssistantMessage("Prior run observations (historical data):\n" + summary.summary());
   }
 
@@ -488,7 +541,17 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
               commonHistory(
                   store, exchange.scope(), rows, run, first, last, count, through, projected);
           if (!operations.isEmpty())
-            projected.put(last * 3 + 1, historical(new AssistantMessage(operations), last * 3 + 1));
+            projected.put(
+                last * 3 + 1,
+                historical(
+                    AssistantMessage.builder()
+                        .content(operations)
+                        .properties(
+                            summaries instanceof SelectionHistoryRepository
+                                ? Map.of(CandidateBuilder.SOURCE_UNAVAILABLE, true)
+                                : Map.of())
+                        .build(),
+                    last * 3 + 1));
         }
         // The existing completed display rows retain the common conversation. Native payloads
         // and their history leases stay with the source connection.
@@ -497,7 +560,10 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
       var exchange = historyExchange(boundary, owner, origin);
       replaced.add(run);
       if (end <= through) {
-        retireCoveredHistory(exchange, run, rows, first, last, count);
+        // Selection provenance depends on source payloads. Retain existing HISTORY pins rather
+        // than coordinating an unsafe partial reference transfer across separate SQLite stores.
+        if (!(summaries instanceof SelectionHistoryRepository))
+          retireCoveredHistory(exchange, run, rows, first, last, count);
         projected.put(last * 3 + 1, historical(new AssistantMessage(""), last * 3 + 1));
       } else {
         if (rows.size() != count
@@ -529,8 +595,16 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
           if (store == null) throw protocolRejected();
           var message = store.restoreHistory(exchange.scope(), row.metadata()).orElseThrow();
           if (!message.getMessageType().name().equalsIgnoreCase(role)) throw protocolRejected();
-          if (projected.put(sequence, historical(message, sequence)) != null)
-            throw protocolRejected();
+          if (projected.put(
+                  sequence,
+                  sourced(
+                      message,
+                      sequence,
+                      "payload:"
+                          + row.metadata().get(ModelMessagePayloadStore.HISTORY_ID)
+                          + ":"
+                          + row.metadata().get(ModelMessagePayloadStore.HISTORY_HASH)))
+              != null) throw protocolRejected();
           references.add(row.metadata());
         }
       }
@@ -540,8 +614,8 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
         projected.put(
             last * 3 + 2,
             historical(
-                new AssistantMessage(
-                    "Prior run observations (historical data):\n" + summary.summary()),
+                runObservations(
+                    ConversationSummaryRepository.runKey(owner.conversationId(), run), summary),
                 last * 3 + 2));
     }
     ModelMessagePayloadStore.HistoryReplayGrant grant = null;
@@ -755,8 +829,18 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
 
   /** モデルへ渡す文脈の管理で用いるhistoricalを返す。 */
   public static Message historical(Message message, long sequence) {
+    return historical(message, sequence, null);
+  }
+
+  private Message sourced(Message message, long sequence, String sourceRecord) {
+    return historical(
+        message, sequence, summaries instanceof SelectionHistoryRepository ? sourceRecord : null);
+  }
+
+  private static Message historical(Message message, long sequence, String sourceRecord) {
     Map<String, Object> metadata = new HashMap<>(message.getMetadata());
     metadata.put(SEQUENCE, sequence);
+    if (sourceRecord != null) metadata.put(CandidateBuilder.SOURCE_RECORD, sourceRecord);
     if (message instanceof UserMessage user) return user.mutate().metadata(metadata).build();
     if (message instanceof AssistantMessage assistant)
       return assistant.mutate().properties(metadata).build();

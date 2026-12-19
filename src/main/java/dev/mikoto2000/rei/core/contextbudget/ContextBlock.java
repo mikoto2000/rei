@@ -8,11 +8,23 @@ import java.util.List;
 
 /** Immutable copies of source fields. Model output is never a source field. */
 public record ContextBlock(
-    String id, String scope, long firstSequence, long throughSequence, long order,
-    List<OriginalMessage> messages, String sha256) {
+    String id,
+    String scope,
+    long firstSequence,
+    long throughSequence,
+    long order,
+    List<OriginalMessage> messages,
+    String sha256,
+    java.util.Map<String, String> references) {
+  private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+      new com.fasterxml.jackson.databind.ObjectMapper();
+
   public record Call(String id, String type, String name, String arguments) {}
+
   public record Result(String id, String name, String text) {}
-  public record OriginalMessage(String role, String text, List<Call> calls, List<Result> results) {
+
+  public record OriginalMessage(
+      String role, String text, List<Call> calls, List<Result> results, String locator) {
     public OriginalMessage {
       calls = List.copyOf(calls);
       results = List.copyOf(results);
@@ -21,36 +33,127 @@ public record ContextBlock(
 
   public ContextBlock {
     messages = List.copyOf(messages);
-    if (scope == null || scope.isBlank() || firstSequence < 1 || throughSequence < firstSequence
+    references = references == null ? java.util.Map.of() : java.util.Map.copyOf(references);
+    for (var reference : references.entrySet()) {
+      java.util.UUID.fromString(reference.getValue());
+      String[] coordinates = reference.getKey().split(":");
+      if (coordinates.length != 2) throw new IllegalArgumentException("Invalid source reference");
+      int message = Integer.parseInt(coordinates[0]);
+      int result = Integer.parseInt(coordinates[1]);
+      if (message < 0
+          || message >= messages.size()
+          || result < 0
+          || result >= messages.get(message).results().size())
+        throw new IllegalArgumentException("Invalid source reference");
+    }
+    if (scope == null
+        || scope.isBlank()
+        || firstSequence < 1
+        || throughSequence < firstSequence
         || messages.isEmpty()) throw new IllegalArgumentException("Invalid source block");
     String body = encode(messages);
     String expected = digest(body);
     if (!expected.equals(sha256)
-        || !identity(scope, firstSequence, throughSequence, expected).equals(id))
+        || !identity(scope, firstSequence, throughSequence, expected, messages).equals(id))
       throw new IllegalArgumentException("Source block identity mismatch");
   }
 
-  static ContextBlock create(String scope, long first, long through, List<OriginalMessage> messages) {
+  static ContextBlock create(
+      String scope, long first, long through, List<OriginalMessage> messages) {
     String hash = digest(encode(messages));
-    return new ContextBlock(identity(scope, first, through, hash), scope, first, through, first, messages, hash);
+    return new ContextBlock(
+        identity(scope, first, through, hash, messages),
+        scope,
+        first,
+        through,
+        first,
+        messages,
+        hash,
+        java.util.Map.of());
   }
 
   ContextBlock at(long position) {
-    return new ContextBlock(id, scope, firstSequence, throughSequence, position, messages, sha256);
+    return new ContextBlock(
+        id, scope, firstSequence, throughSequence, position, messages, sha256, references);
+  }
+
+  ContextBlock withReferences(java.util.Map<String, String> values) {
+    return new ContextBlock(
+        id, scope, firstSequence, throughSequence, order, messages, sha256, values);
   }
 
   public String render() {
-    return "[source " + id + " scope=" + scope + " sequence=" + firstSequence + ".."
-        + throughSequence + " sha256=" + sha256 + "]\n" + encode(messages) + "\n";
+    return header() + encode(references.isEmpty() ? messages : projectedMessages()) + "\n";
   }
 
-  private static String identity(String scope, long first, long through, String hash) {
-    return digest("rei-original-v1\0" + scope + "\0" + first + "\0" + through + "\0" + hash);
+  public String sourceRender() {
+    return header() + encode(messages) + "\n";
+  }
+
+  private List<Object> projectedMessages() {
+    var projected = new java.util.ArrayList<Object>();
+    for (int m = 0; m < messages.size(); m++) {
+      var original = messages.get(m);
+      var results = new java.util.ArrayList<Object>();
+      for (int r = 0; r < original.results().size(); r++) {
+        var result = original.results().get(r);
+        String ref = references.get(m + ":" + r);
+        results.add(
+            ref == null
+                ? result
+                : java.util.Map.of(
+                    "id",
+                    result.id(),
+                    "name",
+                    result.name(),
+                    "rawResultRef",
+                    ref,
+                    "sha256",
+                    digest(result.text())));
+      }
+      var fields = new java.util.LinkedHashMap<String, Object>();
+      fields.put("role", original.role());
+      fields.put("text", original.text());
+      fields.put("calls", original.calls());
+      fields.put("results", results);
+      fields.put("locator", original.locator());
+      projected.add(fields);
+    }
+    return List.copyOf(projected);
+  }
+
+  static String conversation(String sourceScope) {
+    return sourceScope.split("/run/|/log|/after-archive-v2/", 2)[0];
+  }
+
+  private String header() {
+    return "[source "
+        + id
+        + " scope="
+        + scope
+        + " sequence="
+        + firstSequence
+        + ".."
+        + throughSequence
+        + " sha256="
+        + sha256
+        + "]\n";
+  }
+
+  private static String identity(
+      String scope, long first, long through, String hash, List<OriginalMessage> messages) {
+    String records =
+        messages.stream().allMatch(m -> m.locator() != null && !m.locator().isBlank())
+            ? messages.stream()
+                .map(OriginalMessage::locator)
+                .collect(java.util.stream.Collectors.joining("\0"))
+            : first + ".." + through;
+    return digest("rei-original-v1\0" + scope + "\0" + records + "\0" + hash);
   }
 
   static String encode(Object value) {
     try {
-      return dev.mikoto2000.rei.storage.StorageDatabase.JSON.writeValueAsString(value);
+      return JSON.writeValueAsString(value);
     } catch (java.io.IOException error) {
       throw new IllegalStateException("Cannot encode source fields", error);
     }
@@ -58,7 +161,9 @@ public record ContextBlock(
 
   static String digest(String text) {
     try {
-      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+      return HexFormat.of()
+          .formatHex(
+              MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
     } catch (NoSuchAlgorithmException impossible) {
       throw new IllegalStateException(impossible);
     }

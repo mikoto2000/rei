@@ -360,38 +360,62 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
         : configured;
   }
 
-  /** Scoring follows the configured feature or the accepted parent connection without model fallback. */
-  public ScoringRequestPlan scoringRequest(
+  /**
+   * Scoring follows the configured feature or the accepted parent connection without model
+   * fallback.
+   */
+  public AuxiliaryChatRequest scoringRequest(
       String feature, org.springframework.ai.model.tool.ToolCallingChatOptions parent) {
     var inherited = inheritedChatRequest(feature, parent);
     var model = inherited == null ? chatModel(feature) : inherited.model();
-    var options = inherited == null
-        ? requestOptions(feature, LlmFeature.CHAT.equals(feature) && parent != null ? parent.getModel() : null, false)
-        : inherited.options();
+    var options =
+        inherited == null
+            ? requestOptions(
+                feature,
+                LlmFeature.CHAT.equals(feature) && parent != null ? parent.getModel() : null,
+                false)
+            : inherited.options();
     dev.mikoto2000.rei.core.chat.ToolLoopSupport.requireNoDefaultTools(model);
     var context = new java.util.HashMap<String, Object>();
     if (options.getToolContext() != null) context.putAll(options.getToolContext());
     var bound = context.get(ResolvedLlmEndpoint.CONTEXT_KEY);
     var endpoint = bound instanceof ResolvedLlmEndpoint value ? value : resolvedEndpoint(feature);
     boolean none = false;
-    var captured = context.get(dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY);
+    var captured =
+        context.get(dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY);
     if (captured instanceof RunLlmConnection connection) {
-      none = connection.endpoint().equals(endpoint)
-          && connection.capabilities().get(LlmEndpointCapabilities.Capability.REASONING_NONE)
-              == LlmEndpointCapabilities.Support.SUPPORTED;
+      none =
+          connection.endpoint().equals(endpoint)
+              && connection.capabilities().get(LlmEndpointCapabilities.Capability.REASONING_NONE)
+                  == LlmEndpointCapabilities.Support.SUPPORTED;
     } else {
       var server = resolvedServer(feature);
       if (server != null && java.util.Objects.equals(server.getModel(), options.getModel())) {
-        none = LlmEndpointCapabilities.resolve(server, LlmProvider.OPENAI_API, endpoint.apiType(), defaultMaxTools, feature, false)
-            .effective().get(LlmEndpointCapabilities.Capability.REASONING_NONE)
-            == LlmEndpointCapabilities.Support.SUPPORTED;
+        none =
+            LlmEndpointCapabilities.resolve(
+                        server,
+                        LlmProvider.OPENAI_API,
+                        endpoint.apiType(),
+                        defaultMaxTools,
+                        feature,
+                        false)
+                    .effective()
+                    .get(LlmEndpointCapabilities.Capability.REASONING_NONE)
+                == LlmEndpointCapabilities.Support.SUPPORTED;
       }
     }
     context.put(ImportanceScoringPermit.KEY, new ImportanceScoringPermit(endpoint, none));
-    if (options instanceof org.springframework.ai.openai.responses.OpenAiResponsesChatOptions responses)
-      options = responses.mutate().reasoningEffort(none ? "none" : responses.getReasoningEffort()).toolContext(null).toolContext(context).build();
+    if (options
+        instanceof org.springframework.ai.openai.responses.OpenAiResponsesChatOptions responses)
+      options =
+          responses
+              .mutate()
+              .reasoningEffort(none ? "none" : responses.getReasoningEffort())
+              .toolContext(null)
+              .toolContext(context)
+              .build();
     else options = options.mutate().toolContext(null).toolContext(context).build();
-    return new ScoringRequestPlan(model, options, inherited);
+    return new AuxiliaryChatRequest(model, options);
   }
 
   /** Resolve child options only after the caller has assigned the child's own scope. */
