@@ -237,9 +237,9 @@ final class ContextSourceReconciliation {
           .noneMatch(metadata::containsKey)) continue;
       if (!nativeRuns.add(run)) gaps.add(new Gap(0, "run:" + run, "DUPLICATE_PROTOCOL_RUN"));
       try {
-        long first = Long.parseLong(metadata.get(ContextLogHistory.PROTOCOL_FIRST));
-        long last = Long.parseLong(metadata.get(ContextLogHistory.PROTOCOL_LAST));
-        int count = Integer.parseInt(metadata.get(ContextLogHistory.PROTOCOL_COUNT));
+        long first = Long.parseLong(metadata.getOrDefault(ContextLogHistory.PROTOCOL_FIRST, ""));
+        long last = Long.parseLong(metadata.getOrDefault(ContextLogHistory.PROTOCOL_LAST, ""));
+        int count = Integer.parseInt(metadata.getOrDefault(ContextLogHistory.PROTOCOL_COUNT, ""));
         if (first <= 0
             || first > (Long.MAX_VALUE - 3) / 3
             || last > (Long.MAX_VALUE - 3) / 3
@@ -261,7 +261,7 @@ final class ContextSourceReconciliation {
                     .count()
                 != count)
           gaps.add(new Gap(first * 3 + 1, "run:" + run, "INCOMPLETE_PROTOCOL_MANIFEST"));
-      } catch (NumberFormatException | NullPointerException invalid) {
+      } catch (NumberFormatException invalid) {
         gaps.add(new Gap(0, "run:" + run, "MALFORMED_PROTOCOL_MANIFEST"));
       }
     }
