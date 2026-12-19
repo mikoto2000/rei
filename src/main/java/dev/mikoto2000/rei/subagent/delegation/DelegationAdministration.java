@@ -558,6 +558,7 @@ public final class DelegationAdministration {
         || !summary.tools().isEmpty()
         || policy.filesystem() != DelegationDefinitions.DirectFilesystem.NONE
         || !policy.tools().isEmpty()
+        || !local.capabilities().contains("parent-model-proof")
         || !local.capabilities().contains("parent-single-subscription")
         || local.connection().fingerprint() == null
         || profile.model() == null

@@ -87,6 +87,7 @@ public final class ImplementationLocal {
                 "fixture-" + model,
                 Set.of(
                     "local-only",
+                    "parent-model-proof",
                     "parent-usage-final",
                     "parent-single-subscription",
                     "cancel",

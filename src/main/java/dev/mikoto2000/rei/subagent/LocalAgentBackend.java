@@ -93,7 +93,17 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
             var response =
                 runner.runPinned(
                     request,
-                    observeModel(connection.model().get(), observed::set, request),
+                    observeModel(
+                        connection.model().get(),
+                        value -> {
+                          if (connection.capabilities().contains("parent-model-proof"))
+                            observed.updateAndGet(previous ->
+                                LlmModelName.UNKNOWN.equals(previous) || previous.equals(value)
+                                    ? value
+                                    : "[CONFLICT]");
+                          else observed.set(value);
+                        },
+                        request),
                     connection.options());
             sink.observe(response.status().name());
             result.complete(response);
@@ -184,6 +194,8 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
         if (response == null || response.getMetadata() == null) return;
         String model = LlmModelName.normalize(response.getMetadata().getModel());
         if (!LlmModelName.UNKNOWN.equals(model)) observation.accept(model);
+        else if (request.pinned().connection().capabilities().contains("parent-model-proof"))
+          observation.accept("[MISSING]");
       }
     };
   }
