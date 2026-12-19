@@ -619,7 +619,7 @@ public final class TerminalClient implements AutoCloseable {
         throw new IllegalArgumentException(
             "Choose a guidance target with /chat --run <Run ID>: " + String.join(", ", targets));
       if (targets.size() == 1) {
-        sendGuidance(targets.getFirst(), message);
+        sendGuidance(targets.getFirst(), message, true);
         return;
       }
     }
@@ -655,14 +655,12 @@ public final class TerminalClient implements AutoCloseable {
     }
   }
 
-  private void sendGuidance(String target, String message)
+  private void sendGuidance(String target, String message, boolean automatic)
       throws IOException, InterruptedException {
     requireProject();
     requireSession();
     try {
-      backend.post(
-          "/api/v1/runs/" + BackendClient.segment(target) + "/input",
-          Map.of("projectId", project, "sessionId", session, "message", message));
+      backend.sendGuidance(target, project, session, message, automatic);
     } catch (BackendClient.ApiException rejected) {
       String reason =
           switch (rejected.status()) {
@@ -679,6 +677,12 @@ public final class TerminalClient implements AutoCloseable {
               + target
               + " could not be confirmed. Check the Run before retrying.",
           failure);
+    } catch (InterruptedException interrupted) {
+      var unknown =
+          new InterruptedException(
+              "Guidance acceptance by Run " + target + " could not be confirmed.");
+      unknown.initCause(interrupted);
+      throw unknown;
     }
     out("Guidance accepted by Run " + target);
   }
@@ -1366,7 +1370,7 @@ public final class TerminalClient implements AutoCloseable {
         var input = ChatInput.parse(words, mode);
         if (input.runId() == null)
           send(input.message(), input.mode(), explicitRunMode || input.explicitMode());
-        else sendGuidance(input.runId(), input.message());
+        else sendGuidance(input.runId(), input.message(), false);
       }
       case "/run-mode" -> {
         String selected = argument(words, 1).toUpperCase(Locale.ROOT).replace('-', '_');

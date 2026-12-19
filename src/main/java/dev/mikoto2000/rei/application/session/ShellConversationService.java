@@ -356,11 +356,8 @@ public final class ShellConversationService {
     if (!concurrentEnabled || containsRun == null)
       throw new IllegalArgumentException("Concurrent conversations are disabled");
     synchronized (currentClient.get()) {
-      requireGuidanceAcceptance(
-          runId,
-          inputs.offerRunningIntervention(
-              currentProject.get().id(), currentSessionId(), runId, message));
-      return true;
+      return inputs.offerIntervention(
+          currentProject.get().id(), currentSessionId(), runId, message);
     }
   }
 

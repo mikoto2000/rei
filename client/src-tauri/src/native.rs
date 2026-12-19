@@ -318,9 +318,15 @@ async fn chat_guidance(
     conversation_id: String,
     run_id: String,
     message: String,
+    automatic: Option<bool>,
 ) -> Result<()> {
-    app.intervene_selected(&conversation_id, &run_id, &message)
-        .await
+    app.intervene_selected(
+        &conversation_id,
+        &run_id,
+        &message,
+        automatic.unwrap_or(false),
+    )
+    .await
 }
 #[tauri::command]
 async fn run_get(app: App<'_>, server_id: String, run_id: String) -> Result<RunView> {

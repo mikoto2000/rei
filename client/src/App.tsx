@@ -97,6 +97,7 @@ export function App({
   const [pending, setPending] = useState(false);
   const [sending, setSending] = useState<string[]>([]);
   const submitting = useRef(new Set<string>());
+  const unconfirmedChats = useRef(new Set<string>());
   const [guidanceChoices, setGuidanceChoices] = useState<
     Record<string, string[]>
   >({});
@@ -294,8 +295,15 @@ export function App({
     setSending((s) => [...s, id]);
     setChatErrors((e) => ({ ...e, [id]: null }));
     setGuidanceAccepted((results) => ({ ...results, [id]: null }));
+    let automatic = false;
+    let submittingChat = false;
     try {
-      if (!mode && !targetRun && selectedConversation.sessionId) {
+      if (
+        !mode &&
+        !targetRun &&
+        selectedConversation.sessionId &&
+        !unconfirmedChats.current.has(id)
+      ) {
         const targets = await call("chat_guidance_targets", {
           conversationId: id,
         });
@@ -304,6 +312,7 @@ export function App({
           return false;
         }
         targetRun = targets[0];
+        automatic = !!targetRun;
       }
       if (targetRun) {
         const fixedTarget = targetRun;
@@ -311,17 +320,20 @@ export function App({
           conversationId: id,
           runId: fixedTarget,
           message,
+          ...(automatic ? { automatic: true } : {}),
         });
         setGuidanceAccepted((results) => ({ ...results, [id]: fixedTarget }));
         setGuidanceChoices((choices) => ({ ...choices, [id]: [] }));
         void reload().catch(() => {});
         return true;
       }
+      submittingChat = true;
       const run = await call("chat_submit", {
         conversationId: id,
         message,
         ...(mode ? { mode } : {}),
       });
+      unconfirmedChats.current.delete(id);
       setData((d) => ({ ...d, runs: mergeRun(d.runs, run) }));
       setGuidanceChoices((choices) => ({ ...choices, [id]: [] }));
       await reload().catch(() => {});
@@ -329,7 +341,10 @@ export function App({
       void turns.pager.refresh();
       return true;
     } catch (e) {
-      if (targetRun) {
+      if (e === "ChatAcceptanceUnconfirmed" || e === "ChatReceiptExpired") {
+        // An outstanding new request takes precedence over any Run chosen by lookup.
+        if (submittingChat || automatic) unconfirmedChats.current.add(id);
+      } else if (targetRun) {
         const fixedTarget = targetRun;
         setGuidanceChoices((choices) => ({ ...choices, [id]: [fixedTarget] }));
       }

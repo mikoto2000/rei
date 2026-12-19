@@ -143,6 +143,14 @@ pub trait ReiClient: Send + Sync {
     ) -> Result<ChatReceipt> {
         self.chat_mode(project, session, message, mode).await
     }
+    async fn chat_receipt(
+        &self,
+        _project: &str,
+        _session: Option<&str>,
+        _key: uuid::Uuid,
+    ) -> Result<Option<ChatReceipt>> {
+        Ok(None)
+    }
     async fn run(&self, run: &str) -> Result<RunSnapshot>;
     async fn intervention_targets(&self, _project: &str, _session: &str) -> Result<Vec<String>> {
         Err(AppError::RunNotFound)
@@ -155,6 +163,15 @@ pub trait ReiClient: Send + Sync {
         _message: &str,
     ) -> Result<()> {
         Err(AppError::EndpointNotFound)
+    }
+    async fn automatic_input(
+        &self,
+        run: &str,
+        project: &str,
+        session: &str,
+        message: &str,
+    ) -> Result<()> {
+        self.input(run, project, session, message).await
     }
     async fn cancel(&self, run: &str) -> Result<RunSnapshot>;
     async fn cancel_receipt(&self, run: &str) -> Result<CancelReceipt> {

@@ -22,7 +22,7 @@ Shell:
 
 軽量 CLI の `/run-mode` で明示モードを継続して使える。`/run-mode auto` で通常送信の振り分けに戻る。
 
-HTTP の `POST /api/v1/chat` は任意の `mode` を受け付ける。GUI と軽量 CLI は `GET /api/v1/runs/input-targets` に `projectId` と `sessionId` を指定して候補を確認し、追加指示は選んだ Run の `POST /api/v1/runs/{runId}/input` へ送る。
+HTTP の `POST /api/v1/chat` は任意の `mode` を受け付ける。GUI と軽量 CLI は `GET /api/v1/runs/input-targets` に `projectId` と `sessionId` を指定して候補を確認し、通常送信から振り分けた追加指示は、対象を再検証する `POST /api/v1/runs/{runId}/input?automatic=true` へ送る。Run を明示した場合は従来の入力 API を使う。
 
 ```json
 {"projectId":"<project-id>","sessionId":"<session-id>","message":"別の相談","mode":"CONVERSATION"}

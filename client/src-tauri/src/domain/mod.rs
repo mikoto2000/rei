@@ -231,6 +231,7 @@ pub fn http_error(status: u16, op: Operation) -> AppError {
         (401, _) => AppError::AuthenticationFailed,
         (403, _) => AppError::PermissionDenied,
         (404 | 409, Operation::Guidance) => AppError::GuidanceUnavailable,
+        (408, Operation::Guidance) => AppError::GuidanceAcceptanceUnconfirmed,
         (429, Operation::Guidance) => AppError::GuidanceMailboxFull,
         (404, Operation::Chat) => AppError::SessionNotFound,
         (404, Operation::Session) => AppError::SessionNotFound,

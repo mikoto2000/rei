@@ -489,6 +489,7 @@ class TerminalClientTest {
     var targets = new java.util.concurrent.atomic.AtomicReference<>("[\"live\"]");
     var lookups = new java.util.concurrent.CopyOnWriteArrayList<String>();
     var guidance = new java.util.concurrent.CopyOnWriteArrayList<String>();
+    var guidanceQueries = new java.util.concurrent.CopyOnWriteArrayList<String>();
     var newChats = new java.util.concurrent.CopyOnWriteArrayList<String>();
     String projects =
         "[{\"id\":\"one\",\"name\":\"One\",\"path\":"
@@ -518,8 +519,13 @@ class TerminalClientTest {
                   return;
                 }
                 guidance.add(body.path("message").asText());
-                exchange.sendResponseHeaders(inputStatus.get(), -1);
-                return;
+                guidanceQueries.add(
+                    java.util.Objects.toString(exchange.getRequestURI().getQuery(), ""));
+                status = inputStatus.get();
+                if (status != 200) {
+                  exchange.sendResponseHeaders(status, -1);
+                  return;
+                }
               }
               case "/api/v1/chat" -> {
                 var body = BackendClient.JSON.readTree(exchange.getRequestBody());
@@ -568,7 +574,25 @@ class TerminalClientTest {
               .getMessage()
               .contains("Run live has ended"));
       assertEquals(java.util.List.of("note", "selected", "late"), guidance);
+      assertEquals(java.util.List.of("automatic=true", "", "automatic=true"), guidanceQueries);
       assertTrue(newChats.isEmpty());
+
+      for (int status : java.util.List.of(200, 408)) {
+        output.reset();
+        inputStatus.set(status);
+        var error =
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> client.command("/chat acknowledgement " + status));
+        assertTrue(error.getMessage().contains("Run live"));
+        assertTrue(error.getMessage().contains("could not be confirmed"));
+        assertFalse(output.toString().contains("Guidance accepted"));
+        assertTrue(newChats.isEmpty());
+      }
+      assertEquals(
+          java.util.List.of(
+              "note", "selected", "late", "acknowledgement 200", "acknowledgement 408"),
+          guidance);
 
       for (var mode : java.util.List.of("exclusive", "conversation", "read-only"))
         assertThrows(
@@ -577,7 +601,7 @@ class TerminalClientTest {
       client.command("/run-mode exclusive");
       assertThrows(
           BackendClient.ApiException.class, () -> client.command("/chat explicit default"));
-      assertEquals(3, lookups.size());
+      assertEquals(5, lookups.size());
       assertEquals(
           java.util.List.of("EXCLUSIVE", "CONVERSATION", "READ_ONLY", "EXCLUSIVE"), newChats);
 

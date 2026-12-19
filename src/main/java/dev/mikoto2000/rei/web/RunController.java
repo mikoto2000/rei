@@ -65,6 +65,18 @@ public class RunController {
   @PostMapping("/api/v1/runs/{runId}/input")
   public org.springframework.http.ResponseEntity<Void> input(
       @PathVariable String runId, @RequestBody InputRequest request) {
+    return receiveInput(runId, request, false);
+  }
+
+  /** Recheck the Run chosen by automatic routing before accepting its guidance. */
+  @PostMapping(value = "/api/v1/runs/{runId}/input", params = "automatic=true")
+  public org.springframework.http.ResponseEntity<Void> automaticInput(
+      @PathVariable String runId, @RequestBody InputRequest request) {
+    return receiveInput(runId, request, true);
+  }
+
+  private org.springframework.http.ResponseEntity<Void> receiveInput(
+      String runId, InputRequest request, boolean automatic) {
     if (!concurrentEnabled)
       throw new org.springframework.web.server.ResponseStatusException(
           org.springframework.http.HttpStatus.CONFLICT);
@@ -84,6 +96,13 @@ public class RunController {
         || run.status() != dev.mikoto2000.rei.application.run.RunStatus.RUNNING)
       throw new org.springframework.web.server.ResponseStatusException(
           org.springframework.http.HttpStatus.CONFLICT);
+    if (!automatic) {
+      if (!inputs.offerIntervention(
+          request.projectId(), request.sessionId(), runId, request.message()))
+        throw new org.springframework.web.server.ResponseStatusException(
+            org.springframework.http.HttpStatus.CONFLICT);
+      return org.springframework.http.ResponseEntity.accepted().build();
+    }
     return switch (inputs.offerRunningIntervention(
         request.projectId(), request.sessionId(), runId, request.message())) {
       case ACCEPTED -> org.springframework.http.ResponseEntity.accepted().build();

@@ -170,6 +170,21 @@ class ConcurrentChatHttpTest {
                             + "\",\"message\":\"guidance\"}")
                     .statusCode())
             .isEqualTo(202);
+        String inputPath = "/api/v1/runs/" + taskId + "/input";
+        String message =
+            new com.fasterxml.jackson.databind.ObjectMapper()
+                .createObjectNode()
+                .put("projectId", project)
+                .put("sessionId", session)
+                .put("message", "guided")
+                .toString();
+        assertThat(send(client, port, inputPath + "?automatic=true", message).statusCode())
+            .isEqualTo(202);
+        for (int i = 2; i < 32; i++)
+          assertThat(send(client, port, inputPath, message).statusCode()).isEqualTo(202);
+        assertThat(send(client, port, inputPath, message).statusCode()).isEqualTo(409);
+        assertThat(send(client, port, inputPath + "?automatic=true", message).statusCode())
+            .isEqualTo(429);
         assertThat(
                 send(
                         client,
@@ -197,6 +212,9 @@ class ConcurrentChatHttpTest {
         assertThat(
                 send(client, port, "/api/v1/runs/" + taskId + "/input", guidance.toString())
                     .statusCode())
+            .isEqualTo(409);
+        assertThat(
+                send(client, port, inputPath + "?automatic=true", guidance.toString()).statusCode())
             .isEqualTo(409);
         guidance.put("sessionId", "other-session");
         assertThat(

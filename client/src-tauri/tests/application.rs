@@ -21,37 +21,47 @@ fn app(path: &std::path::Path) -> Application {
 
 #[tokio::test]
 async fn guidance_lookup_and_fixed_run_input_use_the_selected_owner() {
-    let routes =
-        Router::new()
-            .route(
-                "/api/v1/runs/input-targets",
-                get(
-                    |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
-                        assert_eq!(headers["authorization"], "Bearer fixture");
-                        assert_eq!(uri.query(), Some("projectId=project&sessionId=session"));
-                        Json(json!(["live"]))
-                    },
-                ),
-            )
-            .route(
-                "/api/v1/runs/{id}/input",
-                post(
-                    |axum::extract::Path(id): axum::extract::Path<String>,
-                     Json(body): Json<Value>| async move {
-                        assert_eq!(body["projectId"], "project");
-                        assert_eq!(body["sessionId"], "session");
-                        assert_eq!(body["message"], "guidance");
-                        match id.as_str() {
-                            "live" => StatusCode::ACCEPTED,
-                            "full" => StatusCode::TOO_MANY_REQUESTS,
-                            "finished" => StatusCode::CONFLICT,
-                            "another-session" => StatusCode::NOT_FOUND,
-                            "uncertain" => StatusCode::SERVICE_UNAVAILABLE,
-                            _ => panic!("unexpected guidance target: {id}"),
+    let routes = Router::new()
+        .route(
+            "/api/v1/runs/input-targets",
+            get(
+                |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer fixture");
+                    assert_eq!(uri.query(), Some("projectId=project&sessionId=session"));
+                    Json(json!(["live"]))
+                },
+            ),
+        )
+        .route(
+            "/api/v1/runs/{id}/input",
+            post(
+                |axum::extract::Path(id): axum::extract::Path<String>,
+                 uri: axum::http::Uri,
+                 Json(body): Json<Value>| async move {
+                    assert_eq!(
+                        uri.query(),
+                        if id == "full" {
+                            Some("automatic=true")
+                        } else {
+                            None
                         }
-                    },
-                ),
-            );
+                    );
+                    assert_eq!(body["projectId"], "project");
+                    assert_eq!(body["sessionId"], "session");
+                    assert_eq!(body["message"], "guidance");
+                    match id.as_str() {
+                        "live" => StatusCode::ACCEPTED,
+                        "full" => StatusCode::TOO_MANY_REQUESTS,
+                        "finished" => StatusCode::CONFLICT,
+                        "another-session" => StatusCode::NOT_FOUND,
+                        "uncertain" => StatusCode::SERVICE_UNAVAILABLE,
+                        "timeout" => StatusCode::REQUEST_TIMEOUT,
+                        "unexpected-success" => StatusCode::OK,
+                        _ => panic!("unexpected guidance target: {id}"),
+                    }
+                },
+            ),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
@@ -70,13 +80,147 @@ async fn guidance_lookup_and_fixed_run_input_use_the_selected_owner() {
         ("finished", Err(AppError::GuidanceUnavailable)),
         ("another-session", Err(AppError::GuidanceUnavailable)),
         ("uncertain", Err(AppError::GuidanceAcceptanceUnconfirmed)),
+        ("timeout", Err(AppError::GuidanceAcceptanceUnconfirmed)),
+        (
+            "unexpected-success",
+            Err(AppError::GuidanceAcceptanceUnconfirmed),
+        ),
     ] {
-        assert_eq!(
-            api.input(run, "project", "session", "guidance").await,
-            result
-        );
+        let actual = if run == "full" {
+            api.automatic_input(run, "project", "session", "guidance")
+                .await
+        } else {
+            api.input(run, "project", "session", "guidance").await
+        };
+        assert_eq!(actual, result);
     }
     server.abort();
+}
+
+async fn check_outstanding_new_chat(receipt_available: bool) {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
+    let posts = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let guidance = Arc::new(AtomicUsize::new(0));
+    let receipts = Arc::new(AtomicUsize::new(0));
+    let counters = (
+        posts.clone(),
+        lookups.clone(),
+        guidance.clone(),
+        receipts.clone(),
+    );
+    let receipt_posts = posts.clone();
+    let routes = Router::new()
+        .route("/api/v1/sessions/s", get(|| async {
+            Json(json!({"sessionId":"s","projectId":"p","title":"title",
+                        "createdAt":"2026-09-16T08:00:00Z","updatedAt":"2026-09-16T08:00:00Z"}))
+        }))
+        .route("/api/v1/chat", post(move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+            let posts = counters.0.clone();
+            async move {
+                let mut requests = posts.lock().unwrap();
+                requests.push((headers["idempotency-key"].to_str().unwrap().into(), body));
+                if requests.len() == 1 {
+                    // Committed, but the acceptance response is unusable.
+                    (StatusCode::OK, Json(json!({})))
+                } else {
+                    assert!(!receipt_available, "a recorded receipt needs no second POST");
+                    assert_eq!(requests.len(), 2);
+                    assert_eq!(requests[0], requests[1]);
+                    (StatusCode::ACCEPTED, Json(json!({"runId":"admitted","sessionId":"s","turnId":"t"})))
+                }
+            }
+        }))
+        .route("/api/v1/chat/receipts/{key}", get(move |axum::extract::Path(key): axum::extract::Path<String>| {
+            let attempt = counters.3.fetch_add(1, Ordering::SeqCst);
+            let posts = receipt_posts.clone();
+            async move {
+                assert_eq!(posts.lock().unwrap()[0].0, key);
+                if attempt == 0 {
+                    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                } else if !receipt_available {
+                    (StatusCode::NOT_FOUND, Json(json!({})))
+                } else {
+                    (StatusCode::OK, Json(json!({"runId":"admitted","sessionId":"s","turnId":"t",
+                        "projectId":"p","status":"RUNNING"})))
+                }
+            }
+        }))
+        .route("/api/v1/runs/input-targets", get(move || {
+            counters.1.fetch_add(1, Ordering::SeqCst);
+            async { Json(json!(["admitted"])) }
+        }))
+        .route("/api/v1/runs/admitted/input", post(move || {
+            counters.2.fetch_add(1, Ordering::SeqCst);
+            async { StatusCode::ACCEPTED }
+        }))
+        .route("/api/v1/runs/admitted/events", get(|| async {
+            ([("content-type","text/event-stream")],
+                "id: 1
+event: agent.run.started
+data: {\"type\":\"agent.run.started\",\"sequence\":1,\"version\":1,\"runId\":\"admitted\",\"payload\":{}}
+
+")
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    app.unlock(Secret::new("a long passphrase".into())).unwrap();
+    let server_id = app.save_server(None, "Home", &url).unwrap();
+    app.set_credential(&server_id, Secret::new("key".into()))
+        .unwrap();
+    let c = app.conversations.create(&server_id, "p", "").unwrap();
+    let message = "first request";
+    assert!(matches!(
+        app.submit(&c.local_id, message).await,
+        Err(AppError::ChatAcceptanceUnconfirmed)
+    ));
+    assert_eq!(receipts.load(Ordering::SeqCst), 1);
+    // Local discovery can bind the accepted Session before the original response is recovered.
+    app.conversations
+        .record_turn(&c.local_id, "s", message)
+        .unwrap();
+    assert!(app
+        .intervention_targets(&c.local_id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        app.intervene_selected(&c.local_id, "admitted", message, true)
+            .await,
+        Err(AppError::ChatAcceptanceUnconfirmed)
+    );
+    assert_eq!(
+        app.submit(&c.local_id, message).await.unwrap().run_id,
+        "admitted"
+    );
+    let requests = posts.lock().unwrap().clone();
+    assert_eq!(requests.len(), if receipt_available { 1 } else { 2 });
+    assert_eq!(receipts.load(Ordering::SeqCst), 2);
+    assert!(requests[0].1.get("sessionId").is_none());
+    assert_eq!(guidance.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        app.intervention_targets(&c.local_id).await.unwrap(),
+        ["admitted"]
+    );
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn outstanding_new_chat_recovers_its_receipt_without_a_second_post() {
+    check_outstanding_new_chat(true).await;
+}
+
+#[tokio::test]
+async fn missing_receipt_replays_the_same_key_and_original_session_binding() {
+    check_outstanding_new_chat(false).await;
 }
 
 #[tokio::test]

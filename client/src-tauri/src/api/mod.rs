@@ -146,6 +146,40 @@ impl HttpReiClient {
         }
         serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidResponse)
     }
+    async fn send_input(
+        &self,
+        run: &str,
+        project: &str,
+        session: &str,
+        message: &str,
+        automatic: bool,
+    ) -> Result<()> {
+        let request = self.request(Method::POST, &Self::run_path(run, "/input")?, true)?;
+        let request = if automatic {
+            request.query(&[("automatic", true)])
+        } else {
+            request
+        };
+        let response = Self::checked(
+            request
+                .json(
+                    &serde_json::json!({"projectId":project,"sessionId":session,"message":message}),
+                )
+                .timeout(Duration::from_secs(30)),
+            Operation::Guidance,
+        )
+        .await
+        .map_err(|error| match error {
+            AppError::RequestTimeout
+            | AppError::ServerUnreachable
+            | AppError::UnexpectedServerError => AppError::GuidanceAcceptanceUnconfirmed,
+            other => other,
+        })?;
+        if response.status() != reqwest::StatusCode::ACCEPTED {
+            return Err(AppError::GuidanceAcceptanceUnconfirmed);
+        }
+        Ok(())
+    }
     fn run_path(run: &str, suffix: &str) -> Result<String> {
         if run.is_empty() || !run.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(AppError::InvalidInput);
@@ -350,15 +384,27 @@ impl ReiClient for HttpReiClient {
         if let Some(receipt) = receipt {
             return Ok(receipt);
         }
-        let snapshot: RunSnapshot = Self::json(
+        self.chat_receipt(project, session, key)
+            .await?
+            .ok_or(AppError::ChatAcceptanceUnconfirmed)
+    }
+    async fn chat_receipt(
+        &self,
+        project: &str,
+        session: Option<&str>,
+        key: uuid::Uuid,
+    ) -> Result<Option<ChatReceipt>> {
+        let snapshot: RunSnapshot = match Self::json(
             self.request(Method::GET, &format!("/api/v1/chat/receipts/{key}"), true)?,
             Operation::Chat,
         )
         .await
-        .map_err(|error| match error {
-            AppError::ChatReceiptExpired => error,
-            _ => AppError::ChatAcceptanceUnconfirmed,
-        })?;
+        {
+            Ok(snapshot) => snapshot,
+            Err(AppError::SessionNotFound) => return Ok(None), // This key is not recorded.
+            Err(error @ AppError::ChatReceiptExpired) => return Err(error),
+            Err(_) => return Err(AppError::ChatAcceptanceUnconfirmed),
+        };
         if snapshot.project_id != project
             || snapshot.run_id.is_empty()
             || snapshot.session_id.is_empty()
@@ -367,11 +413,11 @@ impl ReiClient for HttpReiClient {
         {
             return Err(AppError::ChatAcceptanceUnconfirmed);
         }
-        Ok(ChatReceipt {
+        Ok(Some(ChatReceipt {
             run_id: snapshot.run_id,
             session_id: snapshot.session_id,
             turn_id: snapshot.turn_id,
-        })
+        }))
     }
     async fn run(&self, run: &str) -> Result<RunSnapshot> {
         Self::json(
@@ -389,25 +435,16 @@ impl ReiClient for HttpReiClient {
         .await
     }
     async fn input(&self, run: &str, project: &str, session: &str, message: &str) -> Result<()> {
-        let response = Self::checked(
-            self.request(Method::POST, &Self::run_path(run, "/input")?, true)?
-                .json(
-                    &serde_json::json!({"projectId":project,"sessionId":session,"message":message}),
-                )
-                .timeout(Duration::from_secs(30)),
-            Operation::Guidance,
-        )
-        .await
-        .map_err(|error| match error {
-            AppError::RequestTimeout
-            | AppError::ServerUnreachable
-            | AppError::UnexpectedServerError => AppError::GuidanceAcceptanceUnconfirmed,
-            other => other,
-        })?;
-        if response.status() != reqwest::StatusCode::ACCEPTED {
-            return Err(AppError::GuidanceAcceptanceUnconfirmed);
-        }
-        Ok(())
+        self.send_input(run, project, session, message, false).await
+    }
+    async fn automatic_input(
+        &self,
+        run: &str,
+        project: &str,
+        session: &str,
+        message: &str,
+    ) -> Result<()> {
+        self.send_input(run, project, session, message, true).await
     }
     async fn cancel(&self, run: &str) -> Result<RunSnapshot> {
         Ok(self.cancel_receipt(run).await?.snapshot)

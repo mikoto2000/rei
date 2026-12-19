@@ -386,6 +386,10 @@ export function Chat({
         {error && (
           <div className="notice" role="alert">
             {errorText(error)}
+            {error === "GuidanceAcceptanceUnconfirmed" &&
+              guidanceChoices?.length === 1 && (
+                <div>対象 Run {guidanceChoices[0]}</div>
+              )}
             {error === "SessionNotFound" && (
               <button onClick={onContinue}>新しい会話として続ける</button>
             )}

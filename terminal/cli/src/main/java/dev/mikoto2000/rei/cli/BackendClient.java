@@ -141,6 +141,11 @@ public final class BackendClient implements AutoCloseable {
 
   /** 軽量CLIでの対話で用いる応答を返す。 */
   JsonNode response(HttpRequest request) throws IOException, InterruptedException {
+    return response(request, false);
+  }
+
+  private JsonNode response(HttpRequest request, boolean guidance)
+      throws IOException, InterruptedException {
     int limit =
         request.uri().getPath().startsWith("/api/v1/llm/capture/attempts/") ? 8 * 1048576 : 1048576;
     var conflictHeaders = new AtomicBoolean();
@@ -202,6 +207,11 @@ public final class BackendClient implements AutoCloseable {
     }
     if (response.statusCode() < 200 || response.statusCode() >= 300)
       throw new ApiException(response.statusCode());
+    if (guidance) {
+      if (response.statusCode() != 202)
+        throw new IOException("Unexpected guidance acknowledgement");
+      return JSON.nullNode();
+    }
     return bytes.length == 0 ? JSON.nullNode() : JSON.readTree(bytes);
   }
 
@@ -246,6 +256,22 @@ public final class BackendClient implements AutoCloseable {
                     ? HttpRequest.BodyPublishers.noBody()
                     : HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body)))
             .build());
+  }
+
+  /** Require the Run input API's explicit acknowledgement. */
+  void sendGuidance(
+      String target, String project, String session, String message, boolean automatic)
+      throws IOException, InterruptedException {
+    response(
+        request("/api/v1/runs/" + segment(target) + "/input" + (automatic ? "?automatic=true" : ""))
+            .timeout(Duration.ofSeconds(30))
+            .header("Content-Type", "application/json")
+            .POST(
+                HttpRequest.BodyPublishers.ofByteArray(
+                    JSON.writeValueAsBytes(
+                        Map.of("projectId", project, "sessionId", session, "message", message))))
+            .build(),
+        true);
   }
 
   /** 依頼を受け付け、実行を担当する処理へ引き渡す。 */

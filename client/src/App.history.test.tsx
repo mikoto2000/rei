@@ -216,6 +216,7 @@ it("routes ordinary send to a live target absent from the local Run list once", 
       conversationId: "c",
       runId: "live-run",
       message: "追記します",
+      automatic: true,
     }),
   );
   expect(
@@ -276,12 +277,71 @@ it("keeps the automatic target and draft when guidance acceptance is uncertain",
     screen.getByRole<HTMLButtonElement>("button", { name: "送信" }).disabled,
   ).toBe(true);
   expect(screen.getByRole("option", { name: "live-run" })).toBeTruthy();
+  expect(screen.getByText("対象 Run live-run")).toBeTruthy();
   expect(
     call.mock.calls.filter(([name]) => name === "chat_guidance"),
   ).toHaveLength(1);
   expect(
     call.mock.calls.filter(([name]) => name === "chat_submit"),
   ).toHaveLength(0);
+});
+
+it("resolves a lost new admission before looking up a newly running target", async () => {
+  let issued = false;
+  let recovered = false;
+  const { call } = fixture({
+    chat_guidance_targets: () => (issued ? ["admitted-run"] : []),
+    chat_submit: () => {
+      if (!issued) {
+        issued = true;
+        return Promise.reject("ChatAcceptanceUnconfirmed");
+      }
+      recovered = true;
+      return {
+        runId: "admitted-run",
+        serverId: "s",
+        conversationId: "c",
+        projectId: "p",
+        sessionId: "remote",
+        turnId: "turn",
+        status: "RUNNING",
+        prompt: "応答が失われた新規依頼",
+        assistantText: "",
+        streamState: "CONNECTING",
+        revision: 1,
+        tools: [],
+        activities: [],
+        messages: [],
+        workingSet: [],
+      };
+    },
+  });
+  fireEvent.click(await main().findByRole("button", { name: /別端末の会話/ }));
+  const message = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: "メッセージ",
+  });
+  fireEvent.change(message, { target: { value: "応答が失われた新規依頼" } });
+  fireEvent.click(screen.getByRole("button", { name: "送信" }));
+  await screen.findByText(/送信の受付を確認できませんでした/);
+  expect(message.value).toBe("応答が失われた新規依頼");
+  await waitFor(() =>
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "送信" }).disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "送信" }));
+  await waitFor(() => expect(message.value).toBe(""));
+  expect(recovered).toBe(true);
+  expect(
+    call.mock.calls.filter(([name]) => name === "chat_guidance_targets"),
+  ).toHaveLength(1);
+  expect(
+    call.mock.calls.filter(([name]) => name === "chat_guidance"),
+  ).toHaveLength(0);
+  expect(call.mock.calls.filter(([name]) => name === "chat_submit")).toEqual([
+    ["chat_submit", { conversationId: "c", message: "応答が失われた新規依頼" }],
+    ["chat_submit", { conversationId: "c", message: "応答が失われた新規依頼" }],
+  ]);
 });
 
 it("creates a new request only through the explicitly selected work mode", async () => {
