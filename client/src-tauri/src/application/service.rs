@@ -276,32 +276,42 @@ impl Application {
         api: Arc<dyn ReiClient>,
     ) -> Result<RunView> {
         let run = snapshot.run_id.clone();
-        if let Ok(existing) = self.runs.get(server, &run) {
-            if existing.project_id != snapshot.project_id
-                || existing.session_id != snapshot.session_id
-                || existing.turn_id != snapshot.turn_id
-            {
-                return Err(AppError::InvalidResponse);
+        let (existing, identity_error) = match self.runs.get(server, &run) {
+            Ok(existing) => (existing, AppError::InvalidResponse),
+            Err(AppError::RunNotFound) => {
+                let mut projection = Projection::new(
+                    server,
+                    "",
+                    project,
+                    ChatReceipt {
+                        run_id: run.clone(),
+                        session_id: snapshot.session_id.clone(),
+                        turn_id: snapshot.turn_id.clone(),
+                    },
+                    prompt,
+                );
+                projection.recover(snapshot.clone())?;
+                match self.runs.register(projection) {
+                    Ok(()) => {
+                        self.runs.subscribe(server, &run, api)?;
+                        return self.runs.get(server, &run);
+                    }
+                    // A chat receipt or another tracking action registered it during inspection.
+                    Err(AppError::Busy) => (self.runs.get(server, &run)?, AppError::Busy),
+                    Err(error) => return Err(error),
+                }
             }
-            let updated = self.runs.refresh(server, &run, api.clone()).await?;
-            self.runs.subscribe(server, &run, api)?;
-            return Ok(updated);
+            Err(error) => return Err(error),
+        };
+        if existing.project_id != snapshot.project_id
+            || existing.session_id != snapshot.session_id
+            || existing.turn_id != snapshot.turn_id
+        {
+            return Err(identity_error);
         }
-        let mut projection = Projection::new(
-            server,
-            "",
-            project,
-            ChatReceipt {
-                run_id: run.clone(),
-                session_id: snapshot.session_id.clone(),
-                turn_id: snapshot.turn_id.clone(),
-            },
-            prompt,
-        );
-        projection.recover(snapshot)?;
-        self.runs.register(projection)?;
+        let updated = self.runs.refresh(server, &run, api.clone()).await?;
         self.runs.subscribe(server, &run, api)?;
-        self.runs.get(server, &run)
+        Ok(updated)
     }
     pub async fn background(
         &self,
@@ -731,12 +741,19 @@ impl Application {
         let mut projection =
             Projection::new(&c.server_profile_id, id, &entry.project, receipt, message);
         projection.mode = mode;
-        self.runs.register(projection)?;
-        self.pending_chats.lock().unwrap().remove(id);
-        // An accepted run must remain trackable even if metadata persistence fails.
+        let registered = if retrying {
+            self.runs.register_recovered_chat(projection)?
+        } else {
+            self.runs.register(projection)?;
+            true
+        };
+        // An accepted Run must remain trackable even if metadata persistence fails.
         let persisted = self.conversations.record_turn(id, &session, message);
-        self.runs.subscribe(&c.server_profile_id, &run_id, api)?;
+        if registered {
+            self.runs.subscribe(&c.server_profile_id, &run_id, api)?;
+        }
         persisted?;
+        self.pending_chats.lock().unwrap().remove(id);
         // Refresh once after acceptance; failure must not make an accepted POST look retryable.
         if let Ok(summary) = self.session_get(&c.server_profile_id, &session).await {
             let _ = self

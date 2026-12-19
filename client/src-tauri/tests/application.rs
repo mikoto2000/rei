@@ -97,7 +97,7 @@ async fn guidance_lookup_and_fixed_run_input_use_the_selected_owner() {
     server.abort();
 }
 
-async fn check_outstanding_new_chat(receipt_available: bool) {
+async fn check_outstanding_new_chat(receipt_available: bool, tracked_turn: Option<&'static str>) {
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Mutex,
@@ -106,6 +106,11 @@ async fn check_outstanding_new_chat(receipt_available: bool) {
     let lookups = Arc::new(AtomicUsize::new(0));
     let guidance = Arc::new(AtomicUsize::new(0));
     let receipts = Arc::new(AtomicUsize::new(0));
+    let streams = Arc::new(AtomicUsize::new(0));
+    let receipt_started = Arc::new(tokio::sync::Notify::new());
+    let continue_receipt = Arc::new(tokio::sync::Notify::new());
+    let receipt_gate = (receipt_started.clone(), continue_receipt.clone());
+    let event_streams = streams.clone();
     let counters = (
         posts.clone(),
         lookups.clone(),
@@ -114,6 +119,18 @@ async fn check_outstanding_new_chat(receipt_available: bool) {
     );
     let receipt_posts = posts.clone();
     let routes = Router::new()
+        .route("/api/v1/projects", get(|| async {
+            Json(json!([{"id":"p","name":"Project","path":"."}]))
+        }))
+        .route("/api/v1/projects/p/checkpoints/checkpoint", get(|| async {
+            Json(json!({"schemaVersion":1,"revision":1,"taskId":"checkpoint",
+                "projectId":"p","sessionId":"s","runId":"admitted",
+                "request":"first request","status":"RUNNING","blockers":[],"operations":[]}))
+        }))
+        .route("/api/v1/runs/admitted", get(move || async move {
+            Json(json!({"runId":"admitted","sessionId":"s","turnId":tracked_turn.unwrap_or("t"),
+                "projectId":"p","status":"RUNNING"}))
+        }))
         .route("/api/v1/sessions/s", get(|| async {
             Json(json!({"sessionId":"s","projectId":"p","title":"title",
                         "createdAt":"2026-09-16T08:00:00Z","updatedAt":"2026-09-16T08:00:00Z"}))
@@ -137,8 +154,13 @@ async fn check_outstanding_new_chat(receipt_available: bool) {
         .route("/api/v1/chat/receipts/{key}", get(move |axum::extract::Path(key): axum::extract::Path<String>| {
             let attempt = counters.3.fetch_add(1, Ordering::SeqCst);
             let posts = receipt_posts.clone();
+            let (started, resume) = receipt_gate.clone();
             async move {
                 assert_eq!(posts.lock().unwrap()[0].0, key);
+                if tracked_turn.is_some() && attempt == 1 {
+                    started.notify_one();
+                    resume.notified().await;
+                }
                 if attempt == 0 {
                     (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
                 } else if !receipt_available {
@@ -157,13 +179,16 @@ async fn check_outstanding_new_chat(receipt_available: bool) {
             counters.2.fetch_add(1, Ordering::SeqCst);
             async { StatusCode::ACCEPTED }
         }))
-        .route("/api/v1/runs/admitted/events", get(|| async {
-            ([("content-type","text/event-stream")],
-                "id: 1
-event: agent.run.started
-data: {\"type\":\"agent.run.started\",\"sequence\":1,\"version\":1,\"runId\":\"admitted\",\"payload\":{}}
-
-")
+        .route("/api/v1/runs/admitted/events", get(move || {
+            event_streams.fetch_add(1, Ordering::SeqCst);
+            async {
+                use axum::body::{Body, Bytes};
+                use futures_util::{stream, StreamExt};
+                let bytes = Bytes::from_static(b"id: 1\nevent: agent.run.started\ndata: {\"type\":\"agent.run.started\",\"sequence\":1,\"version\":1,\"runId\":\"admitted\",\"payload\":{}}\n\n");
+                let stream = stream::iter([Ok::<_, std::convert::Infallible>(bytes)])
+                    .chain(stream::pending());
+                ([("content-type","text/event-stream")], Body::from_stream(stream))
+            }
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -181,6 +206,29 @@ data: {\"type\":\"agent.run.started\",\"sequence\":1,\"version\":1,\"runId\":\"a
         Err(AppError::ChatAcceptanceUnconfirmed)
     ));
     assert_eq!(receipts.load(Ordering::SeqCst), 1);
+    let tracked = if tracked_turn.is_some() {
+        let view = app
+            .checkpoint(&server_id, "p", "checkpoint", false)
+            .await
+            .unwrap();
+        assert_eq!(view.run_id, "admitted");
+        assert!(view.conversation_id.is_empty());
+        Some(
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let view = app.runs.get(&server_id, "admitted").unwrap();
+                    if view.last_sequence.as_deref() == Some("1") {
+                        break view;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap(),
+        )
+    } else {
+        None
+    };
     // Local discovery can bind the accepted Session before the original response is recovered.
     app.conversations
         .record_turn(&c.local_id, "s", message)
@@ -196,10 +244,54 @@ data: {\"type\":\"agent.run.started\",\"sequence\":1,\"version\":1,\"runId\":\"a
             .await,
         Err(AppError::ChatAcceptanceUnconfirmed)
     );
-    assert_eq!(
-        app.submit(&c.local_id, message).await.unwrap().run_id,
-        "admitted"
-    );
+    let recovered = if tracked.is_some() {
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(app.submit(&c.local_id, message), async {
+                receipt_started.notified().await;
+                assert!(matches!(
+                    app.submit(&c.local_id, message).await,
+                    Err(AppError::Busy)
+                ));
+                continue_receipt.notify_one();
+            })
+        })
+        .await
+        .unwrap();
+        result
+    } else {
+        app.submit(&c.local_id, message).await
+    };
+    if tracked_turn.is_some_and(|turn| turn != "t") {
+        assert!(matches!(recovered, Err(AppError::Busy)));
+        assert!(app
+            .intervention_targets(&c.local_id)
+            .await
+            .unwrap()
+            .is_empty());
+        let untouched = app.runs.get(&server_id, "admitted").unwrap();
+        assert_eq!(untouched.turn_id, tracked_turn.unwrap());
+        assert!(untouched.conversation_id.is_empty());
+        assert_eq!(untouched.revision, tracked.unwrap().revision);
+        assert_eq!(posts.lock().unwrap().len(), 1);
+        assert_eq!(guidance.load(Ordering::SeqCst), 0);
+        assert_eq!(receipts.load(Ordering::SeqCst), 2);
+        assert_eq!(streams.load(Ordering::SeqCst), 1);
+        assert_eq!(lookups.load(Ordering::SeqCst), 0);
+        server.abort();
+        return;
+    }
+    let recovered = recovered.unwrap();
+    assert_eq!(recovered.run_id, "admitted");
+    assert_eq!(recovered.conversation_id, c.local_id);
+    if let Some(tracked) = tracked {
+        assert_eq!(recovered.last_sequence, tracked.last_sequence);
+        assert_eq!(recovered.status, tracked.status);
+        assert_eq!(recovered.stream_state, tracked.stream_state);
+        assert_eq!(recovered.revision, tracked.revision + 1);
+        assert_eq!(recovered.prompt, message);
+        assert_eq!(streams.load(Ordering::SeqCst), 1);
+        assert_eq!(app.runs.all().len(), 1);
+    }
     let requests = posts.lock().unwrap().clone();
     assert_eq!(requests.len(), if receipt_available { 1 } else { 2 });
     assert_eq!(receipts.load(Ordering::SeqCst), 2);
@@ -215,12 +307,22 @@ data: {\"type\":\"agent.run.started\",\"sequence\":1,\"version\":1,\"runId\":\"a
 
 #[tokio::test]
 async fn outstanding_new_chat_recovers_its_receipt_without_a_second_post() {
-    check_outstanding_new_chat(true).await;
+    check_outstanding_new_chat(true, None).await;
 }
 
 #[tokio::test]
 async fn missing_receipt_replays_the_same_key_and_original_session_binding() {
-    check_outstanding_new_chat(false).await;
+    check_outstanding_new_chat(false, None).await;
+}
+
+#[tokio::test]
+async fn outstanding_new_chat_recovers_after_checkpoint_tracking() {
+    check_outstanding_new_chat(true, Some("t")).await;
+}
+
+#[tokio::test]
+async fn outstanding_new_chat_rejects_checkpoint_tracking_of_a_different_turn() {
+    check_outstanding_new_chat(true, Some("other-turn")).await;
 }
 
 #[tokio::test]
