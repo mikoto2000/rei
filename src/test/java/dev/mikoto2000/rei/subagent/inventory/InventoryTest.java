@@ -388,6 +388,8 @@ class InventoryTest {
                         java.io.File.separatorChar == '\\' ? "java.exe" : "java")
                     .toString(),
                 "--enable-native-access=ALL-UNNAMED",
+                "-Xlog:jfr+startup=off",
+                "-XX:StartFlightRecording:filename=inventory.jfr,dumponexit=true,jdk.ProcessStart#enabled=true,jdk.ProcessStart#stackTrace=true,jdk.SocketRead#enabled=true,jdk.SocketRead#threshold=0ms,jdk.SocketWrite#enabled=true,jdk.SocketWrite#threshold=0ms",
                 "-Xlog:class+init=info:file=init.log",
                 "@" + file,
                 "-Duser.home=" + temp,
@@ -422,8 +424,22 @@ class InventoryTest {
             "PlanShellExecution",
             "ExternalAgentDelegationService",
             "java/net/http/HttpClient",
-            "java/net/Socket'",
-            "java/lang/ProcessBuilder'");
+            "java/net/Socket'");
+    // sqlite-jdbc 3.54.1.0 probes the OS with uname. Observe actual process launches and I/O.
+    var events = jdk.jfr.consumer.RecordingFile.readAllEvents(temp.resolve("inventory.jfr"));
+    assertThat(events).isNotEmpty();
+    for (var event : events) {
+      String name = event.getEventType().getName();
+      assertThat(name).isNotIn("jdk.SocketRead", "jdk.SocketWrite");
+      if (name.equals("jdk.ProcessStart")) {
+        assertThat(java.io.File.separatorChar).isEqualTo('/');
+        assertThat(event.getString("command")).isIn("uname -o", "uname -m");
+        assertThat(event.getStackTrace().getFrames())
+            .anyMatch(frame ->
+                frame.getMethod().getType().getName().equals("org.sqlite.util.ProcessRunner"));
+      }
+    }
+
     assertThat(Files.readString(errors)).doesNotContain("secret", copy.toString());
     return Files.readString(output);
   }
