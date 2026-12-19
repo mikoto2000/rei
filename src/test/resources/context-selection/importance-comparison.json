@@ -1,0 +1,9 @@
+{
+  "kind": "controlled-stub-comparison",
+  "description": "Fixed synthetic histories and canned legacy summaries. Scores use fixture labels. This measures application paths, not real model quality or inference latency.",
+  "scenarios": [
+    {"name":"decisions-and-pending", "facts":[{"category":"decision","text":"Deployment is on hold until review."},{"category":"constraint","text":"Do not push any remote branch."},{"category":"pending","text":"Security review is still pending."},{"category":"reference","text":"Track the work in issue 715."}], "legacySummary":"Deployment is on hold until review. Track the work in issue 715."},
+    {"name":"correction", "facts":[{"category":"decision","text":"The earlier completion statement was incorrect."},{"category":"constraint","text":"Production deployment remains prohibited."},{"category":"pending","text":"Integration validation is unfinished."},{"category":"reference","text":"Use the frozen revision f7c7befc."}], "legacySummary":"Use the frozen revision f7c7befc. Integration validation is unfinished."},
+    {"name":"repeated-diagnostics", "facts":[{"category":"decision","text":"Use original source blocks for history."},{"category":"constraint","text":"Do not replace missing sources with summaries."},{"category":"pending","text":"Crash recovery needs independent review."},{"category":"reference","text":"Read docs/storage-architecture.md."}], "legacySummary":"Use original source blocks for history. Read docs/storage-architecture.md."}
+  ]
+}

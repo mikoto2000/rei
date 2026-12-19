@@ -61,6 +61,7 @@ final class ResponsesAdapter implements LlmProtocolAdapter, ChatModel {
   private final com.openai.client.OpenAIClient syncClient;
   private final com.openai.client.OpenAIClientAsync asyncClient;
   private final boolean production;
+  private final boolean scoringOnly;
   private final RunLlmConnection acceptedConnection;
   private final java.util.function.Function<
           ResponsesToolNamespace.Exchange, OpenAiResponsesChatModel>
@@ -143,7 +144,7 @@ final class ResponsesAdapter implements LlmProtocolAdapter, ChatModel {
                     .build()
             : null;
     return new ResponsesAdapter(
-        endpoint, model, sync, async, production, acceptedConnection, scoped);
+        endpoint, model, sync, async, production, acceptedConnection, scoped, false);
   }
 
   static ResponsesAdapter create(
@@ -158,7 +159,24 @@ final class ResponsesAdapter implements LlmProtocolAdapter, ChatModel {
       OpenAiResponsesChatOptions options,
       List<OpenAiHttpClientBuilderCustomizer> customizers,
       boolean production) {
-    if (production) ResponsesProductionPolicy.requireEndpoint(endpoint);
+    return create(endpoint, options, customizers, production, false);
+  }
+
+  static ResponsesAdapter createForScoring(
+      ResolvedLlmEndpoint endpoint,
+      OpenAiResponsesChatOptions options,
+      List<OpenAiHttpClientBuilderCustomizer> customizers) {
+    return create(endpoint, options, customizers, true, true);
+  }
+
+  private static ResponsesAdapter create(
+      ResolvedLlmEndpoint endpoint,
+      OpenAiResponsesChatOptions options,
+      List<OpenAiHttpClientBuilderCustomizer> customizers,
+      boolean production,
+      boolean scoringOnly) {
+    if (scoringOnly) ResponsesProductionPolicy.requireEndpointShape(endpoint);
+    else if (production) ResponsesProductionPolicy.requireEndpoint(endpoint);
     if (endpoint.apiType() != LlmApiType.RESPONSES
         || options.getDeploymentName() != null
         || options.isMicrosoftFoundry()
@@ -252,7 +270,8 @@ final class ResponsesAdapter implements LlmProtocolAdapter, ChatModel {
             .openAiClientAsync(asyncClient)
             .httpClientBuilderCustomizers(transportCustomizers)
             .build();
-    return new ResponsesAdapter(endpoint, model, syncClient, asyncClient, production);
+    return new ResponsesAdapter(
+        endpoint, model, syncClient, asyncClient, production, null, null, scoringOnly);
   }
 
   private record RequestReadTimeout(int millis) {}
@@ -263,17 +282,7 @@ final class ResponsesAdapter implements LlmProtocolAdapter, ChatModel {
       com.openai.client.OpenAIClient syncClient,
       com.openai.client.OpenAIClientAsync asyncClient,
       boolean production) {
-    this(endpoint, delegate, syncClient, asyncClient, production, null);
-  }
-
-  private ResponsesAdapter(
-      ResolvedLlmEndpoint endpoint,
-      OpenAiResponsesChatModel delegate,
-      com.openai.client.OpenAIClient syncClient,
-      com.openai.client.OpenAIClientAsync asyncClient,
-      boolean production,
-      RunLlmConnection acceptedConnection) {
-    this(endpoint, delegate, syncClient, asyncClient, production, acceptedConnection, null);
+    this(endpoint, delegate, syncClient, asyncClient, production, null, null, false);
   }
 
   private ResponsesAdapter(
@@ -284,7 +293,8 @@ final class ResponsesAdapter implements LlmProtocolAdapter, ChatModel {
       boolean production,
       RunLlmConnection acceptedConnection,
       java.util.function.Function<ResponsesToolNamespace.Exchange, OpenAiResponsesChatModel>
-          namespaceModels) {
+          namespaceModels,
+      boolean scoringOnly) {
     this.acceptedConnection = acceptedConnection;
     this.namespaceModels = namespaceModels;
     this.endpoint = Objects.requireNonNull(endpoint, "endpoint");
@@ -292,6 +302,7 @@ final class ResponsesAdapter implements LlmProtocolAdapter, ChatModel {
     this.syncClient = Objects.requireNonNull(syncClient, "syncClient");
     this.asyncClient = Objects.requireNonNull(asyncClient, "asyncClient");
     this.production = production;
+    this.scoringOnly = scoringOnly;
     if (endpoint.apiType() != LlmApiType.RESPONSES)
       throw new IllegalArgumentException("Responses endpoint required");
   }
@@ -355,7 +366,15 @@ final class ResponsesAdapter implements LlmProtocolAdapter, ChatModel {
     if (supplied != null && !(supplied instanceof OpenAiResponsesChatOptions))
       throw new IllegalArgumentException("Responses native options required");
     var options = supplied == null ? getOptions() : (OpenAiResponsesChatOptions) supplied;
-    if (production) options = ResponsesProductionPolicy.requestOptions(options);
+    if (scoringOnly
+        && (!ImportanceScoringPermit.permitsScoring(options, endpoint)
+            || prompt.getInstructions().stream()
+                .anyMatch(message ->
+                    !(message instanceof UserMessage
+                        || message instanceof org.springframework.ai.chat.messages.SystemMessage))))
+      throw new IllegalArgumentException(
+          "Dedicated Responses transport requires a scoring request");
+    if (production) options = ResponsesProductionPolicy.requestOptions(options, endpoint);
     if (acceptedConnection != null)
       ResponsesProfilePolicy.requireRequest(acceptedConnection, options);
     var include = options.getInclude();

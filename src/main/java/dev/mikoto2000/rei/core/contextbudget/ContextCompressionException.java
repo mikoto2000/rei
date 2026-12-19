@@ -48,6 +48,10 @@ public final class ContextCompressionException extends RuntimeException {
     SUMMARY_STORAGE("summary_storage", "要約を保存できませんでした。Rei のデータ保存先の容量・権限を確認してください。"),
     /** 不正応答。 */
     INVALID_RESPONSE("summary_invalid_response", "要約モデルの応答形式が不正です。要約にはツール呼び出しを含まないテキスト応答が必要です。"),
+    /** Source data cannot safely be reconstructed from a display projection. */
+    SOURCE_UNAVAILABLE(
+        "selection_source_unavailable",
+        "原履歴または完全なツール往復を確認できないため、圧縮済み位置を進めません。原履歴とバックアップを確認してください。"),
     /** 不明。 */
     UNKNOWN("summary_unknown", "要約処理で分類できないエラーが発生しました。要約モデルの設定と接続先のログを確認してください。");
 

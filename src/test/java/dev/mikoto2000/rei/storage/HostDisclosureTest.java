@@ -12,7 +12,7 @@ class HostDisclosureTest {
   @Test
   void oldWriterAndMissingGuardsCannotIssue(@TempDir Path root) throws Exception {
     try (var migration = new StorageMigrationCoordinator(root)) {
-      assertEquals(40, migration.prepare().schemaVersion());
+      assertEquals(StorageMigrationCoordinator.SCHEMA_VERSION, migration.prepare().schemaVersion());
     }
     try (var c = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
         var st = c.createStatement()) {

@@ -3,7 +3,6 @@ package dev.mikoto2000.rei.llm;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.contextbudget.ContextAssembler;
 import dev.mikoto2000.rei.core.contextbudget.ContextCompressionProperties;
-import dev.mikoto2000.rei.core.contextbudget.LlmConversationCompressor;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -386,21 +385,19 @@ public final class ResponsesOperationalLiveAcceptance implements AutoCloseable {
       settings.setStandaloneSummaryMaxLlmCalls(10);
       settings.setStandaloneSummaryMaxTotalTokens(100000);
       settings.validate();
-      var assembler =
-          new ContextAssembler(
+      return new dev.mikoto2000.rei.core.contextbudget.ContextCompressionConfiguration()
+          .contextAssembler(
               settings,
               estimator,
               summaries,
-              new dev.mikoto2000.rei.core.contextbudget.ToolResultCompressor(
-                  raw, estimator, 8000, 2000),
-              new LlmConversationCompressor(
-                  beans.getBeanProvider(LlmModelProvider.class), settings),
+              raw,
+              beans.getBeanProvider(LlmModelProvider.class),
               events,
-              publisher);
-      assembler.setReviewTools(reviews.getIfAvailable());
-      assembler.setReadingDelivery(reading);
-      assembler.setWorkingSet(() -> working.getObject().renderForPrompt());
-      return assembler;
+              publisher,
+              working,
+              reviews,
+              new dev.mikoto2000.rei.core.contextbudget.ToolResultDeliveryProperties(),
+              reading);
     }
 
     @Bean

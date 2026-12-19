@@ -243,6 +243,89 @@ public final class SqliteConversationTurnStore extends ConversationTurnStore {
     });
   }
 
+  @Override
+  public List<Turn> readForContext(String conversation) {
+    return database.transaction(connection -> {
+      try (var query =
+          connection.prepareStatement(
+              "SELECT ordinal,record FROM turns WHERE project_id=? AND conversation_key=? ORDER BY ordinal")) {
+        query.setString(1, scope(conversation));
+        query.setString(2, key(conversation));
+        var result = new ArrayList<Turn>();
+        long gap = Long.MAX_VALUE;
+        long expectedOrdinal = 0;
+        try (var rows = query.executeQuery()) {
+          while (rows.next()) {
+            long ordinal = rows.getLong(1);
+            var turn = StorageDatabase.JSON.readValue(rows.getString(2), Turn.class);
+            if (ordinal != expectedOrdinal) gap = Math.min(gap, expectedOrdinal);
+            expectedOrdinal = ordinal + 1;
+            try (var expected =
+                connection.prepareStatement(
+                    "SELECT run,record FROM context_selection_turn_sources WHERE conversation=? AND ordinal=?")) {
+              expected.setString(1, conversation);
+              expected.setLong(2, ordinal);
+              try (var source = expected.executeQuery()) {
+                if (source.next()
+                    && (!turn.runId().equals(source.getString(1))
+                        || !StorageDatabase.JSON
+                            .readTree(rows.getString(2))
+                            .equals(StorageDatabase.JSON.readTree(source.getString(2)))))
+                  gap = Math.min(gap, ordinal);
+              }
+            }
+            if (turn.completed() && ordinal < gap) {
+              try (var retain =
+                  connection.prepareStatement(
+                      "INSERT OR IGNORE INTO context_selection_turn_sources VALUES(?,?,?,?)")) {
+                retain.setString(1, conversation);
+                retain.setLong(2, ordinal);
+                retain.setString(3, turn.runId());
+                retain.setString(4, rows.getString(2));
+                retain.executeUpdate();
+              }
+            }
+            result.add(positioned(turn, ordinal));
+          }
+        }
+        var present =
+            result.stream()
+                .map(turn -> Long.parseLong(turn.metadata().get(CONTEXT_ORDINAL)))
+                .collect(java.util.stream.Collectors.toSet());
+        try (var expected =
+            connection.prepareStatement(
+                "SELECT ordinal FROM context_selection_turn_sources WHERE conversation=?")) {
+          expected.setString(1, conversation);
+          try (var source = expected.executeQuery()) {
+            while (source.next())
+              if (!present.contains(source.getLong(1))) gap = Math.min(gap, source.getLong(1));
+          }
+        }
+        if (gap != Long.MAX_VALUE) {
+          StorageDatabase.recordContextSourceGap(
+              connection, conversation, gap * 3, gap * 3 + 1, "turn:" + gap, "TURN_SOURCE_GAP");
+          var marked = new ArrayList<Turn>();
+          for (var turn : result) {
+            var metadata = new HashMap<>(turn.metadata());
+            metadata.put(CONTEXT_GAP, Long.toString(gap));
+            marked.add(
+                new Turn(
+                    turn.runId(),
+                    turn.request(),
+                    turn.status(),
+                    turn.assistantMessage(),
+                    turn.createdAt(),
+                    turn.source(),
+                    turn.sourceId(),
+                    metadata));
+          }
+          return List.copyOf(marked);
+        }
+        return List.copyOf(result);
+      }
+    });
+  }
+
   /** 終了時に必要な状態を反映し、処理を完了させる。 */
   @Override
   public void finish(AgentRunContext context, Status status) {

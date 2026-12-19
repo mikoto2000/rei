@@ -46,6 +46,52 @@ class ModelProtocolInputSnapshotTest {
     return execution;
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {0, 3})
+  void captureAndAcceptedPublicationPersistTheActualRunCoordinate(int restoredCount) {
+    var source = new org.sqlite.SQLiteDataSource();
+    source.setUrl("jdbc:sqlite:" + directory.resolve("coordinates.db"));
+    var payloads = new ModelMessagePayloadStore(source);
+    var owner = new AgentRunContext("current", "chat", directory, "project");
+    var exchange = payloads.newExchange(owner);
+    var origin = new ModelMessagePayloadStore.Origin(exchange.ownerKey(), "endpoint");
+    var execution = execution(owner, exchange, origin);
+    long offset = execution.nextContextSegment();
+    var context = new java.util.HashMap<String, Object>(execution.modelOptions().getToolContext());
+    context.put("rei.contextSequenceOffset", offset);
+    context.put("rei.contextSequenceThrough", offset + restoredCount);
+    var options = execution.modelOptions().mutate().toolContext(null).toolContext(context).build();
+    var input = new java.util.ArrayList<Message>();
+    input.add(new UserMessage("fixture request"));
+    for (int index = 0; index < restoredCount; index++)
+      input.add(new AssistantMessage("restored original occurrence " + index));
+    execution.captureModelInput(new Prompt(input, options));
+    var active =
+        (ModelMessagePayloadStore.Exchange)
+            execution
+                .modelOptions()
+                .getToolContext()
+                .get(ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY);
+    var answer =
+        AssistantMessage.builder()
+            .content("accepted response")
+            .properties(
+                Map.of(
+                    "rei.llm.replay-origin-owner",
+                    origin.owner(),
+                    "rei.llm.replay-origin-endpoint",
+                    origin.endpoint()))
+            .build();
+    var ref = active.reference(answer);
+    assertThat(
+            payloads.findContextSource(
+                exchange.scope(), owner.runId(), offset + restoredCount + 1, answer))
+        .contains(ref);
+    var prefix =
+        payloads.contextPrefix(exchange.scope(), owner.runId(), offset + restoredCount + 1);
+    assertThat(prefix.verifiedThrough()).isEqualTo(restoredCount == 0 ? offset + 1 : 0);
+  }
+
   @Test
   void resumedInputIncludesOriginalInstructionsBorrowedHistoryAndTheAcceptedResponse() {
     var source = new org.sqlite.SQLiteDataSource();
