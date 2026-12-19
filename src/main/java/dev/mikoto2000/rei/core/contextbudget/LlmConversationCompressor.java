@@ -87,9 +87,8 @@ public class LlmConversationCompressor implements ConversationCompressor {
           @Override
           public boolean fits(String data, int output, Prompt prompt) {
             var options = scoringOptions(plan, output);
-            Integer reserved = dev.mikoto2000.rei.modeloptions.ModelOptions.outputLimit(options);
-            return reserved != null
-                && reserved >= output
+            int reserved = scoringReservation(plan, output, options);
+            return reserved >= output
                 && estimator.text(data) <= plan.inputLimit()
                 && scoringPrompt(data, prompt, options).getInstructions().stream()
                             .mapToLong(estimator::message)
@@ -165,18 +164,32 @@ public class LlmConversationCompressor implements ConversationCompressor {
         .score(List.of(), data, output, timeout, owner, budget);
   }
 
-  private static org.springframework.ai.model.tool.ToolCallingChatOptions scoringOptions(
-      ScoringPlan plan, int output) {
-    var base = plan.base();
+  private static int scoringReservation(
+      ScoringPlan plan,
+      int output,
+      org.springframework.ai.model.tool.ToolCallingChatOptions options) {
+    Integer wire = dev.mikoto2000.rei.modeloptions.ModelOptions.outputLimit(options);
+    if (wire != null) return wire;
+    // Some accepted transports intentionally omit max_output_tokens. This is a local
+    // generation reservation, not a claim that the remote API supports an output cap.
+    return scoringGeneration(plan, output);
+  }
+
+  private static int scoringGeneration(ScoringPlan plan, int output) {
     boolean none =
-        base.options()
+        plan.base().options()
                 instanceof
                 org.springframework.ai.openai.responses.OpenAiResponsesChatOptions responses
             && "none".equals(responses.getReasoningEffort());
-    int generation =
-        none || Boolean.FALSE.equals(plan.thinking())
-            ? output
-            : Math.addExact(output, plan.reserve());
+    return none || Boolean.FALSE.equals(plan.thinking())
+        ? output
+        : Math.addExact(output, plan.reserve());
+  }
+
+  private static org.springframework.ai.model.tool.ToolCallingChatOptions scoringOptions(
+      ScoringPlan plan, int output) {
+    var base = plan.base();
+    int generation = scoringGeneration(plan, output);
     var requested =
         dev.mikoto2000.rei.modeloptions.ModelOptions.capOutputLimit(
             base.options() instanceof org.springframework.ai.openai.OpenAiChatOptions
@@ -307,6 +320,9 @@ public class LlmConversationCompressor implements ConversationCompressor {
     var backendUsage =
         new java.util.concurrent.atomic.AtomicReference<
             dev.mikoto2000.rei.modelmessage.ModelTokenUsage>();
+    var observed =
+        new java.util.concurrent.atomic.AtomicReference<
+            org.springframework.ai.chat.model.ChatResponse>();
     var invoked = new java.util.concurrent.atomic.AtomicBoolean();
     var outputLimited = new java.util.concurrent.atomic.AtomicBoolean();
     var invalidResponse = new java.util.concurrent.atomic.AtomicBoolean();
@@ -446,6 +462,7 @@ public class LlmConversationCompressor implements ConversationCompressor {
                   })
               .doOnNext(response -> {
                 if (execution != null) execution.checkActive();
+                observed.set(response);
                 if (scoring && response.getResults().size() > 1) invalidResponse.set(true);
                 var generation = response.getResult();
                 if (generation != null
@@ -456,6 +473,14 @@ public class LlmConversationCompressor implements ConversationCompressor {
                   backendUsage.set(dev.mikoto2000.rei.modelmessage.ModelTokenUsage.from(response));
                 var usage =
                     response.getMetadata() == null ? null : response.getMetadata().getUsage();
+                if (scoring
+                    && scoringPlan != null
+                    && usage != null
+                    && usage.getCompletionTokens() != null
+                    && usage.getCompletionTokens()
+                        > scoringReservation(scoringPlan, maxTokens, options))
+                  throw new ContextCompressionException(
+                      ContextCompressionException.Reason.OUTPUT_LIMIT);
                 if (usage != null && usage.getNativeUsage() != null)
                   nativeUsage.set(usage.getNativeUsage());
                 if (OutputLimitDetector.isOutputLimitReached(response)) outputLimited.set(true);
@@ -463,7 +488,13 @@ public class LlmConversationCompressor implements ConversationCompressor {
                 if (output == null) return;
                 if (!output.getToolCalls().isEmpty()) invalidResponse.set(true);
                 var text = output.getText();
+                if (scoring && text != null && text.length() > 4 * 1024 * 1024 - result.length())
+                  throw new ContextCompressionException(
+                      ContextCompressionException.Reason.OUTPUT_LIMIT);
                 if (text != null) result.append(text);
+                if (scoring && TokenEstimator.conservative().text(result.toString()) > maxTokens)
+                  throw new ContextCompressionException(
+                      ContextCompressionException.Reason.OUTPUT_LIMIT);
                 if (scoring && result.length() > 4 * 1024 * 1024)
                   throw new ContextCompressionException(
                       ContextCompressionException.Reason.INVALID_RESPONSE);
@@ -498,9 +529,14 @@ public class LlmConversationCompressor implements ConversationCompressor {
       var stopped = executionStopped(error);
       if (stopped != null) throw stopped;
       try {
-        if (execution != null && invoked.get() && !reported) execution.recordTotalTokens(null);
+        if (execution != null && invoked.get() && !reported)
+          execution.recordTotalTokens(
+              dev.mikoto2000.rei.modelmessage.ModelTokenUsage.totalTokens(
+                  scoring ? observed.get() : null));
         else if (standalone != null && invoked.get() && !reported)
-          standalone.recordTotalTokens(null);
+          standalone.recordTotalTokens(
+              dev.mikoto2000.rei.modelmessage.ModelTokenUsage.totalTokens(
+                  scoring ? observed.get() : null));
       } catch (dev.mikoto2000.rei.core.stagnation.ExecutionStoppedException accountingStopped) {
         // Accounting must still stop the Run. Retain only a safe category for the original failure.
         accountingStopped.addSuppressed(ContextCompressionException.from(error));
