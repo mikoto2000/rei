@@ -417,6 +417,11 @@ public final class ImplementationService {
       data.put("id", id);
       data.put("revision", revision);
       data.put("state", h.last().state());
+      data.put("scope", "SYNTHETIC_LOCAL_ONLY");
+      data.put("deployment", "NOT READY");
+      data.put("legacyParity", "PARTIAL");
+      data.put("retirement", "HOLD");
+      data.put("legacy", List.of("requestCodexImplementation", "Codex", "Claude Code"));
       data.put("stopped", h.has("STOPPED"));
       data.put("accepted", h.has("ACCEPTED"));
       data.put("rejected", h.has("REJECTED"));
@@ -430,7 +435,9 @@ public final class ImplementationService {
         data.put("checks", h.event("TEST_FAILED").as(WorkArea.Tests.class).status());
       if (h.has("TESTED")) data.put("checks", artifact().tests().status());
       if (h.has("TESTING") && !h.has("TEST_FAILED") && !h.has("TESTED")) data.put("checks", "HELD");
-      if ((h.has("RUNNING") && !h.has("PROPOSED"))
+      if ((h.has("ALLOCATING") && !h.has("ALLOCATED"))
+          || (h.has("APPLYING") && !h.has("PATCHED"))
+          || (h.has("RUNNING") && !h.has("PROPOSED"))
           || (h.has("EVALUATING") && !h.has("ASSESSED"))
           || (h.has("COMMIT_CLAIMED") && !h.has("COMMITTED"))
           || (h.has("MERGE_CLAIMED") && !h.has("MERGED"))) data.put("outcome", "UNKNOWN");
@@ -590,6 +597,7 @@ public final class ImplementationService {
       var e =
           fenced(() -> {
             current();
+            allowed(args.size() <= 1); // The operator cannot replace the selected evaluator.
             same(args.equals(List.of(artifactId())));
             if (h.has("EVALUATED")) {
               var existing = git();

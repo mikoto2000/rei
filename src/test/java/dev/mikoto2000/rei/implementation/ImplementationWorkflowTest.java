@@ -324,9 +324,61 @@ public class ImplementationWorkflowTest {
                 .query(Integer.class)
                 .single())
         .isEqualTo(5);
+    var sequence =
+        c.sql("SELECT state FROM implementation_events WHERE id=? AND rev=1 ORDER BY seq")
+            .param(request)
+            .query(String.class)
+            .list();
+    assertThat(sequence)
+        .containsExactly(
+            "REQUESTED",
+            "PLANNED",
+            "APPROVED",
+            "ALLOCATING",
+            "ALLOCATED",
+            "RUNNING",
+            "PROPOSED",
+            "APPLYING",
+            "PATCHED",
+            "TESTING",
+            "TESTED",
+            "EVALUATION_APPROVED",
+            "EVALUATING",
+            "ASSESSED",
+            "EVALUATED",
+            "ACCEPTED",
+            "COMMIT_APPROVED",
+            "COMMIT_CLAIMED",
+            "COMMIT_OBJECT",
+            "COMMITTED",
+            "MERGE_APPROVED",
+            "MERGE_CLAIMED",
+            "MERGE_OBJECT",
+            "MERGED");
+    for (int n = 1; n <= sequence.size(); n++) {
+      assertThat(root.resolve("proof/implementation-" + request + "." + n)).isRegularFile();
+    }
+    var history =
+        boot.reviewFence(() ->
+            new ImplementationHistory(
+                    new ImplementationRequestRepository(data, clock), db, boot, clock)
+                .load(owner, request));
+    var fixed = history.event("TESTED").as(ImplementationService.Artifact.class);
+    var evaluationJob = history.event("EVALUATING").as(ImplementationService.Evaluation.class);
+    assertThat(Evidence.hash(fixed)).isEqualTo(artifact);
+    assertThat(fixed.tests().logs()).hasSize(2);
+    assertThat(evaluationJob.artifact()).isEqualTo(artifact);
+    assertThat(evaluationJob.selection().evaluator().subject()).isEqualTo("judge");
+    assertThat(evaluationJob.selection().reason()).isEqualTo("DISTINCT_FIRST");
+    assertThat(Evidence.hash(history.event("EVALUATED").as(Assessment.class)))
+        .isEqualTo(evaluation);
     System.out.println("implementation-ledger roots=2 local=2 tokens=20 accepted=1 git=2");
 
-    assertThat(cli(0, "status").get("state").asText()).isEqualTo("MERGED");
+    var status = cli(0, "status");
+    assertThat(status.get("state").asText()).isEqualTo("MERGED");
+    assertThat(status.get("deployment").asText()).isEqualTo("NOT READY");
+    assertThat(status.get("legacyParity").asText()).isEqualTo("PARTIAL");
+    assertThat(status.get("retirement").asText()).isEqualTo("HOLD");
     var bytes =
         db.<Long>read(conn -> {
           try (var st = conn.createStatement();
@@ -512,6 +564,7 @@ public class ImplementationWorkflowTest {
     tested();
     String result = cli(0, "evaluate", artifact).path("evaluation").asText();
     cli(3, "accept", artifact, result);
+    cli(3, "evaluate", artifact, "choose-another");
     cli(0, "reject", artifact, result);
     cli(6, "accept", artifact, result);
     assertThat(cli(0, "evaluate", artifact).path("evaluation").asText()).isEqualTo(result);
@@ -836,6 +889,33 @@ public class ImplementationWorkflowTest {
               .findFirst()
               .orElseThrow();
       assertThat(output.resolve("note.txt")).hasContent("before");
+    }
+    git.refs(base, base);
+  }
+
+  @Test
+  void appliedButUnsavedPatchStaysUnknownAndCannotBeReissued() throws Exception {
+    var approval = approved();
+    c.sql(
+            "CREATE TRIGGER lose_patch BEFORE INSERT ON implementation_events WHEN NEW.state='PATCHED' BEGIN SELECT RAISE(ABORT,'lost'); END")
+        .update();
+    cli(6, "run", approval);
+    c.sql("DROP TRIGGER lose_patch").update();
+    var status = cli(0, "status");
+    assertThat(status.path("state").asText()).isEqualTo("APPLYING");
+    assertThat(status.path("outcome").asText()).isEqualTo("UNKNOWN");
+    assertThat(status.path("current").asText()).isEqualTo("HELD");
+    assertThat(status.path("RUNNING").path("tokens").asInt()).isEqualTo(10);
+    cli(6, "run", approval);
+    cli(6, "test", sha("unconfirmed"));
+    assertThat(calls.get()).isOne();
+    try (var entries = Files.list(root)) {
+      var dir =
+          entries
+              .filter(p -> p.getFileName().toString().startsWith("work-"))
+              .findFirst()
+              .orElseThrow();
+      assertThat(Files.readString(dir.resolve("note.txt"))).isEqualTo("after\n");
     }
     git.refs(base, base);
   }
