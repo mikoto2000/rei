@@ -107,7 +107,7 @@ public class ReiApplication {
   /** 音通知通知サービス。 */
   private final Runnable notifyCommandCompletion;
 
-  private final SoundNotificationService soundNotificationService;
+  private final BooleanSupplier notifyRunFailure;
 
   /** チャット応答読み上げの案内。 */
   private final ChatResponseNarrator chatResponseNarrator;
@@ -182,7 +182,7 @@ public class ReiApplication {
     this.commandCompletionNotificationPolicy = commandCompletionNotificationPolicy;
     this.commandUserInputDisplayPolicy = commandUserInputDisplayPolicy;
     this.activeEmbeddings = () -> asyncVectorDocumentService.hasActiveEmbeddings();
-    this.soundNotificationService = soundNotificationService;
+    this.notifyRunFailure = () -> soundNotificationService.notifyRunFailure();
     this.notifyCommandCompletion =
         () -> soundNotificationService.notify(COMMAND_COMPLETION_MESSAGE);
     this.chatResponseNarrator = chatResponseNarrator;
@@ -756,7 +756,7 @@ public class ReiApplication {
         failed -> {
           if (failed.isEmpty()) return;
           if (failed.get()
-              && (!outcome.announceFailure() || soundNotificationService.notifyRunFailure()))
+              && (!outcome.announceFailure() || notifyRunFailure.getAsBoolean()))
             return;
           if (completion) notifyCommandCompletion.run();
         };
