@@ -56,3 +56,13 @@ detect concurrent changes; a legacy writer must not be run alongside the upgrade
 Ready startup reads only the new DB's version and completed migration marker.
 Newer versions or missing completion markers stop normal startup. Phase 2 does not
 enable automatic retention or remove old JSON / JSONL / SQLite data.
+
+## Original-history selection (version 41)
+
+Version 41 inventories old context summaries without projecting their text or
+copying their cursors. `context_selections` atomically stores versioned original
+blocks, provenance, successful positions and rebuild progress;
+`context_selection_legacy` retains old path/hash/position and identity status.
+The existing gate and verified backup run before regular history readers.
+See [original-history selection](context-selection.md) for conservative source
+retention, runtime coverage checks and migration work still requiring review.
