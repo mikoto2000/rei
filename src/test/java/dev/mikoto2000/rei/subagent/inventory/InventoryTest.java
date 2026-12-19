@@ -325,6 +325,21 @@ class InventoryTest {
     assertThat(result.at("/migration").asText()).isEqualTo("HOLD");
     assertThat(result.toString())
         .doesNotContain("secret", "sample.md", legacy.proposalSha256(), fixed);
+    assertThat(result.at("/comparison/changeBinding/migration").asText()).isEqualTo("HOLD");
+    assertThat(result.path("missing").toString()).contains("M", "W");
+    var s = copy.resolve("storage.db");
+    sql(s, "UPDATE storage_migrations SET version=41 WHERE version=40");
+    var incomplete = report(copy, 40);
+    assertThat(incomplete.at("/comparison/changeBinding/equivalence").asText())
+        .isEqualTo("EQUIVALENT");
+    assertThat(incomplete.at("/comparison/changeBinding/rehearsal").asText()).isEqualTo("HOLD");
+    sql(
+        s,
+        "UPDATE storage_migrations SET version=40 WHERE version=41",
+        "ALTER TABLE delegation_cli_processes RENAME TO unavailable_cli");
+    assertThat(report(copy, 40).at("/comparison/changeBinding/rehearsal").asText())
+        .isEqualTo("HOLD");
+    sql(s, "ALTER TABLE unavailable_cli RENAME TO delegation_cli_processes");
     sql(copy.resolve("storage.db"), "PRAGMA user_version=36");
     seal(copy, 36);
     assertThat(report(copy, 36).at("/comparison/changeBinding/rehearsal").asText())

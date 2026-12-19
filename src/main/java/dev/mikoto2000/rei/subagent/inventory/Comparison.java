@@ -10,7 +10,17 @@ import java.util.TreeMap;
 
 /** Contract-level rehearsal only. A route never inherits the eligibility of a stored artifact. */
 record Comparison(
-    String original, String managed, String equivalence, String rehearsal, String evidence) {
+    String original,
+    String managed,
+    String equivalence,
+    String rehearsal,
+    String evidence,
+    String migration) {
+  private Comparison(
+      String original, String managed, String equivalence, String rehearsal, String evidence) {
+    this(original, managed, equivalence, rehearsal, evidence, "HOLD");
+  }
+
   static Map<String, Comparison> routes(boolean bound, boolean candidate) {
     var routes = new TreeMap<String, Comparison>();
     routes.put(

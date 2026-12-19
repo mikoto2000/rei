@@ -38,9 +38,15 @@ record Inventory(
     facts.measure(
         "pristine",
         "SELECT pristine FROM S.delegation_rollout_origin WHERE singleton=1 AND pristine IN (0,1)");
+    facts.measure(
+        "migrationHistory",
+        "SELECT count(*) FROM S.storage_migrations WHERE status='COMPLETE' AND version BETWEEN 1 AND 40");
     facts.authority();
     var accounting = new UsageInventory().collect(db, facts.values, facts.missing);
     facts.snapshots();
+    boolean storageComplete =
+        java.util.Set.of("C", "M", "observedSubtotal", "operationSubtotal")
+            .containsAll(facts.missing);
     facts.history();
     facts.compareWitnesses(issues);
     long origin = facts.values.getOrDefault("pristine", -1L);
@@ -106,10 +112,7 @@ record Inventory(
       try {
         long verified = Comparison.verify(db);
         if (verified >= 0) facts.values.put("verifiedChangeBindings", verified);
-        bound =
-            verified > 0
-                && verified == facts.values.get("changes")
-                && facts.values.getOrDefault("migrations", 0L) == 1;
+        bound = verified > 0 && verified == facts.values.get("changes");
       } catch (SQLException unavailable) {
         if (unavailable.getErrorCode() != 1) throw unavailable;
         facts.missing.add("verifiedChangeBindings");
@@ -120,6 +123,8 @@ record Inventory(
     boolean candidate =
         bound
             && version == 40
+            && storageComplete
+            && facts.values.getOrDefault("migrationHistory", 0L) == 40
             && java.util.Set.of("INDEPENDENT_RESTORE_NOT_PROVEN", "INCOMPLETE", "RESULT")
                 .containsAll(reasons)
             && facts.idleStorage();
