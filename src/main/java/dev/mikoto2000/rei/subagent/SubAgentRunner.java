@@ -596,6 +596,18 @@ public final class SubAgentRunner {
         run.toolScope());
   }
 
+  /** Restore only the selected manual Shell authority for a fixed, host-owned parent run. */
+  public static void withImplementationOwner(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun selected,
+      String id,
+      java.util.function.Consumer<dev.mikoto2000.rei.tooldelivery.ReadingRun> action) {
+    var parent = (AgentRunContext) shellDelegationOwner(selected, id);
+    try (var scope = AgentRunScope.open(parent)) {
+      requireStandingParent(parent);
+      action.accept(parent);
+    }
+  }
+
   public static void requireStandingParent(dev.mikoto2000.rei.tooldelivery.ReadingRun selected) {
     if (!(selected instanceof AgentRunContext owner)
         || AgentRunScope.current() != owner

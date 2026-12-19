@@ -26,12 +26,18 @@ final class ParentAdmissionProof {
     return k.authority().startsWith("dot/v1/");
   }
 
+  static boolean implementation(Key k) {
+    return k.authority().startsWith("implementation/v1/");
+  }
+
   static boolean single(Key k) {
-    return scheduled(k) || dot(k);
+    return scheduled(k) || dot(k) || implementation(k);
   }
 
   static String path(Key k) {
-    return dot(k) ? "dot" : scheduled(k) ? "scheduler" : "dag";
+    return implementation(k)
+        ? "implementation"
+        : dot(k) ? "dot" : scheduled(k) ? "scheduler" : "dag";
   }
 
   static void verifyBatch(StorageDatabase db, Key k, java.util.Set<String> scopes) {

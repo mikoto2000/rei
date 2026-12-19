@@ -166,6 +166,24 @@ final class CheckpointParentOrigin implements ParentOrigin {
   }
 
   private long head(Key k) {
+    if (k.authority().startsWith("implementation/v1/"))
+      return db.sql(
+              """
+              SELECT j.rev FROM implementation_events j
+              WHERE j.slot=? AND j.parent=? AND j.authority=? AND j.root=?
+                AND j.state IN ('RUNNING','EVALUATING') AND j.project=? AND j.session=? AND j.principal=?
+                AND NOT EXISTS (SELECT 1 FROM implementation_events n WHERE n.id=j.id AND n.seq>j.seq AND n.state<>'STOPPED')
+              """)
+          .params(
+              k.task(),
+              k.parent(),
+              k.authority(),
+              k.root(),
+              k.project(),
+              k.session(),
+              k.principal())
+          .query(Long.class)
+          .single();
     if (k.authority().startsWith("review/v1/"))
       return db.sql(
               """
@@ -330,6 +348,7 @@ final class CheckpointParentOrigin implements ParentOrigin {
               .single();
       if (k.authority().startsWith("scheduler/v1/")
           || k.authority().startsWith("dot/v1/")
+          || k.authority().startsWith("implementation/v1/")
           || k.authority().startsWith("review/v1/")) {
         require(step == 1);
         db.sql("INSERT INTO checkpoint_parent_steps(root,step,head,lease,event) VALUES(?,?,?,?,?)")
@@ -338,9 +357,11 @@ final class CheckpointParentOrigin implements ParentOrigin {
                 step,
                 expected,
                 PersistentCheckpointRepository.OWNER,
-                (k.authority().startsWith("review/v1/")
-                        ? "review:"
-                        : k.authority().startsWith("dot/v1/") ? "dot:" : "schedule:")
+                (k.authority().startsWith("implementation/v1/")
+                        ? "implementation:"
+                        : k.authority().startsWith("review/v1/")
+                            ? "review:"
+                            : k.authority().startsWith("dot/v1/") ? "dot:" : "schedule:")
                     + k.task())
             .update();
         return step;
