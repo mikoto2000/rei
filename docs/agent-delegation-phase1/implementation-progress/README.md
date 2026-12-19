@@ -47,4 +47,6 @@ Windows x64 の公式 Runtime 起動と、公式 Java SDK を通す固定 Snapsh
 
 [Phase 8 限定範囲の正式完了](../../agent-delegation-phase8/phase-08-final-assessment.md)・[Phase 9 の判定](../phase1-f/phase-09-roadmap.md)
 
+[Phase 9-A 独立指摘 R113〜R117](review-r113-r117.md)・[正式スキーマと統合検証](review-r113-r117-verification.md)
+
 9-A の [診断手順](phase-09-a-inventory.md)・[経路比較](phase-09-a-routes.md)・[保全表](phase-09-a-storage.md)・[9-B 用シナリオ](phase-09-a-scenarios.md)・[検証と独立レビュー](phase-09-a-verification.md)。9-B〜E は未着手。

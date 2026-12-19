@@ -18,7 +18,7 @@
 | C external_reviews / external_review_continuations、implementation_requests | 元 owner・Project/root・Session、ID・previous・対象、仕様 version/hash・origin_run・authorization・result・receipt・claim_owner | 旧保存・継続・再レビューを旧 ID で管理。文字列が同じ新 ID に移さない。旧 status と新受領の対応は未証明 |
 | C review_jobs / review_events | owner・Project・session・principal・id・rev、slot・parent・authority・root、各 seq、manifest と規準、result.findings、前回 ID と解消確認 | 最新 seq の REVIEWABLE を未受領として数え、ACCEPTED 事実と区別。review_requests / revisions / findings は view。元記載・提案・独立再評価・人間決定を丸ごと保持。R101 案B |
 | C text_change_sets / text_document_change_sets | Project、ID、root、path、前後本文と hash、proposal_hash、status、guard、lease と複数文書の stages | 旧提案と固定レビューが参照する Project 内一置換の選択条件だけ検証。TextChangeSetRepository.get は APPLYING を reconcile し得るため呼ばない。適用中・不明・参照欠損を再適用しない |
-| C implementation_events | 元依頼と rev、seq、開始 slot・parent・authority・root、直前 digest、状態・evidence、提案・検査・評価と人間の採否 | 版別に ALLOCATED 以降の未統合、REJECTED、ACCEPTED、commit / merge claim と後続確定、MERGED 記録を区別。ALLOCATING のまま ALLOCATED に至らない中断は unmergedRevisions だけでは拾えない。UNKNOWN / HELD のまま原本と作業実体を突合。R103 の縮小した停止証拠を R104〜107 の操作許可に転用しない |
+| C implementation_events | 元依頼と rev、seq、開始 slot・parent・authority・root、直前 digest、状態・evidence、提案・検査・評価と人間の採否 | 版別に ALLOCATING 以降の未統合、REJECTED、ACCEPTED、commit / merge claim と後続確定、MERGED 記録を区別。確保途中は allocatingRevisions にも残す。UNKNOWN / HELD のまま原本と作業実体を突合。R103 の縮小した停止証拠を R104〜107 の操作許可に転用しない |
 | † 管理 Git と旧作業領域 | 旧 receipt、専用 Worktree、index・未追跡物、.merge-claim、Git common dir、期待 base・提案・両 ref と OID・到達可能な object、slot と公開証跡 | C の完了行だけでは公開を証明できない。実体との照合まで Git 操作・再開・掃除を保留。R106 案B の次版は別登録 |
 | † 制御と構成 | 実効 v1 YAML、旧定義、Role / Profile / Policy、deny、.local-owners、Runtime 配置、登録世代・失効・許可・課金証明と別管理の鍵 | 設定削除でも予約 ID 維持。R21 は旧手動だけのフェンスで、親や旧復旧を巻き込まない。秘密は採取票に含めず既存の限定参照を権限者が照合 |
 | † 親・業務独立領域 | installation、排他の実体、child-受付、停止 pending / done、Dot、source-親.連番、レビュー・実装の独立証跡と保護領域 | 元 owner の許可と同一性・世代・末尾の一致が必要。欠損や片側のみ新しい場合は関連 root を隔離。排他ファイルがあるだけでは生存・停止を判定しない |
@@ -36,7 +36,7 @@
 | 36〜38 | 親受付と停止、37 の grant_authorities / aliases / books / history / versions / uses、38 の GrantWriter | 旧系統、Purpose・revision、枠、系列、失効・承認・履歴を保存。旧 writer と保持接続は個別検査 |
 | 39〜40 | DotWriter、40 の host_limits / calls / events、App Server 観測と親停止 | [R97](../../agent-delegation-phase8/implementation-progress/review-r93-r97.md) の P と D を別々に扱う。操作・要求・実行・開示・承認、現行像と独立 proof の照合まで未確認。実 Runtime では無効 |
 
-[Inventory](../../../src/main/java/dev/mikoto2000/rei/subagent/inventory/Inventory.java) は [PlanBudgetManagement](../../../src/main/java/dev/mikoto2000/rei/delegationplan/PlanBudgetManagement.java) の区別を維持する。observedSubtotal は Operation ごとに Plan の観測値、App / Copilot の observed_tokens、各 CLI の subtotal のうち該当する一系列を選ぶ。operationSubtotal は生の台帳投影で加算禁止。古い列や小計欠損は missing に残す。S32〜34 では後発の Journal 表が足りず合算できないため、各世代で存在する個別の Journal と生台帳をそのまま保全して別途照合する。unknownUsage は未報告・部分観測を保守的に含む。unconfirmedExternal は S で確認した POSSIBLE と Copilot の終了後矛盾の範囲。独立証明に残る曝露の下限にすぎず、Host の保存済み claim・小計・追加枠の解放判断には使わない。予算の運用拘束解除と課金停止を分ける。localCalls と Grant debit、予約、実測 token、外部原資の請求は単位が異なる。
+[R113 の使用量単位と R114 の成果保全](review-r113-r117.md)を適用する。Backend 別に観測済み小計と未報告・記録欠損・帰属不明を照合する。生の台帳値、Local、Host の親子、独立記録を二重加算しない。S32〜34 でも後発表の欠損だけを根拠に他 Backend の既知値を捨てない。
 
 ## R33・R43・R68〜70 の引き渡し
 

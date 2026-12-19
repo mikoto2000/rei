@@ -33,6 +33,8 @@ java --enable-native-access=ALL-UNNAMED -jar $jar --delegation-inventory $copy 4
 - `metrics` は読めた観測値、`missing` は未提供の媒体、旧列、未報告小計等。`holds` は重複可能な保留理由。`ORIGIN`、`ALL_PLAN`、`BILLING_SCOPE`、`OWNER`、`REGISTRATION_REVIEW`、`JOURNAL`、`UNCONFIRMED`、`HOST_INDEPENDENT_EVIDENCE`、`SNAPSHOT`、`WITNESS`、`CROSS_STORE`、`GIT`、`RESULT`、`CHANGE_BINDING` はそれぞれ移行開始点、全 Plan、個別原資、所有、複数登録、記録帰属、未確定、Host 独立証拠、保護、発行証跡、参照、公開、未採用、提案の確認が必要。`INCOMPLETE` と別に、常に `INDEPENDENT_RESTORE_NOT_PROVEN` を残す。
 - `comparison` の対象は各行の部分契約。`CANDIDATE` は保存済み一件置換の内容束縛を隔離して再照合できる場合だけ。認可、入力元、未受領の採用、Worktree での適用、外部発行には使えない。`UNREPLACED` は確認した機能差、`HOLD` は追加確認や対象外。`migration` は一律 HOLD。終了後に戻す設定や取り消す予約はない。
 
+[R113〜R115 の JSON 項目・単位と判定条件](review-r113-r117.md)を参照。旧受領は legacyAcceptance=UNVERIFIED。各経路にも migration=HOLD を明示する。規模制限と大規模入力の扱いは [#722](https://github.com/mikoto2000/rei/issues/722) で継続する。
+
 ## 読み取り境界と停止条件
 
 [OfflineCopy](../../../src/main/java/dev/mikoto2000/rei/subagent/inventory/OfflineCopy.java) が明示対象だけを読み、SQLite に渡すのはメモリ画像。S/C/M は各 64 MiB 以下、ヘッダの read/write 版とも 1。sidecar、リンク、非正規ファイル、非対応 view・仮想表、世代の不一致、再読結果の変化は照合を中止する。準備中はコピーに接続しない。SQLite はメモリ内だけで ATTACH し、trusted_schema を無効化、temp_store を MEMORY、query_only を有効化して静的な SELECT を実行する。進捗上限は 1 万命令単位で 4 千回。大規模・破損・非対応環境は隔離保留し、診断のための自動変換は行わない。JVM と JDBC の一時ライブラリ領域は対象外に取る。Linux では SQLite JDBC のプラットフォーム判定でローカルの uname が起動し得るため、信頼された OS の PATH を使う。Backend は起動しない。

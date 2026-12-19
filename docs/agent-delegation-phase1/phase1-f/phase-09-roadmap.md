@@ -2,6 +2,8 @@
 
 [上位依頼書](implementation-briefs/phase-09.md)と[運用上の条件](workflow-and-rollout.md)を全工程に適用する。R111 は作業を五つに分けた。9-A は[隔離コピーの診断と比較](../implementation-progress/phase-09-a-inventory.md)を実装。[検証と独立判定](../implementation-progress/phase-09-a-verification.md)を参照。9-B〜E は未着手。[Phase 8 の限定合格範囲](../../agent-delegation-phase8/phase-08-final-assessment.md)ごとに比較し、証明と承認の揃った対象だけを次へ進める。上位依頼の同等性と復元実証は切替の前提。9-A と B でその根拠を作る。
 
+9-A の [R113〜R117](../implementation-progress/review-r113-r117.md) で会計・未受領の判定を更新。隔離演習候補と移行許可を分ける。9-B 開始前に独立再レビュー・main 統合・統合後 CI の結果を確認する。
+
 ## 工程と受け渡し
 
 | 正式依頼 | 着手に必要な入力 | 受け渡す成果 |

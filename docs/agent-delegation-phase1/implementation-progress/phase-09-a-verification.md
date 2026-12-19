@@ -2,6 +2,8 @@
 
 [診断手順](phase-09-a-inventory.md)・[比較](phase-09-a-routes.md)・[保全対象](phase-09-a-storage.md)・[次工程のシナリオ](phase-09-a-scenarios.md)
 
+以下は初回提出時の履歴。後続の [R113〜R117 統合検証](review-r113-r117-verification.md) と分けて読む。
+
 ## 基準
 
 - 作業開始時に `git fetch origin --prune`。origin/main と承認済み #717 は `77d4881622a7208fee3f0609d1b657b6b429d8a5`。Phase 8 検証コード `b0e2a6f88a31c7d18a4e104dbc69d86be73897e5` は祖先で、以降のツリー差は文書だけ。二重取込みなし。
