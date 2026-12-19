@@ -55,3 +55,9 @@ git diff --check f7c7befc3 HEAD
 - WSL2 実行は37分9.334秒。搬送前後のクラス SHA-256 は `a76a9d1742463cfe944d9e88de2423bb509a63bbdc0cb744421d2caa9890074c`。両 OS の review-ledger 121行（112種類）、implementation-ledger 2行、revision-ledger 1行、handoff-ledger 1行の計125行が種類別の出現回数まで一致。引き継ぎの値は review=3、observed=102、local=2、tokens=20、adopted=5、possible=0、merged=1。実課金の測定は含まない。
 - CI 用の静的解析ゲートでも両解析0件。1,541 XML を現行の Windows 分割へ割当し、A 4,130（Skip 2）、B 6,393（8）、C 409（0）、合計10,932。check-test-partition で重複・割当漏れ・想定外 Skip なし。ローカルの XML 分類と GitHub Actions での実行は別判定。
 - Phase 8 の全 Markdown と変更した関連文書、Phase 9 の依頼書・ロードマップの計82文書で相対リンク1,591件、うち見出し参照249件を照合し、未解決0。git diff --check 成功。
+
+## 独立再レビューの結論
+
+**GO**。実装担当と別のレビュー担当が `9fcc920f7dec2b52ec338f21443618cd281300a8` で事前指摘の反映、R108〜R111、#716、確定方針、段階ゲート、限定提供と未達の区別を確認した。1,541 XML・3分割・125行の台帳・検証ログ、リンク、試験と文書の対応を独立に再照合し、統合を妨げる指摘はない。レビュー側で取得できなかった作業ツリー状態は実装担当が専用 Worktree で確認した。
+
+限定経路と横断契約は PASS。8-D 全体 PARTIAL、実配備 NOT READY、旧経路撤去 HOLD。最終検証コードからこの判定の記録までの差は文書のみ。提出 HEAD、差分一覧、PR の全ジョブ、通常のマージコミットと二親、ツリー一致、マージ後 CI の確定結果は PR と統合報告に残す。全ゲートを満たした時点で正式完了とする。
