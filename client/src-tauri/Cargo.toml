@@ -43,16 +43,12 @@ tauri-plugin-opener = "2"
 tauri-plugin-window-state = "2"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dev-dependencies]
 axum = "0.8"
 tauri = { version = "2", features = ["test"] }
 tokio-rustls = "0.26"
-
-[patch.crates-io]
-# GTK3 still requires glib 0.18. This crate carries the upstream VariantStrIter fix.
-glib = { path = "vendor/glib-0.18.5" }
 
 # Windows can deny the final rename of an incremental session. Build complete
 # artifacts instead of retaining a cache that the compiler cannot finalize.
