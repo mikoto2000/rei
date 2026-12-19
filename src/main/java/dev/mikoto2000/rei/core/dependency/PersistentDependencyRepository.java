@@ -323,6 +323,34 @@ public class PersistentDependencyRepository
 
   /** 状況を判断する根拠を得るため、保存される依存条件保存と検索の窓口を観測する。 */
   private Entry observe(Entry expected, DependencyState state, String reason, boolean strict) {
+    return observe(expected, state, reason, strict, () -> {});
+  }
+
+  /** The independent receipt must exist before the new event becomes visible. */
+  public Entry observeSealed(Entry expected, DependencyState state, String reason, Runnable seal) {
+    return observe(expected, state, reason, true, seal);
+  }
+
+  public String factIdentity(Entry expected) {
+    return db.sql(
+            """
+            SELECT event,timestamp FROM agent_dependency_facts WHERE dependency=? AND version=?
+            AND project=? AND session=? AND kind=? AND state=? AND reason=?
+            """)
+        .params(
+            expected.id(),
+            expected.version(),
+            expected.projectId(),
+            expected.sessionId(),
+            expected.spec().kind().name(),
+            expected.state().name(),
+            expected.reason())
+        .query((row, n) -> row.getString(1) + "@" + row.getLong(2))
+        .single();
+  }
+
+  private Entry observe(
+      Entry expected, DependencyState state, String reason, boolean strict, Runnable seal) {
     if (state == null || reason == null || !reason.matches("[a-z_]{1,80}"))
       throw new IllegalArgumentException("Structured observation required");
     return transaction.execute(status -> {
@@ -336,7 +364,10 @@ public class PersistentDependencyRepository
       if (changed == 0 && strict)
         throw new dev.mikoto2000.rei.application.state.OperationConflictException();
       var current = get(expected.projectId(), expected.id());
-      if (changed == 1) fact(current);
+      if (changed == 1) {
+        fact(current);
+        seal.run();
+      }
       return current;
     });
   }

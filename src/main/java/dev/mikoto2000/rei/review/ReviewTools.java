@@ -193,7 +193,7 @@ public final class ReviewTools {
 
   @Tool(
       description =
-          "Begin a durable whole-repository review. COMMIT captures the immutable HEAD tree; WORKTREE preserves current contents including uncommitted files. Omitted mode prefers COMMIT at a Git root. Exclusions are explicit glob patterns with recorded reasons. Continue scanReviewSnapshot until SEALED; enumeration and processing are distinct. The owning Run and Goal cannot finish while required work remains.")
+          "Begin a durable whole-repository review. COMMIT captures the immutable HEAD tree; WORKTREE preserves current contents including uncommitted files. Omitted mode prefers COMMIT at a Git root. target, node_modules, .rei and .worktrees directories are excluded at every depth; excludes adds explicit glob patterns to these defaults, with recorded reasons. Continue scanReviewSnapshot until SEALED; enumeration and processing are distinct. The owning Run and Goal cannot finish while required work remains.")
   public dev.mikoto2000.rei.durable.DurableTaskStore.Task beginRepositoryReview(
       @org.springframework.ai.tool.annotation.ToolParam(required = false) String snapshotMode,
       @org.springframework.ai.tool.annotation.ToolParam(required = false) List<String> excludes,
@@ -219,11 +219,19 @@ public final class ReviewTools {
         taskGoal.apply(capturedScope, owner.runId()),
         mode,
         reference,
-        excludes == null
-            ? List.of("target/**", "node_modules/**", ".rei/**", ".worktrees/**")
-            : excludes,
+        repositoryReviewExclusions(excludes),
         maxFiles == null ? 100000 : maxFiles,
         maxBytes == null ? 2L * 1024 * 1024 * 1024 : maxBytes);
+  }
+
+  private static List<String> repositoryReviewExclusions(List<String> excludes) {
+    var patterns = new java.util.LinkedHashSet<String>();
+    for (var directory : List.of("target", "node_modules", ".rei", ".worktrees")) {
+      patterns.add(directory + "/**");
+      patterns.add("**/" + directory + "/**");
+    }
+    if (excludes != null) patterns.addAll(excludes);
+    return List.copyOf(patterns);
   }
 
   @Tool(
@@ -1753,9 +1761,47 @@ public final class ReviewTools {
       }
   }
 
+  /** Select recovery operations from persisted state, without claiming or completing any work. */
+  public java.util.Set<String> recoveryTools(AgentRunContext owner) {
+    var scope = taskScope(owner);
+    String cursor = null;
+    do {
+      var page = tasks.forRun(scope, owner.runId(), cursor, 100);
+      for (var task : page.entries()) {
+        if (tasks.verify(scope, task.id()).complete()) continue;
+        if (task.enumeration().equals("SCANNING") || task.enumeration().equals("VALIDATING"))
+          return java.util.Set.of("scanReviewSnapshot");
+        if (task.enumeration().equals("SEALED")) {
+          var running = workItems().running(scope, task.id(), owner.runId());
+          return running == null
+              ? java.util.Set.of("readNextReviewWorkItem", "readNextReviewWorkItems")
+              : java.util.Set.of("submitReviewWorkItem", "readReviewWorkItem");
+        }
+      }
+      cursor = page.nextCursor();
+    } while (cursor != null);
+    for (var id : scopedReview.apply(scope(owner)).jobs()) {
+      var job = scopedReview.apply(scope(owner)).get(id);
+      if (!job.status().equals("COMPLETE"))
+        return java.util.Set.of(
+            "reviewStatus",
+            "reviewPending",
+            "restartReview",
+            "readReviewFile",
+            "readReviewPages",
+            "readNextReviewWorkItem",
+            "submitReviewWorkItem",
+            "submitReviewResult",
+            "submitReviewPage",
+            "submitReviewPages");
+    }
+    return java.util.Set.of();
+  }
+
   /** Saved range assessments survive prompt eviction; this snapshot does not mark new reviews. */
   public String continuationSummary(AgentRunContext owner) {
     var durable = tasks.tasks(taskScope(owner), null, 3);
+    var current = tasks.forRun(taskScope(owner), owner.runId(), null, 3);
     var jobs =
         scopedReview.apply(scope(owner)).jobs().stream()
             .map(id -> scopedReview.apply(scope(owner)).get(id))
@@ -1787,6 +1833,10 @@ public final class ReviewTools {
     return StorageDatabase.JSON
         .valueToTree(
             Map.of(
+                "currentRunTasks",
+                current.entries(),
+                "currentRunTasksNextCursor",
+                current.nextCursor() == null ? "" : current.nextCursor(),
                 "durableTasks",
                 durable.entries().stream()
                     .map(task ->

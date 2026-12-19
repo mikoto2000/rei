@@ -3,6 +3,8 @@ package dev.mikoto2000.rei.dot;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import dev.mikoto2000.rei.core.project.ProjectService;
 import dev.mikoto2000.rei.output.CommandOutput;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
+import dev.mikoto2000.rei.toolcontract.DelegationStatus;
 import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -149,9 +151,14 @@ public final class DotCommand implements java.util.concurrent.Callable<Integer> 
   /** てんてんへの永続依頼を作成・確認・取消を行う。 */
   public Integer call() {
     var out = output == null ? CommandOutput.from(spec.commandLine().getOut()) : output;
+    boolean managed = false;
     try {
       var request = DotCommandRequest.parse(words());
       String project = request.projectId() == null ? currentProjectId.get() : request.projectId();
+      managed =
+          request.requestId() != null
+              && !"request".equals(request.action())
+              && service.repo.hostRequest(project, request.requestId());
       Object result =
           switch (request.action()) {
             case "request" ->
@@ -167,9 +174,37 @@ public final class DotCommand implements java.util.concurrent.Callable<Integer> 
             case "resume" -> resumes.resume(project, request.requestId(), request.payload());
             default -> throw new DotException("INVALID_ARGUMENT");
           };
+      if (managed && result instanceof java.util.Map<?, ?> data) {
+        Code code =
+            "INCONSISTENT".equals(data.get("integrity"))
+                    || "UNKNOWN".equals(data.get("status"))
+                    || "UNKNOWN".equals(data.get("resume_status"))
+                ? Code.OUTCOME_UNKNOWN
+                : Code.OK;
+        var answer = DelegationStatus.status(code, result);
+        out.println(DotRequestRepository.json(answer.envelope()));
+        return answer.exitCode();
+      }
       out.println(dev.mikoto2000.rei.storage.StorageDatabase.JSON.writeValueAsString(result));
       return 0;
     } catch (JsonProcessingException | RuntimeException e) {
+      if (managed) {
+        Code code =
+            e instanceof DotException dot
+                    && java.util.Set.of(
+                            "NOT_FOUND",
+                            "OWNER_CHANGED",
+                            "HUMAN_CONFIRMATION_REQUIRED",
+                            "NO_LIVE_PERMIT")
+                        .contains(dot.code)
+                ? Code.EXECUTION_OWNER_DENIED
+                : Code.CONFLICT;
+        if (e instanceof DotException dot && "ADMIN_RECONCILIATION_REQUIRED".equals(dot.code))
+          code = Code.OUTCOME_UNKNOWN;
+        var answer = DelegationStatus.status(code, java.util.Map.of());
+        out.println(DotRequestRepository.json(answer.envelope()));
+        return answer.exitCode();
+      }
       out.println(
           "[error] "
               + (e instanceof DotException dot ? dot.code : "INVALID_ARGUMENT")

@@ -185,6 +185,10 @@ public class PersistentCheckpointRepository {
       return PersistentCheckpointRepository.this.acquire(project, task, run);
     }
 
+    boolean holds(String project, String task, long revision, String run) {
+      return PersistentCheckpointRepository.this.holds(project, task, revision, run);
+    }
+
     boolean leased(String project, String task) {
       return PersistentCheckpointRepository.this.leased(project, task);
     }
@@ -203,6 +207,33 @@ public class PersistentCheckpointRepository {
 
     CheckpointHistory.Cleanup cleanupHistory(boolean apply, boolean force) {
       return PersistentCheckpointRepository.this.cleanupHistory(apply, force);
+    }
+  }
+
+  public String revisionDigest(
+      String project, String task, long revision, boolean head, String lease) {
+    // An exact row, never the fallback to an older decodable checkpoint.
+    var saved =
+        db.sql(
+                """
+                SELECT r.event,r.snapshot,r.created FROM checkpoint_revisions r
+                JOIN checkpoint_heads h ON h.project=r.project AND h.task=r.task
+                JOIN checkpoint_event_keys k ON k.project=r.project AND k.task=r.task AND k.event=r.event
+                WHERE r.project=? AND r.task=? AND r.revision=? AND h.revision>=r.revision
+                  AND (?=0 OR (h.revision=r.revision AND h.owner IS ? AND h.lease_run IS ?))
+                """)
+            .params(project, task, revision, head ? 1 : 0, lease == null ? null : OWNER, lease)
+            .query((r, n) -> List.of(r.getString(1), r.getString(2), r.getString(3)))
+            .single();
+    try {
+      var digest = java.security.MessageDigest.getInstance("SHA-256");
+      for (var field : saved) {
+        digest.update(field.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        digest.update((byte) 0);
+      }
+      return java.util.HexFormat.of().formatHex(digest.digest());
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
     }
   }
 
@@ -292,7 +323,9 @@ public class PersistentCheckpointRepository {
       AND NOT EXISTS(SELECT 1 FROM json_each(snapshot) WHERE key NOT IN (
         'schemaVersion','revision','createdAt','taskId','projectId','projectRoot','sessionId','originalRunId','runId',
         'resumedFromRunId','resumedFromRevision','request','instructions','acceptanceCriteria','plan','currentStep',
-        'status','interruptionReason','nextAction','evidence','operations','files','git','processes','blockers','reconciliation','mode','voiceInput','progress','taskState'))
+        'status','interruptionReason','nextAction','evidence','operations','files','git','processes','blockers','reconciliation','mode','voiceInput','progress','taskState','toolScope'))
+      AND COALESCE(json_type(snapshot,'$.toolScope'),'null') IN ('null','text')
+      AND COALESCE(json_extract(snapshot,'$.toolScope'),'STANDARD') IN ('STANDARD','DRAFT_CONTEXT_ONLY')
       AND COALESCE(json_extract(snapshot,'$.mode'),'EXCLUSIVE') IN ('EXCLUSIVE','READ_ONLY','CONVERSATION')
       AND COALESCE(json_type(snapshot,'$.nextAction'),'null') IN ('text','null')
       AND NOT EXISTS(SELECT 1 FROM json_each(snapshot,'$.instructions') WHERE type<>'text')
@@ -533,6 +566,10 @@ public class PersistentCheckpointRepository {
   }
 
   /** 後から参照できるよう、指定された情報を保存する。 */
+  public dev.mikoto2000.rei.toolcontract.ParentOrigin parentOrigin() {
+    return new CheckpointParentOrigin(db, transaction);
+  }
+
   public PersistentCheckpoint save(PersistentCheckpoint state, long expected, String event) {
     var next = state.revision(expected + 1);
     String encoded = encode(next);
@@ -543,10 +580,6 @@ public class PersistentCheckpointRepository {
     if (checkpointReferences != null) checkpointReferences.protect().accept(next);
     if (next.protocolHistory() != null) {
       var history = next.protocolHistory();
-      if (!history.run().equals(next.runId())
-          && !history.run().equals(next.originalRunId())
-          && !history.run().equals(next.resumedFromRunId()))
-        throw new IllegalStateException("Protocol checkpoint ownership mismatch");
       var scope =
           new dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Scope(
               "project:" + next.projectId(),
@@ -558,7 +591,10 @@ public class PersistentCheckpointRepository {
       var prior = expected > 0 ? get(next.projectId(), next.taskId()) : null;
       if (prior != null
           && prior.revision() == expected
-          && java.util.Objects.equals(prior.protocolHistory(), history))
+          && prior.projectRoot().equals(next.projectRoot())
+          && prior.sessionId().equals(next.sessionId())
+          && java.util.Objects.equals(prior.protocolHistory(), history)) {
+        // The prior revision proves ownership even across repeated resumes that never save input.
         protocolPayloads()
             .transferCheckpoint(
                 scope,
@@ -566,7 +602,13 @@ public class PersistentCheckpointRepository {
                 dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.checkpointOwner(
                     prior.projectId(), prior.taskId(), prior.revision()),
                 owner);
-      else protocolPayloads().protectCheckpoint(scope, history, owner);
+      } else {
+        if (!history.run().equals(next.runId())
+            && !history.run().equals(next.originalRunId())
+            && !history.run().equals(next.resumedFromRunId()))
+          throw new IllegalStateException("Protocol checkpoint ownership mismatch");
+        protocolPayloads().protectCheckpoint(scope, history, owner);
+      }
     }
     var removed = new ArrayList<HistoricalRow>();
     var saved =
@@ -641,6 +683,8 @@ public class PersistentCheckpointRepository {
           db.sql("INSERT INTO checkpoint_event_keys(project,task,event) VALUES(?,?,?)")
               .params(state.projectId(), state.taskId(), event)
               .update();
+          CheckpointParentOrigin.acknowledge(
+              db, state.projectId(), state.taskId(), state.runId(), next.revision(), event);
           return next;
         });
     releaseReferences(removed);
@@ -817,6 +861,24 @@ public class PersistentCheckpointRepository {
    */
   private HistoryCandidates historyCandidates(PersistentCheckpoint incoming) {
     var protectedRevisions = new HashSet<RevisionKey>();
+    // The raw-results revision of a managed Goal remains part of its ACK proof, even after a new
+    // head.
+    if (db.sql(
+                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='checkpoint_parent_steps'")
+            .query(Integer.class)
+            .single()
+        != 0) {
+      protectedRevisions.addAll(
+          db.sql(
+                  """
+                  SELECT p.project,p.task,s.ack FROM checkpoint_parent_origins p
+                  JOIN checkpoint_parent_steps s USING(root)
+                  WHERE p.authority GLOB 'goal/v2/*' AND s.ack IS NOT NULL
+                  """)
+              .query((row, index) ->
+                  new RevisionKey(row.getString(1), row.getString(2), row.getLong(3)))
+              .list());
+    }
     var heads = new HashMap<TaskKey, Long>();
     // Snapshots are self-contained. A live lease or WAITING_APPROVAL never pins an entire task.
     db.sql(
@@ -1101,6 +1163,14 @@ public class PersistentCheckpointRepository {
   }
 
   /** 作業の中断と再開において、leasedに該当するか判定する。 */
+  boolean holds(String project, String task, long revision, String run) {
+    return db.sql(
+            "SELECT EXISTS(SELECT 1 FROM checkpoint_heads WHERE project=? AND task=? AND revision=? AND owner=? AND lease_run=?)")
+        .params(project, task, revision, OWNER, run)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean leased(String project, String task) {
     return db.sql("SELECT owner FROM checkpoint_heads WHERE project=? AND task=?")
         .params(project, task)

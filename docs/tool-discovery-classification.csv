@@ -58,6 +58,7 @@ findFile,常時公開,ファイル探索・読取,dev.mikoto2000.rei.core.Tools
 getClaudeCodeReview,検索で追加,外部エージェント連携,dev.mikoto2000.rei.externalagent.ExternalAgentTools
 getCodexImplementationRequest,検索で追加,外部エージェント連携,dev.mikoto2000.rei.externalagent.ExternalAgentTools
 getCodexReview,検索で追加,外部エージェント連携,dev.mikoto2000.rei.externalagent.ExternalAgentTools
+getConversationHistory,検索で追加,会話履歴,dev.mikoto2000.rei.conversation.ConversationHistoryTools
 getDurableSubAgent,検索で追加,サブエージェント,dev.mikoto2000.rei.subagent.SubAgentTools
 getExternalImplementation,検索で追加,外部エージェント連携,dev.mikoto2000.rei.externalagent.ExternalAgentTools
 getGoalCompletionDefinition,検索で追加,Goalの証拠・工程管理,dev.mikoto2000.rei.core.Tools
@@ -139,6 +140,7 @@ reviewStatus,検索で追加,リポジトリレビュー,dev.mikoto2000.rei.revi
 reviewTaskStatus,検索で追加,リポジトリレビュー,dev.mikoto2000.rei.review.ReviewTools
 rollbackTextDocumentChangeSet,検索で追加,文書変更・描画検証,dev.mikoto2000.rei.core.Tools
 runCommand,常時公開,コマンド・プロセス管理,dev.mikoto2000.rei.core.Tools
+saveBlueskyDraft,検索で追加,Bluesky投稿案保存,dev.mikoto2000.rei.autonomous.AutonomousDraftTools
 scanReviewSnapshot,検索で追加,リポジトリレビュー,dev.mikoto2000.rei.review.ReviewTools
 scheduleAfter,検索で追加,実行スケジュール,dev.mikoto2000.rei.temporal.SchedulerTools
 scheduleAt,検索で追加,実行スケジュール,dev.mikoto2000.rei.temporal.SchedulerTools
@@ -146,6 +148,7 @@ scheduleCron,検索で追加,実行スケジュール,dev.mikoto2000.rei.tempora
 scheduleInterval,検索で追加,実行スケジュール,dev.mikoto2000.rei.temporal.SchedulerTools
 scheduleOnEvent,検索で追加,実行スケジュール,dev.mikoto2000.rei.temporal.SchedulerTools
 searchAndRead,常時公開,ファイル探索・読取,dev.mikoto2000.rei.core.Tools
+searchConversationHistory,検索で追加,会話履歴,dev.mikoto2000.rei.conversation.ConversationHistoryTools
 searchFilePage,常時公開,ファイル探索・読取,dev.mikoto2000.rei.core.Tools
 searchKnowledge,常時公開,知識・作業文脈,dev.mikoto2000.rei.search.SearchTools
 searchMemoryHistory,常時公開,知識・作業文脈,dev.mikoto2000.rei.episode.EpisodeTools

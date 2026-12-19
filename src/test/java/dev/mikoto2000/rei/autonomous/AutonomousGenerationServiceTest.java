@@ -67,6 +67,18 @@ class AutonomousGenerationServiceTest {
   }
 
   @Test
+  void scheduledOpportunityUsesScheduledGenerator() {
+    var generator = mock(AutonomousPostGenerator.class);
+    when(generator.generateScheduled(List.of()))
+        .thenReturn("{\"decision\":\"SKIP\",\"reason\":\"話題なし\"}");
+
+    var result = service(generator).consider("scheduled-one", AutonomousDraft.Trigger.SCHEDULED);
+
+    assertThat(result.status()).isEqualTo(AutonomousGenerationService.Status.SKIPPED);
+    assertThat(result.reason()).isEqualTo("話題なし");
+  }
+
+  @Test
   void manualOpportunityPersistsOnlyAnUnapprovedDraftAndUsesOnlyPermittedSources() {
     sources.register("PRIVATE_TOPIC", false, "private-actor");
     var permitted = sources.register("PUBLIC_TOPIC", true, "private-actor");
@@ -89,14 +101,18 @@ class AutonomousGenerationServiceTest {
   }
 
   @Test
-  void missingPermittedSourcesSkipsWithoutCallingTheModel() {
+  void contextCanProduceADraftWithoutRegisteringAPublicSource() {
     sources.register("PRIVATE_TOPIC", false, "actor");
-    var generator = mock(AutonomousPostGenerator.class);
+    AutonomousPostGenerator generator =
+        snapshot -> {
+          assertThat(snapshot).isEmpty();
+          return "{\"decision\":\"PROPOSE_POST\",\"reason\":\"会話からの感想\",\"draft\":{\"text\":\"少しずつ進む楽しさを感じます。\",\"sourceIds\":[]}}";
+        };
     var result = service(generator).consider("manual-empty", AutonomousDraft.Trigger.MANUAL);
-    assertThat(result.status()).isEqualTo(AutonomousGenerationService.Status.SKIPPED);
-    assertThat(result.reason()).isEqualTo("no_public_sources");
-    verifyNoInteractions(generator);
-    assertThat(drafts.list(20)).isEmpty();
+    assertThat(result.status()).isEqualTo(AutonomousGenerationService.Status.DRAFT_CREATED);
+    assertThat(result.draft().content().sourceIds()).isEmpty();
+    assertThat(result.draft().approval()).isNull();
+    assertThat(result.draft().publication()).isNull();
   }
 
   @Test

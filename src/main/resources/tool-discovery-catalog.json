@@ -419,6 +419,13 @@
     "dependencies": []
   },
   {
+    "name": "getConversationHistory",
+    "basic": false,
+    "set": "conversation-history",
+    "aliases": "会話履歴 過去の会話 詳細 conversation history",
+    "dependencies": []
+  },
+  {
     "name": "getDurableSubAgent",
     "basic": false,
     "set": "subagent",
@@ -1006,6 +1013,13 @@
     "dependencies": []
   },
   {
+    "name": "saveBlueskyDraft",
+    "basic": false,
+    "set": "bluesky-draft",
+    "aliases": "Bluesky 投稿案 下書き ドラフト 保存 draft save",
+    "dependencies": []
+  },
+  {
     "name": "scanReviewSnapshot",
     "basic": false,
     "set": "review-durable",
@@ -1054,6 +1068,13 @@
     "basic": true,
     "set": "searchAndRead",
     "aliases": "ファイル探索・読取 ",
+    "dependencies": []
+  },
+  {
+    "name": "searchConversationHistory",
+    "basic": false,
+    "set": "conversation-history",
+    "aliases": "会話履歴 過去の会話 検索 conversation history search",
     "dependencies": []
   },
   {

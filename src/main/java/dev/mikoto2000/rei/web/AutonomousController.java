@@ -51,7 +51,7 @@ public final class AutonomousController {
     this.notifications = notifications::getIfAvailable;
   }
 
-  public record GenerationRequest() implements StrictApiRequest {}
+  public record GenerationRequest(Boolean webSearch) implements StrictApiRequest {}
 
   public record NoticeAcknowledgment() implements StrictApiRequest {}
 
@@ -99,7 +99,9 @@ public final class AutonomousController {
     return service == null
         ? new AutonomousGenerationService.Result(
             AutonomousGenerationService.Status.SKIPPED, "disabled", null)
-        : service.manual();
+        : request != null && Boolean.TRUE.equals(request.webSearch())
+            ? service.manual(true)
+            : service.manual();
   }
 
   @PostMapping("/drafts/{id}/edit")

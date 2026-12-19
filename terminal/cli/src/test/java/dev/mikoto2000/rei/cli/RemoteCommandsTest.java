@@ -874,9 +874,11 @@ class RemoteCommandsTest {
     assertEquals(
         "/api/v1/projects/project/checkpoints/task/abandon",
         RemoteCommands.route(List.of("/resume", "abandon", "task"), "project", null).path());
+    var resume = RemoteCommands.route(List.of("/resume", "task"), "project", null);
+    assertEquals("/api/v1/projects/project/checkpoints/task/resume", resume.path());
+    assertEquals(Map.of("current", true), resume.body());
     assertEquals(
-        "/api/v1/projects/project/checkpoints/task/resume",
-        RemoteCommands.route(List.of("/resume", "task"), "project", null).path());
+        resume, RemoteCommands.route(List.of("/resume", "task", "--current"), "project", null));
     assertThrows(
         IllegalArgumentException.class,
         () -> RemoteCommands.route(List.of("/checkpoint"), "project", null));

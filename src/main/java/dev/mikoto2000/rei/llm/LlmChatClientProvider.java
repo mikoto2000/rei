@@ -43,6 +43,22 @@ import org.springframework.stereotype.Component;
 /** 言語モデルモデルへ対話を依頼する窓口を用途や設定に応じて提供する窓口。 */
 @Component
 public class LlmChatClientProvider {
+  private ObjectProvider<dev.mikoto2000.rei.autonomous.AutonomousDraftTools> autonomousDraftTools;
+  private ObjectProvider<org.springframework.ai.tool.ToolCallbackProvider> conversationHistoryTools;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void setConversationHistoryTools(
+      @org.springframework.beans.factory.annotation.Qualifier("conversationHistoryCallbacks")
+          ObjectProvider<org.springframework.ai.tool.ToolCallbackProvider> tools) {
+    this.conversationHistoryTools = tools;
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void setAutonomousDraftTools(
+      ObjectProvider<dev.mikoto2000.rei.autonomous.AutonomousDraftTools> tools) {
+    this.autonomousDraftTools = tools;
+  }
+
   private dev.mikoto2000.rei.llm.discovery.ToolDiscovery toolDiscovery;
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -508,19 +524,26 @@ public class LlmChatClientProvider {
       addIfAvailable(objects, searchTools);
       addIfAvailable(objects, webSearchTools);
       addIfAvailable(objects, urlContentFetchTools);
+      addIfAvailable(objects, feedTools);
+      if (activityTools != null) addIfAvailable(objects, activityTools);
       if (rawResultTools != null) objects.add(rawResultTools);
       if (reviewTools != null) objects.add(reviewTools);
-      if (!objects.isEmpty()) {
-        for (var callback :
-            dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.provider(
-                    objects.toArray())
-                .getToolCallbacks()) {
-          if (dev.mikoto2000.rei.core.policy.ToolPermissionPolicy.intrinsicallyReadOnly(
-              callback.getToolDefinition().name()))
-            callbacks.add(
-                new dev.mikoto2000.rei.event.ToolEventCallbackDecorator(
-                    callback, eventFactory, eventPublisher));
-        }
+      var available = new ArrayList<org.springframework.ai.tool.ToolCallback>();
+      if (!objects.isEmpty())
+        available.addAll(
+            java.util.List.of(
+                dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.provider(
+                        objects.toArray())
+                    .getToolCallbacks()));
+      var history =
+          conversationHistoryTools == null ? null : conversationHistoryTools.getIfAvailable();
+      if (history != null) available.addAll(java.util.List.of(history.getToolCallbacks()));
+      for (var callback : available) {
+        if (dev.mikoto2000.rei.core.policy.ToolPermissionPolicy.intrinsicallyReadOnly(
+            callback.getToolDefinition().name()))
+          callbacks.add(
+              new dev.mikoto2000.rei.event.ToolEventCallbackDecorator(
+                  callback, eventFactory, eventPublisher));
       }
     }
     var builder =
@@ -589,6 +612,11 @@ public class LlmChatClientProvider {
     if (taskStateAdvisorInstance != null) {
       advisors.add(taskStateAdvisorInstance);
     }
+    var draftTools = autonomousDraftTools == null ? null : autonomousDraftTools.getIfAvailable();
+    String draftGuidance =
+        LlmFeature.CHAT.equals(feature) && draftTools != null
+            ? dev.mikoto2000.rei.autonomous.AutonomousDraftTools.INSTRUCTIONS
+            : "";
     ChatClient.Builder builder =
         ChatClient.builder(
                 new dev.mikoto2000.rei.core.stagnation.StagnationChatModel(
@@ -599,7 +627,8 @@ public class LlmChatClientProvider {
             .defaultAdvisors(new RunAwareToolCallingAdvisor())
             .defaultSystem(
                 dev.mikoto2000.rei.core.configuration.ToolUsagePolicy.appendTo(
-                    systemPromptService.systemPrompt()))
+                        systemPromptService.systemPrompt())
+                    + draftGuidance)
             .defaultOptions(options.mutate())
             .defaultAdvisors(dev.mikoto2000.rei.core.chat.RunScopedAdvisor.wrap(advisors));
 
@@ -631,7 +660,8 @@ public class LlmChatClientProvider {
     addIfAvailable(toolObjects, searchTools);
     addIfAvailable(toolObjects, webSearchTools);
     addIfAvailable(toolObjects, soundNotificationTools);
-    addIfAvailable(toolObjects, blueskyPostTools);
+    if (LlmFeature.CHAT.equals(feature) && draftTools != null) toolObjects.add(draftTools);
+    else addIfAvailable(toolObjects, blueskyPostTools);
     addIfAvailable(toolObjects, urlContentFetchTools);
     addIfAvailable(toolObjects, textTools);
     TaskStateTools taskStateToolsInstance = taskStateTools.getIfAvailable();
@@ -681,7 +711,8 @@ public class LlmChatClientProvider {
             dev.mikoto2000.rei.core.configuration.ToolUsagePolicy.appendTo(
                     systemPromptService.systemPrompt())
                 + "\n\n"
-                + computer.orchestrationPrompt());
+                + computer.orchestrationPrompt()
+                + draftGuidance);
       }
     }
     return builder.build();

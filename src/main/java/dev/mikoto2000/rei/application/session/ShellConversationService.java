@@ -1,8 +1,10 @@
 package dev.mikoto2000.rei.application.session;
 
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
+import dev.mikoto2000.rei.core.chat.ConversationInputRouter;
 import dev.mikoto2000.rei.core.chat.ResponseStyle;
 import dev.mikoto2000.rei.core.project.ProjectService;
+import dev.mikoto2000.rei.runadmission.GuidanceResult;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -145,9 +147,7 @@ public final class ShellConversationService {
   private final java.util.function.BiPredicate<String, String> containsRun;
 
   private final java.util.function.Supplier<java.util.Set<String>> activeRunIds;
-  private final java.util.function.Predicate<Intervention> offerIntervention;
-
-  private record Intervention(String project, String session, String run, String message) {}
+  private final ConversationInputRouter inputs;
 
   /** 会話の継続管理を利用するため、指定を補って共通の初期化へ引き渡す。 */
   public ShellConversationService(
@@ -194,13 +194,32 @@ public final class ShellConversationService {
             inputs.activeRuns().stream()
                 .map(dev.mikoto2000.rei.core.chat.ActiveRun::runId)
                 .collect(java.util.stream.Collectors.toSet());
-    this.offerIntervention =
-        request ->
-            inputs.offerIntervention(
-                request.project(), request.session(), request.run(), request.message());
+    this.inputs = inputs;
     this.gateway =
         new dev.mikoto2000.rei.application.input.ConversationInputGateway(
             lifecycle, dispatch, inputs, clock);
+  }
+
+  /** Route a normal keyboard message using the current Shell selection. */
+  public java.util.Optional<String> send(String message) {
+    synchronized (currentClient.get()) {
+      var project = currentProject.get().id();
+      var session = currentSessionId();
+      if (concurrentEnabled && inputs != null) {
+        var targets = inputs.interventionTargets(project, session);
+        if (targets.size() > 1)
+          throw new IllegalArgumentException(
+              "Choose a guidance target with /chat --run <Run ID>: " + String.join(", ", targets));
+        if (targets.size() == 1) {
+          var run = targets.getFirst();
+          requireGuidanceAcceptance(
+              run, inputs.offerRunningIntervention(project, session, run, message));
+          return java.util.Optional.of(run);
+        }
+      }
+      submit(message);
+      return java.util.Optional.empty();
+    }
   }
 
   /** 依頼を受け付け、実行を担当する処理へ引き渡す。 */
@@ -337,9 +356,17 @@ public final class ShellConversationService {
     if (!concurrentEnabled || containsRun == null)
       throw new IllegalArgumentException("Concurrent conversations are disabled");
     synchronized (currentClient.get()) {
-      return offerIntervention.test(
-          new Intervention(currentProject.get().id(), currentSessionId(), runId, message));
+      return inputs.offerIntervention(
+          currentProject.get().id(), currentSessionId(), runId, message);
     }
+  }
+
+  private static void requireGuidanceAcceptance(String runId, GuidanceResult result) {
+    if (result == GuidanceResult.FULL)
+      throw new IllegalArgumentException("Run " + runId + " guidance mailbox is full");
+    if (result == GuidanceResult.UNAVAILABLE)
+      throw new IllegalArgumentException(
+          "Run " + runId + " has ended or is unavailable for guidance");
   }
 
   /** 新たな対象を利用できるよう、会話を作成する。 */

@@ -68,6 +68,19 @@ import org.springframework.context.annotation.Configuration;
 })
 @RequiredArgsConstructor
 public class AiConfiguration {
+  private org.springframework.beans.factory.ObjectProvider<
+          org.springframework.ai.tool.ToolCallbackProvider>
+      autonomousDraftTools;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void setAutonomousDraftTools(
+      @org.springframework.beans.factory.annotation.Qualifier("autonomousDraftTools")
+          org.springframework.beans.factory.ObjectProvider<
+                  org.springframework.ai.tool.ToolCallbackProvider>
+              tools) {
+    this.autonomousDraftTools = tools;
+  }
+
   private dev.mikoto2000.rei.llm.discovery.ToolDiscovery toolDiscovery;
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -405,15 +418,24 @@ public class AiConfiguration {
       advisors.add(skillAdvisor);
     }
 
+    var drafts = autonomousDraftTools == null ? null : autonomousDraftTools.getIfAvailable();
     ChatClient.Builder builder =
         ChatClient.builder(
                 new dev.mikoto2000.rei.core.stagnation.StagnationChatModel(
                         chatModel, contextAssembler, llmProperties.getMaxStreamTimeoutRetries())
                     .withToolDiscovery(toolDiscovery))
-            .defaultSystem(systemPromptService.systemPrompt())
+            .defaultSystem(
+                systemPromptService.systemPrompt()
+                    + (drafts == null
+                        ? ""
+                        : "\nBluesky 投稿案は保存ツールで未承認ドラフトにしてください。公開はユーザーが選択して実行します。コマンドや HTTP で公開を代行しないでください。"))
             // Run-owned tools use Rei's loop; legacy non-run requests retain SDK tool handling.
             .defaultAdvisors(new dev.mikoto2000.rei.llm.RunAwareToolCallingAdvisor())
-            .defaultOptions(defaultChatOptions())
+            .defaultOptions(
+                drafts == null
+                    ? defaultChatOptions()
+                    : defaultChatOptions()
+                        .toolCallbacks(java.util.List.of(drafts.getToolCallbacks())))
             .defaultAdvisors(dev.mikoto2000.rei.core.chat.RunScopedAdvisor.wrap(advisors))
             .defaultTools(
                 googleCalendarTools,
@@ -424,7 +446,6 @@ public class AiConfiguration {
                 searchTools,
                 webSearchTools,
                 soundNotificationTools,
-                blueskyPostTools,
                 urlContentFetchTools,
                 textTools,
                 clockTools,
@@ -432,6 +453,7 @@ public class AiConfiguration {
                 taskStateTools,
                 conversationHistoryTools,
                 summaryTools);
+    if (drafts == null) builder.defaultTools(blueskyPostTools);
 
     if (holidayTools != null) {
       var holiday = holidayTools.getIfAvailable();

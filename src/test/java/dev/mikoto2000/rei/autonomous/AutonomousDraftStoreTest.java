@@ -113,13 +113,14 @@ class AutonomousDraftStoreTest {
   }
 
   @Test
-  void pendingAndDailyLimitsSurviveNewRepositoryInstances() throws Exception {
+  void theDailyLimitSurvivesNewRepositoryInstancesAndPendingQueueChanges() throws Exception {
     var store = store();
     var saved = draft(store);
     var restarted =
         new dev.mikoto2000.rei.storage.SqliteAutonomousDraftStore(
             new StorageDatabase(root), clock, enabled());
-    assertThat(reserve(restarted, "pending-block").decision().reason()).isEqualTo("pending_limit");
+    assertThat(reserve(restarted, "full-queue-daily-block").decision().reason())
+        .isEqualTo("daily_limit");
     store.reject(saved.id(), 1, "");
     clock.advance(Duration.ofHours(2));
     assertThat(reserve(restarted, "daily-block").decision().reason()).isEqualTo("daily_limit");

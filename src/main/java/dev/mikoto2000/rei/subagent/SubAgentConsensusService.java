@@ -163,7 +163,8 @@ public final class SubAgentConsensusService {
           || !reference.resultHash().matches("[0-9a-f]{64}"))
         throw new IllegalArgumentException("Invalid or duplicate consensus reference");
       var child = repository.get(owner, reference.childId());
-      if (!child.kind().equals("CHILD")
+      if (child.baseline().startsWith("dag/v2/")
+          || !child.kind().equals("CHILD")
           || !child.status().equals("COMPLETED")
           || child.run() == null
           || !runs.add(child.run())

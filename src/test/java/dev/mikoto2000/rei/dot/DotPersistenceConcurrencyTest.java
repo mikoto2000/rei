@@ -50,6 +50,36 @@ class DotPersistenceConcurrencyTest {
 
   /** 利用者の状態表示で、指定した条件に対する結果と状態の変化を確認する。 */
   @Test
+  void pollingIgnoresClosedHistory() {
+    String id = create();
+    for (int size : java.util.List.of(0, 1000)) {
+      if (size > 0)
+        repo.transaction(c -> {
+          try (var st = c.createStatement()) {
+            st.execute(
+                """
+                WITH RECURSIVE data(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM data WHERE n<1000)
+                INSERT INTO dot_requests(id,project,root,status,created,expires,creation_fingerprint)
+                SELECT 'closed-'||n,'p','root','CANCELLED',0,1,'history' FROM data
+                """);
+          }
+          return null;
+        });
+      var times = new long[10];
+      for (int i = 0; i < times.length; i++) {
+        long start = System.nanoTime();
+        var page = repo.list(java.util.Set.of("p"), "PENDING", null, 20);
+        times[i] = (System.nanoTime() - start) / 1000;
+        assertEquals(1, page.size());
+        assertEquals(id, page.getFirst().get("request_id"));
+      }
+      java.util.Arrays.sort(times);
+      org.slf4j.LoggerFactory.getLogger(getClass())
+          .info("Dot polling history={} medianMicros={} maxMicros={}", size, times[5], times[9]);
+    }
+  }
+
+  @Test
   void simultaneousClaimHasOneWinner() throws Exception {
     String id = create();
     try (var pool = Executors.newFixedThreadPool(2)) {
