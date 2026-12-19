@@ -40,7 +40,28 @@ record Inventory(
         "SELECT pristine FROM S.delegation_rollout_origin WHERE singleton=1 AND pristine IN (0,1)");
     facts.measure(
         "migrationHistory",
-        "SELECT count(*) FROM S.storage_migrations WHERE status='COMPLETE' AND version BETWEEN 1 AND 40");
+        "SELECT count(DISTINCT version) FROM S.storage_migrations WHERE status='COMPLETE' AND version BETWEEN 1 AND 40");
+    facts.measure(
+        "issuanceHistory",
+        """
+        SELECT EXISTS(
+          SELECT 1 FROM S.delegation_grant_aliases
+          UNION ALL SELECT 1 FROM S.delegation_grant_authorities
+          UNION ALL SELECT 1 FROM S.delegation_grant_books
+          UNION ALL SELECT 1 FROM S.delegation_grant_reviews
+          UNION ALL SELECT 1 FROM S.delegation_grant_applications
+          UNION ALL SELECT 1 FROM S.delegation_grant_requests
+          UNION ALL SELECT 1 FROM S.delegation_decisions
+          UNION ALL SELECT 1 FROM S.delegation_shell_activations
+          UNION ALL SELECT 1 FROM S.delegation_budget_actions
+          UNION ALL SELECT 1 FROM S.delegation_host_limits
+          UNION ALL SELECT 1 FROM S.delegation_parent_usage
+          UNION ALL SELECT 1 FROM S.delegation_parent_delivery
+          UNION ALL SELECT 1 FROM S.delegation_protected_attempts
+          UNION ALL SELECT 1 FROM S.delegation_preparations
+          UNION ALL SELECT 1 FROM S.delegation_review_steps
+          UNION ALL SELECT 1 FROM S.delegation_notices)
+        """);
     facts.authority();
     var accounting = new UsageInventory().collect(db, facts.values, facts.missing);
     facts.snapshots();
@@ -128,6 +149,7 @@ record Inventory(
             && java.util.Set.of("INDEPENDENT_RESTORE_NOT_PROVEN", "INCOMPLETE", "RESULT")
                 .containsAll(reasons)
             && facts.idleStorage();
+    if (bound && !candidate) reasons.add("REHEARSAL_EVIDENCE");
     return new Inventory(
         version,
         label,
@@ -261,9 +283,6 @@ record Inventory(
           "SELECT coalesce(sum(local_reserved),0) FROM S.delegation_parent_admissions");
       measure(
           "localCalls", "SELECT coalesce(sum(local_calls),0) FROM S.delegation_parent_admissions");
-      measure(
-          "localUnknown",
-          "SELECT count(*) FROM S.delegation_parent_admissions WHERE local_unknown<>0");
       measure("dotRequests", "SELECT count(*) FROM S.dot_requests");
       measure("submissions", "SELECT count(*) FROM S.dot_receipts");
       measure("dotMembers", "SELECT count(*) FROM S.dot_members");
@@ -432,6 +451,19 @@ record Inventory(
     boolean idleStorage() {
       for (String key :
           List.of(
+              "issuanceHistory",
+              "grantVersions",
+              "grantUses",
+              "grantDebits",
+              "grantHistory",
+              "parentStops",
+              "admissions",
+              "hostEvents",
+              "verifiedRoutes",
+              "snapshots",
+              "dotMembers",
+              "submissions",
+              "resumeIntents",
               "grantOwnersMissing",
               "legacyAllPlan",
               "legacyAttributed",

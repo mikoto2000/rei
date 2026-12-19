@@ -340,6 +340,15 @@ class InventoryTest {
     assertThat(report(copy, 40).at("/comparison/changeBinding/rehearsal").asText())
         .isEqualTo("HOLD");
     sql(s, "ALTER TABLE unavailable_cli RENAME TO delegation_cli_processes");
+    assertThat(report(copy, 40).at("/comparison/changeBinding/rehearsal").asText())
+        .isEqualTo("CANDIDATE");
+    sql(
+        s,
+        "ALTER TABLE delegation_grant_aliases RENAME TO original_aliases",
+        "CREATE TABLE delegation_grant_aliases AS SELECT * FROM original_aliases",
+        "INSERT INTO delegation_grant_aliases VALUES('p','s','actor','alias','orphan')");
+    assertThat(report(copy, 40).at("/comparison/changeBinding/rehearsal").asText())
+        .isEqualTo("HOLD");
     sql(copy.resolve("storage.db"), "PRAGMA user_version=36");
     seal(copy, 36);
     assertThat(report(copy, 36).at("/comparison/changeBinding/rehearsal").asText())
@@ -678,7 +687,8 @@ class InventoryTest {
     assertThat(m.path("observedSubtotal").asLong(-1)).isEqualTo(89);
     assertThat(m.path("missingJournals").asLong(-1)).isEqualTo(2);
     assertThat(m.path("usageUnreported").asLong(-1)).isOne();
-    assertThat(m.path("unconfirmedExternal").asLong(-1)).isEqualTo(2);
+    assertThat(m.path("unconfirmedExternal").asLong(-1)).isEqualTo(4);
+    assertThat(data.at("/accounting/HOST/unconfirmedExternal").asInt(-1)).isEqualTo(2);
     assertThat(m.path("unknownUsage").asLong(-1)).isEqualTo(5);
     assertThat(data.at("/accounting/APP/observedSubtotal").asLong(-1)).isEqualTo(7);
     assertThat(data.at("/accounting/HOST/observedSubtotal").asLong(-1)).isEqualTo(70);
@@ -854,5 +864,44 @@ class InventoryTest {
       assertThat(data.path("metrics").path(key).asInt(-1)).as(key).isZero();
     }
     assertThat(fingerprint(copy)).isEqualTo(before);
+  }
+
+  @Test
+  void hostBoundSurvivesMissingOperationsAndLostPlanPrefix() throws Exception {
+    var copy =
+        storage(
+            "INSERT INTO delegation_exposure VALUES('scope',1,0)",
+            "INSERT INTO delegation_host_limits VALUES('scope',1)",
+            """
+            INSERT INTO delegation_attempts(id,project,session,principal,admission,digest,plan_ref,snapshot_ref,snapshot_digest,
+            profile_revision,registration,model,exposure_scope,deadline,payload_digests,binding_digest,state,epoch)
+            VALUES ('id','project','session','actor','adm','digest','app-v1:x','missing','bad',
+            'revision','reg','model','scope',100,'[]','bind','UNKNOWN',1)
+            """);
+    seal(copy, 40);
+    var data = report(copy, 40);
+    assertThat(data.at("/accounting/HOST/operations").asInt(-1)).isZero();
+    assertThat(data.at("/metrics/unknownUsage").asInt(-1)).isOne();
+    assertThat(data.at("/metrics/unconfirmedExternal").asInt(-1)).isEqualTo(2);
+    assertThat(data.at("/metrics/observedSubtotal").isMissingNode()).isTrue();
+  }
+
+  @Test
+  void oldLocalUsageIsUnverifiedAndNeverMixedIntoExternalTotals() throws Exception {
+    var copy =
+        storage(
+            "INSERT INTO delegation_parent_roots(root,project,session,principal,parent,authority,owner,boot,state) VALUES('root','p','s','a','parent','x','u','b','OPEN')",
+            """
+            INSERT INTO delegation_parent_admissions(receipt,root,path,slot,input,agent,profile,plan,child,local_calls,local_tokens,local_unknown)
+            VALUES ('a','root','goal','a','i','a','p','old','a',1,11,0),
+              ('b','root','goal','b','i','a','p','usage-v2/b','b',1,7,0),
+              ('c','root','goal','c','i','a','p','usage-v2/c','c',1,NULL,1)
+            """);
+    seal(copy, 40);
+    var data = report(copy, 40);
+    assertThat(data.at("/metrics/localUnknown").asInt(-1)).isEqualTo(2);
+    assertThat(data.at("/accounting/LOCAL/observedSubtotal").asInt(-1)).isEqualTo(18);
+    assertThat(data.at("/accounting/LOCAL/usageUnreported").asInt(-1)).isOne();
+    assertThat(data.at("/metrics/observedSubtotal").isMissingNode()).isTrue();
   }
 }

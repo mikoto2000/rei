@@ -10,6 +10,7 @@ import java.util.TreeMap;
 /** Local observations only. Never add a journal to its mirrored operation value. */
 final class UsageInventory {
   private enum Backend {
+    LOCAL,
     HTTP,
     APP,
     HOST,
@@ -71,6 +72,46 @@ final class UsageInventory {
   private final Set<Backend> absent = java.util.EnumSet.noneOf(Backend.class);
   private long unattributed;
   private long conflicts;
+  private final Map<String, Long> hostOperations = new HashMap<>();
+
+  // Each independent marker can survive the loss of another table. Like HostReceipts.source,
+  // keep the hold even if the plan prefix or every operation has disappeared.
+  private void sources(Connection db, String query, Set<String> missing) throws SQLException {
+    try (var sql = db.createStatement();
+        var rows = sql.executeQuery(query)) {
+      while (rows.next()) hostOperations.put(rows.getString(1), 0L);
+    } catch (SQLException unavailable) {
+      if (unavailable.getErrorCode() != 1) throw unavailable;
+      missing.add("hostAttribution");
+    }
+  }
+
+  private void local(
+      Connection db, Map<String, Summary> report, Map<String, Long> metrics, Set<String> missing)
+      throws SQLException {
+    try (var sql = db.createStatement();
+        var r =
+            sql.executeQuery(
+                """
+                SELECT count(*),sum(local_tokens),count(*)-count(local_tokens),
+                  count(CASE WHEN local_unknown<>0 OR local_tokens IS NULL OR plan NOT GLOB 'usage-v2/*' THEN 1 END)
+                FROM S.delegation_parent_admissions WHERE attempt IS NULL AND local_calls=1
+                """)) {
+      if (!r.next()) throw new SQLException("Missing local count");
+      var local = new Counts();
+      local.operations = r.getLong(1);
+      long tokens = r.getLong(2);
+      if (!r.wasNull()) local.observe(tokens);
+      local.unreported = r.getLong(3);
+      local.unknown = r.getLong(4);
+      metrics.put("localUnknown", local.unknown);
+      report.put("LOCAL", local.summarize(Backend.LOCAL, true));
+    } catch (SQLException unavailable) {
+      if (unavailable.getErrorCode() != 1) throw unavailable;
+      missing.add("localUnknown");
+      missing.add("LOCAL");
+    }
+  }
 
   private void read(Connection db, Backend kind, String query) throws SQLException {
     try (var sql = db.createStatement();
@@ -98,6 +139,19 @@ final class UsageInventory {
 
   Map<String, Summary> collect(Connection db, Map<String, Long> metrics, Set<String> missing)
       throws SQLException {
+    var report = new TreeMap<String, Summary>();
+    local(db, report, metrics, missing);
+    sources(
+        db, "SELECT id FROM S.delegation_attempts WHERE plan_ref LIKE 'app-v1:source:%'", missing);
+    sources(db, "SELECT attempt FROM S.delegation_host_calls", missing);
+    sources(
+        db,
+        "SELECT a.id FROM S.delegation_attempts a JOIN S.delegation_host_limits l ON l.scope=a.exposure_scope",
+        missing);
+    sources(
+        db,
+        "SELECT a.id FROM S.delegation_attempts a JOIN S.delegation_parent_roots r ON r.parent=a.admission WHERE r.authority LIKE 'source/v1/%'",
+        missing);
     read(db, Backend.CLI, "SELECT operation,subtotal,0 FROM S.delegation_cli_processes");
     read(db, Backend.CLAUDE, "SELECT operation,subtotal,0 FROM S.delegation_claude_processes");
     read(db, Backend.APP, "SELECT operation,observed_tokens,0 FROM S.delegation_app_sessions");
@@ -114,14 +168,21 @@ final class UsageInventory {
         var row =
             sql.executeQuery(
                 """
-                SELECT o.id,a.plan_ref,o.ordinal,o.observed_tokens,o.state,o.epoch<=a.epoch
+                SELECT o.id,a.plan_ref,o.ordinal,o.observed_tokens,o.state,o.epoch<=a.epoch,o.attempt_id
                 FROM S.delegation_operations o LEFT JOIN S.delegation_attempts a ON a.id=o.attempt_id
                 """)) {
       while (row.next()) {
         long value = row.getLong(4);
         Long observed = row.wasNull() ? null : value;
+        var backend = Backend.identify(row.getString(2));
+        boolean source =
+            hostOperations.computeIfPresent(row.getString(7), (key, n) -> n + 1) != null;
+        if (source && backend != Backend.HOST) {
+          conflicts++;
+          backend = Backend.HOST;
+        }
         accept(
-            row.getBoolean(6) ? Backend.identify(row.getString(2)) : Backend.UNVERIFIED,
+            row.getBoolean(6) ? backend : Backend.UNVERIFIED,
             row.getInt(3),
             observed,
             !"TERMINAL".equals(row.getString(5)),
@@ -139,14 +200,20 @@ final class UsageInventory {
               "missingJournals",
               "usageUnreported",
               "journalConflicts"));
-      return Map.of();
+      return report;
     }
     for (var orphan : entries.values()) unattributed += orphan.rows();
-    metrics.put("unattributedJournals", unattributed);
+    if (absent.isEmpty() || unattributed > 0) metrics.put("unattributedJournals", unattributed);
+    if (!absent.isEmpty()) missing.add("unattributedJournals");
     metrics.put("journalConflicts", conflicts);
-    var report = new TreeMap<String, Summary>();
+    // An offline DB cannot prove a matching independent host receipt. Preserve both slots.
+    if (!hostOperations.isEmpty()) {
+      var host = counts.computeIfAbsent(Backend.HOST, k -> new Counts());
+      host.external = hostOperations.values().stream().mapToLong(n -> Math.max(n, 2)).sum();
+      host.unknown = hostOperations.size();
+    }
     Counts total = new Counts();
-    boolean complete = true;
+    boolean complete = absent.isEmpty();
     for (var item : counts.entrySet()) {
       Backend backend = item.getKey();
       Counts part = item.getValue();
