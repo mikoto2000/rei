@@ -270,7 +270,7 @@ final class ModelMessageContextSources {
                       && !(message instanceof ToolResponseMessage)) throw invalid();
                   sources.add(new ModelMessagePayloadStore.ContextSource(sequence, ref, message));
                 } catch (IllegalStateException | IllegalArgumentException invalid) {
-                  return finish(sources, required, "MISSING_OR_INVALID_CONTEXT_PAYLOAD", sequence);
+                  return finish(sources, required, sourceProblem(db, scope, run, ref), sequence);
                 }
                 expected++;
               }
@@ -287,6 +287,30 @@ final class ModelMessageContextSources {
     if (expectedSegment <= targetSegment)
       return finish(sources, required, "MISSING_CONTEXT_SEGMENT", expectedSegment * SEGMENT + 1);
     return finish(sources, required, null, 0);
+  }
+
+  private static String sourceProblem(
+      Connection db,
+      ModelMessagePayloadStore.Scope scope,
+      String run,
+      ModelMessagePayloadStore.Ref ref)
+      throws SQLException {
+    try (var query =
+        db.prepareStatement(
+            "SELECT p.project,p.root_path,p.conversation,p.run,p.sha256,EXISTS(SELECT 1 FROM model_message_receipts r WHERE r.project=p.project AND r.root_path=p.root_path AND r.conversation=p.conversation AND r.run=p.run AND r.payload_id=p.id AND r.sha256=p.sha256),EXISTS(SELECT 1 FROM model_message_references r WHERE r.payload_id=p.id) FROM model_message_payloads p WHERE p.id=?")) {
+      bind(query, ref.id());
+      try (var row = query.executeQuery()) {
+        if (!row.next()) return "MISSING_CONTEXT_PAYLOAD";
+        if (!scope.project().equals(row.getString(1))
+            || !scope.root().equals(row.getString(2))
+            || !scope.conversation().equals(row.getString(3))
+            || !run.equals(row.getString(4))
+            || !ref.sha256().equals(row.getString(5))
+            || row.getInt(6) != 1) return "INVALID_CONTEXT_SOURCE_IDENTITY";
+        if (row.getInt(7) != 1) return "MISSING_CONTEXT_REFERENCE";
+        return "INVALID_CONTEXT_PAYLOAD";
+      }
+    }
   }
 
   private static ModelMessagePayloadStore.ContextPrefix finish(

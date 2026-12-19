@@ -324,6 +324,9 @@ public class ContextAssembler {
               instanceof dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Exchange exchange
           && conversation.equals(exchange.scope().conversation())
           && run.equals(exchange.run())) {
+        if (!(raw.getOptions()
+            instanceof org.springframework.ai.model.tool.ToolCallingChatOptions options))
+          throw new IllegalStateException("Missing owned Run options");
         long segment =
             exchange
                 .store()
@@ -332,7 +335,6 @@ public class ContextAssembler {
                     run,
                     offset / 1_000_000_000L,
                     saved.legacyThrough() / 1_000_000_000L);
-        var options = (org.springframework.ai.model.tool.ToolCallingChatOptions) raw.getOptions();
         var context = new HashMap<String, Object>(toolContext(raw));
         context.put("rei.contextSequenceOffset", Math.multiplyExact(segment, 1_000_000_000L));
         raw =

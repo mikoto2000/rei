@@ -41,6 +41,44 @@ class RunLlmConnectionFactoryTest {
   }
 
   @Test
+  void flatAcceptedConnectionCanUseOnlyItsExistingStrictProductionResponsesTuple() {
+    var properties =
+        properties(
+            Map.of(
+                "rei.llm.features.chat.base-url", "https://api.openai.com/v1",
+                "rei.llm.features.chat.model", "fixture-model",
+                "rei.llm.features.chat.provider", "openai-api",
+                "rei.llm.features.chat.api", "chat-completions",
+                "rei.llm.features.chat.api-key", "fixture-only-key",
+                "rei.llm.features.chat.reasoning-replay", "encrypted",
+                "rei.llm.features.chat.server-capabilities.responses", "supported",
+                "rei.llm.features.chat.model-capabilities.responses", "supported"));
+    var endpoint =
+        new ResolvedLlmEndpoint(
+            "chat",
+            1,
+            LlmApiType.CHAT_COMPLETIONS,
+            "https://api.openai.com/v1",
+            "feature:chat",
+            "fixture-model",
+            new LlmCapabilities(
+                ReasoningReplayMode.NONE, 36, Set.of(LlmCapabilities.Setting.REASONING_EFFORT)),
+            2048,
+            null,
+            Duration.ofSeconds(120));
+    var factory =
+        new RunLlmConnectionFactory(
+            new ChatEndpointCatalog(properties), properties, ignored -> endpoint, ignored -> null);
+    var accepted = factory.capture("default", null);
+    var route = factory.scoringConnection(accepted);
+    assertThat(route.named()).isFalse();
+    assertThat(route.endpoint().apiType()).isEqualTo(LlmApiType.RESPONSES);
+    assertThat(route.endpoint().baseUrl()).isEqualTo(accepted.endpoint().baseUrl());
+    assertThat(route.endpoint().model()).isEqualTo(accepted.endpoint().model());
+    assertThat(accepted.endpoint().apiType()).isEqualTo(LlmApiType.CHAT_COMPLETIONS);
+  }
+
+  @Test
   void explicitOpenAiApiUsesTheCurrentCompletionTokenFieldWithoutGuessingFromTheUrl() {
     var settings = local();
     String prefix = "rei.llm.features.chat.endpoints.local.";

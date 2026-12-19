@@ -57,7 +57,7 @@ Ready startup reads only the new DB's version and completed migration marker.
 Newer versions or missing completion markers stop normal startup. Phase 2 does not
 enable automatic retention or remove old JSON / JSONL / SQLite data.
 
-## Original-history selection (version 41)
+## Original-history selection (versions 41–43)
 
 Version 41 inventories old context summaries without projecting their text or
 copying their cursors. `context_selections` atomically stores versioned original
@@ -66,3 +66,10 @@ blocks, provenance, successful positions and rebuild progress;
 The existing gate and verified backup run before regular history readers.
 See [original-history selection](context-selection.md) for conservative source
 retention, runtime coverage checks and migration work still requiring review.
+
+Version 42 adds startup source reconciliation and stable Turn-source identities.
+Version 43 shares verified Run prefix reconstruction with ordinary context assembly.
+The separate model-message database uses additive schema 4 request/segment/occurrence
+correspondence; a receipt alone is not reinterpreted as a Run cursor. Source gaps stop
+cursor progress while permitting a preceding complete prefix. Old summary text stays
+preserved and excluded from both projection and scoring.

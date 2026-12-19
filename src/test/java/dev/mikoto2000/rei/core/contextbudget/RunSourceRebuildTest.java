@@ -100,8 +100,7 @@ class RunSourceRebuildTest {
             assertThat(rows.next()).isTrue();
             assertThat(rows.getLong(1)).isEqualTo(safe);
             if (missingResult)
-              assertThat(rows.getString(2))
-                  .contains("MISSING_OR_INVALID_CONTEXT_PAYLOAD", "1000000003");
+              assertThat(rows.getString(2)).contains("MISSING_CONTEXT_PAYLOAD", "1000000003");
             else assertThat(rows.getString(2)).isEqualTo("[]");
           }
         }

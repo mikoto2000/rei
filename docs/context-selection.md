@@ -59,8 +59,11 @@ selector fails; it cannot enter the prose path.
 `summary-model-feature` and the accepted parent connection continue to choose the
 endpoint/model/API. The request plan is resolved before sending. The existing `context-summary` accounting purpose is retained. No API switch,
 model fallback or automatic resend follows a failed score request. The existing
-usable Responses route is retained; a configured Chat Completions route remains
-that route. This change does not probe a server for an alternative API.
+usable Responses route is retained. For an accepted Chat Completions connection,
+explicit existing server and model `responses: supported` declarations can establish a
+same-endpoint/model Responses route. Rei prefers it only if the existing named or
+strict flat production policy can encode the request. Endpoint generation, base URL,
+credential binding and accepted model remain unchanged. No discovery request is made.
 
 Optional `model-capabilities.reasoning-none: supported` declares support for the
 specific value `none`; unsupported and unknown retain the normal effort. Named
@@ -76,10 +79,18 @@ smaller than the required score JSON force fewer candidates per page; if even on
 cannot fit, selection fails before sending. Input also stays within the existing configured
 model/summary context limit, safety margin and summary-input cap. These are configured
 limits plus conservative token estimates, not a discovered provider tokenizer/window.
-The available route is the route represented by the accepted connection or dedicated
-feature. A configured Responses route is used directly; no probe or retry changes API.
-An additional same-model Responses route on a Chat-Completions-only binding is not
-currently discovered or represented, and that preference case remains unverified.
+A dedicated feature retains its existing configured route. The inherited accepted
+connection can use the confirmed same-model Responses route described above; any
+unavailable alternative is discarded before sending. A failure never triggers route
+exploration or another send. Ordinary chat options and binding checks are unchanged.
+
+For accepted ChatGPT Plan connections, `max_output_tokens` remains absent because that
+API does not support it. Logical generation reservation still bounds page input against
+the configured context limit. Scoring disposes the upstream stream on excessive score
+text (conservative token limit and a 4,194,304 UTF-16-code-unit hard bound) or known completion
+usage exceeding the reservation. Known received usage is accounted even on rejection;
+timeout, cancellation and Run/Goal budgets remain active. This is a local receive bound,
+not a claim that an unsupported provider field limits server-side generation.
 
 A provider-created permit binds the scoring exception to the actual endpoint and
 model. A purpose string cannot authorize it. Production Responses applies `none`
@@ -112,6 +123,16 @@ Malformed JSONL lines keep the ordinary reader's skip policy. Concrete explicit 
 gaps are recorded instead of turning a skipped line into a global startup failure.
 Unknown timestamps have stable null-first ordering; archive visibility remains conservative.
 
+Schema 43 refreshes old reconciliation records using a shared Run source resolver.
+Model-message schema 4 stores request→segment→actual raw position→published payload
+correspondence. The controlled loop records the actual request offset and last raw
+input position, so restored input is never mistaken for a newly emitted message.
+Startup reads that evidence without constructing model beans. The same resolver in
+ordinary assembly validates body/hash, receipt, publication and scope, and returns only
+a complete primitive prefix. A concrete gap permits successful prefixes before it;
+selection cannot advance across it. Missing body, missing publication reference,
+invalid body and invalid source identity have separate bounded diagnostic reasons.
+
 Each successful snapshot contains its version, exact scope, revision, new cursor,
 legacy target, retained blocks and `PENDING`/`PARTIAL`/`COMPLETE` rebuild state.
 The new cursor starts at zero and never copies the legacy target. Reads never
@@ -134,24 +155,31 @@ on disk; the ordinary hard-limit and failure categories still apply.
 
 ## Limits needing follow-up review
 
-Run-domain legacy cursors cannot currently be mapped back to original Run segment/message
-positions from native log positions alone. These scopes are durably blocked with
-`RUN_SOURCE_MAPPING_UNAVAILABLE`; source text is never inferred from old summaries or
-raw tool results. Recovery of this case remains necessary before claiming full migration
-acceptance. Protocol manifests and visibility are checked at startup, but arbitrary
-legacy histories without reliable sequence/protocol ownership cannot be proved complete.
+Run-domain records with explicit segment/position evidence can be reconstructed from
+verified published source payloads. A pre-v3 schema 3 receipt or protocol trace ordinal
+alone cannot prove a Run segment number: checkpoints do not retain the former in-memory
+`contextSegment` counter. Such ranges stay `RUN_SOURCE_MAPPING_UNAVAILABLE`; no log or
+Turn position, old summary or raw-result prose is substituted. The proof-bearing fixture
+and the schema-3-without-mapping fixture are distinct. No claim is made that every old
+checkpoint can be rebuilt. Arbitrary histories without reliable sequence/protocol
+ownership cannot be proved complete.
+
 A malformed line with no recoverable conversation identity conservatively blocks selection
 for every old scope in that directory and records the file/line reason. An invalid record
 with a reliable different conversation ID does not block this scope. Ordinary log display
 keeps its existing skip policy; startup itself is not stopped by malformed JSONL. Precise
 reconstruction of a missing legacy record remains impossible without the original source.
 
-Run/native-log candidate union uses unique, exactly matched, published payload references
-within one owning conversation. Fully identical or contained physical sources are kept
-once. Ambiguous repeated payload content is not assigned an occurrence identity; partial
-block overlap is rejected rather than splitting tool transactions. This is a conservative
-subset of complete cross-domain source union, so the full no-duplication criterion is not
-yet established for every legacy representation.
+Run/native-log candidate union uses actual published payload occurrence references within
+one conversation and archive generation. A persisted terminal publication can prove a
+legacy Turn assistant alias. Explicit Run coordinates can prove older selected source
+labels. Every participating source span is retained in the selected block. Exact full,
+contained and partial overlaps are united only when original message order has a unique
+consistent solution, keeping a parallel tool call and all results indivisible. Repeated
+identical text with different occurrence IDs stays separate. Unproved aliases stay
+separate; conflicting identities or ambiguous overlap ordering refuse compression without
+changing the snapshot or cursor. General recovery of an occurrence identity absent from
+all old records remains impossible without additional source evidence.
 
 Child-JVM tests now terminate before, within, and after the selection SQL transaction,
 and after startup reconciliation before commit. They verify whole old/new states and
@@ -164,7 +192,7 @@ Shell/Web smoke test was performed.
 Run with JDK 25 using the repository Maven Wrapper:
 
 ```sh
-./mvnw -Pfull '-Dtest=**/core/contextbudget/*Test,**/storage/*Test,**/llm/*Test,PackageArchitectureTest,ArchitectureGuardTest,ArchitectureSourceReportTest' test
+./mvnw -Pfull '-Dtest=**/core/contextbudget/*Test,**/core/stagnation/*Test,**/storage/*Test,**/llm/*Test,**/modelmessage/*Test,**/conversation/*Test,PackageArchitectureTest,ArchitectureGuardTest,ArchitectureSourceReportTest' test
 ./mvnw checkstyle:check spotless:check
 ```
 
@@ -177,6 +205,6 @@ retention, estimated projection tokens, call counts and elapsed times describe
 those controlled paths only. They are not real-model quality or inference latency.
 
 Rollback uses the existing verified-backup restore to an empty data directory;
-stop writers first. An old executable must not open schema 42 directly. See
+stop writers first. An old executable must not open schema 43 directly. See
 [storage migration](storage-migration.md). The restore mechanism is covered by the
 existing storage tests; a user installation was not changed.

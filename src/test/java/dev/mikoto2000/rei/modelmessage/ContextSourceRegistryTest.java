@@ -107,8 +107,10 @@ class ContextSourceRegistryTest {
     }
   }
 
-  @Test
-  void missingResultKeepsOnlyThePriorCompletePrefixAndLeavesTheCallIndivisible() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"body", "reference", "corrupt"})
+  void missingResultKeepsOnlyThePriorCompletePrefixAndLeavesTheCallIndivisible(String failure)
+      throws Exception {
     var data = new org.sqlite.SQLiteDataSource();
     data.setUrl("jdbc:sqlite:" + root.resolve("model.db"));
     var store = new ModelMessagePayloadStore(data);
@@ -141,16 +143,30 @@ class ContextSourceRegistryTest {
         var query =
             db.prepareStatement("DELETE FROM model_message_references WHERE payload_id=?")) {
       query.setString(1, result.id());
-      query.executeUpdate();
-      try (var remove = db.prepareStatement("DELETE FROM model_message_payloads WHERE id=?")) {
-        remove.setString(1, result.id());
-        remove.executeUpdate();
-      }
+      if (!failure.equals("corrupt")) query.executeUpdate();
+      if (failure.equals("body"))
+        try (var remove = db.prepareStatement("DELETE FROM model_message_payloads WHERE id=?")) {
+          remove.setString(1, result.id());
+          remove.executeUpdate();
+        }
+      if (failure.equals("corrupt"))
+        try (var corrupt =
+            db.prepareStatement("UPDATE model_message_payloads SET payload=?,size=1 WHERE id=?")) {
+          corrupt.setBytes(1, new byte[] {0});
+          corrupt.setString(2, result.id());
+          corrupt.executeUpdate();
+        }
     }
     var missing = store.contextPrefix(scope, "run", 1_000_000_003L);
     assertThat(missing.verifiedThrough()).isEqualTo(1_000_000_001L);
     assertThat(missing.missingPosition()).isEqualTo(1_000_000_003L);
-    assertThat(missing.reason()).isEqualTo("MISSING_OR_INVALID_CONTEXT_PAYLOAD");
+    assertThat(missing.reason())
+        .isEqualTo(
+            failure.equals("body")
+                ? "MISSING_CONTEXT_PAYLOAD"
+                : failure.equals("reference")
+                    ? "MISSING_CONTEXT_REFERENCE"
+                    : "INVALID_CONTEXT_PAYLOAD");
     assertThat(missing.sources()).hasSize(1);
   }
 }
