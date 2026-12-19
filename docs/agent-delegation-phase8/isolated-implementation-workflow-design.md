@@ -43,9 +43,9 @@ F1 は既存の [ImplementationRequestService](../../src/main/java/dev/mikoto200
 
 ## R61 選定と実効モデルの再照合
 
-### 設定案
+### v1 の評価設定
 
-[DelegationConfigLoader](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java) の v1 は policies の許可キーを列挙しており以下は未対応。評価用 Agent が参照する Policy にだけ追加する案。Role は評価の職務と必要能力、Profile は選択モデルと接続、Policy は制約を持つ。候補ごとに弱い Policy を探せないよう、依頼側で評価に使う共通の最低条件を**候補比較前**に固定する。
+[DelegationConfigLoader](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java) の v1 で以下を受け付ける。評価用 Agent が参照する Policy の制約として使用する。Role は評価の職務と必要能力、Profile は選択モデルと接続、Policy は制約を持つ。候補ごとに弱い Policy を探せないよう、依頼側で評価に使う共通の最低条件を**候補比較前**に固定する。
 
 ```yaml
 # policies の一要素に加える部分
@@ -81,7 +81,7 @@ evaluation:
 
 ## R62 既存契約との比較
 
-比較対象は旧実装依頼・直接実装とそれぞれの提案者。レビュー固有機能を実装の既得能力に含めない。右列は計画であり、同等性は入口・利用者・配備ごとに確認する。
+比較対象は旧実装依頼・直接実装とそれぞれの提案者。レビュー固有機能を実装の既得能力に含めない。右列は設計時の計画。[実装後の経路別比較](implementation-progress/phase-08-f.md#r62-の経路別比較)を優先し、同等性は入口・利用者・配備ごとに確認する。
 
 | 能力 | 現行の到達点・根拠 | 8-F 限定経路と残差 |
 |---|---|---|
@@ -97,3 +97,7 @@ evaluation:
 | 停止・復旧・保全 | 既存 request の不明・再起動時の receipt 照合、Worktree・commit・merge claim と未統合成果。旧に存在しない証跡を成功扱いしない | R56・R57 と個別 Git claim。未受領・却下・未マージ・副作用不明を元の権限で照合可能に保つ |
 
 **四判定を別欄で提出する。** 限定実装 PASS は要求から実際の分離テスト、独立評価、人間採否、両 Git 操作、障害復旧までの製品経路と非回帰を必要とする。配備の READY / NOT READY / UNVERIFIED は実効能力の証拠で決める。同等性は全契約の実証で PASS、差があれば PARTIAL、未調査は UNVERIFIED。撤去は [Phase 9 の正式ゲート](../agent-delegation-phase1/phase1-f/implementation-briefs/phase-09.md#r62-経路別の切替と撤去判定)でのみ GO。現時点は限定設計、実機未検証、比較上の差あり、撤去 HOLD。
+
+## 8-F 独立レビューの反映
+
+[独立評価の基準別根拠と改版手順](implementation-progress/review-r103-r107.md) を適用する。前版の却下、消費、専有領域を保ち、次版は別の登録済み合成 repository と新しい本人判断を要する。

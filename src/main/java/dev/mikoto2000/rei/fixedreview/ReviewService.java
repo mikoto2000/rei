@@ -355,6 +355,55 @@ public final class ReviewService {
         new Report(field(body, "conclusion", 2048), List.of(), List.of()), src, replacement, proof);
   }
 
+  /**
+   * Evidence only, called under the same installation fence. No authority crosses this boundary.
+   */
+  public record ImplementationCandidate(
+      String request,
+      int revision,
+      String result,
+      Finding finding,
+      List<Review.Material> manifest,
+      List<String> criteria,
+      String evaluation,
+      String receipt,
+      String change,
+      String baseline,
+      String proof) {
+    public ImplementationCandidate {
+      manifest = List.copyOf(manifest);
+      criteria = List.copyOf(criteria);
+    }
+  }
+
+  public ImplementationCandidate implementationCandidate(
+      ParentBoot boot, ReadingRun owner, String id, int rev, String digest, String finding) {
+    current(boot == history.boot);
+    var link = new Link(id, rev, digest, finding);
+    var parent = original(owner, "PROPOSE", link);
+    allowed(parent.evaluation() != null);
+    var selected = target(read(owner, parent, true), link);
+    var proposal = latest(owner, followId("PROPOSE", link), 1);
+    current(
+        "PROPOSED".equals(proposal.state())
+            && link.equals(proposal.job().from())
+            && proposal.result().change() != null);
+    var file = read(owner, proposal, true).sources().getFirst();
+    current(file.path().equals(selected.path()) && file.digest().equals(selected.digest()));
+    return new ImplementationCandidate(
+        id,
+        rev,
+        digest,
+        selected,
+        parent.manifest(),
+        parent.job().spec().criteria(),
+        parent.evaluation(),
+        parent.receipt(),
+        proposal.result().change(),
+        file.digest(),
+        hash(json(List.of(parent.image(), proposal.image()))));
+  }
+
   private static String followId(String purpose, Link link) {
     return hash(json(List.of(purpose, link)));
   }

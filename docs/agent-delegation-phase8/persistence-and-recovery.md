@@ -48,7 +48,7 @@ S 内の論理名には delegation_ を付与する案。ID はホスト発行�
 | C1 | C 既存 goal_delegation_reservations、必要なら usage 補足 (U(receipt,stream,version)) | UNIQUE(attempt,ordinal) を保持。binding と active claim を一致させる。元の reported を書き戻して再計上しない |
 | D | S host_tool_calls (id PK, FK operation, U(operation,instance,thread,turn,call_id))、disclosures (call PK FK, U(parent_operation,send_slot))、disclosure_issues (call PK FK, send_operation UNIQUE FK operations) | K、RPC id、引数・結果の保護参照、状態、owner epoch。開示に固定 frame digest と決定、D、宛先、別送信 operation。承認更新の履歴は別版、送信は一枠だけ |
 | E | C review_requests (id PK)、review_revisions (PK(id,rev))、review_findings (PK(id,rev,finding))、review_attempt_links (U(id,rev,purpose,attempt)) | 旧 review ID は任意参照。前指摘、根拠 digest、評価版、保護参照。accept は結果版を指定して一回、変更は追記 |
-| F | C 既存 request に紐付く implementation_revisions、artifacts、evaluations の version 関連、worktree_owners (U(repo,path), U(repo,ref))、git_actions | PK(request,rev)、U(request,rev,artifact_version)。受領・評価・claim を artifact に結ぶ。U(request,rev,artifact,action) に加え active な repo/ref 単位の排他。claim ID、期待 OID、決定、実 OID と照合結果 |
+| F | C の implementation_events に業務 revision と判断を追記。S の親受付・保護保存を再利用 | [実装した制約と保存順](implementation-progress/phase-08-f.md#永続化と復旧)。連番、slot、repo 所有と操作の独立証跡、期待両 ref を照合。旧要求とは別の名前空間 |
 
 追加表のキーは公開名・JSON の順序・nullable 値に依存させない。既存の `attempts UNIQUE(project,session,principal,admission)` は試行ごとの派生キー、`operations UNIQUE(attempt_id,ordinal)` は個別 intent を守る。上位の安定した admission と原簿の admission 文字列を区別する。保護データは owner 別、容量上限付き、通常の CLI・通知は digest と安全な状態だけ。
 
@@ -147,3 +147,7 @@ S 内の論理名には delegation_ を付与する案。ID はホスト発行�
 ## 固定資料の版と受領
 
 C の review_jobs / review_events と読取 view、S schema 40、保護結果の検証と片側復元時の制限は [8-E の記録](implementation-progress/phase-08-e.md) を参照。
+
+## 8-F 独立レビューの反映
+
+[8-F の原本照合と保留条件](implementation-progress/review-r103-r107.md) に従い、世代許可・停止段階・親の pending と業務履歴、保護された旧評価と使用量を区別する。欠損を停止の再提示で作り直さない。

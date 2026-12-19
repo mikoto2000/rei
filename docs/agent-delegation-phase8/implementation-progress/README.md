@@ -21,4 +21,5 @@
 | R93〜R97 | 復元と診断、期限短縮、RPC の世代照合。8-D 全体 PARTIAL、実環境 NOT READY | [実装と判断](review-r93-r97.md)・[再検証](review-r93-r97-verification.md) |
 | 8-E | 信頼済み Host・手動 Plan HTTP の固定一組。実環境 NOT READY | [実装と操作](phase-08-e.md)・[検証と判定](phase-08-e-verification.md) |
 | R98〜R102 | 個別引用・解消確認・旧版証拠・宣言 Git SHA（案B）・[#709](https://github.com/mikoto2000/rei/issues/709) | [設計と操作](review-r98-r102.md)・[再検証](review-r98-r102-verification.md) |
-| 8-F 以降 | 未着手 | [分割計画](../implementation-roadmap.md) |
+| 8-F | 手動の合成 repo 限定。独立評価と個別 Git 判断。実配備 NOT READY、旧経路 HOLD | [実装・操作・R62](phase-08-f.md)・[検証と自己レビュー](phase-08-f-verification.md) |
+| R103〜R107 | 部分停止、世代の失効、個別根拠、別の合成 repository による次版（案B）、[#713](https://github.com/mikoto2000/rei/issues/713) | [契約と操作](review-r103-r107.md)・[検証](review-r103-r107-verification.md) |

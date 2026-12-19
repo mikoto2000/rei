@@ -536,6 +536,49 @@ public final class DelegationAdministration {
   /**
    * Explicit v1 Local only. The host must attest single, nonblocking subscription without retries.
    */
+  public record ImplementationBinding(
+      String agent,
+      String revision,
+      String role,
+      String profile,
+      String policy,
+      String evaluationRule,
+      String model,
+      String fingerprint) {}
+
+  public ImplementationBinding implementationBinding(String id) {
+    var snapshot = config.snapshot();
+    return binding(snapshot, id, prepare(snapshot, id, "Fixed document", null, null));
+  }
+
+  private static ImplementationBinding binding(
+      DelegationDefinitions snapshot, String id, DelegationService.Plan plan) {
+    var summary = plan.summary();
+    var agent = snapshot.agents().get(id);
+    var policy = snapshot.policies().get(agent.policy());
+    var profile = snapshot.profiles().get(summary.profile());
+    if (!(plan.pinned() instanceof dev.mikoto2000.rei.subagent.LocalAgentBackend.Config local)
+        || !"rei".equals(summary.backend())
+        || !summary.tools().isEmpty()
+        || policy.filesystem() != DelegationDefinitions.DirectFilesystem.NONE
+        || !policy.tools().isEmpty()
+        || !local.capabilities().contains("parent-model-proof")
+        || !local.capabilities().contains("parent-single-subscription")
+        || local.connection().fingerprint() == null
+        || profile.model() == null
+        || !profile.model().equals(summary.model()))
+      throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
+    return new ImplementationBinding(
+        id,
+        snapshot.revision(),
+        agent.role(),
+        summary.profile(),
+        agent.policy(),
+        policy.evaluationRule(),
+        summary.model(),
+        local.connection().fingerprint());
+  }
+
   public Result parentLocal(
       String id,
       String task,
@@ -543,12 +586,25 @@ public final class DelegationAdministration {
       dev.mikoto2000.rei.modeloptions.ModelCallReservation budget,
       Runnable active,
       dev.mikoto2000.rei.toolcontract.ParentCommands.Child child) {
+    return parentLocal(id, task, parent, budget, active, child, null);
+  }
+
+  public Result parentLocal(
+      String id,
+      String task,
+      ReadingRun parent,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation budget,
+      Runnable active,
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Child child,
+      ImplementationBinding expected) {
     SubAgentRunner.requireStandingParent(parent);
     child.verify(parent.runId(), parent.projectId(), parent.conversationId());
     registerParentAuthority(child.authority());
     active.run();
     var snapshot = config.snapshot();
     var plan = prepare(snapshot, id, task, null, null);
+    if (expected != null && !expected.equals(binding(snapshot, id, plan)))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
     var summary = plan.summary();
     if (!(plan.pinned() instanceof dev.mikoto2000.rei.subagent.LocalAgentBackend.Config local)
         || !"rei".equals(summary.backend())

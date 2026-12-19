@@ -89,6 +89,7 @@ public final class ParentBoot
   }
 
   final ConcurrentHashMap<String, Runnable> children = new ConcurrentHashMap<>();
+  private final ImplementationLifetime lifetime;
   private final Path directory;
   private final Path owner;
   private final ParentOwnerLock held;
@@ -109,6 +110,7 @@ public final class ParentBoot
     this.probe = probe;
     var storage = db.storageFile().toRealPath();
     directory = independent.toRealPath();
+    lifetime = new ImplementationLifetime(directory);
     require(
         directory.equals(independent.toAbsolutePath().normalize())
             && storage.equals(db.storageFile())
@@ -297,8 +299,16 @@ public final class ParentBoot
   }
 
   public void reviewWitness(String slot, int version, String hash, boolean create) {
+    eventWitness("review-", slot, version, hash, create);
+  }
+
+  public void implementationWitness(String slot, int version, String hash, boolean create) {
+    eventWitness("implementation-", slot, version, hash, create);
+  }
+
+  private void eventWitness(String prefix, String slot, int version, String hash, boolean create) {
     require(inside() && installed() && !changing && slot.matches("[a-f0-9]{64}") && version > 0);
-    String name = "review-" + slot + "." + version;
+    String name = prefix + slot + "." + version;
     if (hash == null || create)
       require(Files.notExists(directory.resolve(name), LinkOption.NOFOLLOW_LINKS));
     if (hash != null) {
@@ -306,6 +316,81 @@ public final class ParentBoot
       if (create) record(name, hash);
       else checkFile(name, hash);
     }
+  }
+
+  public ImplementationLifetime implementationLifetime() {
+    return lifetime;
+  }
+
+  public void beginImplementation(String key, String image, long now, long expires, long tick) {
+    require(inside() && installed() && !changing);
+    lifetime.begin(key, image, now, expires, tick);
+  }
+
+  public ImplementationLifetime.StopStage implementationStopStage(
+      String key, ImplementationLifetime.StopStage advance) {
+    require(advance == ImplementationLifetime.StopStage.OPEN || inside() && installed());
+    return lifetime.stopStage(key, advance);
+  }
+
+  /** Independent, generation-specific stop fence. Never reconstruct a missing business event. */
+  public boolean implementationCancelled(String generation, boolean request) {
+    require(generation.matches("[a-f0-9]{64}"));
+    var file = "implementation-stop-" + generation;
+    if (request) {
+      require(inside() && installed());
+      record(file, generation);
+    }
+    if (Files.notExists(directory.resolve(file), LinkOption.NOFOLLOW_LINKS)) return false;
+    checkFile(file, generation);
+    return true;
+  }
+
+  /** Only close existing roots for this owner. Delayed open is denied by the business fence. */
+  public boolean closeImplementation(String project, String session, String slot) {
+    var roots =
+        installationFence(() -> {
+          var keys =
+              db.read(c -> {
+                var found = new ArrayList<Key>();
+                try (var q =
+                        statement(
+                            c,
+                            "SELECT root,parent,authority FROM delegation_parent_roots WHERE project=? AND session=? AND principal='local-shell' AND owner=?",
+                            project,
+                            session,
+                            slot);
+                    var row = q.executeQuery()) {
+                  while (row.next()) {
+                    var k =
+                        new Key(
+                            row.getString(1),
+                            project,
+                            session,
+                            "local-shell",
+                            row.getString(2),
+                            slot,
+                            row.getString(3));
+                    require(
+                        ParentAdmissionProof.implementation(k)
+                            && k.root()
+                                .equals(
+                                    ParentActivation.digest(
+                                        java.util.List.of(
+                                            "parent/v1", project, session, slot, k.parent()))));
+                    found.add(k);
+                  }
+                }
+                return found;
+              });
+          require(keys.size() <= 1);
+          for (var key : live.keySet()) if (key.task().equals(slot)) require(keys.contains(key));
+          for (var key : keys)
+            if (!live.containsKey(key)) checkFile(name(key), ParentActivation.digest(key));
+          return keys;
+        });
+    for (var key : roots) stop(key);
+    return !roots.isEmpty();
   }
 
   public boolean reviewActive(Key key) {
@@ -783,7 +868,8 @@ public final class ParentBoot
   // A stop before open needs a tombstone. Once registered, losing the original root proof
   // must not turn a stop into a new proof of ownership, even during the same boot.
   private boolean reviewRegistered(Key k, String request) {
-    if (!k.authority().startsWith("review/v1/")) return false;
+    if (!k.authority().startsWith("review/v1/") && !ParentAdmissionProof.implementation(k))
+      return false;
     var state =
         db.read(c -> {
           try (var q =
@@ -792,6 +878,15 @@ public final class ParentBoot
             return row.next() ? row.getString(1) : "ABSENT";
           }
         });
+    if (ParentAdmissionProof.implementation(k)
+        && (state.equals("CLOSED") || state.equals("OPEN"))
+        && origin.pendingStop(k, request)
+        && Files.notExists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS)) {
+      checkFile(name(k), ParentActivation.digest(k));
+      checkFile(name(k) + ".pending", request);
+      // C intent follows the pending proof. Never recreate it, even if the S close rolled back.
+      return true;
+    }
     if (state.equals("CLOSED")
         || origin.closed(k.root(), request)
         || !Files.notExists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS)) {
@@ -868,7 +963,10 @@ public final class ParentBoot
         record(name(k) + ".done", request);
         live.remove(k);
       } catch (RuntimeException | Error error) {
-        failed = true;
+        // A durable pending fence already denies active() and a second open. Let the same
+        // implementation owner present that stop again after a transient persistence error.
+        if (!ParentAdmissionProof.implementation(k) || !"REQUESTED".equals(acceptance(k.root())))
+          failed = true;
         throw error;
       }
     }
@@ -964,13 +1062,24 @@ public final class ParentBoot
     }
   }
 
+  private static String batchExtension(Key k) {
+    if (ParentAdmissionProof.implementation(k)) return ".implementation";
+    if (ParentAdmissionProof.dot(k)) return ".dot";
+    return ParentAdmissionProof.scheduled(k) ? ".schedule" : ".dag";
+  }
+
+  public String inspectImplementation(String project, String session, String root, String digest) {
+    return inspectBatch(
+        project, session, root, java.util.Objects.requireNonNull(digest), "implementation/v1/");
+  }
+
   void sealBatch(Key k, String memoryDigest) {
     require(inside() && k == checked && memoryDigest.matches("[0-9a-f]{64}"));
     var batch = batchDigest(k);
     if (ParentAdmissionProof.single(k)) {
       var usage = scheduleUsage(k);
       record(
-          name(k) + (ParentAdmissionProof.dot(k) ? ".dot" : ".schedule"),
+          name(k) + batchExtension(k),
           memoryDigest + "." + usage.seal(batch, usage.observed()) + "." + usage.observed());
     } else record(name(k) + ".dag", memoryDigest + "." + batch);
   }
@@ -1017,9 +1126,11 @@ public final class ParentBoot
         ParentAdmissionProof.batch(db, k, receipt -> checkFile("child-" + receipt, hash));
     return ParentActivation.digest(
         java.util.List.of(
-            ParentAdmissionProof.dot(k)
-                ? "dot-proof/v1"
-                : ParentAdmissionProof.scheduled(k) ? "scheduler-proof/v1" : "dag-proof/v1",
+            ParentAdmissionProof.implementation(k)
+                ? "implementation-proof/v1"
+                : ParentAdmissionProof.dot(k)
+                    ? "dot-proof/v1"
+                    : ParentAdmissionProof.scheduled(k) ? "scheduler-proof/v1" : "dag-proof/v1",
             origin.dagHistory(k),
             admissions));
   }
@@ -1079,19 +1190,14 @@ public final class ParentBoot
                     row.getString(3));
               }
             });
-        var file =
-            directory.resolve(
-                name(k)
-                    + (ParentAdmissionProof.dot(k)
-                        ? ".dot"
-                        : ParentAdmissionProof.scheduled(k) ? ".schedule" : ".dag"));
+        var file = directory.resolve(name(k) + batchExtension(k));
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS) || live.containsKey(k))
           return "UNVERIFIED";
         requireStop(k);
         require(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS));
         String sealed = Files.readString(file);
         require(memoryDigest == null || sealed.startsWith(memoryDigest + "."));
-        if (ParentAdmissionProof.dot(k))
+        if (ParentAdmissionProof.dot(k) || ParentAdmissionProof.implementation(k))
           ParentAdmissionProof.verifyBatch(db, k, new java.util.HashSet<>());
         var batch = batchDigest(k);
         if (ParentAdmissionProof.single(k)
@@ -1102,7 +1208,7 @@ public final class ParentBoot
               sealed.substring(65, 129).equals(usage.seal(batch, minimum))
                   && usage.observed() >= minimum);
         } else {
-          require(!ParentAdmissionProof.dot(k));
+          require(!ParentAdmissionProof.dot(k) && !ParentAdmissionProof.implementation(k));
           // Existing v1 files and DAG evidence are never rewritten.
           require(
               sealed.matches("[0-9a-f]{64}[.][0-9a-f]{64}") && sealed.substring(65).equals(batch));
