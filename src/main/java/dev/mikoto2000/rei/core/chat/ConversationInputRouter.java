@@ -4,6 +4,7 @@ import dev.mikoto2000.rei.core.execution.ActiveExecution;
 import dev.mikoto2000.rei.core.execution.ExecutionScope;
 import dev.mikoto2000.rei.core.execution.ExecutionType;
 import dev.mikoto2000.rei.core.project.ProjectContext;
+import dev.mikoto2000.rei.runadmission.GuidanceResult;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -159,6 +160,30 @@ public final class ConversationInputRouter {
 
   /** エージェントSlots。 */
   private final Map<String, Slot> agentSlots = new java.util.concurrent.ConcurrentHashMap<>();
+
+  private volatile java.util.function.BiPredicate<String, String> externalSession =
+      (project, session) -> false;
+  private java.util.function.Predicate<String> guidancePrompt = prompt -> true;
+
+  private java.util.function.Predicate<String> runningGuidance = run -> true;
+
+  /** Install the lifecycle check used to exclude Runs already waiting for approval. */
+  public void setRunningGuidanceCheck(java.util.function.Predicate<String> check) {
+    this.runningGuidance = Objects.requireNonNull(check);
+  }
+
+  /** Register the ownership check for Sessions served by an external channel. */
+  public void setExternalSessionCheck(java.util.function.BiPredicate<String, String> check) {
+    this.externalSession = Objects.requireNonNull(check);
+  }
+
+  /** Supply the runner's eligibility check for chat prompts. */
+  public void setGuidancePromptCheck(java.util.function.Predicate<String> check) {
+    this.guidancePrompt = Objects.requireNonNull(check);
+  }
+
+  /** Mailboxes whose chat runner is currently executing. */
+  private final Map<String, Slot> runningSlots = new java.util.concurrent.ConcurrentHashMap<>();
 
   /** 活動中。 */
   private final Map<String, ActiveRun> active = new java.util.concurrent.ConcurrentHashMap<>();
@@ -389,6 +414,57 @@ public final class ConversationInputRouter {
         && slot.queue().offer(message);
   }
 
+  /** Interactively addressable mailboxes for the selected conversation. */
+  public List<String> interventionTargets(String projectId, String sessionId) {
+    if (projectId == null || sessionId == null) return List.of();
+    var targets =
+        runningSlots.values().stream()
+            .filter(slot -> canIntervene(projectId, sessionId, slot))
+            .map(slot -> slot.context().runId())
+            .sorted()
+            .toList();
+    return !targets.isEmpty() && externalSession.test(projectId, sessionId) ? List.of() : targets;
+  }
+
+  /** Recheck a fixed target immediately before offering interactive guidance. */
+  public GuidanceResult offerRunningIntervention(
+      String projectId, String sessionId, String runId, String message) {
+    if (message == null || message.isBlank() || message.length() > 16384)
+      throw new IllegalArgumentException("Invalid guidance");
+    var slot = runningSlots.get(runId);
+    if (slot == null
+        || !canIntervene(projectId, sessionId, slot)
+        || externalSession.test(projectId, sessionId)) return GuidanceResult.UNAVAILABLE;
+    synchronized (slot.queue()) {
+      if (!canIntervene(projectId, sessionId, slot)) return GuidanceResult.UNAVAILABLE;
+      return slot.queue().offer(message) ? GuidanceResult.ACCEPTED : GuidanceResult.FULL;
+    }
+  }
+
+  private boolean canIntervene(String projectId, String sessionId, Slot slot) {
+    var context = slot.context();
+    // MCP has its own delivery and authorization boundary.
+    return context.requestSource() != AgentRunContext.RequestSource.MCP
+        && projectId != null
+        && sessionId != null
+        && projectId.equals(context.projectId())
+        && sessionId.equals(context.conversationId())
+        && slot.queue().isOpen()
+        && cancellationDiagnostic(context.runId()).requestedAt() == null
+        && runningGuidance.test(context.runId());
+  }
+
+  private void executeWithInterventions(Slot slot) {
+    var context = slot.context();
+    if (guidancePrompt.test(slot.prompt())) runningSlots.put(context.runId(), slot);
+    try {
+      slot.execution().execute(context, slot.prompt(), slot.queue());
+    } finally {
+      slot.queue().discardAndFinish();
+      runningSlots.remove(context.runId(), slot);
+    }
+  }
+
   /** 会話の実行において、待機中かどうかを判定する。 */
   public boolean isQueued(String projectId, String runId) {
     return projectQueue.isQueued(projectId, runId);
@@ -507,7 +583,7 @@ public final class ConversationInputRouter {
                 try {
                   executeCancellable(
                       context,
-                      () -> slot.execution().execute(context, slot.prompt(), slot.queue()),
+                      () -> executeWithInterventions(slot),
                       work -> {
                         if (admissions != null) admissions.startExecution(context);
                         admitted.run();

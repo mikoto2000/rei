@@ -5,6 +5,11 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import dev.mikoto2000.rei.bootstrap.AgentRunConfiguration;
+import dev.mikoto2000.rei.core.chat.AgentRunContext;
+import dev.mikoto2000.rei.core.chat.ChatExecutionResult;
+import dev.mikoto2000.rei.core.chat.ChatExecutionService;
+import dev.mikoto2000.rei.core.chat.UserInterventionQueue;
 import dev.mikoto2000.rei.core.service.CommandCancellationService;
 import dev.mikoto2000.rei.core.service.CommandCompletionNotificationPolicy;
 import dev.mikoto2000.rei.core.service.CommandUserInputDisplayPolicy;
@@ -14,9 +19,15 @@ import dev.mikoto2000.rei.ui.shell.sound.ChatResponseNarrator;
 import dev.mikoto2000.rei.ui.shell.sound.SoundNotificationService;
 import dev.mikoto2000.rei.vectordocument.AsyncVectorDocumentService;
 import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.jline.terminal.Terminal;
 import org.jline.terminal.impl.DumbTerminal;
 import org.junit.jupiter.api.AfterEach;
@@ -106,6 +117,106 @@ class ReiApplicationCommandNotificationTest {
     app.executeInterruptibly(cmd, terminal, commandExecutor, "chat", "fixture");
 
     verify(soundNotificationService).notify("タスクが失敗しました。詳細を確認してください");
+    verify(soundNotificationService, never()).notify("コマンド実行が完了しました");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = ChatExecutionResult.Status.class,
+      names = {"FAILED", "CANCELLED", "WAITING"})
+  void guidancePreservesTheOriginalShellRunOutcome(
+      ChatExecutionResult.Status status, @org.junit.jupiter.api.io.TempDir Path directory)
+      throws Exception {
+    enableSilentNotifications();
+    var execution = mock(ChatExecutionService.class);
+    var started = new CompletableFuture<AgentRunContext>();
+    var guidance = new CompletableFuture<List<String>>();
+    var release = new CountDownLatch(1);
+    when(execution.acceptsGuidance(Mockito.anyString())).thenReturn(true);
+    when(execution.execute(Mockito.any(), Mockito.anyString(), Mockito.any()))
+        .thenAnswer(invocation -> {
+          started.complete(invocation.getArgument(0));
+          org.junit.jupiter.api.Assertions.assertTrue(release.await(5, TimeUnit.SECONDS));
+          var mailbox = invocation.<UserInterventionQueue>getArgument(2);
+          guidance.complete(mailbox.drain());
+          return new ChatExecutionResult(status, "", false, null);
+        });
+
+    var projects =
+        new dev.mikoto2000.rei.core.project.ProjectService(
+            directory,
+            new dev.mikoto2000.rei.core.project.ProjectRegistry(
+                directory.resolve("projects.json")));
+    var lifecycle =
+        new dev.mikoto2000.rei.application.session.SessionLifecycle(
+            new dev.mikoto2000.rei.conversation.FileSessionRepository(
+                directory.resolve("sessions.json")),
+            Clock.systemUTC());
+    var empty = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+    try (var workers = Executors.newSingleThreadExecutor();
+        var scope = projects.newClient().open()) {
+      var config = new AgentRunConfiguration();
+      var router =
+          config.conversationInputRouter(
+              workers,
+              execution,
+              chatResponseNarrator,
+              new dev.mikoto2000.rei.event.AgentEventFactory(Clock.systemUTC()),
+              event -> {});
+      var shell =
+          config.shellConversations(
+              projects,
+              lifecycle,
+              router,
+              true,
+              false,
+              false,
+              empty.getBeanProvider(dev.mikoto2000.rei.application.run.RunRegistry.class),
+              empty.getBeanProvider(dev.mikoto2000.rei.application.run.RunService.class),
+              workers,
+              chatResponseNarrator);
+      var chat = new dev.mikoto2000.rei.ui.shell.ChatCommand(execution, chatResponseNarrator);
+      chat.setShellConversations(shell);
+      var output = new java.io.StringWriter();
+      chat.setShellOutput(new java.io.PrintWriter(output));
+      var command =
+          new CommandLine(CommandLine.Model.CommandSpec.create().name("rei")).addSubcommand(chat);
+      var app = newApp();
+      try {
+        app.executeInterruptibly(command, terminal, commandExecutor, "chat", "--", "start");
+        var owner = started.get(5, TimeUnit.SECONDS);
+        app.executeInterruptibly(command, terminal, commandExecutor, "chat", "--", "--literal");
+        app.executeInterruptibly(
+            command,
+            terminal,
+            commandExecutor,
+            "chat",
+            "--run",
+            owner.runId(),
+            "--",
+            "explicit guidance");
+        org.assertj.core.api.Assertions.assertThat(output.toString().lines())
+            .containsExactly(
+                "Guidance accepted by Run " + owner.runId(),
+                "Guidance accepted by Run " + owner.runId());
+      } finally {
+        release.countDown();
+      }
+      org.assertj.core.api.Assertions.assertThat(guidance.get(5, TimeUnit.SECONDS))
+          .containsExactly("--literal", "explicit guidance");
+      // This executor also owns the worker cleanup and any success narration.
+      workers.submit(() -> {}).get(5, TimeUnit.SECONDS);
+      org.assertj.core.api.Assertions.assertThat(router.activeRuns()).isEmpty();
+      verify(execution).execute(Mockito.any(), Mockito.anyString(), Mockito.any());
+    }
+
+    var failure = "タスクが失敗しました。詳細を確認してください";
+    if (status == ChatExecutionResult.Status.FAILED) {
+      verify(soundNotificationService, Mockito.timeout(3000)).notify(failure);
+      verify(soundNotificationService, Mockito.after(200).times(1)).notify(failure);
+    } else {
+      verify(soundNotificationService, Mockito.after(200).never()).notify(failure);
+    }
     verify(soundNotificationService, never()).notify("コマンド実行が完了しました");
   }
 

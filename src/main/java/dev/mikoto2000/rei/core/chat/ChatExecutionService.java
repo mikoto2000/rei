@@ -108,6 +108,11 @@ public class ChatExecutionService implements ChatRunAdmission {
     if (chatConnections != null) chatConnections.release(owner);
   }
 
+  /** Structured requests do not consume extra chat prompts. */
+  public boolean acceptsGuidance(String prompt) {
+    return !structuredCommand(prompt);
+  }
+
   private boolean structuredCommand(String prompt) {
     return beginnerReviews != null
             && dev.mikoto2000.rei.externalagent.BeginnerReviewRequest.accepts(prompt)

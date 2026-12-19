@@ -107,6 +107,11 @@ class ResumeSessionClientTest {
     server.createContext(
         "/api/v1/runs",
         e -> {
+          if (e.getRequestURI().getPath().equals("/api/v1/runs/input-targets")) {
+            e.sendResponseHeaders(404, -1);
+            e.close();
+            return;
+          }
           String id = e.getRequestURI().getPath().split("/")[4];
           e.getResponseHeaders().set("Content-Type", "text/event-stream");
           reply(

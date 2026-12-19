@@ -100,6 +100,58 @@ class ActiveRunNarrationTest {
     verifyNoInteractions(narrator);
   }
 
+  @Test
+  void configuredRouterConsultsTheRegistryAndThePromptBeforeAcceptingGuidance() {
+    var executor = mock(ExecutorService.class);
+    doAnswer(
+            invocation -> {
+              invocation.<Runnable>getArgument(0).run();
+              return null;
+            })
+        .when(executor)
+        .execute(any());
+    var registry = new dev.mikoto2000.rei.application.run.RunRegistry(Clock.systemUTC());
+    var registries =
+        new org.springframework.beans.factory.support.StaticListableBeanFactory(
+            java.util.Map.of("runRegistry", registry));
+    var config = new AgentRunConfiguration();
+    config.setRunRegistry(
+        registries.getBeanProvider(dev.mikoto2000.rei.application.run.RunRegistry.class));
+    var execution = mock(ChatExecutionService.class);
+    when(execution.acceptsGuidance("ordinary")).thenReturn(true);
+    var router =
+        config.conversationInputRouter(
+            executor,
+            execution,
+            mock(ChatResponseNarrator.class),
+            new AgentEventFactory(Clock.systemUTC()),
+            event -> {});
+    when(execution.execute(any(), anyString(), any()))
+        .thenAnswer(invocation -> {
+          var context = invocation.<AgentRunContext>getArgument(0);
+          if (invocation.getArgument(1).equals("ordinary")) {
+            assertThat(router.interventionTargets("project", "session"))
+                .containsExactly(context.runId());
+            registry.transition(
+                context.runId(),
+                dev.mikoto2000.rei.application.run.RunStatus.WAITING_APPROVAL,
+                null);
+          }
+          assertThat(router.interventionTargets("project", "session")).isEmpty();
+          assertThat(
+                  router.offerRunningIntervention(
+                      "project", "session", context.runId(), "guidance"))
+              .isEqualTo(dev.mikoto2000.rei.runadmission.GuidanceResult.UNAVAILABLE);
+          return ChatExecutionResult.waiting();
+        });
+    for (var prompt : java.util.List.of("ordinary", "structured")) {
+      var context = new AgentRunContext(prompt, "session", Path.of("."), "project");
+      registry.register(context);
+      registry.transition(prompt, dev.mikoto2000.rei.application.run.RunStatus.RUNNING, null);
+      router.submit(context, prompt);
+    }
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.EnumSource(AgentRunContext.RequestSource.class)
   void failingChatBehindAnotherEntryPointDoesNotScheduleShellNarration(

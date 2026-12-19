@@ -23,6 +23,18 @@ public class AgentRunConfiguration {
           dev.mikoto2000.rei.voice.VoicePlaybackService>
       voicePlayback;
 
+  private java.util.function.Supplier<dev.mikoto2000.rei.application.run.RunRegistry> runRegistry =
+      () -> null;
+
+  /** Supply the registry when a Run lifecycle is configured. */
+  @org.springframework.beans.factory.annotation.Autowired
+  public void setRunRegistry(
+      org.springframework.beans.factory.ObjectProvider<
+              dev.mikoto2000.rei.application.run.RunRegistry>
+          registry) {
+    this.runRegistry = registry::getIfAvailable;
+  }
+
   /** 会話の実行で使用する音声再生を設定する。 */
   @org.springframework.beans.factory.annotation.Autowired
   public void setVoicePlayback(
@@ -133,48 +145,56 @@ public class AgentRunConfiguration {
       ChatResponseNarrator narrator,
       dev.mikoto2000.rei.event.AgentEventFactory events,
       dev.mikoto2000.rei.event.AgentEventPublisher publisher) {
-    return new ConversationInputRouter(
-        agentRunExecutor,
-        (context, entry) ->
-            publisher.publish(
-                events
-                    .intervention(context.runId(), entry.id(), entry.text(), false)
-                    .withOwnership(context)),
-        (context, prompt, queue) -> {
-          ChatExecutionResult result;
-          try {
-            result = execution.execute(context, prompt, queue);
-          } catch (RuntimeException error) {
-            org.slf4j.LoggerFactory.getLogger(AgentRunConfiguration.class)
-                .error("Agent run failed: {}", context.runId(), error);
-            publisher.publish(
-                events
-                    .runFailed(
-                        context.runId(), dev.mikoto2000.rei.event.ErrorInformation.from(error))
-                    .withOwnership(context));
-            return ChatExecutionResult.failed("Agent run failed");
-          }
-          if (result.success() && context.requestSource() == AgentRunContext.RequestSource.SHELL) {
-            try {
-              var playback = voicePlayback == null ? null : voicePlayback.getIfAvailable();
-              if (playback != null && playback.enabledFor(context)) {
-                playback.offer(context, result.text());
-                return result;
+    var router =
+        new ConversationInputRouter(
+            agentRunExecutor,
+            (context, entry) ->
+                publisher.publish(
+                    events
+                        .intervention(context.runId(), entry.id(), entry.text(), false)
+                        .withOwnership(context)),
+            (context, prompt, queue) -> {
+              ChatExecutionResult result;
+              try {
+                result = execution.execute(context, prompt, queue);
+              } catch (RuntimeException error) {
+                org.slf4j.LoggerFactory.getLogger(AgentRunConfiguration.class)
+                    .error("Agent run failed: {}", context.runId(), error);
+                publisher.publish(
+                    events
+                        .runFailed(
+                            context.runId(), dev.mikoto2000.rei.event.ErrorInformation.from(error))
+                        .withOwnership(context));
+                return ChatExecutionResult.failed("Agent run failed");
               }
-              // Audio can block for minutes; it is not an active AgentRun and must not hold its
-              // mailbox open.
-              agentRunExecutor.execute(() -> {
-                var scope = AgentRunScope.open(context);
-                try (scope) {
-                  narrator.narrateCompletedRun(result.text());
+              if (result.success()
+                  && context.requestSource() == AgentRunContext.RequestSource.SHELL) {
+                try {
+                  var playback = voicePlayback == null ? null : voicePlayback.getIfAvailable();
+                  if (playback != null && playback.enabledFor(context)) {
+                    playback.offer(context, result.text());
+                    return result;
+                  }
+                  // Audio can block for minutes; it is not an active AgentRun and must not hold its
+                  // mailbox open.
+                  agentRunExecutor.execute(() -> {
+                    var scope = AgentRunScope.open(context);
+                    try (scope) {
+                      narrator.narrateCompletedRun(result.text());
+                    }
+                  });
+                } catch (RuntimeException unavailable) {
+                  org.slf4j.LoggerFactory.getLogger(AgentRunConfiguration.class)
+                      .debug("Completed Run narration unavailable", unavailable);
                 }
-              });
-            } catch (RuntimeException unavailable) {
-              org.slf4j.LoggerFactory.getLogger(AgentRunConfiguration.class)
-                  .debug("Completed Run narration unavailable", unavailable);
-            }
-          }
-          return result;
-        });
+              }
+              return result;
+            });
+    router.setRunningGuidanceCheck(runId -> {
+      var registry = runRegistry.get();
+      return registry == null || registry.isRunning(runId);
+    });
+    router.setGuidancePromptCheck(execution::acceptsGuidance);
+    return router;
   }
 }
