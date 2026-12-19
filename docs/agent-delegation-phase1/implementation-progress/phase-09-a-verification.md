@@ -89,6 +89,7 @@ git diff --check origin/main
 | `5e929f7db` | SubAgentCommand からの管理受付 |
 | `e7071f992` | JFR による OS 判定と外部作用の区別 |
 | `df89c5e26` | 入口、保全、診断、設計進捗と復元シナリオ |
+| `f5a1e4c47` | 回帰・副作用の照合と実装記録 |
 
 変更ファイル全件。以下の同じ行のファイルは左欄のディレクトリからの相対名。
 
@@ -107,3 +108,28 @@ git diff --check origin/main
 ## 残件
 
 [Windows CI の変動 #703](https://github.com/mikoto2000/rei/issues/703) と [共通基盤の長期評価 #716](https://github.com/mikoto2000/rei/issues/716) は別課題。DAG #699、Scheduler #701、Dot #704、実 Runtime 条件 #706、開示 #707、レビュー #709、実装 #713 も継続する。今回の根拠はリポジトリ内の [Phase 8 の引き継ぎ](../../agent-delegation-phase8/phase-08-final-assessment.md) で、外部サービスへの照会・Issue 更新はしていない。
+
+## 独立最終レビュー
+
+**GO（9-A の限定範囲）**。実装を担当していないレビュー担当が、開始基準 `77d4881622a7208fee3f0609d1b657b6b429d8a5` から `f5a1e4c478ea2d491f070d06a143e7481e15c486` までの実装・試験・文書と証拠を再確認した。先の修正は反映済み、必須の残指摘なし。検証コード以後は文書だけ。担当者は Windows の XML 1,542件を独立集計し、WSL2、CLI、分割、台帳125行、静的解析、旧 writer、Native 設定と JAR の結果を照合した。
+
+| 依頼第15節の項目 | 判定と確認根拠 |
+|---|---|
+| 1 製品経路 | GO。ReiApplication から SubAgentCommand の明示分岐、子 JVM と JAR で S30 が PRE_31 / HOLD |
+| 2 読取と副作用 | GO。メモリ上の query_only、全媒体の前後比較、JFR とクラス初期化。OS 検出と Backend 起動を区別 |
+| 3 権限と保護 | GO。私有 ACL・owner・世代・経路、広い読取権を拒否、保護値とパスを出力しない |
+| 4 保全 | GO。旧世代、R70、既消費、UNKNOWN・POSSIBLE、部分観測、W、未受領・未統合・claim を確認 |
+| 5 網羅性 | GO。入口、6 Backend、Runtime、認証世代、支払主体、DAG の照合キーと旧版の制約を記載 |
+| 6 誤った昇格の防止 | GO。C の一置換の保存内容だけ条件付き。設置と経路は HOLD |
+| 7 9-B 入力 | GO。18例に、世代、準備、停止、照合と保留範囲あり |
+| 8 範囲の限定 | GO。移行、復元機構、切替、撤去、処分なし |
+| 9 既存契約 | GO。Phase 8 の業務と認可・会計、利用者判断と R101・R106 を維持 |
+| 10 配備と Release | GO。8-D・旧機能全体 PARTIAL、実環境 NOT READY、撤去・U2・U3 HOLD、U4 HOLD・別承認 |
+
+## 開始後に観測した main 差分
+
+別途更新された追跡参照 `origin/main` は `a7dc34d201e12a5ef1c6c5d4d6545d14db1fe19b`（#720）。基準との共通祖先は #717。Shell の失敗通知と Run の関連付け、継続時の通知先、取消イベントの識別など20ファイルの変更。共通の変更先は ReiApplication.java だけで、先頭の診断分岐と後段の Shell 処理は別箇所。承認済み開始点を維持し、9-A への取込み、main への統合はしていない。
+
+実装担当が追加で `git merge-tree --trivial-merge` の表示を確認し、target/compat720 内だけで #720 の変更ファイルと共通ファイルの三者比較結果（`git merge-file -p`）をコンパイルした。JDK 25、既存 classpath と Lombok 処理を使い、InventoryTest、ReiApplicationCommandNotificationTest、EventJsonCodecTest の計39件成功。これは局所的な互換性確認で、#720 を含む全体回帰・独立 GO ではない。統合時はその時点の main に対して再検証する。
+
+9-A の評価作業は PASS。9-B は未着手。main 統合後、対応表の承認、旧世代の隔離再現と権限確認を経て開始可否を判断する。
