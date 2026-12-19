@@ -84,7 +84,8 @@ class ContextSelectionReconciliationTest {
       assertThat(audit("chat/log"))
           .contains("MISSING_OR_DUPLICATE_LOG_SEQUENCE", "\"position\":7")
           .doesNotContain("PROTOCOL_PAYLOAD");
-      assertThat(state("chat/log")).isEqualTo("PARTIAL:6");
+      assertThat(audit("chat/log")).contains("MALFORMED_LOG_LINE_UNATTRIBUTED");
+      assertThat(state("chat/log")).isEqualTo("BLOCKED:0");
     }
   }
 
@@ -215,6 +216,41 @@ class ContextSelectionReconciliationTest {
           java.util.Map.of(),
           () -> {});
       assertThat(state("chat")).isEqualTo("COMPLETE:9");
+    }
+  }
+
+  @Test
+  void malformedRecordWithAnotherExplicitConversationDoesNotBlockThisScope() throws Exception {
+    session();
+    summary("chat/log", 4);
+    var directory = Files.createDirectories(root.resolve("conversations"));
+    Files.writeString(
+        directory.resolve("2026-01-01.jsonl"),
+        "{\"conversationId\":\"chat\",\"speaker\":\"assistant\",\"sequence\":1,\"content\":\"original\"}\n"
+            + "{\"conversationId\":\"other\",\"speaker\":\"assistant\",\"sequence\":\"malformed\"}\n");
+    try (var gate = new StorageMigrationCoordinator(root)) {
+      gate.prepare();
+      assertThat(audit("chat/log")).isEqualTo("[]");
+      assertThat(state("chat/log")).isEqualTo("PENDING:4");
+    }
+  }
+
+  @Test
+  void aProtocolRowWithoutAnyReferenceIsAConcreteMissingSource() throws Exception {
+    session();
+    summary("chat/log", 4);
+    var turns = new ConversationTurnStore(root);
+    var owner = new AgentRunContext("run", "chat", root);
+    turns.start(owner, "request", Instant.parse("2026-01-01T00:00:00Z"));
+    turns.finish(owner, ConversationTurnStore.Status.COMPLETED, "display is not source");
+    var directory = Files.createDirectories(root.resolve("conversations"));
+    Files.writeString(
+        directory.resolve("2026-01-01.jsonl"),
+        "{\"conversationId\":\"chat\",\"speaker\":\"protocol\",\"sequence\":1,\"metadata\":{\"rei.modelMessage.run\":\"run\",\"rei.modelMessage.role\":\"assistant\"}}\n");
+    try (var gate = new StorageMigrationCoordinator(root)) {
+      gate.prepare();
+      assertThat(audit("chat/log")).contains("MISSING_PROTOCOL_REFERENCE", "\"position\":4");
+      assertThat(state("chat/log")).isEqualTo("PARTIAL:3");
     }
   }
 

@@ -37,6 +37,15 @@ public final class ContextLogHistory {
     }
   }
 
+  public record Problem(Path file, long line, String reason, String conversation) {}
+
+  public record Reading(List<Row> rows, List<Problem> problems) {
+    public Reading {
+      rows = List.copyOf(rows);
+      problems = List.copyOf(problems);
+    }
+  }
+
   private ContextLogHistory() {}
 
   public static Row parse(ObjectMapper mapper, String line) throws IOException {
@@ -77,29 +86,51 @@ public final class ContextLogHistory {
   }
 
   /** Same skip policy as the cached ordinary reader, without constructing a storage-owning bean. */
-  public static List<Row> read(Path directory, String conversation, ObjectMapper mapper)
+  public static Reading read(Path directory, String conversation, ObjectMapper mapper)
       throws IOException {
     var result = new ArrayList<Row>();
-    if (!Files.isDirectory(directory)) return List.of();
+    var problems = new ArrayList<Problem>();
+    if (!Files.isDirectory(directory)) return new Reading(List.of(), List.of());
     try (var files = Files.list(directory)) {
       for (var file : files.filter(p -> p.toString().endsWith(".jsonl")).sorted().toList()) {
         // A startup inventory must not follow external links while constructing source proofs.
         if (Files.isSymbolicLink(file)) throw new IOException("Unsafe conversation log source");
         try (var reader = Files.newBufferedReader(file)) {
           String line;
+          long position = 0;
           while ((line = reader.readLine()) != null) {
+            position++;
             if (line.isBlank()) continue;
             try {
               result.add(parse(mapper, line));
             } catch (IOException malformed) {
               LOG.warn("Skipping malformed conversation log line in {}", file);
+              String identity = null;
+              try {
+                var value = mapper.readTree(line);
+                if (value != null && value.path("conversationId").isTextual())
+                  identity = value.path("conversationId").textValue();
+              } catch (IOException invalidJson) {
+                // Attribution is unknown; every old scope in this directory must remain guarded.
+              }
+              problems.add(
+                  new Problem(
+                      file,
+                      position,
+                      identity == null ? "MALFORMED_LOG_LINE_UNATTRIBUTED" : "MALFORMED_LOG_RECORD",
+                      identity));
             }
           }
         } catch (IOException unreadable) {
           LOG.warn("Failed to read conversation log file: {}", file, unreadable);
+          problems.add(new Problem(file, 0, "UNREADABLE_LOG_FILE", null));
         }
       }
     }
-    return normalize(result, conversation);
+    return new Reading(
+        normalize(result, conversation),
+        problems.stream()
+            .filter(p -> p.conversation() == null || conversation.equals(p.conversation()))
+            .toList());
   }
 }

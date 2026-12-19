@@ -140,8 +140,11 @@ positions from native log positions alone. These scopes are durably blocked with
 raw tool results. Recovery of this case remains necessary before claiming full migration
 acceptance. Protocol manifests and visibility are checked at startup, but arbitrary
 legacy histories without reliable sequence/protocol ownership cannot be proved complete.
-A malformed line with no recoverable identity and no explicit sequence gap cannot be
-attributed to a particular scope. Precise per-line legacy reconstruction is still unverified.
+A malformed line with no recoverable conversation identity conservatively blocks selection
+for every old scope in that directory and records the file/line reason. An invalid record
+with a reliable different conversation ID does not block this scope. Ordinary log display
+keeps its existing skip policy; startup itself is not stopped by malformed JSONL. Precise
+reconstruction of a missing legacy record remains impossible without the original source.
 
 Run/native-log candidate union uses unique, exactly matched, published payload references
 within one owning conversation. Fully identical or contained physical sources are kept

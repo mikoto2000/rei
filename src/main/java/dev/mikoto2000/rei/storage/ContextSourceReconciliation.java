@@ -175,7 +175,12 @@ final class ContextSourceReconciliation {
             .resolve("conversations");
     StorageBackup.requireSafePath(directory);
     // Use the ordinary reader's ordering, legacy sequence allocation and malformed-line policy.
-    var logs = ContextLogHistory.read(directory, scope.conversation(), StorageDatabase.JSON);
+    var reading = ContextLogHistory.read(directory, scope.conversation(), StorageDatabase.JSON);
+    if (required > 0)
+      for (var problem : reading.problems())
+        gaps.add(
+            new Gap(0, root.relativize(problem.file()) + ":" + problem.line(), problem.reason()));
+    var logs = reading.rows();
     long expected = 1;
     var byRun = new HashMap<String, List<ContextLogHistory.Row>>();
     var hiddenAt = visibility.indexedTimestampFilter();
@@ -199,13 +204,15 @@ final class ContextSourceReconciliation {
         if (run != null) byRun.computeIfAbsent(run, ignored -> new ArrayList<>()).add(row);
         if (run == null || visibility.hides(run) || !completed.contains(run)) continue;
         String reason =
-            ModelMessagePayloadStore.inspectHistorySource(
-                payloads,
-                project(scope.conversation()),
-                scope.conversation(),
-                run,
-                row.metadata().get(ModelMessagePayloadStore.HISTORY_ROLE),
-                row.metadata());
+            !ModelMessagePayloadStore.hasHistoryReference(row.metadata())
+                ? "MISSING_PROTOCOL_REFERENCE"
+                : ModelMessagePayloadStore.inspectHistorySource(
+                    payloads,
+                    project(scope.conversation()),
+                    scope.conversation(),
+                    run,
+                    row.metadata().get(ModelMessagePayloadStore.HISTORY_ROLE),
+                    row.metadata());
         if (reason != null) gaps.add(new Gap(position, "log:" + row.sequence(), reason));
       } else if (hiddenAt.test(row.timestamp() == null ? null : row.timestamp().toInstant())
           && !ContextLogHistory.BEHAVIOR_NOTIFICATION.equals(row.source())) {
