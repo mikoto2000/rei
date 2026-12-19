@@ -116,6 +116,20 @@ public record AgentEvent(
     }
   }
 
+  /** Returns the omitted tool-call count for a checkpoint protocol repair event. */
+  public int checkpointRepairOmittedToolCalls() {
+    return ((CheckpointProtocolRepairedPayload) payload).omittedToolCalls();
+  }
+
+  /** Chat also reports cancellation through its legacy Run failure event. */
+  public boolean representsRunCancellation() {
+    return type == AgentEventType.AGENT_RUN_CANCELLED
+        || type == AgentEventType.AGENT_RUN_FAILED
+            && payload instanceof AgentRunFailedPayload failed
+            && failed.error() != null
+            && "cancelled".equals(failed.error().code());
+  }
+
   /** sessionId と turnId を設定した複製を返す。 */
   public AgentEvent withContext(String sessionId, String turnId) {
     return new AgentEvent(

@@ -101,6 +101,42 @@ class AgentScheduleDispatcherTest {
 
   /** 時刻と期間の解釈で、指定した条件に対する結果と状態の変化を確認する。 */
   @Test
+  void damagedBindingDoesNotStarveOtherTimers() {
+    var c = schedules.receipts.db;
+    c.sql(
+            "INSERT INTO agent_schedules(id,created,due,action,session,project,root,status) VALUES('timer-managed-damaged',-2,-1,'x','b','p','root','ARMED')")
+        .update();
+    var calls = new AtomicInteger();
+    var worker =
+        dispatcher(
+            true,
+            true,
+            (entry, done) -> {
+              assertEquals(id, entry.task().id());
+              calls.incrementAndGet();
+            });
+    worker.tick();
+    worker.tick();
+    assertEquals(1, calls.get());
+    assertEquals(
+        "UNKNOWN",
+        c.sql("SELECT status FROM agent_schedules WHERE id='timer-managed-damaged'")
+            .query(String.class)
+            .single());
+  }
+
+  @Test
+  void missingManagedDefinitionCannotRouteTheActionToChat() {
+    var c = schedules.receipts.db;
+    c.sql("UPDATE agent_schedules SET id='timer-managed-orphan' WHERE id=?").param(id).update();
+    var ordinary = new AtomicInteger();
+    dispatcher(true, true, (entry, done) -> ordinary.incrementAndGet()).tick();
+    assertEquals(0, ordinary.get());
+    assertEquals(
+        "SCHEDULED", c.sql("SELECT status FROM agent_schedules").query(String.class).single());
+  }
+
+  @Test
   void neitherDefaultDisabledNorDisabledPolicyCanDispatch() {
     var calls = new AtomicInteger();
     var a = dispatcher(false, true, (entry, done) -> calls.incrementAndGet());

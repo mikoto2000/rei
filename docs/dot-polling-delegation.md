@@ -1,5 +1,7 @@
 # Dotポーリング委譲MVP
 
+通常の依頼は従来どおり外部 polling で扱います。Phase 8-C4 の [固定 Dot Job](agent-delegation-phase8/implementation-progress/phase-08-c4.md#適用範囲と操作) は信頼された Host が明示選択した限定経路です。通常配布では無効です。既存 MCP や Web から取得・変更できません。両方式の切替や失敗時の自動再送は行いません。更新前には [バックアップと旧版の停止条件](agent-delegation-phase8/implementation-progress/phase-08-c4.md#移行と復旧) を確認してください。
+
 ## 責務と既存基盤
 ポーリングはてんてん側の責務、依頼管理と結果保存はれい側の責務。れいはMCPクライアントを定期実行しない。外部の1分周期実行、Secure MCP Tunnel、OAuth2、MCP Events、Webhook、新Backend JVMは追加・変更しない。
 
@@ -93,3 +95,9 @@ MCP由来、READ_ONLY、サブエージェント、音声、scheduler生成文�
 
 ## 拡張点
 将来のMCP Eventsは「新しい公開依頼がある」という通知に限定し、このinbox/claim/receipt/intent契約を共用する。lease延長、自動検証・再開、管理Goalとの予算予約統合、tombstoneの容量上限は別課題。
+
+## 限定 Host の診断
+
+固定提出は一件です。人間の部分検証は再判定できます。同じ判断を再提示しても検証版は増えません。REJECTED と FAILED は終端です。review_revision は人間検証の版数、adopted は採用、notified は通知意図の記録（親への通知確定は依存履歴とも照合）、ADMITTED は親の再開受付、resumed は worker の入場を表します。完了したかは親 Run で確認してください。
+
+UNVERIFIED は確認中または証明不足、INCONSISTENT は記録の矛盾や欠落です。ADMIN_RECONCILIATION_REQUIRED なら依頼や結果を表示せず、停止も許可しません。新規依頼や polling への切替でやり直さず、[管理者照合手順](agent-delegation-phase8/implementation-progress/review-r88-r92.md#r91-部分確定と運用) に従ってください。実環境では引き続き無効です。

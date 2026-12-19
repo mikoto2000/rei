@@ -31,7 +31,7 @@ class PersistentAgentSchedulerTest {
         new DriverManagerDataSource(
             "jdbc:sqlite:" + dir.resolve("contention.db") + "?busy_timeout=30");
     var scheduler = new PersistentAgentScheduler(source, Clock.fixed(now, ZoneOffset.UTC));
-    var jdbc = org.springframework.jdbc.core.simple.JdbcClient.create(source);
+    var jdbc = scheduler.receipts.db;
     try (var lock = source.getConnection();
         var statement = lock.createStatement()) {
       statement.execute("BEGIN IMMEDIATE");

@@ -8,6 +8,7 @@ import dev.mikoto2000.rei.checkpoint.PersistentCheckpoint.Operation;
 import dev.mikoto2000.rei.checkpoint.PersistentCheckpoint.OperationStatus;
 import dev.mikoto2000.rei.checkpoint.PersistentCheckpoint.ProcessRef;
 import dev.mikoto2000.rei.context.TaskStateSnapshot;
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.core.actionplan.ActionPlan;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.AgentRunScope;
@@ -55,6 +56,14 @@ import org.springframework.stereotype.Service;
 @Service
 public class PersistentCheckpointService implements AutoCloseable {
   private dev.mikoto2000.rei.llm.discovery.ToolDiscovery toolDiscovery;
+  private ObjectProvider<? extends dev.mikoto2000.rei.modeloptions.CurrentChatSelection>
+      chatConnections;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void setChatConnections(
+      ObjectProvider<? extends dev.mikoto2000.rei.modeloptions.CurrentChatSelection> value) {
+    chatConnections = value;
+  }
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   void setToolDiscovery(dev.mikoto2000.rei.llm.discovery.ToolDiscovery value) {
@@ -299,6 +308,15 @@ public class PersistentCheckpointService implements AutoCloseable {
   }
 
   /** 要求された処理を開始する。 */
+  public String activeParentTask(AgentRunContext context) {
+    var state = active.get(context.runId());
+    if (state == null
+        || !context.runId().equals(state.originalRunId())
+        || !context.conversationId().equals(state.sessionId())
+        || !context.projectId().equals(state.projectId())) return null;
+    return state.taskId();
+  }
+
   public void start(AgentRunContext context, String request) {
     if (!checkpointsEnabled.getAsBoolean() || context.projectId() == null) return;
     PersistentCheckpoint state;
@@ -325,6 +343,7 @@ public class PersistentCheckpointService implements AutoCloseable {
         var initial = repository.fields(state);
         initial.put("mode", context.mode());
         initial.put("voiceInput", context.voiceInput());
+        initial.put("toolScope", context.toolScope());
         initial.put("git", CheckpointReconciler.git(context.projectRoot()));
         state = repository.fields(initial);
         if (waiting.isEmpty()) state = repository.save(state, 0, "start:" + context.runId());
@@ -596,18 +615,42 @@ public class PersistentCheckpointService implements AutoCloseable {
   public ResumeResult resume(
       String project, String task, AgentRunContext.RequestSource source, Long expectedRevision) {
     return resumeChecked(
-        project, task, source, expectedRevision, null, null, null, false, context -> {});
+        project, task, source, expectedRevision, null, null, null, false, false, context -> {});
   }
 
   /** Explicit user resume from the authenticated HTTP control used by the client CLI. */
   public ResumeResult resumeForUser(
       String project, String task, AgentRunContext.RequestSource source) {
-    return resumeChecked(project, task, source, null, null, null, null, true, context -> {});
+    return resumeChecked(project, task, source, null, null, null, null, true, false, context -> {});
+  }
+
+  public ResumeResult resumeWithCurrentChat(String project, String task) {
+    return resumeChecked(
+        project,
+        task,
+        AgentRunContext.RequestSource.WEB,
+        null,
+        null,
+        null,
+        null,
+        true,
+        true,
+        context -> {});
   }
 
   /** 実行開始前に表示先を切り替えて、Shell から保存タスクを再開する。 */
   public ResumeResult resumeForShell(
       String project, String task, java.util.function.Consumer<String> beforeSubmit) {
+    return resumeForShell(project, task, beforeSubmit, null);
+  }
+
+  public ResumeResult resumeForShell(
+      String project,
+      String task,
+      java.util.function.Consumer<String> beforeSubmit,
+      java.util.function.BiConsumer<
+              java.util.concurrent.CompletionStage<java.util.Optional<Boolean>>, Boolean>
+          observeFailure) {
     return resumeChecked(
         project,
         task,
@@ -617,7 +660,10 @@ public class PersistentCheckpointService implements AutoCloseable {
         null,
         null,
         true,
-        beforeSubmit);
+        true,
+        beforeSubmit,
+        () -> {},
+        observeFailure);
   }
 
   /**
@@ -633,6 +679,30 @@ public class PersistentCheckpointService implements AutoCloseable {
       String run,
       String previousRun,
       String untrustedSummary) {
+    return resumeForDot(project, task, revision, run, previousRun, untrustedSummary, () -> {});
+  }
+
+  public ResumeResult resumeForDot(
+      String project,
+      String task,
+      long revision,
+      String run,
+      String previousRun,
+      String untrustedSummary,
+      Runnable entry) {
+    return resumeForDot(
+        project, task, revision, run, previousRun, untrustedSummary, () -> {}, entry);
+  }
+
+  public ResumeResult resumeForDot(
+      String project,
+      String task,
+      long revision,
+      String run,
+      String previousRun,
+      String untrustedSummary,
+      Runnable beforeQueue,
+      Runnable entry) {
     return resumeChecked(
         project,
         task,
@@ -642,7 +712,10 @@ public class PersistentCheckpointService implements AutoCloseable {
         previousRun,
         untrustedSummary,
         false,
-        context -> {});
+        false,
+        context -> beforeQueue.run(),
+        entry,
+        null);
   }
 
   /** 中断した作業を引き継ぐため、確認済みを再開する。 */
@@ -655,7 +728,38 @@ public class PersistentCheckpointService implements AutoCloseable {
       String expectedPrevious,
       String untrustedSummary,
       boolean explicitUserResume,
+      boolean rebuildInput,
       java.util.function.Consumer<String> beforeSubmit) {
+    return resumeChecked(
+        project,
+        task,
+        source,
+        expectedRevision,
+        assignedRun,
+        expectedPrevious,
+        untrustedSummary,
+        explicitUserResume,
+        rebuildInput,
+        beforeSubmit,
+        () -> {},
+        null);
+  }
+
+  private ResumeResult resumeChecked(
+      String project,
+      String task,
+      AgentRunContext.RequestSource source,
+      Long expectedRevision,
+      String assignedRun,
+      String expectedPrevious,
+      String untrustedSummary,
+      boolean explicitUserResume,
+      boolean rebuildInput,
+      java.util.function.Consumer<String> beforeSubmit,
+      Runnable entry,
+      java.util.function.BiConsumer<
+              java.util.concurrent.CompletionStage<java.util.Optional<Boolean>>, Boolean>
+          observeFailure) {
     if (!checkpointsEnabled.getAsBoolean())
       throw new CheckpointException(
           CheckpointException.Code.DISABLED, "Checkpoint saving is disabled");
@@ -702,7 +806,17 @@ public class PersistentCheckpointService implements AutoCloseable {
       var next = state.resume(run);
       var fields = repository.fields(next);
       var progress = state.progress();
-      if (explicitUserResume && progress != null)
+      if (rebuildInput) {
+        var connections = chatConnections == null ? null : chatConnections.getIfAvailable();
+        if (connections == null) throw new IllegalStateException("Chat connection unavailable");
+        var connection = connections.captureCurrentChat();
+        var resumedProgress =
+            progress == null
+                ? new dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState(
+                    null, null, 0, 0, 0)
+                : progress.forExplicitResume();
+        fields.put("progress", resumedProgress.withNewModelInput(connection));
+      } else if (explicitUserResume && progress != null)
         fields.put("progress", progress.forExplicitResume());
       fields.put("reconciliation", result);
       if (expectedPrevious != null) {
@@ -724,44 +838,87 @@ public class PersistentCheckpointService implements AutoCloseable {
       }
       var context =
           new AgentRunContext(
-              run,
-              next.sessionId(),
-              Path.of(next.projectRoot()),
-              project,
-              source,
-              next.mode(),
-              next.voiceInput());
+                  run,
+                  next.sessionId(),
+                  Path.of(next.projectRoot()),
+                  project,
+                  source,
+                  next.mode(),
+                  next.voiceInput())
+              .withToolScope(
+                  next.toolScope() == null
+                          && next.mode() == AgentRunContext.Mode.READ_ONLY
+                          && dev.mikoto2000.rei.autonomous.DraftRequest.isLegacyDraftRequest(
+                              next.request())
+                      ? ToolScope.DRAFT_CONTEXT_ONLY
+                      : next.toolScope());
       var registry = runs.getIfAvailable();
       var runner = lifecycle.getIfAvailable();
-      if (registry != null) registry.register(context);
+      boolean announceFailure = false;
+      var untrackedFailure =
+          observeFailure != null && runner == null
+              ? new java.util.concurrent.CompletableFuture<Boolean>()
+              : null;
       String prompt = resumePrompt(task);
       if (next.mode() != AgentRunContext.Mode.EXCLUSIVE) prompt = next.request();
       try {
+        if (registry != null) registry.register(context);
+        long queuedRevision = next.revision();
         beforeSubmit.accept(next.sessionId());
-        router
-            .getObject()
-            .submit(
-                context,
-                prompt,
-                work -> {
-                  try {
-                    if (runner != null) runner.execute(context, work);
-                    else work.run();
-                  } finally {
-                    if (active.containsKey(run))
-                      finish(
-                          context,
-                          registry != null && registry.get(run).status() == RunStatus.CANCELLED
-                              ? "CANCELLED"
-                              : "INTERRUPTED");
-                  }
-                });
+        java.util.function.Consumer<Runnable> resumeWork =
+            work -> {
+              try {
+                try {
+                  entry.run();
+                } catch (RuntimeException | Error denied) {
+                  // A rejected worker does not own terminal cleanup of a replaced checkpoint.
+                  if (!repository.holds(project, task, queuedRevision, run)) active.remove(run);
+                  throw denied;
+                }
+                if (runner != null) runner.execute(context, work);
+                else work.run();
+              } finally {
+                if (active.containsKey(run))
+                  finish(
+                      context,
+                      registry != null && registry.get(run).status() == RunStatus.CANCELLED
+                          ? "CANCELLED"
+                          : "INTERRUPTED");
+              }
+            };
+        var inputs = router.getObject();
+        announceFailure = observeFailure != null && inputs.allowsShellFailureAnnouncement(context);
+        if (announceFailure && runner != null)
+          announceFailure = runner.claimShellFailureAnnouncement(run);
+        if (untrackedFailure == null) inputs.submit(context, prompt, resumeWork);
+        else
+          inputs.submitWithFailureOutcome(context, prompt, resumeWork, untrackedFailure::complete);
       } catch (RuntimeException | Error e) {
+        if (announceFailure && runner != null) runner.forgetTerminalOutcome(run);
         if (registry != null) registry.forget(run);
+        if (rebuildInput && active.containsKey(run)) {
+          try {
+            finish(context, "FAILED");
+          } catch (RuntimeException failure) {
+            e.addSuppressed(failure);
+          }
+        }
         throw e;
       }
       submitted = true;
       publish(next, AgentEventType.CHECKPOINT_RESUMED, result.decision());
+      if (observeFailure != null) {
+        try {
+          observeFailure.accept(
+              untrackedFailure == null
+                  ? runner.shellCommandFailureOutcome(run)
+                  : untrackedFailure.thenApply(java.util.Optional::of),
+              announceFailure);
+        } catch (RuntimeException unavailable) {
+          org.slf4j.LoggerFactory.getLogger(PersistentCheckpointService.class)
+              .debug("Resumed Run notification outcome unavailable", unavailable);
+        }
+      }
       return new ResumeResult(task, run, state.runId(), state.revision(), next.sessionId(), result);
     } finally {
       if (!submitted) {
@@ -1247,16 +1404,9 @@ public class PersistentCheckpointService implements AutoCloseable {
         "changed", check == null ? List.of() : check.changed().stream().limit(5).toList());
     essentials.put(
         "recheck", check == null ? List.of() : check.recheck().stream().limit(5).toList());
-    if (state.progress() != null) {
-      var progress = json.valueToTree(state.progress());
-      essentials.put(
-          "progressControl",
-          Map.of(
-              "noProgress",
-                  progress.path("continuity").path("detector").path("stagnationCount").asInt(),
-              "replansUsed", progress.path("budget").path("stagnationReplans").asInt(),
-              "restorationUsed",
-                  progress.path("continuity").path("evaluator").path("restorationReads").asInt()));
+    var progress = state.progress();
+    if (progress != null) {
+      essentials.put("progressControl", progress.handoffProgressCounters());
       essentials.put(
           "recoveryHint",
           "Host reconciliation is already reflected above. Re-reading known material alone is not"
@@ -1298,7 +1448,6 @@ public class PersistentCheckpointService implements AutoCloseable {
             && check.changed().isEmpty()
             && unknown.isEmpty();
     int coverageBudget = Math.max(2, Math.min(budget / 5, budget - text.length() - 64));
-    var progress = state.progress();
     text.append("fetchedCoverage: ")
         .append(
             progress == null

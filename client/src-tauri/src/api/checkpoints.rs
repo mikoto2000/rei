@@ -155,7 +155,8 @@ impl HttpReiClient {
                     ),
                     true,
                 )?
-                .timeout(Duration::from_secs(30)),
+                .timeout(Duration::from_secs(30))
+                .json(&serde_json::json!({ "current": true })),
                 Operation::Resource,
             )
             .await?;

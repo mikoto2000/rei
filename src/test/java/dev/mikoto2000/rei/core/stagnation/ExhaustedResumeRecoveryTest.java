@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.contextbudget.ContextAssembler;
 import dev.mikoto2000.rei.core.contextbudget.ContextCompressionProperties;
@@ -42,6 +43,43 @@ import reactor.core.publisher.Flux;
 
 class ExhaustedResumeRecoveryTest {
   private static final String READ_ARGUMENTS = "{\"files\":[{\"path\":\"docs/intro.md\"}]}";
+
+  @Test
+  void contextOnlyDraftExposesLocalContextToolsAndDeniesWebCalls() {
+    var c =
+        new RunExecutionContext(
+            "draft",
+            new OutputLimitRunBudget(2, 100),
+            new ProgressEvaluator(root),
+            new AgentEventFactory(Clock.systemUTC()),
+            event -> {});
+    c.setRunContext(
+        new AgentRunContext("draft", "conversation", root, "project")
+            .asReadOnly()
+            .withToolScope(ToolScope.DRAFT_CONTEXT_ONLY));
+    var options =
+        ToolCallingChatOptions.builder()
+            .toolCallbacks(
+                List.of(
+                    tool("activitySummary", () -> "activity"),
+                    tool("webSearchAndRead", () -> "external"),
+                    tool("fetchUrlContent", () -> "external")))
+            .toolContext(Map.of(RunExecutionContext.KEY, c))
+            .build();
+    var delegate =
+        model(prompt -> {
+          assertThat(names(prompt)).containsExactly("activitySummary");
+          return new AssistantMessage("SKIP");
+        });
+    assertThat(
+            new StagnationChatModel(delegate)
+                .stream(advised(new Prompt(new UserMessage("Draft from recent activity"), options)))
+                    .blockLast())
+        .isNotNull();
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> c.checkToolPermission("webSearchAndRead", "{}"))
+        .isInstanceOf(dev.mikoto2000.rei.core.policy.ToolPermissionException.class);
+  }
 
   @ParameterizedTest
   @ValueSource(strings = {"readReviewWorkItem", "readNextReviewWorkItem"})
