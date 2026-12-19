@@ -4,7 +4,7 @@
 
 ## 基準と範囲
 
-開始時に `git fetch origin --prune` で確認した main は `121a0daa05325e65a345b6e8a37d3bc639d4e13f`（[PR #710](https://github.com/mikoto2000/rei/pull/710)）。初回 Phase 8-F の remote 先端 `3e3af82d82da44bef28781d767502357ddf4e35e` がこの main を含み、初回検証対象 `edee6c602a21b9168bf45ba5b4b33c7b7e0ed9c6` 以降は文書だけ。再適用せず、初回先端から専用 Worktree の `codex/agent-delegation-review-r103-r107` で作業した。最終回帰前の main は同じ。今回の検証対象は `a33c6d77604acc3329f7adf1909bd275af83c424`。検証後の提出差分は文書に限定する。
+開始時に `git fetch origin --prune` で確認した main は `121a0daa05325e65a345b6e8a37d3bc639d4e13f`（[PR #710](https://github.com/mikoto2000/rei/pull/710)）。初回 Phase 8-F の remote 先端 `3e3af82d82da44bef28781d767502357ddf4e35e` がこの main を含み、初回検証対象 `edee6c602a21b9168bf45ba5b4b33c7b7e0ed9c6` 以降は文書だけ。再適用せず、初回先端から専用 Worktree の `codex/agent-delegation-review-r103-r107` で作業した。最終回帰前の main は同じ。今回の検証対象は `a33c6d77604acc3329f7adf1909bd275af83c424`。初回提出までの差分は文書のみ。その後の CI 割当検証は下記に分けて記す。
 
 [試験入口](../../../src/test/java/dev/mikoto2000/rei/implementation/ImplementationWorkflowTest.java)で明示組立の製品用コマンド、本人の ReadingRun、実際の C、S、独立証跡、ParentBoot と Local Backend、専用合成 Git を使用した。応答と登録条件は制御している。実資格情報、実課金、実ユーザーの repository を使う実行、本番 DB、production Host の有効化は行っていない。
 
@@ -49,7 +49,7 @@
 | WSL2 Linux x64 正式対象 | 1,191 | 1,191 | 0 | 0 | 0 | +27 |
 | 軽量 CLI | 224 | 224 | 0 | 0 | 0 | ±0 |
 
-- Windows の単一 verify は約82分。新しい XML 1,541件を実際の CI リストに従って再分類し A 4,130（Skip 2）、B 6,445（8）、C 355（0）。合計10,930、割当漏れ・重複・想定外 Skip なし。Skip は WslPlanAppServerProcessTest、DocumentRendererProcessTest、FileWriteBenchmarkTest（2）、ReadingEfficiencyBenchmarkTest（2）、StructuredHttpBenchmarkTest、AnswerGenerationIoBenchmarkTest、StorageReadReuseTest、OfficialHolidayCsvTest。リモート実行とは分けて評価した。
+- Windows の単一 verify は約82分。新しい XML 1,541件を初回提出時の CI リストに従って再分類し A 4,130（Skip 2）、B 6,445（8）、C 355（0）。合計10,930、割当漏れ・重複・想定外 Skip なし。Skip は WslPlanAppServerProcessTest、DocumentRendererProcessTest、FileWriteBenchmarkTest（2）、ReadingEfficiencyBenchmarkTest（2）、StructuredHttpBenchmarkTest、AnswerGenerationIoBenchmarkTest、StorageReadReuseTest、OfficialHolidayCsvTest。リモート実行とは分けて評価した。
 - 製品経路52件、選定5件、DelegationShellIntegrationTest 242件、PlanShellExecutionTest 351件成功。8-A〜E、R56〜57・R93〜101、6 Backend（Rei Local、Plan HTTP、Codex App Server、Copilot SDK、Codex CLI、Claude Code）、旧経路を全体回帰に含む。旧 CodexExternalAgentExecutorTest 11件、ClaudeCodeReviewsTest 18件も成功。通常チャットや旧入口の切替なし。
 - WSL2 Ubuntu-24.04 の正式セットは29分11.682秒。展開前後のクラス SHA-256 は `e6c6eb7023055b0a741845aa1a96e8a32c7fe10184ab83271957e77381ff83cf`。両 OS の review-ledger 112行（異なる値104種）は重複数込みで一致。implementation-ledger は root 2、Local 2、20 tokens、受領1、Git 2。revision-ledger は前記の案Bの値と一致。実モデルの処理時間や料金を示す値ではない。
 - SQLite migration・復元と schedule / grant / dot の別 JVM 旧 writer は成功。schema 40 のまま。軽量 CLI は218件と6件。Maven package / verify、ArchUnit、Architecture Guard 5件、ArchitectureSourceReportTest、Spotless 全3,616ファイル（修正・キャッシュ省略とも0）、Checkstyle 0、SpotBugs 0・解析エラー0。CI 静的解析ゲートと静的解析・分割・性能集計の自己試験も成功。
@@ -80,8 +80,23 @@ java '@target/native.args' scripts/DelegationNative.java
 python scripts/delegation-wsl.py bundle
 wsl.exe -d Ubuntu-24.04 -- python3 scripts/delegation-wsl.py linux "$repo/com/microsoft/copilot-sdk-runtime/2.0.12/copilot-sdk-runtime-2.0.12-linux-x64.jar" "$repo/org/junit/platform/junit-platform-launcher/6.1.3/junit-platform-launcher-6.1.3.jar"
 git diff --check 121a0daa05325e65a345b6e8a37d3bc639d4e13f HEAD
-git diff --exit-code a33c6d77604acc3329f7adf1909bd275af83c424 HEAD -- . ':(exclude)docs/**'
+git diff --exit-code a33c6d77604acc3329f7adf1909bd275af83c424 3d28944017afb9e609587059f8bca1a91d5e8dac -- . ':(exclude)docs/**'
 ~~~
+
+## 初回 PR の時間超過と割当の再検証
+
+[PR #714](https://github.com/mikoto2000/rei/pull/714) の初回先端 3d28944017afb9e609587059f8bca1a91d5e8dac の [Windows B](https://github.com/mikoto2000/rei/actions/runs/50466643029/job/155718160950) は windows-latest、Temurin 25、full で LocalStreamUsageTest 開始まで進み、Maven のプロセス期限1,200秒を超過した。記録済みの各試験に失敗・エラーはなく、全件が終わらず集計ジョブも失敗した。A は18分30秒、C は7分39秒で終了。新規クラスは既定で B に入り、ImplementationWorkflowTest の52件は196.1秒ですべて成功していた。他のクラスの実行時間にも変動があり、このクラスだけが原因とは断定しない。
+
+割当の検証対象は 1b328e310eeee339ff7c59cb59376b1d3ebca358。初回先端からの変更は [A の全体リスト](../../../.github/ci/java-shard-a.txt) と [C の部分リスト](../../../.github/ci/java-shard-c.txt) に同じクラスを1行ずつ追加しただけ。A は全体リストから C を除き、B は全体リストを除き、C がこの52件を一度だけ実行する。製品・テスト・実行スクリプト・Skip・閾値・制限時間は変更していない。
+
+分割検査の自己試験と上記の1,541 XML による再照合が成功。変更後のローカル割当は A 4,130、B 6,393、C 407、計10,930。割当漏れ・重複なし、想定 Skip 10、試験増減なし。全体回帰の実装 SHA と CI 割当の SHA を区別し、提出先端でリモートの全ジョブの成功を統合条件にする。
+
+~~~powershell
+git diff --exit-code a33c6d77604acc3329f7adf1909bd275af83c424 HEAD -- . ':(exclude)docs/**' ':(exclude).github/ci/java-shard-a.txt' ':(exclude).github/ci/java-shard-c.txt'
+git diff --exit-code 1b328e310eeee339ff7c59cb59376b1d3ebca358 HEAD -- . ':(exclude)docs/**'
+~~~
+
+この割当と記録について独立再レビューで **GO 継続** を確認した。A 610 XML、B 928、C 3。対象クラスは C だけに含まれる。変更文書15件、相対リンク424件、見出し参照96件、未解決0。
 
 ## 自己レビューと独立再レビュー
 
@@ -93,7 +108,7 @@ git diff --exit-code a33c6d77604acc3329f7adf1909bd275af83c424 HEAD -- . ':(exclu
 
 ## 全コミット一覧
 
-初回実装から設計反映までの24件。末尾に本記録のコミット「docs(implementation): record R103-R107 regression and independent review」を加える。提出 HEAD とマージ SHA は PR の履歴に記録する。
+初回実装から CI 割当変更までの26件。末尾に本記録のコミット「docs(implementation): record PR timeout and verified Windows shard allocation」を加える。提出 HEAD とマージ SHA は PR の履歴に記録する。
 
 ~~~text
 a897404df12ba2556e4ff402d25d8930c1ea4647 test(implementation): pin the legacy pre-merge worktree commit
@@ -120,13 +135,17 @@ e4f8e0d0952eb4b419733826ec051c61fbb694f3 fix(implementation): preserve original 
 fde83fee81ee4fa7b93b86e606b6e74ab7fb3f06 fix(implementation): require durable stop acknowledgement and original parent intent on retry (R103)
 a33c6d77604acc3329f7adf1909bd275af83c424 fix(implementation): report typed denial after persisting actor or configuration revocation
 9869de525c90ae813dfdd8f499f64d7580402e55 docs(implementation): define partial stop, expiry, criterion evidence and revision B handoff (R103–R107)
+3d28944017afb9e609587059f8bca1a91d5e8dac docs(implementation): record R103-R107 regression and independent review
+1b328e310eeee339ff7c59cb59376b1d3ebca358 ci: assign the 52 isolated implementation workflow tests to Windows shard C
 ~~~
 
 ## 全変更ファイル一覧
 
-開始時 main に対する47ファイル。本記録自身を含む。
+開始時 main に対する49ファイル。本記録自身を含む。
 
 ~~~text
+.github/ci/java-shard-a.txt
+.github/ci/java-shard-c.txt
 docs/agent-delegation-phase1/phase1-f/implementation-briefs/phase-09.md
 docs/agent-delegation-phase8/README.md
 docs/agent-delegation-phase8/backend-capability-matrix.md
