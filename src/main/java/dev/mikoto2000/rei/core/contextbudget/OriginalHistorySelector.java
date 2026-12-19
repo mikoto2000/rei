@@ -56,7 +56,8 @@ public final class OriginalHistorySelector {
             throw new IllegalStateException("Source changed");
         });
     var all = SourceBlockUnion.merge(List.copyOf(candidates.values()));
-    var pages = pages(all, inputTokens);
+    var prepared = scorer.prepare(owner);
+    var pages = pages(all, inputTokens, prepared, owner);
     var scores = new HashMap<String, Integer>();
     for (var page : pages) {
       active.run();
@@ -65,7 +66,7 @@ public final class OriginalHistorySelector {
         throw new ContextCompressionException(ContextCompressionException.Reason.TIMEOUT);
       int output = Math.addExact(32, Math.multiplyExact(page.candidates().size(), 128));
       String response =
-          scorer.score(page.candidates(), page.data(), output, remaining, owner, budget);
+          prepared.score(page.candidates(), page.data(), output, remaining, owner, budget);
       active.run();
       ScoreResponseValidator.validate(response, page.candidates())
           .forEach((id, value) -> scores.merge(id, value, Math::max));
@@ -78,7 +79,14 @@ public final class OriginalHistorySelector {
     return selected;
   }
 
-  private List<Page> pages(List<ContextBlock> blocks, long budget) {
+  private boolean fits(
+      String data, int count, long budget, ImportanceScorer prepared, Prompt owner) {
+    int output = Math.addExact(32, Math.multiplyExact(count, 128));
+    return estimator.text(data) <= budget && prepared.fits(data, output, owner);
+  }
+
+  private List<Page> pages(
+      List<ContextBlock> blocks, long budget, ImportanceScorer prepared, Prompt owner) {
     if (budget < 256)
       throw new ContextCompressionException(ContextCompressionException.Reason.INPUT_BUDGET);
     var pages = new ArrayList<Page>();
@@ -86,7 +94,7 @@ public final class OriginalHistorySelector {
     StringBuilder data = new StringBuilder();
     for (var block : blocks) {
       String text = "candidate id=" + block.id() + "\n" + block.sourceRender();
-      if (estimator.text(data + text) <= budget) {
+      if (fits(data + text, current.size() + 1, budget, prepared, owner)) {
         current.add(block);
         data.append(text);
         continue;
@@ -96,7 +104,7 @@ public final class OriginalHistorySelector {
         current.clear();
         data.setLength(0);
       }
-      if (estimator.text(text) <= budget) {
+      if (fits(text, 1, budget, prepared, owner)) {
         current.add(block);
         data.append(text);
       } else {
@@ -107,7 +115,7 @@ public final class OriginalHistorySelector {
           while (low < high) {
             int mid = low + (high - low + 1) / 2;
             int end = text.offsetByCodePoints(offset, mid);
-            if (estimator.text(header + text.substring(offset, end)) <= budget) low = mid;
+            if (fits(header + text.substring(offset, end), 1, budget, prepared, owner)) low = mid;
             else high = mid - 1;
           }
           if (low == 0)

@@ -69,6 +69,18 @@ model-specific declarations as before. This setting is optional and no existing
 key or environment variable is removed. The generic reasoning-effort declaration
 alone does not authorize `none`.
 
+Scoring resolves one immutable connection plan per selection. Page sizing counts the actual
+system instructions and current-task context together with candidate data and the actual
+provider-capped output reservation, including configured thinking reserve. Provider caps
+smaller than the required score JSON force fewer candidates per page; if even one score
+cannot fit, selection fails before sending. Input also stays within the existing configured
+model/summary context limit, safety margin and summary-input cap. These are configured
+limits plus conservative token estimates, not a discovered provider tokenizer/window.
+The available route is the route represented by the accepted connection or dedicated
+feature. A configured Responses route is used directly; no probe or retry changes API.
+An additional same-model Responses route on a Chat-Completions-only binding is not
+currently discovered or represented, and that preference case remains unverified.
+
 A provider-created permit binds the scoring exception to the actual endpoint and
 model. A purpose string cannot authorize it. Production Responses applies `none`
 only to a permitted independent score request; ordinary requests retain `low`.
@@ -85,6 +97,20 @@ and cursors remain in the backup and original paths. The migration inventories
 root and project summaries, includes managed conversation logs in verified backups, matches known conversation/log/Run/archive keys from
 sessions, logs and Turn metadata, and preserves unresolvable hashes as
 `UNRESOLVED`. Malformed cursors are `BLOCKED` rather than imported positions.
+
+Schema 42 adds a startup reconciliation journal (`context_selection_rebuild`) and a
+stable Turn source journal (`context_selection_turn_sources`). Known old ranges are
+checked locally using the ordinary log reader and `CancelledTaskHistory` visibility;
+protocol bodies use the same published-payload validation as ordinary restoration,
+plus receipt/owner/role checks. Diagnostics record the first unsafe projected position,
+source locator, and reason separately from the old cursor. The successful new cursor
+still starts at zero. A known gap is checked before scoring and again in the commit
+transaction. Sources and old summaries are preserved on failure. Turn projection uses
+SQL ordinal rather than the returned list index, and journals completed source identities
+on first automatic read; missing or reordered rows cannot silently reuse a cursor.
+Malformed JSONL lines keep the ordinary reader's skip policy. Concrete explicit sequence
+gaps are recorded instead of turning a skipped line into a global startup failure.
+Unknown timestamps have stable null-first ordering; archive visibility remains conservative.
 
 Each successful snapshot contains its version, exact scope, revision, new cursor,
 legacy target, retained blocks and `PENDING`/`PARTIAL`/`COMPLETE` rebuild state.
@@ -108,25 +134,27 @@ on disk; the ordinary hard-limit and failure categories still apply.
 
 ## Limits needing follow-up review
 
-The startup migration inventories and matches identities; it does not run the
-complete ordinary protocol/visibility resolver over every legacy range and does
-not persist every missing-source range or reason. Some coverage is therefore
-verified only on normal history reading. Legacy Turn positions still follow the
-existing projection's ordinal-derived sequence domain; arbitrary external deletion
-or reordering of Turn rows has not been proved safe for incremental rebuilding.
-Imported selected Run blocks retain their IDs, but complete physical-source
-unification between newly replayed native log records and Run-domain records is
-not implemented. Deduplication currently operates on candidate IDs, so this
-cross-domain case needs follow-up before claiming the no-duplication acceptance
-criterion. Old Run observations whose original tool protocol was never persisted
-are not recoverable from a summary or raw results alone. Malformed managed log JSON
-currently stops the startup inventory rather than recording a per-scope gap; this
-is another conservative behavior requiring review.
+Run-domain legacy cursors cannot currently be mapped back to original Run segment/message
+positions from native log positions alone. These scopes are durably blocked with
+`RUN_SOURCE_MAPPING_UNAVAILABLE`; source text is never inferred from old summaries or
+raw tool results. Recovery of this case remains necessary before claiming full migration
+acceptance. Protocol manifests and visibility are checked at startup, but arbitrary
+legacy histories without reliable sequence/protocol ownership cannot be proved complete.
+A malformed line with no recoverable identity and no explicit sequence gap cannot be
+attributed to a particular scope. Precise per-line legacy reconstruction is still unverified.
 
-These gaps mean the complete migration acceptance criteria are not yet established.
-They should be resolved before release. No real-user migration, live model quality
-measurement, paid inference, power-loss test, or interactive Shell/Web smoke test
-was performed for this change.
+Run/native-log candidate union uses unique, exactly matched, published payload references
+within one owning conversation. Fully identical or contained physical sources are kept
+once. Ambiguous repeated payload content is not assigned an occurrence identity; partial
+block overlap is rejected rather than splitting tool transactions. This is a conservative
+subset of complete cross-domain source union, so the full no-duplication criterion is not
+yet established for every legacy representation.
+
+Child-JVM tests now terminate before, within, and after the selection SQL transaction,
+and after startup reconciliation before commit. They verify whole old/new states and
+idempotent restart. They are process-crash tests, not physical power-loss tests.
+No real-user migration, live model quality measurement, paid inference, or interactive
+Shell/Web smoke test was performed.
 
 ## Reproduction
 
@@ -146,6 +174,6 @@ retention, estimated projection tokens, call counts and elapsed times describe
 those controlled paths only. They are not real-model quality or inference latency.
 
 Rollback uses the existing verified-backup restore to an empty data directory;
-stop writers first. An old executable must not open schema 41 directly. See
+stop writers first. An old executable must not open schema 42 directly. See
 [storage migration](storage-migration.md). The restore mechanism is covered by the
 existing storage tests; a user installation was not changed.

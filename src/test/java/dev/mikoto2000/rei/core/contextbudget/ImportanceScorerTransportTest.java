@@ -43,7 +43,7 @@ class ImportanceScorerTransportTest {
         new org.springframework.beans.factory.support.StaticListableBeanFactory(
             Map.of("models", provider));
     var properties = new ContextCompressionProperties();
-    properties.setSummaryEnableThinking(false);
+    properties.setSummaryEnableThinking(true);
     var parent =
         OpenAiResponsesChatOptions.builder()
             .model("parent")

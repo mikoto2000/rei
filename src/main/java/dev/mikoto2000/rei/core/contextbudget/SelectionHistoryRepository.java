@@ -9,6 +9,7 @@ public final class SelectionHistoryRepository extends ConversationSummaryReposit
   private final java.util.function.Function<String, String> read;
   private final java.util.function.ToLongFunction<String> legacy;
   private final Commit write;
+  private final java.util.function.ToLongFunction<String> sourceThrough;
   private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
       new com.fasterxml.jackson.databind.ObjectMapper()
           .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule());
@@ -34,11 +35,26 @@ public final class SelectionHistoryRepository extends ConversationSummaryReposit
       java.util.function.Function<String, String> read,
       java.util.function.ToLongFunction<String> legacy,
       Commit write) {
+    this(root, read, legacy, write, scope -> Long.MAX_VALUE);
+  }
+
+  public SelectionHistoryRepository(
+      Path root,
+      java.util.function.Function<String, String> read,
+      java.util.function.ToLongFunction<String> legacy,
+      Commit write,
+      java.util.function.ToLongFunction<String> sourceThrough) {
     super(root);
+    this.sourceThrough = sourceThrough;
     this.root = root.toAbsolutePath().normalize();
     this.read = read;
     this.legacy = legacy;
     this.write = write;
+  }
+
+  public void requireSourceRange(String scope, long through) {
+    if (through > sourceThrough.applyAsLong(scope))
+      throw new ContextCompressionException(ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
   }
 
   public ContextSelectionSnapshot snapshot(String scope) {
@@ -93,6 +109,7 @@ public final class SelectionHistoryRepository extends ConversationSummaryReposit
       List<ContextBlock> blocks,
       long through,
       Runnable verifySources) {
+    requireSourceRange(scope, through);
     if (!scope.equals(expected.scope()) || through <= expected.throughSequence())
       throw new IllegalArgumentException("Invalid selection cursor");
     var next =
@@ -107,7 +124,7 @@ public final class SelectionHistoryRepository extends ConversationSummaryReposit
             Instant.now());
     var conversations = new java.util.HashMap<String, String>();
     for (String source : blocks.stream().map(ContextBlock::scope).distinct().toList()) {
-      String conversation = source.split("/run/|/log|/after-archive-v2/", 2)[0];
+      String conversation = ContextBlock.conversation(source);
       Path directory = ContextFiles.directory(root, conversation);
       String project =
           directory.equals(root.resolve("state/context"))

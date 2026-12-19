@@ -488,10 +488,12 @@ public class ContextAssembler {
       // The summarizer itself must not exceed its input budget. Process a bounded prefix per
       // request.
       long max =
-          (long) settings.contextLimit()
-              - compressor.generationTokens(settings.summaryTokens())
-              - settings.safetyMargin()
-              - 2048L;
+          summaries instanceof SelectionHistoryRepository
+              ? (long) settings.contextLimit() - settings.safetyMargin()
+              : (long) settings.contextLimit()
+                  - compressor.generationTokens(settings.summaryTokens())
+                  - settings.safetyMargin()
+                  - 2048L;
       max = Math.min(max, settings.summaryInputTokens());
       max = compressionRetries.inputLimit(segment.retryKey, configuration, max);
       var boundaries =
@@ -534,6 +536,7 @@ public class ContextAssembler {
       if (summaries instanceof SelectionHistoryRepository selections) {
         if (originalSelector == null)
           throw new IllegalStateException("Original history selector is not configured");
+        selections.requireSourceRange(segment.key, through);
         previousSelection = selections.snapshot(segment.key);
         selectedBlocks =
             originalSelector.select(

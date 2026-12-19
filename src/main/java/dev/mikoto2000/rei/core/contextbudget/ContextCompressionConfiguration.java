@@ -116,7 +116,11 @@ public class ContextCompressionConfiguration {
   static SelectionHistoryRepository selectedRepository(java.nio.file.Path root) {
     var db = new dev.mikoto2000.rei.storage.StorageDatabase(root);
     return new SelectionHistoryRepository(
-        root, db::contextSelection, db::legacyContextThrough, db::commitContextSelection);
+        root,
+        db::contextSelection,
+        db::legacyContextThrough,
+        db::commitContextSelection,
+        db::contextSelectionSourceThrough);
   }
 
   /** モデルへ渡す文脈の管理で用いる元のツールの結果保存先を返す。 */
@@ -182,8 +186,7 @@ public class ContextCompressionConfiguration {
     var scoringTransport = new LlmConversationCompressor(models, properties, true);
     assembler.setOriginalSelector(
         new OriginalHistorySelector(
-            (blocks, data, output, timeout, owner, budget) ->
-                scoringTransport.score(data, output, timeout, owner, budget),
+            scoringTransport.scorer(estimator),
             estimator,
             toolDelivery::sourceReferences,
             toolDelivery::verifySourceReferences));

@@ -205,10 +205,13 @@ class OriginalHistoryIntegrationTest {
         new ContextSelectionSnapshot(
             1, "conversation/run/run", 0, 0, 0, "PENDING", List.of(), Instant.EPOCH);
     var calls = new AtomicInteger();
+    var reconstructed = new StringBuilder();
     var selected =
         new OriginalHistorySelector(
                 (blocks, data, output, timeout, owner, budget) -> {
                   calls.incrementAndGet();
+                  assertThat(data).contains("(partial page of the same source)\n");
+                  reconstructed.append(data.substring(data.indexOf('\n') + 1));
                   assertThat(estimator.text(data)).isLessThanOrEqualTo(512);
                   return scores(blocks);
                 },
@@ -226,6 +229,9 @@ class OriginalHistoryIntegrationTest {
     assertThat(selected).hasSize(1);
     assertThat(selected.getFirst().messages().getLast().results().getFirst().text())
         .isEqualTo("detail\n".repeat(600));
+    var originalBlock = CandidateBuilder.build(prior.scope(), input).getFirst();
+    assertThat(reconstructed.toString())
+        .isEqualTo("candidate id=" + originalBlock.id() + "\n" + originalBlock.sourceRender());
     assertThatThrownBy(() ->
             new OriginalHistorySelector((b, d, o, t, p, u) -> scores(b), estimator)
                 .select(
