@@ -275,6 +275,30 @@ public class ContextAssembler {
     return message;
   }
 
+  private Message physicalSource(Prompt prompt, Message message, String conversation, String run) {
+    if (!(summaries instanceof SelectionHistoryRepository)) return message;
+    Object value =
+        toolContext(prompt)
+            .get(dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY);
+    if (!(value
+            instanceof dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Exchange exchange)
+        || !conversation.equals(exchange.scope().conversation())
+        || !run.equals(exchange.run())) return message;
+    var reference = exchange.store().findRunSource(exchange.scope(), run, message);
+    if (reference.isEmpty()) return message;
+    var ref = reference.orElseThrow();
+    var metadata = new java.util.HashMap<>(message.getMetadata());
+    metadata.put(CandidateBuilder.SOURCE_RECORD, "payload:" + ref.id() + ":" + ref.sha256());
+    if (message instanceof org.springframework.ai.chat.messages.AssistantMessage assistant)
+      return assistant.mutate().properties(metadata).build();
+    if (message instanceof org.springframework.ai.chat.messages.ToolResponseMessage tool)
+      return org.springframework.ai.chat.messages.ToolResponseMessage.builder()
+          .responses(tool.getResponses())
+          .metadata(metadata)
+          .build();
+    return message;
+  }
+
   /** モデルへ渡す文脈の管理で用いるassemble使用中を返す。 */
   private Prompt assembleLocked(Prompt raw, String conversation, String run, Runnable check) {
     check.run();
@@ -287,8 +311,10 @@ public class ContextAssembler {
     for (Message message : raw.getInstructions()) {
       long historical = ContextHistoryAdvisor.sequence(message);
       if (historical > 0) history.add(new Entry(historical, message));
-      else if (!(message instanceof SystemMessage) && !(message instanceof UserMessage))
-        active.add(new Entry(++sequence, compactProjection(message, conversation, run), message));
+      else if (!(message instanceof SystemMessage) && !(message instanceof UserMessage)) {
+        Message source = physicalSource(raw, message, conversation, run);
+        active.add(new Entry(++sequence, compactProjection(message, conversation, run), source));
+      }
     }
     String runKey = ConversationSummaryRepository.runKey(conversation, run);
     String historyKey = conversation;

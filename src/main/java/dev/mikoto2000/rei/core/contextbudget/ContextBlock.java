@@ -123,7 +123,10 @@ public record ContextBlock(
   }
 
   static String conversation(String sourceScope) {
-    return sourceScope.split("/run/|/log|/after-archive-v2/", 2)[0];
+    return sourceScope
+        .replaceFirst("/after-archive-v2/[^/]+$", "")
+        .replaceFirst("/run/[^/]+$", "")
+        .replaceFirst("/log$", "");
   }
 
   private String header() {
