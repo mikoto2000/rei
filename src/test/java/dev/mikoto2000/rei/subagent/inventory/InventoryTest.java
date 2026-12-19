@@ -343,4 +343,160 @@ class InventoryTest {
     assertThat(data.at("/metrics/grantDebits").asInt(-1)).isZero();
     assertThat(data.at("/metrics/legacyAllPlan").asInt(-1)).isZero();
   }
+
+  private static java.util.Map<String, String> fingerprint(Path root) throws Exception {
+    var hashes = new java.util.TreeMap<String, String>();
+    try (var walk = Files.walk(root)) {
+      for (var path : walk.toList()) {
+        var a = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes.class);
+        hashes.put(
+            root.relativize(path).toString(),
+            a.lastModifiedTime()
+                + "/"
+                + a.fileKey()
+                + "/"
+                + (a.isDirectory() ? "dir" : OfflineCopy.hash(Files.readAllBytes(path))));
+      }
+    }
+    return hashes;
+  }
+
+  private String launch(Path copy, int expected, String flag) throws Exception {
+    String cp =
+        System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+    var paths =
+        java.util.Arrays.stream(cp.split(java.io.File.pathSeparator))
+            .map(p -> Path.of(p).toAbsolutePath().toString().replace('\\', '/'))
+            .toList();
+    Path file =
+        Files.writeString(
+            temp.resolve("java.args"),
+            "-cp \"" + String.join(java.io.File.pathSeparator, paths) + "\"");
+    Path output = temp.resolve("result");
+    Path errors = temp.resolve("stderr");
+    var pb =
+        new ProcessBuilder(
+                Path.of(
+                        System.getProperty("java.home"),
+                        "bin",
+                        java.io.File.separatorChar == '\\' ? "java.exe" : "java")
+                    .toString(),
+                "--enable-native-access=ALL-UNNAMED",
+                "-Xlog:class+init=info:file=init.log",
+                "@" + file,
+                "-Duser.home=" + temp,
+                "dev.mikoto2000.rei.ReiApplication",
+                flag,
+                copy.toString(),
+                "40",
+                "--json")
+            .directory(temp.toFile())
+            .redirectOutput(output.toFile())
+            .redirectError(errors.toFile());
+    pb.environment()
+        .keySet()
+        .removeIf(name ->
+            !java.util.Set.of("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH", "LANG")
+                .contains(name.toUpperCase(java.util.Locale.ROOT)));
+    pb.environment().put("REI_DATA_DIR", temp.resolve("never-start").toString());
+    var child = pb.start();
+    child.getOutputStream().close();
+    try {
+      assertThat(child.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      assertThat(child.exitValue()).as(Files.readString(errors)).isEqualTo(expected);
+    } finally {
+      if (child.isAlive()) child.destroyForcibly();
+    }
+    assertThat(temp.resolve("never-start")).doesNotExist();
+    assertThat(Files.readString(temp.resolve("init.log")))
+        .contains("InventoryCommand")
+        .doesNotContain(
+            "org/springframework/boot/SpringApplication",
+            "StorageMigrationCoordinator",
+            "PlanShellExecution",
+            "ExternalAgentDelegationService",
+            "java/net/http/HttpClient",
+            "java/net/Socket'",
+            "java/lang/ProcessBuilder'");
+    assertThat(Files.readString(errors)).doesNotContain("secret", copy.toString());
+    return Files.readString(output);
+  }
+
+  @Test
+  void applicationMainNeverBootstrapsAndAllMediaStayUnchanged() throws Exception {
+    var copy = history();
+    var work = Files.createDirectories(copy.resolve("work/.git/refs/heads"));
+    Files.writeString(work.resolve("topic"), "a".repeat(40) + "\n");
+    Files.writeString(copy.resolve("work/unmerged"), "private-patch");
+    Files.writeString(copy.resolve("protected"), "unreceived-secret");
+    Files.writeString(copy.resolve("owner"), "original-owner");
+    var w = Files.createDirectories(copy.resolve("delegation-witnesses").resolve(PAYER));
+    Files.writeString(w.resolve("legacy"), "legacy");
+    seal(copy, 40);
+    var before = fingerprint(copy);
+    String text = launch(copy, 0, "--delegation-inventory");
+    assertThat(text)
+        .doesNotContain("secret", "private-patch", "original-owner", copy.toString(), PAYER);
+    var data = new com.fasterxml.jackson.databind.ObjectMapper().readTree(text).path("data");
+    assertThat(data.at("/metrics/openGitClaims").asInt()).isOne();
+    assertThat(data.at("/metrics/unusedApprovals").asInt()).isOne();
+    assertThat(data.at("/media/W").asText()).hasSize(64);
+    assertThat(data.at("/migration").asText()).isEqualTo("HOLD");
+    assertThat(launch(copy, 2, "--delegation-inventory=bad")).contains("INVALID_INPUT");
+    assertThat(fingerprint(copy)).isEqualTo(before);
+  }
+
+  @Test
+  void wideReadPermissionsRefuseTheWholeInstallationEvenForOneFile() throws Exception {
+    var copy = history();
+    seal(copy, 40);
+    var file = copy.resolve("memory.db");
+    var acl = Files.getFileAttributeView(file, java.nio.file.attribute.AclFileAttributeView.class);
+    if (acl == null) {
+      Files.setPosixFilePermissions(
+          file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r-----"));
+    } else {
+      var entries = new java.util.ArrayList<>(acl.getAcl());
+      var group =
+          file.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName("Everyone");
+      entries.add(
+          java.nio.file.attribute.AclEntry.newBuilder()
+              .setType(java.nio.file.attribute.AclEntryType.ALLOW)
+              .setPrincipal(group)
+              .setPermissions(java.nio.file.attribute.AclEntryPermission.READ_DATA)
+              .build());
+      acl.setAcl(entries);
+    }
+    var result =
+        InventoryCommand.inspect("--delegation-inventory", copy.toString(), "40", "--json");
+    assertThat(result.exitCode()).isEqualTo(3);
+    assertThat(result.envelope().toString()).doesNotContain("secret", copy.toString(), "metrics");
+  }
+
+  @Test
+  void refusesViewsInPlaceOfLedgersAndDoesNotAlterTheImage() throws Exception {
+    Path copy = Files.createDirectory(temp.resolve("fake"));
+    sql(
+        copy.resolve("storage.db"),
+        "PRAGMA user_version=37",
+        "CREATE VIEW delegation_operations AS SELECT 1 AS id");
+    seal(copy, 37);
+    var before = fingerprint(copy);
+    assertThat(InventoryCommand.inspect("--delegation-inventory", copy.toString(), "37").exitCode())
+        .isEqualTo(5);
+    assertThat(fingerprint(copy)).isEqualTo(before);
+  }
+
+  @Test
+  void snapshotContentsMustMatchTheStoredDigest() throws Exception {
+    var copy =
+        storage(
+            "INSERT INTO delegation_snapshots VALUES('id','p','s','owner','"
+                + "0".repeat(64)
+                + "',2,x'1234')");
+    seal(copy, 40);
+    var result = report(copy, 40);
+    assertThat(result.at("/metrics/corruptSnapshots").asInt(-1)).isOne();
+    assertThat(result.path("holds").toString()).contains("SNAPSHOT");
+  }
 }

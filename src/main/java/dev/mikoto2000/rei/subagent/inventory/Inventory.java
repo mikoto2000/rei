@@ -37,6 +37,7 @@ record Inventory(
         "pristine",
         "SELECT pristine FROM S.delegation_rollout_origin WHERE singleton=1 AND pristine IN (0,1)");
     facts.authority();
+    facts.snapshots();
     facts.history();
     facts.compareWitnesses(issues);
     long origin = facts.values.getOrDefault("pristine", -1L);
@@ -68,7 +69,7 @@ record Inventory(
         "localUnknown",
         "possible",
         "unconfirmedExternal");
-    facts.flag(reasons, "SNAPSHOT", "missingSnapshots");
+    facts.flag(reasons, "SNAPSHOT", "missingSnapshots", "corruptSnapshots");
     facts.flag(reasons, "WITNESS", "missingIssues", "orphanIssues");
     facts.flag(
         reasons, "CROSS_STORE", "checkpointRootGaps", "firingGaps", "operationGaps", "reviewGaps");
@@ -249,6 +250,12 @@ record Inventory(
     }
 
     void history() throws SQLException {
+      measure(
+          "findings",
+          """
+          SELECT count(*) FROM C.review_events r,json_each(r.event,'$.result.findings')
+          WHERE r.seq=(SELECT max(seq) FROM C.review_events n WHERE n.id=r.id AND n.rev=r.rev)
+          """);
       measure("runs", "SELECT count(*) FROM C.rei_run_registry");
       measure("checkpoints", "SELECT count(*) FROM C.checkpoint_heads");
       measure("goals", "SELECT count(*) FROM C.agent_goals");
@@ -319,6 +326,25 @@ record Inventory(
 
     void flag(TreeSet<String> reasons, String reason, String... keys) {
       for (String key : keys) if (values.getOrDefault(key, 0L) > 0) reasons.add(reason);
+    }
+
+    void snapshots() throws SQLException {
+      long corrupt = 0;
+      try (var query = db.createStatement();
+          var rows = query.executeQuery("SELECT digest,body FROM S.delegation_snapshots")) {
+        while (rows.next()) {
+          byte[] body = rows.getBytes(2);
+          if (body == null
+              || body.length == 0
+              || body.length > 262144
+              || !OfflineCopy.hash(body).equals(rows.getString(1))) corrupt++;
+        }
+      } catch (SQLException unavailable) {
+        if (unavailable.getErrorCode() != 1) throw unavailable;
+        missing.add("corruptSnapshots");
+        return;
+      }
+      values.put("corruptSnapshots", corrupt);
     }
 
     void compareWitnesses(java.util.Set<String> issues) throws SQLException {

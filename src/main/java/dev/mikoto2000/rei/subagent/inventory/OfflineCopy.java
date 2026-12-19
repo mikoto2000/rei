@@ -201,6 +201,19 @@ final class OfflineCopy {
               return --remaining <= 0 ? 1 : 0;
             }
           });
+      // Do not execute schema-provided views. The three normal C views are never queried.
+      try (var rows = sql.executeQuery("PRAGMA table_list")) {
+        while (rows.next()) {
+          String type = rows.getString("type");
+          String name = rows.getString("name");
+          if ("view".equals(type)
+              && !java.util.Set.of("review_requests", "review_revisions", "review_findings")
+                  .contains(name)) throw new IOException();
+          if (("virtual".equals(type) || "shadow".equals(type))
+              && !name.matches("(episode|long_term_memory|memory|document_chunks)_fts(_[a-z]+)?"))
+            throw new IOException();
+        }
+      }
       try (var row = sql.executeQuery("PRAGMA S.user_version")) {
         if (!row.next() || row.getInt(1) != version) throw new IOException();
       }
