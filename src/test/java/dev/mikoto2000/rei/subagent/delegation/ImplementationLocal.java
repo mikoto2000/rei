@@ -16,7 +16,10 @@ public final class ImplementationLocal {
   private ImplementationLocal() {}
 
   public static DelegationAdministration create(
-      Path root, Clock clock, java.util.function.BiFunction<String, String, String> response)
+      Path root,
+      Clock clock,
+      java.util.function.BiFunction<String, String, String> response,
+      java.util.function.UnaryOperator<String> actual)
       throws Exception {
     var dir = Files.createDirectory(root.resolve("config"));
     Files.writeString(
@@ -40,7 +43,7 @@ public final class ImplementationLocal {
         new DelegationConfiguration(new DelegationConfigLoader(dir, tools, "loopback"::equals));
     var load = config.reload();
     if (!load.valid()) throw new IllegalArgumentException(load.toString());
-    var local = local(root, tools, clock, response);
+    var local = local(root, tools, clock, response, actual);
     var backends = new BackendRegistry(List.of(local));
     return new DelegationAdministration(
         config,
@@ -54,7 +57,8 @@ public final class ImplementationLocal {
       Path dir,
       SubAgentToolPolicy tools,
       Clock clock,
-      java.util.function.BiFunction<String, String, String> response) {
+      java.util.function.BiFunction<String, String, String> response,
+      java.util.function.UnaryOperator<String> actual) {
     var registry =
         new SubAgentRegistry(
             dir.resolve("legacy"), new SubAgentDefinitionLoader(tools, ignored -> false));
@@ -109,7 +113,7 @@ public final class ImplementationLocal {
                                         new org.springframework.ai.chat.messages.AssistantMessage(
                                             response.apply(model, p.getUserMessage().getText())))),
                                 org.springframework.ai.chat.metadata.ChatResponseMetadata.builder()
-                                    .model(model)
+                                    .model(actual.apply(model))
                                     .usage(
                                         new org.springframework.ai.chat.metadata.DefaultUsage(4, 6))
                                     .build()));

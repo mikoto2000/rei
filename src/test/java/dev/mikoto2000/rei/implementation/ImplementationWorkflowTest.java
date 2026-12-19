@@ -1,26 +1,38 @@
 package dev.mikoto2000.rei.implementation;
 
-import static dev.mikoto2000.rei.implementation.Evidence.*;
-import static org.assertj.core.api.Assertions.*;
+import static dev.mikoto2000.rei.implementation.Evidence.Failure;
+import static dev.mikoto2000.rei.implementation.Evidence.JSON;
+import static dev.mikoto2000.rei.implementation.Evidence.json;
+import static dev.mikoto2000.rei.implementation.Evidence.sha;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import dev.mikoto2000.rei.checkpoint.*;
+import dev.mikoto2000.rei.checkpoint.CheckpointProperties;
+import dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository;
 import dev.mikoto2000.rei.externalagent.ImplementationRequestRepository;
-import dev.mikoto2000.rei.implementation.ImplementationHost.*;
-import dev.mikoto2000.rei.storage.*;
+import dev.mikoto2000.rei.implementation.ImplementationHost.Actor;
+import dev.mikoto2000.rei.implementation.ImplementationHost.Registration;
+import dev.mikoto2000.rei.storage.ParentBoot;
+import dev.mikoto2000.rei.storage.StorageDatabase;
+import dev.mikoto2000.rei.storage.StorageMigrationCoordinator;
 import dev.mikoto2000.rei.subagent.SubAgentRunner;
-import dev.mikoto2000.rei.subagent.delegation.*;
+import dev.mikoto2000.rei.subagent.delegation.DelegationAdministration;
+import dev.mikoto2000.rei.subagent.delegation.ImplementationLocal;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
-import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
-class ImplementationWorkflowTest {
+public class ImplementationWorkflowTest {
   @TempDir Path temp;
   Path root, repo;
   StorageMigrationCoordinator migration;
@@ -51,7 +63,16 @@ class ImplementationWorkflowTest {
             new PersistentCheckpointRepository(data, new CheckpointProperties()).parentOrigin(),
             Files.createDirectory(root.resolve("proof")));
     owner = SubAgentRunner.shellDelegationOwner("request", "session", root, "project");
-    admin = ImplementationLocal.create(root, clock, this::reply);
+    prepareRepo("before\n");
+  }
+
+  private void prepareRepo(String text) throws Exception {
+    admin =
+        ImplementationLocal.create(
+            root,
+            clock,
+            this::reply,
+            model -> fallback && model.equals("auditor") ? "different" : model);
     admin.registerParentAuthority(boot);
     var binary =
         java.util.Arrays.stream(System.getenv("PATH").split(java.io.File.pathSeparator))
@@ -65,9 +86,9 @@ class ImplementationWorkflowTest {
     Files.createDirectory(repo);
     host =
         new Registration(
-            "project",
-            "session",
-            root.toString(),
+            owner.projectId(),
+            owner.conversationId(),
+            owner.projectRoot().toString(),
             1,
             clock.millis() + 300000,
             repo.toString(),
@@ -99,8 +120,8 @@ class ImplementationWorkflowTest {
         "--initial-branch=unused",
         repo.toString());
     Files.writeString(repo.resolve("config"), ManagedGit.CONFIG);
-    Files.writeString(Files.createDirectory(root.resolve("seed")).resolve("note.txt"), "before\n");
-    String blob = git.git(repo, "before\n", "hash-object", "-w", "--stdin").strip();
+    Files.writeString(Files.createDirectory(root.resolve("seed")).resolve("note.txt"), text);
+    String blob = git.git(repo, text, "hash-object", "-w", "--stdin").strip();
     String tree = git.git(repo, "100644 blob " + blob + "\tnote.txt\n", "mktree").strip();
     String who = "Fixture <f@invalid> 1700000000 +0000\n";
     base =
@@ -138,6 +159,7 @@ class ImplementationWorkflowTest {
         true);
   }
 
+  boolean fallback;
   String artifact;
   String verdict = "VERIFIED";
   String replacement = "after\n";
@@ -184,24 +206,34 @@ class ImplementationWorkflowTest {
   }
 
   ImplementationService service() {
-    return new ImplementationService(
-        new ImplementationRequestRepository(data, clock),
-        db,
-        boot,
-        clock,
-        admin,
-        new ImplementationHost() {
-          public Registration current(ReadingRun selected) {
-            return host;
-          }
+    var service =
+        new ImplementationService(
+            new ImplementationRequestRepository(data, clock),
+            db,
+            boot,
+            clock,
+            admin,
+            new ImplementationHost() {
+              public dev.mikoto2000.rei.toolcontract.FixedPatchChecks checks(
+                  dev.mikoto2000.rei.externalagent.ExternalAgentProcessRunner runner) {
+                return new dev.mikoto2000.rei.core.GitPatchInspector(runner)::verifyFixed;
+              }
 
-          public boolean permits(ReadingRun selected, String purpose) {
-            return !purpose.equals(denied);
-          }
-        },
-        null);
+              public Registration current(ReadingRun selected) {
+                return host;
+              }
+
+              public boolean permits(ReadingRun selected, String purpose) {
+                return !purpose.equals(denied);
+              }
+            },
+            review);
+    service.probe = probe;
+    return service;
   }
 
+  java.util.function.Consumer<String> probe = ignored -> {};
+  dev.mikoto2000.rei.fixedreview.ReviewService review;
   String denied = "";
   int revision = 1;
   String request;
@@ -262,13 +294,28 @@ class ImplementationWorkflowTest {
     cli(0, "accept", artifact, evaluation);
     git.refs(base, base);
     String commit = cli(0, "commit", artifact, ManagedGit.SOURCE, base).get("commit").asText();
+    assertThat(cli(0, "commit", artifact, ManagedGit.SOURCE, base).path("commit").asText())
+        .isEqualTo(commit);
     git.refs(commit, base);
     String merge =
         cli(0, "merge", commit, ManagedGit.SOURCE, ManagedGit.TARGET, base).get("merge").asText();
+    assertThat(
+            cli(0, "merge", commit, ManagedGit.SOURCE, ManagedGit.TARGET, base)
+                .path("merge")
+                .asText())
+        .isEqualTo(merge);
     git.refs(commit, merge);
     assertThat(git.bare("rev-list", "--parents", "-n", "1", merge))
         .isEqualTo(merge + " " + base + " " + commit);
     assertThat(calls.get()).isEqualTo(2);
+    assertThat(
+            c.sql(
+                    "SELECT count(*) FROM implementation_events WHERE state IN ('ACCEPTED','COMMIT_CLAIMED','MERGE_CLAIMED','COMMITTED','MERGED')")
+                .query(Integer.class)
+                .single())
+        .isEqualTo(5);
+    System.out.println("implementation-ledger roots=2 local=2 tokens=20 accepted=1 git=2");
+
     assertThat(cli(0, "status").get("state").asText()).isEqualTo("MERGED");
     assertThat(
             c.sql("SELECT count(*) FROM implementation_events WHERE root IS NOT NULL")
@@ -306,11 +353,355 @@ class ImplementationWorkflowTest {
                   List.of(
                       new dev.mikoto2000.rei.externalagent.ImplementationProposal.Edit(
                           "note.txt", sha("before\n"), "after\n"))));
-      assertThat(work.test(patch).status()).isEqualTo("VERIFIED_CHECKS");
+      assertThat(
+              work.test(patch, new dev.mikoto2000.rei.core.GitPatchInspector(git)::verifyFixed)
+                  .status())
+          .isEqualTo("VERIFIED_CHECKS");
       git.refs(base, base);
       Files.writeString(Path.of(area.path()).resolve("extra"), "untracked");
       assertThatThrownBy(() -> work.verify(patch)).isInstanceOf(Failure.class);
       return null;
     });
+  }
+
+  public static void handoff(
+      ReadingRun selected,
+      Path fixture,
+      StorageDatabase storage,
+      DriverManagerDataSource source,
+      ParentBoot parent,
+      dev.mikoto2000.rei.fixedreview.ReviewService service,
+      String id,
+      String digest,
+      String finding)
+      throws Exception {
+    var test = new ImplementationWorkflowTest();
+    test.root = Files.createDirectory(fixture.resolve("isolated")).toRealPath();
+    test.repo = test.root.resolve("synthetic.git");
+    test.owner = selected;
+    test.data = source;
+    test.db = storage;
+    test.boot = parent;
+    test.review = service;
+    test.prepareRepo("original");
+    var spec = JSON.readTree(test.spec());
+    ((com.fasterxml.jackson.databind.node.ObjectNode) spec)
+        .putArray("references")
+        .addObject()
+        .put("sourceType", "CODE_FACT")
+        .put("locator", "docs/a.md")
+        .put("excerpt", sha("original"));
+    test.request =
+        test.cli(0, "request", spec.toString(), id, "1", digest, finding).path("id").asText();
+    assertThat(test.cli(0, "plan").path("state").asText()).isEqualTo("PLANNED");
+    test.cli(6, "run", sha("not approved"));
+    assertThat(test.calls.get()).isZero();
+    test.git.refs(test.base, test.base);
+  }
+
+  @Test
+  void ambiguousStaleOrUnapprovedNeverAllocates() throws Exception {
+    cli(2, "request", spec().replace("Update text", ""));
+    String approval = approved();
+    cli(6, "approve-run", approval);
+    denied = "approve-run";
+    cli(3, "run", approval);
+    denied = "";
+    revision = 2;
+    cli(0, "request", spec().replace("Update text", "Revised objective"));
+    revision = 1;
+    cli(6, "run", approval);
+    revision = 2;
+    cli(6, "run", approval);
+    var human = owner;
+    owner = SubAgentRunner.shellDelegationOwner("foreign", "other", root, "project");
+    cli(3, "status");
+    owner = human;
+    cli(0, "cancel");
+    cli(3, "plan");
+    assertThat(calls.get()).isZero();
+    git.refs(base, base);
+  }
+
+  @Test
+  void isolationAndLeaseAreMandatory() throws Exception {
+    var selected = host;
+    host = changed("exclusive", false);
+    cli(4, "request", spec());
+    host = changed("protectedTarget", true);
+    cli(3, "request", spec());
+    host = selected;
+    String approval = approved();
+    clock = Clock.fixed(java.time.Instant.ofEpochMilli(host.expires()), java.time.ZoneOffset.UTC);
+    cli(3, "run", approval);
+    assertThat(calls.get()).isZero();
+  }
+
+  Registration changed(String field, Object value) throws Exception {
+    var node = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.valueToTree(host);
+    node.set(field, JSON.valueToTree(value));
+    return JSON.treeToValue(node, Registration.class);
+  }
+
+  @Test
+  void failedRequiredCheckAndUndeliveredResultCannotAdvance() throws Exception {
+    replacement = "not accepted";
+    String proof = approved();
+    var patch = cli(0, "run", proof).get("patch").asText();
+    cli(1, "test", patch);
+    cli(6, "test", patch);
+    cli(6, "run", proof);
+    cli(6, "evaluate", patch);
+    assertThat(cli(0, "status").get("state").asText()).isEqualTo("TEST_FAILED");
+    git.refs(base, base);
+    assertThat(calls.get()).isOne();
+  }
+
+  @Test
+  void stoppingBeforeModelAdmissionCannotBeRedelivered() throws Exception {
+    var approval = approved();
+    probe =
+        point -> {
+          if (point.equals("RUNNING")) service().execute(owner, "cancel", request, 1, List.of());
+        };
+    cli(6, "run", approval);
+    cli(6, "run", approval);
+    assertThat(cli(0, "status").path("state").asText()).isEqualTo("STOPPED");
+    assertThat(calls.get()).isZero();
+  }
+
+  @Test
+  void testInterruptedBeforeCompletionIsNotReplayable() throws Exception {
+    var patch = cli(0, "run", approved()).get("patch").asText();
+    probe =
+        point -> {
+          if (point.equals("TESTING")) throw new IllegalStateException();
+        };
+    cli(6, "test", patch);
+    cli(6, "test", patch);
+    assertThat(cli(0, "status").path("state").asText()).isEqualTo("TESTING");
+    cli(0, "cancel");
+    cli(3, "evaluate", patch);
+    git.refs(base, base);
+  }
+
+  @Test
+  void negativeEvaluationStaysPinnedAndCannotBeOverridden() throws Exception {
+    verdict = "FAILED";
+    tested();
+    String result = cli(0, "evaluate", artifact).path("evaluation").asText();
+    cli(3, "accept", artifact, result);
+    cli(0, "reject", artifact, result);
+    cli(6, "accept", artifact, result);
+    assertThat(cli(0, "evaluate", artifact).path("evaluation").asText()).isEqualTo(result);
+    assertThat(calls.get()).isEqualTo(2);
+    git.refs(base, base);
+  }
+
+  @Test
+  void changedArtifactAndPolicyBlockReceipt() throws Exception {
+    tested();
+    String result = cli(0, "evaluate", artifact).path("evaluation").asText();
+    cli(6, "accept", sha("other"), result);
+    cli(6, "accept", artifact, sha("wrong"));
+    denied = "evaluate";
+    cli(3, "accept", artifact, result);
+    denied = "";
+    try (var entries = Files.list(root)) {
+      Files.writeString(
+          entries
+              .filter(p -> p.getFileName().toString().startsWith("work-"))
+              .findFirst()
+              .orElseThrow()
+              .resolve("note.txt"),
+          "later");
+    }
+    cli(6, "accept", artifact, result);
+    cli(6, "commit", artifact, ManagedGit.SOURCE, base);
+    git.refs(base, base);
+  }
+
+  String accepted() throws Exception {
+    tested();
+    var evaluation = cli(0, "evaluate", artifact).path("evaluation").asText();
+    cli(0, "accept", artifact, evaluation);
+    return evaluation;
+  }
+
+  @Test
+  void raceForHumanReceiptAndRestoreOldBusinessImage() throws Exception {
+    tested();
+    var eval = cli(0, "evaluate", artifact).path("evaluation").asText();
+    var barrier = new java.util.concurrent.CyclicBarrier(2);
+    var left = service();
+    var right = service();
+    try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var futures =
+          List.of(left, right).stream()
+              .map(instance ->
+                  threads.submit(() -> {
+                    barrier.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                    try {
+                      instance.execute(owner, "accept", request, 1, List.of(artifact, eval));
+                      return 0;
+                    } catch (Failure f) {
+                      return f.code;
+                    }
+                  }))
+              .toList();
+      assertThat(List.of(futures.get(0).get(), futures.get(1).get()))
+          .containsExactlyInAnyOrder(0, 6);
+    }
+    assertThat(c.sql("DELETE FROM implementation_events WHERE state='ACCEPTED'").update()).isOne();
+    cli(6, "accept", artifact, eval);
+    cli(6, "status");
+    git.refs(base, base);
+  }
+
+  @Test
+  void missingIndependentWitnessCannotBeRegenerated() throws Exception {
+    String approval = approved();
+    var witness = root.resolve("proof/implementation-" + request + ".3");
+    Files.move(witness, witness.resolveSibling("saved"));
+    cli(6, "run", approval);
+    cli(6, "status");
+    assertThat(witness).doesNotExist();
+    assertThat(calls.get()).isZero();
+  }
+
+  @Test
+  void restoreOldStorageAdmissionRejectsGitEvenAfterHumanDecision() throws Exception {
+    accepted();
+    db.transaction(conn -> {
+      try (var st = conn.createStatement()) {
+        assertThat(
+                st.executeUpdate(
+                    "UPDATE delegation_parent_admissions SET local_tokens=9 WHERE path='implementation'"))
+            .isEqualTo(2);
+        return null;
+      }
+    });
+    assertThat(cli(0, "status").path("current").asText()).isEqualTo("HELD");
+    cli(6, "commit", artifact, ManagedGit.SOURCE, base);
+    git.refs(base, base);
+  }
+
+  @Test
+  void objectOnlyAndConcurrentRefMoveAreNotSuccessfulPublication() throws Exception {
+    accepted();
+    probe =
+        phase -> {
+          if (phase.equals("COMMIT_OBJECT")) git.bare("update-ref", "-d", ManagedGit.TARGET, base);
+        };
+    cli(6, "commit", artifact, ManagedGit.SOURCE, base);
+    String claim = cli(0, "status").get("claim").asText();
+    cli(6, "reconcile", claim);
+    cli(6, "commit", artifact, ManagedGit.SOURCE, base);
+    assertThat(git.bare("rev-parse", ManagedGit.SOURCE)).isEqualTo(base);
+  }
+
+  @Test
+  void commitAndMergePublicationSurviveBusinessInsertFailure() throws Exception {
+    accepted();
+    c.sql(
+            "CREATE TRIGGER lose_completion BEFORE INSERT ON implementation_events WHEN NEW.state IN ('COMMITTED','MERGED') BEGIN SELECT RAISE(ABORT,'stop'); END")
+        .update();
+    cli(6, "commit", artifact, ManagedGit.SOURCE, base);
+    var commit = git.bare("rev-parse", ManagedGit.SOURCE);
+    assertThat(commit).isNotEqualTo(base);
+    String claim = cli(0, "status").path("claim").asText();
+    cli(6, "commit", artifact, ManagedGit.SOURCE, base);
+    c.sql("DROP TRIGGER lose_completion").update();
+    cli(0, "reconcile", claim);
+    cli(0, "reconcile", claim);
+    probe =
+        phase -> {
+          if (phase.equals("MERGE_PUBLISHED")) throw new IllegalStateException();
+        };
+    cli(6, "merge", commit, ManagedGit.SOURCE, ManagedGit.TARGET, base);
+    var merged = git.bare("rev-parse", ManagedGit.TARGET);
+    assertThat(merged).isNotEqualTo(base);
+    cli(0, "cancel");
+    cli(6, "reconcile", claim);
+    var second = cli(0, "status").path("claim").asText();
+    assertThat(cli(0, "reconcile", second).get("merge").asText()).isEqualTo(merged);
+    git.refs(commit, merged);
+    assertThat(
+            c.sql("SELECT count(*) FROM implementation_events WHERE state LIKE '%_CLAIMED'")
+                .query(Integer.class)
+                .single())
+        .isEqualTo(2);
+  }
+
+  @Test
+  void claimConsumesAuthorityBeforeRevocation() throws Exception {
+    accepted();
+    probe =
+        phase -> {
+          if (phase.equals("COMMIT_CLAIMED")) denied = "commit";
+        };
+    cli(3, "commit", artifact, ManagedGit.SOURCE, base);
+    denied = "";
+    cli(6, "commit", artifact, ManagedGit.SOURCE, base);
+    cli(6, "reconcile", cli(0, "status").path("claim").asText());
+    git.refs(base, base);
+  }
+
+  @Test
+  void fallbackPreservesUsageButCannotBeAcceptedOrRetried() throws Exception {
+    tested();
+    fallback = true;
+    cli(4, "evaluate", artifact);
+    var result = cli(0, "status");
+    assertThat(result.path("current").asText()).isEqualTo("HELD");
+    assertThat(result.path("EVALUATING").path("tokens").asLong()).isEqualTo(10);
+    fallback = false;
+    cli(4, "evaluate", artifact);
+    assertThat(calls.get()).isEqualTo(2);
+    git.refs(base, base);
+  }
+
+  @Test
+  void aliasAndUnknownLineageDoNotOpenARequiredEvaluation() throws Exception {
+    var a = actor("judge");
+    var opaque =
+        new Actor(
+            a.binding(),
+            a.subject(),
+            a.controller(),
+            a.runtime(),
+            null,
+            a.destination(),
+            a.accountGeneration(),
+            a.funding(),
+            a.certificate(),
+            1,
+            true,
+            true);
+    host = changed("floor", "required");
+    host = changed("evaluators", List.of(opaque));
+    tested();
+    cli(4, "evaluate", artifact);
+    assertThat(calls.get()).isOne();
+    assertThat(cli(0, "status").path("selection").path("reason").asText()).isEqualTo("HELD");
+    git.refs(base, base);
+  }
+
+  @Test
+  void deletionOfPublishedReceiptHoldsMergeAfterRestart() throws Exception {
+    accepted();
+    var result = cli(0, "commit", artifact, ManagedGit.SOURCE, base);
+    String commit = result.path("commit").asText();
+    boot.close();
+    boot =
+        new ParentBoot(
+            db,
+            new PersistentCheckpointRepository(data, new CheckpointProperties()).parentOrigin(),
+            root.resolve("proof"));
+    var witness = root.resolve("proof/implementation-" + result.path("claim").asText() + ".1");
+    assertThat(cli(0, "status").path("current").asText()).isEqualTo("MATCHED");
+    Files.move(witness, witness.resolveSibling("offline"));
+    cli(6, "merge", commit, ManagedGit.SOURCE, ManagedGit.TARGET, base);
+    git.refs(commit, base);
   }
 }

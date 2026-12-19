@@ -867,6 +867,9 @@ public final class ReviewFixture {
                   .asString();
           var ticket2 = prepare(proposalId, "1");
           call(0, "run", proposalId, "--rev", "1", "--plan", approve(ticket2));
+          if (mode.equals("proposal-audit-stop"))
+            dev.mikoto2000.rei.implementation.ImplementationWorkflowTest.handoff(
+                selected, root, db, source, boot, service, id, digest, finding);
           ledger(3, 1, 1);
         }
         if (mode.equals("audit-stop-child")) {
