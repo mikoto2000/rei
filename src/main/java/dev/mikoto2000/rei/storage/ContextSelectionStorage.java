@@ -70,7 +70,11 @@ final class ContextSelectionStorage {
             .put("source", source)
             .put("reason", reason);
     boolean present = false;
-    for (var existing : gaps) if (existing.equals(gap)) present = true;
+    for (var existing : gaps)
+      if (existing.path("position").isIntegralNumber()
+          && existing.path("position").longValue() == position
+          && java.util.Objects.equals(existing.path("source").asText(null), source)
+          && java.util.Objects.equals(existing.path("reason").asText(null), reason)) present = true;
     if (!present) gaps.add(gap);
     try (var write =
         db.prepareStatement(

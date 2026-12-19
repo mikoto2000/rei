@@ -187,6 +187,22 @@ class LegacySelectionCoverageTest {
           advisor.before(request, null).prompt(), "conversation", "current-run", () -> {});
       assertThat(repo.snapshot("conversation").throughSequence()).isEqualTo(3);
       assertThat(calls.get()).isEqualTo(before);
+      db.read(connection -> {
+        try (var query =
+            connection.prepareStatement(
+                "SELECT gaps FROM context_selection_rebuild WHERE scope=?")) {
+          query.setString(1, "conversation");
+          try (var rows = query.executeQuery()) {
+            assertThat(rows.next()).isTrue();
+            assertThat(
+                    new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(rows.getString(1))
+                        .size())
+                .isEqualTo(1);
+          }
+        }
+        return null;
+      });
     }
   }
 
