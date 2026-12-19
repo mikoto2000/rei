@@ -61,9 +61,9 @@ class ContextSelectionReconciliationTest {
             }
             return null;
           });
-      assertThatThrownBy(() -> new SqliteConversationTurnStore(root).readForContext("chat"))
-          .isInstanceOf(IllegalStateException.class)
-          .hasStackTraceContaining("source identity changed");
+      assertThat(new SqliteConversationTurnStore(root).readForContext("chat"))
+          .allSatisfy(turn ->
+              assertThat(turn.metadata().get(ConversationTurnStore.CONTEXT_GAP)).isEqualTo("0"));
       assertThat(new SqliteConversationTurnStore(root).read("chat")).hasSize(3);
     }
   }

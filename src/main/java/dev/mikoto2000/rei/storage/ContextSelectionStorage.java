@@ -44,6 +44,46 @@ final class ContextSelectionStorage {
     });
   }
 
+  static void recordGap(
+      java.sql.Connection db, String scope, long safe, long position, String source, String reason)
+      throws java.sql.SQLException, java.io.IOException {
+    var gaps = StorageDatabase.JSON.createArrayNode();
+    long required = position;
+    try (var query =
+        db.prepareStatement(
+            "SELECT verified_through,required_through,gaps FROM context_selection_rebuild WHERE scope=?")) {
+      query.setString(1, scope);
+      try (var rows = query.executeQuery()) {
+        if (rows.next()) {
+          gaps =
+              (com.fasterxml.jackson.databind.node.ArrayNode)
+                  StorageDatabase.JSON.readTree(rows.getString(3));
+          if (!gaps.isEmpty()) safe = Math.min(safe, rows.getLong(1));
+          required = Math.max(required, rows.getLong(2));
+        }
+      }
+    }
+    var gap =
+        StorageDatabase.JSON
+            .createObjectNode()
+            .put("position", position)
+            .put("source", source)
+            .put("reason", reason);
+    boolean present = false;
+    for (var existing : gaps) if (existing.equals(gap)) present = true;
+    if (!present) gaps.add(gap);
+    try (var write =
+        db.prepareStatement(
+            "INSERT INTO context_selection_rebuild VALUES(?,?,?,?,?) ON CONFLICT(scope) DO UPDATE SET state=excluded.state,verified_through=excluded.verified_through,required_through=excluded.required_through,gaps=excluded.gaps")) {
+      write.setString(1, scope);
+      write.setString(2, safe > 0 ? "PARTIAL" : "BLOCKED");
+      write.setLong(3, safe);
+      write.setLong(4, required);
+      write.setString(5, gaps.toString());
+      write.executeUpdate();
+    }
+  }
+
   long sourceThrough(String scope) {
     return database.read(db -> {
       try (var query =

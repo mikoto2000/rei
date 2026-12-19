@@ -344,6 +344,16 @@ public class ContextAssembler {
           throw new ContextCompressionException(
               ContextCompressionException.Reason.SUMMARY_TOO_LONG);
     }
+    if (summaries instanceof SelectionHistoryRepository selected) {
+      long available = selected.sourceThrough(historyKey);
+      for (var message : raw.getInstructions()) {
+        if (historyKey.equals(message.getMetadata().get("rei.context.sourceScope"))
+            && message.getMetadata().get("rei.context.sourceBarrier") instanceof Number barrier)
+          available = Math.min(available, barrier.longValue());
+      }
+      long limit = available;
+      history.removeIf(e -> e.sequence() > limit);
+    }
     history.removeIf(e -> e.sequence() <= conversationSummary.throughSequence());
     active.removeIf(e -> e.sequence() <= runSummary.throughSequence());
     var h = new Segment(historyKey, conversationSummary, history, run);
@@ -427,10 +437,17 @@ public class ContextAssembler {
     var options = raw.getOptions();
     String model = options == null ? null : options.getModel();
     var settings = compressionSettings.apply(model);
+    long sourceLimit =
+        summaries instanceof SelectionHistoryRepository selected
+            ? selected.sourceThrough(segment.key)
+            : Long.MAX_VALUE;
+    long availableThrough = sourceLimit;
+    var eligible =
+        segment.entries.stream().takeWhile(e -> e.sequence() <= availableThrough).toList();
     int count =
         new CompressionPolicy(estimator)
             .prefixToCompress(
-                segment.entries.stream().map(Entry::message).toList(),
+                eligible.stream().map(Entry::message).toList(),
                 settings.recentTokens(),
                 completedHistory);
     if (count == 0) return;
@@ -586,7 +603,12 @@ public class ContextAssembler {
             ContextCompressionException.Reason.SUMMARY_TOO_LONG,
             outputTokens,
             settings.summaryTokens());
-      if (after > before * (1 - settings.minimumCompressionGain()))
+      boolean boundedRebuild =
+          previousSelection != null
+              && sourceLimit != Long.MAX_VALUE
+              && previousSelection.throughSequence() < previousSelection.legacyThrough()
+              && through <= sourceLimit;
+      if (!boundedRebuild && after > before * (1 - settings.minimumCompressionGain()))
         throw new ContextCompressionException(
             ContextCompressionException.Reason.INSUFFICIENT_GAIN,
             after,

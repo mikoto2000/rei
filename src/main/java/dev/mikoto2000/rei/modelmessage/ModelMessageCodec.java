@@ -127,7 +127,9 @@ public final class ModelMessageCodec {
               "messageType",
               "rei.context.source-record",
               "rei.context.originalBlocks",
-              "rei.context.source-unavailable")
+              "rei.context.source-unavailable",
+              "rei.context.sourceBarrier",
+              "rei.context.sourceScope")
           .contains(entry.getKey())) continue;
       if (message instanceof ToolResponseMessage
           && Set.of(

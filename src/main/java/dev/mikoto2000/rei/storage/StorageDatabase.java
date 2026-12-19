@@ -91,6 +91,12 @@ public final class StorageDatabase {
     return new ContextSelectionStorage(this).read(scope);
   }
 
+  public static void recordContextSourceGap(
+      Connection connection, String scope, long safe, long position, String source, String reason)
+      throws SQLException, IOException {
+    ContextSelectionStorage.recordGap(connection, scope, safe, position, source, reason);
+  }
+
   public long contextSelectionSourceThrough(String scope) {
     return new ContextSelectionStorage(this).sourceThrough(scope);
   }

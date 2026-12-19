@@ -252,10 +252,14 @@ public final class SqliteConversationTurnStore extends ConversationTurnStore {
         query.setString(1, scope(conversation));
         query.setString(2, key(conversation));
         var result = new ArrayList<Turn>();
+        long gap = Long.MAX_VALUE;
+        long expectedOrdinal = 0;
         try (var rows = query.executeQuery()) {
           while (rows.next()) {
             long ordinal = rows.getLong(1);
             var turn = StorageDatabase.JSON.readValue(rows.getString(2), Turn.class);
+            if (ordinal != expectedOrdinal) gap = Math.min(gap, expectedOrdinal);
+            expectedOrdinal = ordinal + 1;
             try (var expected =
                 connection.prepareStatement(
                     "SELECT run,record FROM context_selection_turn_sources WHERE conversation=? AND ordinal=?")) {
@@ -267,11 +271,10 @@ public final class SqliteConversationTurnStore extends ConversationTurnStore {
                         || !StorageDatabase.JSON
                             .readTree(rows.getString(2))
                             .equals(StorageDatabase.JSON.readTree(source.getString(2)))))
-                  throw new IllegalStateException(
-                      "Context Turn source identity changed at ordinal " + ordinal);
+                  gap = Math.min(gap, ordinal);
               }
             }
-            if (turn.completed()) {
+            if (turn.completed() && ordinal < gap) {
               try (var retain =
                   connection.prepareStatement(
                       "INSERT OR IGNORE INTO context_selection_turn_sources VALUES(?,?,?,?)")) {
@@ -295,10 +298,28 @@ public final class SqliteConversationTurnStore extends ConversationTurnStore {
           expected.setString(1, conversation);
           try (var source = expected.executeQuery()) {
             while (source.next())
-              if (!present.contains(source.getLong(1)))
-                throw new IllegalStateException(
-                    "Context Turn source is missing at ordinal " + source.getLong(1));
+              if (!present.contains(source.getLong(1))) gap = Math.min(gap, source.getLong(1));
           }
+        }
+        if (gap != Long.MAX_VALUE) {
+          StorageDatabase.recordContextSourceGap(
+              connection, conversation, gap * 3, gap * 3 + 1, "turn:" + gap, "TURN_SOURCE_GAP");
+          var marked = new ArrayList<Turn>();
+          for (var turn : result) {
+            var metadata = new HashMap<>(turn.metadata());
+            metadata.put(CONTEXT_GAP, Long.toString(gap));
+            marked.add(
+                new Turn(
+                    turn.runId(),
+                    turn.request(),
+                    turn.status(),
+                    turn.assistantMessage(),
+                    turn.createdAt(),
+                    turn.source(),
+                    turn.sourceId(),
+                    metadata));
+          }
+          return List.copyOf(marked);
         }
         return List.copyOf(result);
       }

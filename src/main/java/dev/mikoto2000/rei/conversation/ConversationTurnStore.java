@@ -52,6 +52,8 @@ public class ConversationTurnStore implements ConversationHistory {
   /** Ephemeral storage positions for automatic context; never rewrite durable Turn metadata. */
   public static final String CONTEXT_ORDINAL = "rei.context.turn-ordinal";
 
+  public static final String CONTEXT_GAP = "rei.context.turn-gap";
+
   public List<Turn> readForContext(String conversation) {
     var turns = read(conversation);
     var result = new ArrayList<Turn>();

@@ -52,6 +52,10 @@ public final class SelectionHistoryRepository extends ConversationSummaryReposit
     this.write = write;
   }
 
+  public long sourceThrough(String scope) {
+    return sourceThrough.applyAsLong(scope);
+  }
+
   public void requireSourceRange(String scope, long through) {
     if (through > sourceThrough.applyAsLong(scope))
       throw new ContextCompressionException(ContextCompressionException.Reason.SOURCE_UNAVAILABLE);
