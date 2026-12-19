@@ -32,6 +32,7 @@ import java.util.function.Supplier;
 
 /** Manual, fixed-input workflow. A phase receipt never grants authority for another phase. */
 public final class ImplementationService {
+  java.util.function.LongSupplier ticks = System::nanoTime;
   private final ImplementationHistory history;
   private final LocalAttempt local;
   private final ImplementationHost host;
@@ -96,7 +97,8 @@ public final class ImplementationService {
     SubAgentRunner.requireShellDelegationOwner(owner);
     capable(host != null);
     check(revision > 0 && revision <= 24, 2);
-    allowed(host.permits(owner, op));
+    if (Set.of("request", "status", "cancel", "reconcile").contains(op))
+      allowed(host.permits(owner, op));
     if (op.equals("request")) {
       check(valid(id) && (args.size() == 1 || args.size() == 5), 2);
       String key = hash("implementation-request/v1", owner.projectId(), owner.conversationId(), id);
@@ -132,7 +134,10 @@ public final class ImplementationService {
         var saved = history.load(owner, id);
         same(saved.rev() == revision && (h == null || saved.previous().equals(h.previous())));
         h = saved;
-        allowed(host.permits(owner, op));
+        if (!host.permits(owner, op)) {
+          if (!Set.of("status", "reconcile").contains(op)) observe(false);
+          throw new Failure(3);
+        }
         return operation.get();
       });
     }
@@ -183,6 +188,7 @@ public final class ImplementationService {
 
     Object request(String delivery, List<String> args) {
       h = history.load(owner, id);
+      if (h.rev() == revision) live();
       var reg = host.current(owner);
       capable(reg != null);
       reg.verify(owner, history.clock.millis());
@@ -226,7 +232,11 @@ public final class ImplementationService {
               && (h.rev() == 0
                   || Set.of("REQUESTED", "PLANNED", "APPROVED", "REJECTED", "TEST_FAILED")
                       .contains(h.last().state())));
+      long issued = history.clock.millis();
+      long tick = ticks.getAsLong();
+      allowed(issued < reg.expires());
       append("REQUESTED", r);
+      boot.beginImplementation(generation(), h.previous(), issued, reg.expires(), tick);
       return summary();
     }
 
@@ -244,30 +254,46 @@ public final class ImplementationService {
       return h.has("STOPPED") || boot.implementationCancelled(generation(), false);
     }
 
+    void observe(boolean authorized) {
+      var state =
+          boot.implementationLifetime()
+              .observe(
+                  generation(),
+                  h.event("REQUESTED").image(),
+                  request().host().expires(),
+                  history.clock,
+                  ticks,
+                  authorized);
+      allowed(
+          authorized && state != dev.mikoto2000.rei.storage.ImplementationLifetime.State.EXPIRED);
+      same(state == dev.mikoto2000.rei.storage.ImplementationLifetime.State.CURRENT);
+    }
+
     void live() {
       var r = request().host();
       history.live(id, h.seq());
       allowed(!stopped());
-      allowed(
+      boolean permitted =
           host.permits(owner, op)
               && host.permits(owner, "request")
-              && r.equals(host.current(owner)));
-      r.verify(owner, history.clock.millis());
-      same(boot.installed() && admin.safetyRevision(false).equals(r.author().binding().revision()));
-      if (h.has("APPROVED")) allowed(host.permits(owner, "approve-run"));
-      if (h.has("ALLOCATING")) allowed(host.permits(owner, "run"));
-      if (h.has("TESTING")) allowed(host.permits(owner, "test"));
-      if (h.has("COMMIT_APPROVED")) allowed(host.permits(owner, "commit"));
-
-      if (h.has("EVALUATING")) allowed(host.permits(owner, "evaluate"));
-      if (h.has("ACCEPTED")) allowed(host.permits(owner, "accept"));
+              && r.equals(host.current(owner))
+              && r.projectRoot().equals(owner.projectRoot().toString())
+              && boot.installed()
+              && (!h.has("APPROVED") || host.permits(owner, "approve-run"))
+              && (!h.has("ALLOCATING") || host.permits(owner, "run"))
+              && (!h.has("TESTING") || host.permits(owner, "test"))
+              && (!h.has("COMMIT_APPROVED") || host.permits(owner, "commit"))
+              && (!h.has("MERGE_APPROVED") || host.permits(owner, "merge"))
+              && (!h.has("EVALUATING") || host.permits(owner, "evaluate"))
+              && (!h.has("ACCEPTED") || host.permits(owner, "accept"));
+      observe(permitted && admin.safetyRevision(false).equals(r.author().binding().revision()));
     }
 
     void current() {
       allowed(!stopped());
       live();
       var r = request();
-      same(admin.safetyRevision(true).equals(r.host().author().binding().revision()));
+      observe(admin.safetyRevision(true).equals(r.host().author().binding().revision()));
       local.checkActor(r.host().author());
       if (r.from() != null) {
         var f = r.from();

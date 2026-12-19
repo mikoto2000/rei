@@ -233,9 +233,11 @@ public class ImplementationWorkflowTest {
             },
             review);
     service.probe = probe;
+    service.ticks = ticks;
     return service;
   }
 
+  java.util.function.LongSupplier ticks = System::nanoTime;
   java.util.function.Consumer<String> probe = ignored -> {};
   dev.mikoto2000.rei.fixedreview.ReviewService review;
   String denied = "";
@@ -1063,5 +1065,52 @@ public class ImplementationWorkflowTest {
     cli(6, "cancel");
     cli(6, "run", approval);
     assertThat(calls.get()).isZero();
+  }
+
+  @Test
+  void monotonicDeadlineSurvivesStaticWallAndNewCommandInstances() throws Exception {
+    var elapsed = new java.util.concurrent.atomic.AtomicLong();
+    ticks = elapsed::get;
+    clock = Clock.fixed(clock.instant(), java.time.ZoneOffset.UTC);
+    var approval = approved();
+    elapsed.set(java.time.Duration.ofMinutes(6).toNanos());
+    cli(3, "run", approval);
+    elapsed.set(0);
+    cli(3, "run", approval);
+    assertThat(calls.get()).isZero();
+    cli(0, "cancel");
+  }
+
+  @Test
+  void revokedRunCannotBeResurrectedByPermissionOrClockChange() throws Exception {
+    var approval = approved();
+    denied = "approve-run";
+    cli(3, "run", approval);
+    denied = "";
+    cli(6, "run", approval);
+    host = changed("expires", host.expires() + 300000);
+    cli(3, "run", approval);
+    assertThat(calls.get()).isZero();
+    cli(0, "cancel");
+  }
+
+  @Test
+  void expiredMergeNeverPublishesButAnEarlierPublicationCanStillBeReconciled() throws Exception {
+    accepted();
+    probe =
+        point -> {
+          if (point.equals("COMMIT_PUBLISHED")) throw new IllegalStateException();
+        };
+    cli(6, "commit", artifact, ManagedGit.SOURCE, base);
+    var previous = clock;
+    clock = Clock.fixed(java.time.Instant.ofEpochMilli(host.expires()), java.time.ZoneOffset.UTC);
+    var status = cli(0, "status");
+    assertThat(status.path("outcome").asText()).isEqualTo("UNKNOWN");
+    String commit = cli(0, "reconcile", status.path("claim").asText()).get("commit").asText();
+    clock = previous;
+    cli(3, "merge", commit, ManagedGit.SOURCE, ManagedGit.TARGET, base);
+    cli(0, "cancel");
+    git.refs(commit, base);
+    assertThat(calls.get()).isEqualTo(2);
   }
 }

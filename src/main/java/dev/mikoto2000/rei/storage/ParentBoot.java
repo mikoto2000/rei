@@ -89,6 +89,7 @@ public final class ParentBoot
   }
 
   final ConcurrentHashMap<String, Runnable> children = new ConcurrentHashMap<>();
+  private final ImplementationLifetime lifetime;
   private final Path directory;
   private final Path owner;
   private final ParentOwnerLock held;
@@ -109,6 +110,7 @@ public final class ParentBoot
     this.probe = probe;
     var storage = db.storageFile().toRealPath();
     directory = independent.toRealPath();
+    lifetime = new ImplementationLifetime(directory);
     require(
         directory.equals(independent.toAbsolutePath().normalize())
             && storage.equals(db.storageFile())
@@ -314,6 +316,15 @@ public final class ParentBoot
       if (create) record(name, hash);
       else checkFile(name, hash);
     }
+  }
+
+  public ImplementationLifetime implementationLifetime() {
+    return lifetime;
+  }
+
+  public void beginImplementation(String key, String image, long now, long expires, long tick) {
+    require(inside() && installed() && !changing);
+    lifetime.begin(key, image, now, expires, tick);
   }
 
   /** Independent, generation-specific stop fence. Never reconstruct a missing business event. */
