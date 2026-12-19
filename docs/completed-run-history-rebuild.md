@@ -33,6 +33,14 @@ Runs, conversation and current Run processing; it is not renewed for each old Ru
 A loop stops when there is no progress, a Run remains blocked, or the existing budget
 stops execution. Each successful prefix has the existing atomic snapshot/cursor commit.
 
+All chunks of one completed Run restoration share one monotonic deadline, fixed
+before the first chunk. Each selector receives only the remaining timeout. The
+existing active/cancellation callback also checks this deadline before and after
+each scoring page, and the deadline is checked again before snapshot commit. A late
+response cannot advance the cursor. Expiry retains successful earlier chunks and
+the unresolved observation barrier. A different completed Run or a later assembly
+starts its own deadline; shared call/token budgets and retry backoff are unchanged.
+
 A pending observation constrains the conversation compression cursor to its preceding
 position until that Run's target is processed. If source proof is incomplete, this is
 also a projection barrier: earlier complete conversation data can be processed and a

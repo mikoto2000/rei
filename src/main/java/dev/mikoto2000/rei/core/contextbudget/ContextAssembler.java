@@ -69,6 +69,13 @@ public class ContextAssembler {
   /** 圧縮再試行回数。 */
   private CompressionRetryGuard compressionRetries = new CompressionRetryGuard();
 
+  private java.util.function.LongSupplier compressionNanoTime = System::nanoTime;
+
+  /** 同じ復元に用いる単調時計の取得元を設定する。 */
+  void setCompressionNanoTime(java.util.function.LongSupplier nanoTime) {
+    compressionNanoTime = java.util.Objects.requireNonNull(nanoTime);
+  }
+
   /** モデルへ渡す文脈の管理で使用する圧縮再試行時刻の取得元を設定する。 */
   void setCompressionRetryClock(java.time.Clock clock) {
     compressionRetries = new CompressionRetryGuard(clock::millis);
@@ -473,7 +480,17 @@ public class ContextAssembler {
           && !completedRuns.runs().isEmpty()
           && summaries instanceof SelectionHistoryRepository selected) {
         for (var past : completedRuns.runs()) {
+          var pastOptions = raw.getOptions();
+          var deadline =
+              new RestorationDeadline(
+                  compressionNanoTime.getAsLong(),
+                  java.time.Duration.ofSeconds(
+                      compressionSettings
+                          .apply(pastOptions == null ? null : pastOptions.getModel())
+                          .summaryTimeoutSeconds()),
+                  compressionNanoTime);
           for (int chunk = 0; chunk < 64 && completedRuns.pending(past); chunk++) {
+            if (deadline.expired()) break;
             var pending = completedRuns.unprocessed(past);
             if (pending.isEmpty()) break;
             var entries = new ArrayList<Entry>();
@@ -491,7 +508,8 @@ public class ContextAssembler {
                 raw,
                 check,
                 budget,
-                true);
+                true,
+                deadline);
             if (selected.snapshot(past.slot().scope()).throughSequence() <= previous) break;
           }
           if (completedRuns.pending(past)) break;
@@ -585,6 +603,34 @@ public class ContextAssembler {
       Runnable check,
       dev.mikoto2000.rei.llm.ModelCallBudget budget,
       boolean completedHistory) {
+    compress(segment, raw, check, budget, completedHistory, null);
+  }
+
+  /** One monotonic timeout shared by every bounded chunk of one completed Run restoration. */
+  private record RestorationDeadline(
+      long started, java.time.Duration timeout, java.util.function.LongSupplier nanoTime) {
+    java.time.Duration remaining() {
+      return timeout.minusNanos(nanoTime.getAsLong() - started);
+    }
+
+    boolean expired() {
+      var left = remaining();
+      return left.isNegative() || left.isZero();
+    }
+
+    void check() {
+      if (expired())
+        throw new ContextCompressionException(ContextCompressionException.Reason.TIMEOUT);
+    }
+  }
+
+  private void compress(
+      Segment segment,
+      Prompt raw,
+      Runnable check,
+      dev.mikoto2000.rei.llm.ModelCallBudget budget,
+      boolean completedHistory,
+      RestorationDeadline deadline) {
     var options = raw.getOptions();
     String model = options == null ? null : options.getModel();
     var settings = compressionSettings.apply(model);
@@ -733,6 +779,18 @@ public class ContextAssembler {
           throw new IllegalStateException("Original history selector is not configured");
         selections.requireSourceRange(segment.key, through);
         previousSelection = selections.snapshot(segment.key);
+        Runnable active = check;
+        var timeout = java.time.Duration.ofSeconds(settings.summaryTimeoutSeconds());
+        if (deadline != null) {
+          active =
+              () -> {
+                check.run();
+                deadline.check();
+              };
+          active.run();
+          var remaining = deadline.remaining();
+          if (remaining.compareTo(timeout) < 0) timeout = remaining;
+        }
         selectedBlocks =
             originalSelector.select(
                 previousSelection,
@@ -741,10 +799,10 @@ public class ContextAssembler {
                     .toList(),
                 max,
                 settings.summaryTokens(),
-                java.time.Duration.ofSeconds(settings.summaryTimeoutSeconds()),
+                timeout,
                 raw,
                 budget,
-                check);
+                active);
         result = new ConversationCompressor.Summary(BlockSelector.render(selectedBlocks), null);
       } else
         result =
@@ -795,6 +853,7 @@ public class ContextAssembler {
       var execution = execution(raw);
       synchronized (execution == null ? this : execution) {
         check.run();
+        if (deadline != null) deadline.check();
         try {
           if (summaries instanceof SelectionHistoryRepository selections) {
             var committing = List.copyOf(selectedBlocks);
