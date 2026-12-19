@@ -1,17 +1,18 @@
 package dev.mikoto2000.rei.implementation;
 
-import static dev.mikoto2000.rei.implementation.Evidence.*;
+import static dev.mikoto2000.rei.implementation.Evidence.hash;
+import static dev.mikoto2000.rei.implementation.Evidence.json;
+import static dev.mikoto2000.rei.implementation.Evidence.same;
+import static dev.mikoto2000.rei.implementation.Evidence.sha;
 
-import dev.mikoto2000.rei.core.GitPatchInspector;
-import dev.mikoto2000.rei.core.SelfPatchReviewService;
 import dev.mikoto2000.rei.externalagent.ImplementationProposal;
+import dev.mikoto2000.rei.toolcontract.FixedPatchChecks;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -137,15 +138,14 @@ final class WorkArea {
             && p.post().equals(sha(p.text())));
   }
 
-  Tests test(Patch patch) throws IOException {
+  Tests test(Patch patch, FixedPatchChecks checks) throws IOException {
     verify(patch);
-    var inspector = new GitPatchInspector(git);
     var logs = new java.util.ArrayList<String>();
-    var verifier =
-        new SelfPatchReviewService(
-            inspector::capture,
-            inspector::review,
-            (path, command, timeout) -> {
+    var result =
+        checks.verify(
+            dir,
+            () -> {
+              String command = git.host.recipe();
               active.run();
               verify(patch);
               same(command.equals("literal-v1") && logs.size() < 2);
@@ -160,14 +160,8 @@ final class WorkArea {
               same(sha(actual).equals(patch.post()));
               int code = actual.contains(git.host.requiredText()) ? 0 : 1;
               logs.add(json(List.of(area, patch.post(), command, code)));
-              return new SelfPatchReviewService.TestObservation(
-                  "completed", code, false, false, null);
+              return code;
             });
-    var result =
-        verifier.verify(
-            dir,
-            new SelfPatchReviewService.Request(git.host.recipe(), 5),
-            System.nanoTime() + Duration.ofSeconds(45).toNanos());
     verify(patch);
     active.run();
     same(result.changedFiles().equals(List.of(NAME)));

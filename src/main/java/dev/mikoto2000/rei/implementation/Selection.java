@@ -1,6 +1,9 @@
 package dev.mikoto2000.rei.implementation;
 
-import static dev.mikoto2000.rei.implementation.Evidence.*;
+import static dev.mikoto2000.rei.implementation.Evidence.Failure;
+import static dev.mikoto2000.rei.implementation.Evidence.allowed;
+import static dev.mikoto2000.rei.implementation.Evidence.check;
+import static dev.mikoto2000.rei.implementation.Evidence.valid;
 
 import dev.mikoto2000.rei.implementation.ImplementationHost.Actor;
 import dev.mikoto2000.rei.implementation.ImplementationHost.Registration;

@@ -1,6 +1,8 @@
 package dev.mikoto2000.rei.implementation;
 
-import static dev.mikoto2000.rei.implementation.Evidence.*;
+import static dev.mikoto2000.rei.implementation.Evidence.allowed;
+import static dev.mikoto2000.rei.implementation.Evidence.capable;
+import static dev.mikoto2000.rei.implementation.Evidence.valid;
 
 import dev.mikoto2000.rei.subagent.delegation.DelegationAdministration.ImplementationBinding;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
@@ -11,6 +13,9 @@ import java.util.List;
 public interface ImplementationHost {
   // Resolved from authoritative, monotonic registrations. All changes take the ParentBoot change
   // fence.
+  dev.mikoto2000.rei.toolcontract.FixedPatchChecks checks(
+      dev.mikoto2000.rei.externalagent.ExternalAgentProcessRunner git);
+
   Registration current(ReadingRun selected);
 
   boolean permits(ReadingRun selected, String purpose);

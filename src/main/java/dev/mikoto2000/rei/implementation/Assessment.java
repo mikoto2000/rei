@@ -1,6 +1,8 @@
 package dev.mikoto2000.rei.implementation;
 
-import static dev.mikoto2000.rei.implementation.Evidence.*;
+import static dev.mikoto2000.rei.implementation.Evidence.hash;
+import static dev.mikoto2000.rei.implementation.Evidence.parse;
+import static dev.mikoto2000.rei.implementation.Evidence.same;
 
 import dev.mikoto2000.rei.externalagent.AcceptanceEvaluation;
 import dev.mikoto2000.rei.externalagent.ImplementationSpecification;

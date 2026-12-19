@@ -71,8 +71,8 @@ public class ImplementationRequestRepository {
   private final DataSource source;
 
   /** New owner and separate namespace. Never make a legacy request executable. */
-  public DataSource implementationEvents(dev.mikoto2000.rei.storage.ParentBoot boot) {
-    if (!boot.uses(source)) throw new IllegalArgumentException("Checkpoint owner required");
+  public DataSource implementationEvents(java.util.function.Predicate<DataSource> owner) {
+    if (!owner.test(source)) throw new IllegalArgumentException("Checkpoint owner required");
     db.sql(
             """
             CREATE TABLE IF NOT EXISTS implementation_events(

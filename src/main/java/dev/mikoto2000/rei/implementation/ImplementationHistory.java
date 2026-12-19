@@ -1,6 +1,12 @@
 package dev.mikoto2000.rei.implementation;
 
-import static dev.mikoto2000.rei.implementation.Evidence.*;
+import static dev.mikoto2000.rei.implementation.Evidence.Failure;
+import static dev.mikoto2000.rei.implementation.Evidence.allowed;
+import static dev.mikoto2000.rei.implementation.Evidence.check;
+import static dev.mikoto2000.rei.implementation.Evidence.hash;
+import static dev.mikoto2000.rei.implementation.Evidence.json;
+import static dev.mikoto2000.rei.implementation.Evidence.parse;
+import static dev.mikoto2000.rei.implementation.Evidence.same;
 
 import dev.mikoto2000.rei.externalagent.ImplementationRequestRepository;
 import dev.mikoto2000.rei.storage.ParentBoot;
@@ -102,7 +108,7 @@ final class ImplementationHistory {
     this.boot = boot;
     this.clock = clock;
     same(boot.manages(storage));
-    var data = repository.implementationEvents(boot);
+    var data = repository.implementationEvents(boot::uses);
     db = JdbcClient.create(data);
     transaction = new TransactionTemplate(new DataSourceTransactionManager(data));
     payloads = new ProtectedDelegationSnapshots(storage);

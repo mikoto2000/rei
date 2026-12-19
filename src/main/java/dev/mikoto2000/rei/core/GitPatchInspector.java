@@ -6,6 +6,7 @@ import dev.mikoto2000.rei.core.SelfPatchReviewService.Snapshot;
 import dev.mikoto2000.rei.core.chat.RunCancellation;
 import dev.mikoto2000.rei.externalagent.ExternalAgentProcessRunner;
 import dev.mikoto2000.rei.externalagent.ExternalAgentResult;
+import dev.mikoto2000.rei.toolcontract.FixedPatchChecks;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -430,5 +431,24 @@ public final class GitPatchInspector {
       throw new java.util.concurrent.CancellationException("self-review cancelled");
     RunCancellation.propagate(null);
     return output;
+  }
+
+  /** Run the two existing checks and structural inspection without accepting shell input. */
+  public FixedPatchChecks.Result verifyFixed(Path directory, FixedPatchChecks.Recipe recipe)
+      throws IOException {
+    var service =
+        new SelfPatchReviewService(
+            this::capture,
+            this::review,
+            (path, command, timeout) ->
+                new SelfPatchReviewService.TestObservation(
+                    "completed", recipe.check(), false, false, null));
+    var result =
+        service.verify(
+            directory,
+            new SelfPatchReviewService.Request("literal-v1", 5),
+            System.nanoTime() + java.time.Duration.ofSeconds(45).toNanos());
+    return new FixedPatchChecks.Result(
+        result.status(), result.currentVersion(), result.changedFiles());
   }
 }

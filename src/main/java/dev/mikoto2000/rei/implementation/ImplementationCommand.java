@@ -1,6 +1,9 @@
 package dev.mikoto2000.rei.implementation;
 
-import static dev.mikoto2000.rei.implementation.Evidence.*;
+import static dev.mikoto2000.rei.implementation.Evidence.Failure;
+import static dev.mikoto2000.rei.implementation.Evidence.capable;
+import static dev.mikoto2000.rei.implementation.Evidence.check;
+import static dev.mikoto2000.rei.implementation.Evidence.json;
 
 import dev.mikoto2000.rei.subagent.DelegationCliResult;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem;

@@ -1,6 +1,10 @@
 package dev.mikoto2000.rei.implementation;
 
-import static dev.mikoto2000.rei.implementation.Evidence.*;
+import static dev.mikoto2000.rei.implementation.Evidence.Failure;
+import static dev.mikoto2000.rei.implementation.Evidence.capable;
+import static dev.mikoto2000.rei.implementation.Evidence.hash;
+import static dev.mikoto2000.rei.implementation.Evidence.same;
+import static dev.mikoto2000.rei.implementation.Evidence.sha;
 
 import dev.mikoto2000.rei.externalagent.ExternalAgentProcessRunner;
 import dev.mikoto2000.rei.externalagent.ExternalAgentResult.Status;
@@ -288,6 +292,10 @@ final class ManagedGit extends ExternalAgentProcessRunner {
   }
 
   void verifyObject(Intent intent) {
+    same(
+        git(repo, intent.contents(), "hash-object", "-t", "commit", "--stdin")
+            .strip()
+            .equals(intent.oid()));
     same(git(repo, "", "cat-file", "commit", intent.oid()).equals(intent.contents()));
     same(bare("rev-parse", intent.oid() + "^{tree}").equals(intent.tree()));
     same(

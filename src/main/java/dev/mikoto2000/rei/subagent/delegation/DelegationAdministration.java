@@ -548,7 +548,11 @@ public final class DelegationAdministration {
 
   public ImplementationBinding implementationBinding(String id) {
     var snapshot = config.snapshot();
-    var plan = prepare(snapshot, id, "Fixed document", null, null);
+    return binding(snapshot, id, prepare(snapshot, id, "Fixed document", null, null));
+  }
+
+  private static ImplementationBinding binding(
+      DelegationDefinitions snapshot, String id, DelegationService.Plan plan) {
     var summary = plan.summary();
     var agent = snapshot.agents().get(id);
     var policy = snapshot.policies().get(agent.policy());
@@ -582,12 +586,25 @@ public final class DelegationAdministration {
       dev.mikoto2000.rei.modeloptions.ModelCallReservation budget,
       Runnable active,
       dev.mikoto2000.rei.toolcontract.ParentCommands.Child child) {
+    return parentLocal(id, task, parent, budget, active, child, null);
+  }
+
+  public Result parentLocal(
+      String id,
+      String task,
+      ReadingRun parent,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation budget,
+      Runnable active,
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Child child,
+      ImplementationBinding expected) {
     SubAgentRunner.requireStandingParent(parent);
     child.verify(parent.runId(), parent.projectId(), parent.conversationId());
     registerParentAuthority(child.authority());
     active.run();
     var snapshot = config.snapshot();
     var plan = prepare(snapshot, id, task, null, null);
+    if (expected != null && !expected.equals(binding(snapshot, id, plan)))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
     var summary = plan.summary();
     if (!(plan.pinned() instanceof dev.mikoto2000.rei.subagent.LocalAgentBackend.Config local)
         || !"rei".equals(summary.backend())

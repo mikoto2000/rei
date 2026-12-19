@@ -1,6 +1,14 @@
 package dev.mikoto2000.rei.implementation;
 
-import static dev.mikoto2000.rei.implementation.Evidence.*;
+import static dev.mikoto2000.rei.implementation.Evidence.Failure;
+import static dev.mikoto2000.rei.implementation.Evidence.allowed;
+import static dev.mikoto2000.rei.implementation.Evidence.capable;
+import static dev.mikoto2000.rei.implementation.Evidence.check;
+import static dev.mikoto2000.rei.implementation.Evidence.hash;
+import static dev.mikoto2000.rei.implementation.Evidence.json;
+import static dev.mikoto2000.rei.implementation.Evidence.parse;
+import static dev.mikoto2000.rei.implementation.Evidence.same;
+import static dev.mikoto2000.rei.implementation.Evidence.valid;
 
 import dev.mikoto2000.rei.externalagent.ImplementationProposal;
 import dev.mikoto2000.rei.externalagent.ImplementationRequestRepository;
@@ -219,6 +227,10 @@ public final class ImplementationService {
       r.verify(owner, history.clock.millis());
       same(boot.installed() && admin.safetyRevision(false).equals(r.author().binding().revision()));
       if (h.has("APPROVED")) allowed(host.permits(owner, "approve-run"));
+      if (h.has("ALLOCATING")) allowed(host.permits(owner, "run"));
+      if (h.has("TESTING")) allowed(host.permits(owner, "test"));
+      if (h.has("COMMIT_APPROVED")) allowed(host.permits(owner, "commit"));
+
       if (h.has("EVALUATING")) allowed(host.permits(owner, "evaluate"));
       if (h.has("ACCEPTED")) allowed(host.permits(owner, "accept"));
     }
@@ -239,8 +251,25 @@ public final class ImplementationService {
         same(plan().selection().equals(Selection.decide(r.host())));
         if (h.has("EVALUATING")) local.checkActor(plan().selection().evaluator());
       }
+      if (h.has("ALLOCATING")) ownerWitness(false);
+      if (h.has("COMMITTED")) publication("COMMIT");
+      if (h.has("MERGED")) publication("MERGE");
       if (h.has("PROPOSED")) verifyAttempt("RUNNING", "PROPOSED");
       if (h.has("ASSESSED")) verifyAttempt("EVALUATING", "ASSESSED");
+    }
+
+    private void ownerWitness(boolean create) {
+      // No release in F. Losing the entire worktree is not a fresh permit to reuse the refs.
+      boot.implementationWitness(
+          hash("synthetic-repo/v1", request().host().repo()),
+          1,
+          hash(request().host().identity(), h.event("ALLOCATING").image()),
+          create);
+    }
+
+    private void publication(String kind) {
+      var prior = intent(kind);
+      boot.implementationWitness(prior.operation(), 1, hash("published", prior), false);
     }
 
     void verifyAttempt(String start, String end) {
@@ -275,7 +304,11 @@ public final class ImplementationService {
               return null;
             });
           }
-          data.put("current", "MATCHED");
+          data.put(
+              "current",
+              data.containsKey("outcome") || "HELD".equals(data.get("checks"))
+                  ? "HELD"
+                  : "MATCHED");
         } catch (RuntimeException held) {
           data.put("current", "HELD");
         }
@@ -293,7 +326,12 @@ public final class ImplementationService {
             var base = g.inspect();
             if (r.from() != null)
               same(
-                  r.from().finding().path().equals("note.txt")
+                  (r.from().finding().path().equals("note.txt")
+                          || r.spec().references().stream()
+                              .anyMatch(reference ->
+                                  reference.sourceType().equals("CODE_FACT")
+                                      && reference.locator().equals(r.from().finding().path())
+                                      && reference.excerpt().equals(base.baseline())))
                       && r.from().baseline().equals(base.baseline()));
             String input =
                 json(
@@ -377,6 +415,24 @@ public final class ImplementationService {
       data.put("id", id);
       data.put("revision", revision);
       data.put("state", h.last().state());
+      data.put("stopped", h.has("STOPPED"));
+      data.put("accepted", h.has("ACCEPTED"));
+      data.put("rejected", h.has("REJECTED"));
+      data.put(
+          "decisionHistory",
+          h.events().stream()
+              .filter(e -> e.rev() == revision)
+              .map(ImplementationHistory.Event::state)
+              .toList());
+      if (h.has("TEST_FAILED"))
+        data.put("checks", h.event("TEST_FAILED").as(WorkArea.Tests.class).status());
+      if (h.has("TESTED")) data.put("checks", artifact().tests().status());
+      if (h.has("TESTING") && !h.has("TEST_FAILED") && !h.has("TESTED")) data.put("checks", "HELD");
+      if ((h.has("RUNNING") && !h.has("PROPOSED"))
+          || (h.has("EVALUATING") && !h.has("ASSESSED"))
+          || (h.has("COMMIT_CLAIMED") && !h.has("COMMITTED"))
+          || (h.has("MERGE_CLAIMED") && !h.has("MERGED"))) data.put("outcome", "UNKNOWN");
+
       if (h.has("PLANNED")) {
         data.put("plan", hash(plan()));
         data.put("base", plan().base().oid());
@@ -409,6 +465,16 @@ public final class ImplementationService {
     Object run(List<String> args) {
       var work =
           fenced(() -> {
+            if (h.has("PATCHED") && !h.has("TEST_FAILED")) {
+              same(args.equals(List.of(h.event("APPROVED").image())));
+              current();
+              var existing = git();
+              existing.locked(() -> {
+                area(existing).verify(patch());
+                return null;
+              });
+              return null;
+            }
             h.expect("APPROVED");
             same(args.equals(List.of(h.last().image())));
             current();
@@ -416,6 +482,7 @@ public final class ImplementationService {
             return g.locked(() -> {
               same(g.inspect().equals(plan().base()));
               append("ALLOCATING", plan().area());
+              ownerWitness(true);
               var w = area(g);
               var area = w.allocate();
               live();
@@ -424,6 +491,7 @@ public final class ImplementationService {
               return area;
             });
           });
+      if (work == null) return summary();
       probe.accept("RUNNING");
       var result =
           local.execute(
@@ -447,6 +515,16 @@ public final class ImplementationService {
     Object test(List<String> args) {
       var g =
           fenced(() -> {
+            if (h.has("TESTED")) {
+              current();
+              same(args.equals(List.of(hash(patch()))));
+              var existing = git();
+              existing.locked(() -> {
+                checkArtifact(existing);
+                return null;
+              });
+              return null;
+            }
             h.expect("PATCHED");
             current();
             same(args.equals(List.of(hash(patch()))));
@@ -455,11 +533,12 @@ public final class ImplementationService {
                 List.of(request().host().recipe(), request().host().environment(), args));
             return git();
           });
+      if (g == null) return summary();
       probe.accept("TESTING");
       var tests =
           g.locked(() -> {
             g.refs(plan().base().oid(), plan().base().oid());
-            return area(g).test(patch());
+            return area(g).test(patch(), host.checks(g));
           });
       return fenced(() -> {
         current();
@@ -490,7 +569,14 @@ public final class ImplementationService {
           fenced(() -> {
             current();
             same(args.equals(List.of(artifactId())));
-            if (h.has("EVALUATED")) return null;
+            if (h.has("EVALUATED")) {
+              var existing = git();
+              existing.locked(() -> {
+                checkArtifact(existing);
+                return null;
+              });
+              return null;
+            }
             h.expect("TESTED");
             var choice = plan().selection();
             local.checkActor(choice.evaluator());
@@ -568,7 +654,7 @@ public final class ImplementationService {
       var intent =
           fenced(() -> {
             current();
-            h.expect(merge ? "COMMITTED" : "ACCEPTED");
+            if (!h.has(merge ? "MERGED" : "COMMITTED")) h.expect(merge ? "COMMITTED" : "ACCEPTED");
             String base = plan().base().oid();
             String source = merge ? intent("COMMIT").oid() : base;
             same(
@@ -580,6 +666,11 @@ public final class ImplementationService {
             return g.locked(() -> {
               checkArtifact(g);
               allowed(assessment().passed());
+              if (h.has(merge ? "MERGED" : "COMMITTED")) {
+                if (h.has("MERGED")) g.published(intent("MERGE"));
+                else g.published(intent("COMMIT"));
+                return null;
+              }
               if (merge) g.published(intent("COMMIT"));
               var human =
                   decision(
@@ -591,6 +682,7 @@ public final class ImplementationService {
               return claim;
             });
           });
+      if (intent == null) return summary();
       probe.accept(kind + "_CLAIMED");
       fenced(() -> {
         current();
@@ -624,7 +716,9 @@ public final class ImplementationService {
           args.equals(List.of(intent.operation()))
               && h.has(kind + "_OBJECT")
               && intent.artifact().equals(artifactId()));
-      boot.implementationWitness(intent.operation(), 1, hash("published", intent), false);
+      ownerWitness(false);
+      publication(kind);
+      if (kind.equals("MERGE")) publication("COMMIT");
       var r = request().host();
       allowed(r.equals(host.current(owner)));
       var g = new ManagedGit(r, () -> {});
@@ -634,6 +728,7 @@ public final class ImplementationService {
         local.verify(
             owner, h.event("EVALUATING").turn(), h.event("ASSESSED").as(LocalAttempt.Result.class));
         checkArtifact(g);
+        if (kind.equals("MERGE")) g.verifyObject(intent("COMMIT"));
         g.published(intent);
         String end = kind.equals("MERGE") ? "MERGED" : "COMMITTED";
         if (!h.has(end)) append(end, intent.operation());
