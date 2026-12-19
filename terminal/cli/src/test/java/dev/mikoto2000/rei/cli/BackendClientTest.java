@@ -5,14 +5,71 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.sun.net.httpserver.HttpServer;
 import java.net.*;
 import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /** バックエンドクライアントの結果と状態の契約を検証するテスト。 */
 class BackendClientTest {
+  @Test
+  void publishingErrorBodyDoesNotCancelTheHttpSubscription() throws Exception {
+    HttpResponse.BodySubscriber<?> subscriber = BackendClient.responseBodySubscriber(503, 1024);
+    var cancelled = new AtomicBoolean();
+    subscriber.onSubscribe(
+        new Flow.Subscription() {
+          @Override
+          public void request(long count) {}
+
+          @Override
+          public void cancel() {
+            cancelled.set(true);
+          }
+        });
+    subscriber.getBody().toCompletableFuture().get(1, TimeUnit.SECONDS);
+    assertFalse(cancelled.get(), "The response body is published before the client closes it.");
+    subscriber.onComplete();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {404, 408, 429, 503})
+  void errorStatusIsReportedBeforeAnUnfinishedResponseBody(int status) throws Exception {
+    var release = new CountDownLatch(1);
+    var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/api/v1/status",
+        exchange -> {
+          try (exchange) {
+            exchange.sendResponseHeaders(status, 100);
+            exchange.getResponseBody().write('{');
+            exchange.getResponseBody().flush();
+            release.await();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          } catch (java.io.IOException clientClosedResponse) {
+            // The client need not consume the rest of a rejected request's body.
+          }
+        });
+    server.start();
+    var endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+    try (var client = new BackendClient(endpoint, "test-key")) {
+      var request =
+          HttpRequest.newBuilder(endpoint.resolve("/api/v1/status"))
+              .timeout(Duration.ofSeconds(2))
+              .build();
+      var failure = assertThrows(BackendClient.ApiException.class, () -> client.response(request));
+      assertEquals(status, failure.status());
+    } finally {
+      release.countDown();
+      server.stop(0);
+    }
+  }
+
   @Test
   void autonomousMutationUsesItsSuppliedWholeResponseDeadline() throws Exception {
     var release = new CountDownLatch(1);

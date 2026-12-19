@@ -1,0 +1,241 @@
+package dev.mikoto2000.rei.delegationplan;
+
+import dev.mikoto2000.rei.copilot.CopilotDelegation;
+import dev.mikoto2000.rei.copilot.CopilotTurn;
+import dev.mikoto2000.rei.storage.ProtectedDelegationSnapshots;
+import dev.mikoto2000.rei.storage.SqliteDelegationLedger;
+import dev.mikoto2000.rei.storage.StorageDatabase;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+final class CopilotSnapshot {
+  private CopilotSnapshot() {}
+
+  static String digest(PlanDisclosure.Document doc, CopilotDelegation.Binding binding, int limit) {
+    try {
+      byte[] bytes =
+          StorageDatabase.JSON.writeValueAsBytes(
+              List.of(
+                  "copilot-v1",
+                  "empty/stdio/no-tools/one-message",
+                  binding,
+                  doc.profile(),
+                  doc.root(),
+                  doc.agent(),
+                  doc.instructions(),
+                  PlanDisclosure.input(doc).getFirst().content()));
+      if (bytes.length > limit)
+        throw new IllegalArgumentException("Copilot snapshot exceeds send limit");
+      return HexFormat.of()
+          .formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+    } catch (java.io.IOException | java.security.NoSuchAlgorithmException failure) {
+      throw new IllegalStateException("Cannot freeze Copilot input", failure);
+    }
+  }
+
+  static FixedSnapshotOperation operation(
+      CopilotDelegation provider,
+      CopilotDelegation.Binding binding,
+      StorageDatabase db,
+      SqliteDelegationLedger ledger,
+      SqliteDelegationLedger.Lease lease,
+      PlanDisclosure.Document doc,
+      String digest,
+      FixedSnapshotOperation.Outcomes outcomes,
+      Clock clock,
+      Supplier<Duration> remaining,
+      int receiveLimit,
+      Consumer<Runnable> fence,
+      Runnable current) {
+    String instance = UUID.randomUUID().toString();
+    String session = UUID.randomUUID().toString();
+    String clientTurn = UUID.randomUUID().toString();
+    var journal =
+        new CopilotTurn.Journal() {
+          private static final String OWNER =
+              " WHERE instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)";
+
+          private void update(String sql, Object... params) {
+            db.transaction(connection -> {
+              try (var statement = connection.prepareStatement(sql)) {
+                for (int i = 0; i < params.length; i++) statement.setObject(i + 1, params[i]);
+                if (statement.executeUpdate() != 1)
+                  throw new IllegalStateException("Copilot operation fenced");
+              }
+              return null;
+            });
+          }
+
+          public void issue(String stage, Runnable send) {
+            Consumer<Runnable> authorized = "launch".equals(stage) ? Runnable::run : fence;
+            db.withWriterLock(() ->
+                authorized.accept(() -> {
+                  ledger.requireLiveLease(lease, clock.instant());
+                  switch (stage) {
+                    case "launch" ->
+                        update(
+                            """
+                            INSERT INTO delegation_copilot_sessions(operation,instance,session,client_turn,stage)
+                            SELECT o.id,?,?,?,'LAUNCH' FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
+                            WHERE o.attempt_id=? AND o.epoch=? AND a.plan_ref LIKE 'copilot-v1:%'
+                            """,
+                            instance, session, clientTurn, lease.attempt(), lease.epoch());
+                    case "create" -> transition("LAUNCH", "CREATE_INTENT");
+                    case "created" -> transition("CREATE_INTENT", "CREATED");
+                    case "send" -> transition("CREATED", "SEND_INTENT");
+                    default -> throw new IllegalArgumentException("Unsupported Copilot operation");
+                  }
+                  ledger.requireLiveLease(lease, clock.instant());
+                  send.run();
+                }));
+          }
+
+          private void transition(String before, String after) {
+            update(
+                "UPDATE delegation_copilot_sessions SET stage=?" + OWNER + " AND stage=?",
+                after,
+                instance,
+                lease.attempt(),
+                lease.epoch(),
+                before);
+          }
+
+          public void receipt(String message) {
+            update(
+                "UPDATE delegation_copilot_sessions SET stage='RECEIVED',message=?"
+                    + OWNER
+                    + " AND stage='SEND_INTENT'",
+                message,
+                instance,
+                lease.attempt(),
+                lease.epoch());
+          }
+
+          public void observe(String turn, String finalMessage, Long tokens) {
+            update(
+                """
+                UPDATE delegation_copilot_sessions SET turn=COALESCE(turn,?),final_message=COALESCE(final_message,?),
+                observed_tokens=COALESCE(?,observed_tokens)
+                """
+                    + OWNER
+                    + " AND stage IN ('SEND_INTENT','RECEIVED') AND (turn IS NULL OR turn=?) AND (final_message IS NULL OR final_message=? OR ? IS NULL)",
+                turn,
+                finalMessage,
+                tokens,
+                instance,
+                lease.attempt(),
+                lease.epoch(),
+                turn,
+                finalMessage,
+                finalMessage);
+          }
+
+          public void usage(List<CopilotTurn.Usage> samples, Long subtotal) {
+            update(
+                """
+                UPDATE delegation_copilot_sessions SET
+                  usage_samples=json_set(COALESCE(usage_samples,'{}'),'$.calls',json(?)),
+                  observed_tokens=COALESCE(?,observed_tokens)
+                """
+                    + OWNER
+                    + " AND stage IN ('SEND_INTENT','RECEIVED')",
+                encode(samples),
+                subtotal,
+                instance,
+                lease.attempt(),
+                lease.epoch());
+          }
+
+          public void evidence(String kind, java.util.Map<String, ?> fields) {
+            update(
+                "UPDATE delegation_copilot_sessions SET usage_samples=json_set(COALESCE(usage_samples,'{}'),?,json(?))"
+                    + OWNER,
+                "$." + kind,
+                encode(fields),
+                instance,
+                lease.attempt(),
+                lease.epoch());
+          }
+
+          private String encode(Object fields) {
+            try {
+              return StorageDatabase.JSON.writeValueAsString(fields);
+            } catch (java.io.IOException invalid) {
+              throw new IllegalStateException("Unable to record Copilot observation", invalid);
+            }
+          }
+
+          public void afterClose(String kind, String event) {
+            ledger.quarantineCopilotCallback(lease, instance, kind, event);
+          }
+
+          public void terminal(UUID event) {
+            update(
+                "UPDATE delegation_copilot_sessions SET idle_event=?"
+                    + OWNER
+                    + " AND stage IN ('SEND_INTENT','RECEIVED') AND idle_event IS NULL",
+                event.toString(),
+                instance,
+                lease.attempt(),
+                lease.epoch());
+          }
+
+          public void abortAccepted() {
+            update(
+                "UPDATE delegation_copilot_sessions SET abort_accepted=1"
+                    + OWNER
+                    + " AND abort_requested=1",
+                instance,
+                lease.attempt(),
+                lease.epoch());
+          }
+
+          public void abortRequested() {
+            update(
+                "UPDATE delegation_copilot_sessions SET abort_requested=1" + OWNER,
+                instance,
+                lease.attempt(),
+                lease.epoch());
+          }
+        };
+    return new FixedSnapshotOperation(
+        binding.registration(),
+        binding.model(),
+        digest,
+        (stopped, handoff) -> {
+          var result =
+              CopilotTurn.execute(
+                  provider,
+                  binding,
+                  session,
+                  clientTurn,
+                  doc.instructions(),
+                  PlanDisclosure.input(doc).getFirst().content(),
+                  Math.min(receiveLimit, ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
+                  remaining,
+                  () -> {
+                    if (stopped.getAsBoolean()) return true;
+                    try {
+                      current.run();
+                      ledger.requireLiveLease(lease, clock.instant());
+                      return false;
+                    } catch (RuntimeException fenced) {
+                      return true;
+                    }
+                  },
+                  handoff,
+                  journal);
+          return new SnapshotObservation(true, true, result.text(), result.tokens(), result);
+        },
+        ledger,
+        lease,
+        outcomes,
+        clock,
+        fence);
+  }
+}

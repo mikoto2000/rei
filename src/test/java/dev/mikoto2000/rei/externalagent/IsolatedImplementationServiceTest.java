@@ -76,6 +76,10 @@ class IsolatedImplementationServiceTest {
     assertEquals(List.of("A.txt"), receipt.changedFiles());
     assertEquals("VERIFIED_CHECKS", receipt.verification().status());
     assertNotNull(receipt.commitHash());
+    // The legacy path already committed on the detached side before any merge decision.
+    git(Path.of(receipt.worktree()), "diff", "--exit-code", receipt.commitHash(), "HEAD");
+    git(root, "merge-base", "--is-ancestor", "HEAD", receipt.commitHash());
+    assertEquals("after\n", Files.readString(Path.of(receipt.worktree()).resolve("A.txt")));
     assertEquals(64, receipt.patchHash().length());
     var preview = service.preview(owner, receipt.id());
     assertEquals(receipt.patchHash(), preview.patchHash());

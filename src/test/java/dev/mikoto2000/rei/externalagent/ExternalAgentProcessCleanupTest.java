@@ -26,6 +26,11 @@ class ExternalAgentProcessCleanupTest {
   Process process(boolean alive, ProcessHandle... descendants) throws Exception {
     var process = mock(Process.class);
     var info = mock(ProcessHandle.Info.class);
+    var root = mock(ProcessHandle.class);
+    when(root.info()).thenReturn(info);
+    when(root.isAlive()).thenReturn(alive);
+    when(process.toHandle()).thenReturn(root);
+    for (var child : descendants) when(child.parent()).thenReturn(Optional.of(root));
     when(process.isAlive()).thenReturn(alive);
     when(process.info()).thenReturn(info);
     when(info.startInstant()).thenReturn(Optional.of(Instant.parse("2026-01-01T00:00:00Z")));

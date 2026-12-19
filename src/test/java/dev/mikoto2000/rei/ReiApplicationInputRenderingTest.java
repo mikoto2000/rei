@@ -73,9 +73,7 @@ class ReiApplicationInputRenderingTest {
     var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory();
     beans.addBean("chatSelection", selection);
     org.springframework.test.util.ReflectionTestUtils.invokeMethod(
-        resolver,
-        "setChatSelection",
-        beans.getBeanProvider(ChatModelSelection.class));
+        resolver, "setChatSelection", beans.getBeanProvider(ChatModelSelection.class));
     org.springframework.test.util.ReflectionTestUtils.invokeMethod(
         selected, "setChatModelResolver", resolver);
     when(selection.selection())

@@ -149,6 +149,7 @@ final class SlackSdkConnection implements SlackSocketLifecycle.Connection {
       verified.setDmProjectId(p.getDmProjectId());
       var store = new SlackStore(root);
       store.recoverSending();
+      router.setExternalSessionCheck(store::ownsSession);
       // Separate lifecycle object shares the repository, without changing Shell notification
       // selection.
       var runtime =

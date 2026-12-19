@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.checkpoint;
 
+import dev.mikoto2000.rei.context.ToolScope;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -40,6 +41,7 @@ import java.util.Map;
  * @param voiceInput 音声入力からの依頼かどうか
  * @param progress 進捗
  * @param taskState 保存された目的・完了済み作業・残件（旧データでは null）
+ * @param toolScope 復元時にも維持するツール範囲（旧データでは null）
  */
 public record PersistentCheckpoint(
     int schemaVersion,
@@ -71,7 +73,8 @@ public record PersistentCheckpoint(
     dev.mikoto2000.rei.core.chat.AgentRunContext.Mode mode,
     boolean voiceInput,
     dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState progress,
-    dev.mikoto2000.rei.context.TaskStateSnapshot taskState) {
+    dev.mikoto2000.rei.context.TaskStateSnapshot taskState,
+    ToolScope toolScope) {
   /** Compatibility constructor for checkpoints without structured task progress. */
   public PersistentCheckpoint(
       int schemaVersion,
@@ -133,6 +136,7 @@ public record PersistentCheckpoint(
         mode,
         voiceInput,
         progress,
+        null,
         null);
   }
 
@@ -474,7 +478,8 @@ public record PersistentCheckpoint(
         mode,
         voiceInput,
         progress,
-        taskState);
+        taskState,
+        toolScope);
   }
 
   /** 保存された状況を引き継いで、中断した作業を再開する。 */
@@ -509,7 +514,8 @@ public record PersistentCheckpoint(
         mode,
         voiceInput,
         progress,
-        taskState);
+        taskState,
+        toolScope);
   }
 
   /** Persistence-facing pointers without exposing execution progress to the repository. */
