@@ -425,7 +425,7 @@ public final class ImplementationService {
         if (latest > revision) {
           data.put("successor", revision + 1);
           data.put("latestRevision", latest);
-          data.put("current", "HISTORICAL");
+          data.put("current", data.containsKey("usageEvidence") ? "HELD" : "HISTORICAL");
           return data;
         }
         try {
@@ -609,8 +609,18 @@ public final class ImplementationService {
         data.put("manifest", Map.of("note.txt", plan().base().baseline()));
       }
       if (h.has("APPROVED")) data.put("approval", h.event("APPROVED").image());
-      for (String start : List.of("RUNNING", "EVALUATING"))
-        if (h.has(start)) data.put(start, local.usage(h.event(start).turn()));
+      for (String start : List.of("RUNNING", "EVALUATING")) {
+        if (!h.has(start)) continue;
+        String end = start.equals("RUNNING") ? "PROPOSED" : "ASSESSED";
+        if (op.equals("status") && h.has(end)) {
+          data.put(start, h.event(end).as(LocalAttempt.Result.class).usage());
+          try {
+            verifyAttempt(start, end);
+          } catch (RuntimeException drift) {
+            data.put("usageEvidence", "HELD");
+          }
+        } else data.put(start, local.usage(h.event(start).turn()));
+      }
       if (h.has("PATCHED")) {
         data.put("patch", hash(patch()));
         data.put("tree", patch().tree());
@@ -622,7 +632,7 @@ public final class ImplementationService {
         data.put(
             "evaluatorModel", h.event("ASSESSED").as(LocalAttempt.Result.class).sample().model());
       if (h.has("EVALUATED")) {
-        data.put("evaluation", hash(assessment()));
+        data.put("evaluation", h.event("EVALUATED").valueDigest());
         data.put("assessment", assessment());
       }
       for (String kind : List.of("COMMIT", "MERGE")) {

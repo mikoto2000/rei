@@ -55,6 +55,11 @@ final class ImplementationHistory {
       long created) {}
 
   record Event(int seq, int rev, String state, String body, String image, Turn turn) {
+    // Same single-value framing as Evidence.hash. Do not reserialize a newer DTO over old evidence.
+    String valueDigest() {
+      return Evidence.sha("[" + body + "]");
+    }
+
     <T> T as(Class<T> type) {
       return parse(body, type);
     }

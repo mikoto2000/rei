@@ -1227,6 +1227,20 @@ public class ImplementationWorkflowTest {
       return null;
     });
     System.out.println("revision-ledger roots=4 reserved=4 tokens=40 rejected=1 accepted=1 git=2");
+    db.transaction(conn -> {
+      try (var st =
+          conn.prepareStatement(
+              "UPDATE delegation_parent_admissions SET local_tokens=8 WHERE child=?")) {
+        st.setString(1, prior.path("EVALUATING").path("child").asText());
+        assertThat(st.executeUpdate()).isOne();
+        return null;
+      }
+    });
+    var drift = cli(0, "status");
+    assertThat(drift.path("current").asText()).isEqualTo("HELD");
+    assertThat(drift.path("EVALUATING").path("tokens").asInt()).isEqualTo(10);
+    assertThat(drift.path("usageEvidence").asText()).isEqualTo("HELD");
+    assertThat(drift.path("successor").asInt()).isEqualTo(2);
     revision = 2;
     assertThat(c.sql("DELETE FROM implementation_events WHERE rev=2 AND state='MERGED'").update())
         .isOne();
@@ -1342,5 +1356,18 @@ public class ImplementationWorkflowTest {
     assertThat(receipt).doesNotExist();
     cli(6, "run", approval);
     assertThat(calls.get()).isZero();
+  }
+
+  @Test
+  void originalAssessmentDigestDoesNotChangeWhenAnswerGainsFields() throws Exception {
+    var old =
+        JSON.readTree(
+            """
+            {"artifact":"original","attempt":"attempt","answers":[{"evaluation":null,"missing":["unknown"]}],"passed":false}
+            """);
+    var event = new ImplementationHistory.Event(1, 1, "EVALUATED", old.toString(), "image", null);
+    assertThat(event.valueDigest())
+        .isEqualTo(Evidence.hash(old))
+        .isNotEqualTo(Evidence.hash(event.as(Assessment.class)));
   }
 }
