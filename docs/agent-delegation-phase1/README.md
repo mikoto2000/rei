@@ -85,4 +85,4 @@ Claude Code による手動固定資料レビューの運用、外部 Session �
 
 Phase 7 のレビュー対象には、[Claude の会計・認証・課金判断](implementation-progress/review-r51-r55.md)、[6 Backend の能力一覧](implementation-progress/phase-07-b-backend-sharing.md#phase-7-完了時の能力一覧)、[最終検証](implementation-progress/review-r51-r55-verification.md)がある。
 
-[Phase 8-0 の詳細設計案](../agent-delegation-phase8/README.md)に、Phase 7 統合後の現行調査、R34・R37 の設計レビュー、分割実装依頼書をまとめた。[P8-U1=C の確定判断](../agent-delegation-phase8/confirmed-decisions.md)と[R56〜R62 の反映先](../agent-delegation-phase8/review-r56-r62.md)を併読する。
+現行の[Phase 8 限定範囲](../agent-delegation-phase8/phase-08-final-assessment.md)と[Phase 9 の依頼順](phase1-f/phase-09-roadmap.md)を参照する。[Phase 8-0 の詳細設計案](../agent-delegation-phase8/README.md)に、Phase 7 統合後の現行調査、R34・R37 の設計レビュー、分割実装依頼書をまとめた。[P8-U1=C の確定判断](../agent-delegation-phase8/confirmed-decisions.md)と[R56〜R62 の反映先](../agent-delegation-phase8/review-r56-r62.md)を併読する。

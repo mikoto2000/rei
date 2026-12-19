@@ -1,6 +1,8 @@
-# Phase 8 分割実装計画案
+# Phase 8 分割実装と統合履歴
 
-8-D の [復元・期限・RPC の受け入れ条件](implementation-progress/review-r93-r97.md) を引き継ぐ。8-E は固定一件から開始できる。実 Runtime の追加開示は [#706](https://github.com/mikoto2000/rei/issues/706)、長期計測は [#707](https://github.com/mikoto2000/rei/issues/707) で別管理する。
+現在の提供範囲と完了条件は[最終総括](phase-08-final-assessment.md)、実装・試験は[要求別の証拠](phase-08-evidence.md)を正本とする。後続は[Phase 9 の段階ゲート](../agent-delegation-phase1/phase1-f/phase-09-roadmap.md)に従う。以下の個別経緯と設計時の予定は当時の記録。
+
+8-D の [復元・期限・RPC の受け入れ条件](implementation-progress/review-r93-r97.md) を引き継ぐ。8-E は固定資料の手動経路を実装した。実 Runtime の追加開示は [#706](https://github.com/mikoto2000/rei/issues/706)、長期計測は [#707](https://github.com/mikoto2000/rei/issues/707) で別管理する。
 
 8-A 以降の着手・受け入れ条件は[親 Host 契約](parent-host-contract.md)に従う。8-A と [R63〜R67](implementation-progress/review-r63-r67.md) は [PR #696](https://github.com/mikoto2000/rei/pull/696) で main へ統合。実配備は NOT READY。
 
@@ -8,9 +10,9 @@
 
 8-C2 は[単独 DAG](implementation-progress/phase-08-c2.md) の[検証記録](implementation-progress/phase-08-c2-verification.md)に続く[独立レビュー対応 R78〜R82](implementation-progress/review-r78-r82.md)と[再検証](implementation-progress/review-r78-r82-verification.md)を参照。Goal 配下の組合せには [R77 の並列予約・停止・受領](implementation-progress/review-r73-r77.md#r77) が別途必要。8-C2 と R78〜R82 は [PR #700](https://github.com/mikoto2000/rei/pull/700) で統合済み。
 
-8-C3 は [予定発火と再配送](implementation-progress/phase-08-c3.md)・[検証](implementation-progress/phase-08-c3-verification.md)の限定経路を実装。[R83〜R87 の運用条件と引き継ぎ](implementation-progress/review-r83-r87.md)・[再検証](implementation-progress/review-r83-r87-verification.md)を参照。実環境は NOT READY。8-C4 は [固定 Dot Job](implementation-progress/phase-08-c4.md) と [検証](implementation-progress/phase-08-c4-verification.md) を参照。[R88〜R92 と四 Caller](implementation-progress/review-r88-r92.md)・[最終検証](implementation-progress/review-r88-r92-verification.md) の限定範囲に限り、独立レビュー GO、main 統合、統合後 CI 成功をもって 8-C4 と 8-C を正式完了とする。[PR #705](https://github.com/mikoto2000/rei/pull/705) で統合した。8-D は [限定開示](implementation-progress/phase-08-d.md) と [検証](implementation-progress/phase-08-d-verification.md) を参照。制御 RPC に限定し、実機契約は PARTIAL、実環境は NOT READY。8-E は[固定資料レビュー](implementation-progress/phase-08-e.md)と[検証記録](implementation-progress/phase-08-e-verification.md)に [R98〜R102](implementation-progress/review-r98-r102.md) と[再検証](implementation-progress/review-r98-r102-verification.md)を加え、独立 GO、main 統合、統合後 CI 成功で手動固定経路を正式完了とする。[PR #710](https://github.com/mikoto2000/rei/pull/710) の統合と CI 成功を確認した。8-F は[合成 repo での限定実装](implementation-progress/phase-08-f.md)と[検証記録](implementation-progress/phase-08-f-verification.md)を参照。独立レビュー前。8-D 全体は PARTIAL、実配備は NOT READY、旧経路の撤去は HOLD。
+8-C3 は [予定発火と再配送](implementation-progress/phase-08-c3.md)・[検証](implementation-progress/phase-08-c3-verification.md)の限定経路を実装。[R83〜R87 の運用条件と引き継ぎ](implementation-progress/review-r83-r87.md)・[再検証](implementation-progress/review-r83-r87-verification.md)を参照。実環境は NOT READY。8-C4 は [固定 Dot Job](implementation-progress/phase-08-c4.md) と [検証](implementation-progress/phase-08-c4-verification.md) を参照。[R88〜R92 と四 Caller](implementation-progress/review-r88-r92.md)・[最終検証](implementation-progress/review-r88-r92-verification.md) の限定範囲に限り、独立レビュー GO、main 統合、統合後 CI 成功をもって 8-C4 と 8-C を正式完了とする。[PR #705](https://github.com/mikoto2000/rei/pull/705) で統合した。8-D は [限定開示](implementation-progress/phase-08-d.md) と [検証](implementation-progress/phase-08-d-verification.md) を参照。制御 RPC に限定し、実機契約は PARTIAL、実環境は NOT READY。8-E は[固定資料レビュー](implementation-progress/phase-08-e.md)と[検証記録](implementation-progress/phase-08-e-verification.md)に [R98〜R102](implementation-progress/review-r98-r102.md) と[再検証](implementation-progress/review-r98-r102-verification.md)を加え、独立 GO、main 統合、統合後 CI 成功で手動固定経路を正式完了とする。[PR #710](https://github.com/mikoto2000/rei/pull/710) の統合と CI 成功を確認した。8-F は[合成 repo での限定実装](implementation-progress/phase-08-f.md)と[検証記録](implementation-progress/phase-08-f-verification.md)を参照。[R103〜R107](implementation-progress/review-r103-r107.md) を含め [PR #714](https://github.com/mikoto2000/rei/pull/714) で統合した。8-D 全体は PARTIAL、実配備は NOT READY、旧経路の撤去は HOLD。
 
-8-0 は調査・設計のみ。以下はレビュー対象の実装単位。各行で実装、品質、自己レビュー、独立レビュー、main 統合を一度閉じ、次の依頼を待つ。M / L は変更範囲の相対値。前提「A」はその承認済み契約を含む基準を指す。
+8-0 は調査・設計のみ。以下は設計時のレビュー単位と通過条件。各行で実装、品質、自己レビュー、独立レビュー、main 統合を一度閉じ、次の依頼を待つ。M / L は変更範囲の相対値。前提「A」はその承認済み契約を含む基準を指す。
 
 | 単位・規模・依頼書 | 技術上の前提 | 利用者から見た最小合格点 |
 |---|---|---|

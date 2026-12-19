@@ -1,5 +1,7 @@
 # 8-E　レビュー業務の接続
 
+適用範囲は[最終総括](phase-08-final-assessment.md)と[要求別の証拠](phase-08-evidence.md)を参照。設計上の候補と未選択の拡張は提供能力に含めない。
+
 8-E は [R98〜R102 の契約](implementation-progress/review-r98-r102.md) を適用する。資料と個別引用、解消報告・人間確認・再発、過去版の受領と別評価の照合を分ける。
 
 最初は人の単発承認による固定資料一組。8-A の受付・投影、既存手動 Snapshot と検証を使用し、**8-B の自動化も 8-D の全 Tool も不要**。計画の時点で資料を列挙できる用途に絞る。CLI は [操作表](cli-and-tool-contract.md)を正とする。

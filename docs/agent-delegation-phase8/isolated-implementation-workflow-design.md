@@ -1,5 +1,7 @@
 # 8-F　隔離実装・評価・受領・Git
 
+適用範囲は[最終総括](phase-08-final-assessment.md)と[要求別の証拠](phase-08-evidence.md)を参照。設計上の候補と未選択の拡張は提供能力に含めない。
+
 [既存の公開設計](../agent-delegation-phase1/phase1-f/workflow-and-rollout.md)に沿う。利用者は「差分を検査できた」「独立評価済み」「受領した」「commit 済み」「merge 済み」を別々に確認する。
 
 ## 実装者の選択
