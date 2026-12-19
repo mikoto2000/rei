@@ -153,6 +153,13 @@ before it can become cursor progress. A protocol payload that has already been
 released cannot be replaced with displayed prose. Available original records stay
 on disk; the ordinary hard-limit and failure categories still apply.
 
+Completed Run observations are rebuilt through their original Run key even when the
+next normal Run has another ID. Pending observation slots constrain conversation
+cursor progress, and actual source gaps constrain later projection. Complete original
+ranges can be projected without scoring when compression is unnecessary or disabled.
+See [completed Run source reconstruction](completed-run-history-rebuild.md) for the
+runtime flow, budget sharing and the investigation of old checkpoint coordinate evidence.
+
 ## Limits needing follow-up review
 
 Run-domain records with explicit segment/position evidence can be reconstructed from
