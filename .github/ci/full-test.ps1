@@ -9,7 +9,7 @@ $stderr = Join-Path $artifacts 'ci-full.stderr.log'
 $wrapper = Join-Path $repository 'mvnw.cmd'
 # An explicit excludes file replaces Surefire's default nested-class exclusion.
 $selection = switch ($Shard) {
-    'A' { ' "-Dsurefire.includesFile=.github/ci/java-shard-a.txt" "-Dsurefire.excludes=**/*$*" "-Dsurefire.excludesFile=.github/ci/java-shard-c.txt"' }
+    'A' { ' "-Dsurefire.includesFile=.github/ci/java-shard-a.txt" "-Dsurefire.excludes=**/*$*" "-Dsurefire.excludesFile=.github/ci/java-shard-c.txt" "-Darchitecture.report=true"' }
     'B' { ' "-Dsurefire.excludes=**/*$*" "-Dsurefire.excludesFile=.github/ci/java-shard-a.txt"' }
     'C' { ' "-Dsurefire.includesFile=.github/ci/java-shard-c.txt"' }
     default { '' }
