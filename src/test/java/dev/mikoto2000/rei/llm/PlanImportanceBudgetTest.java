@@ -14,7 +14,6 @@ import dev.mikoto2000.rei.core.contextbudget.SelectionHistoryRepository;
 import dev.mikoto2000.rei.core.contextbudget.TokenEstimator;
 import dev.mikoto2000.rei.core.contextbudget.ToolResultDeliveryProperties;
 import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
-import dev.mikoto2000.rei.storage.StorageDatabase;
 import dev.mikoto2000.rei.storage.StorageMigrationCoordinator;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -102,14 +101,9 @@ class PlanImportanceBudgetTest {
               throw new java.io.UncheckedIOException(error);
             }
           };
-      var db = new StorageDatabase(root);
+      var configuration = new ContextCompressionConfiguration();
       var repo =
-          new SelectionHistoryRepository(
-              root,
-              db::contextSelection,
-              db::legacyContextThrough,
-              db::commitContextSelection,
-              db::contextSelectionSourceThrough);
+          (SelectionHistoryRepository) configuration.conversationSummaryRepository(root.toString());
       var properties = new ContextCompressionProperties();
       properties.setThreshold(256);
       properties.setHardLimit(20000);
@@ -124,19 +118,18 @@ class PlanImportanceBudgetTest {
       var empty = new org.springframework.beans.factory.support.StaticListableBeanFactory();
       var events = new java.util.ArrayList<dev.mikoto2000.rei.event.AgentEvent>();
       ContextAssembler assembler =
-          new ContextCompressionConfiguration()
-              .contextAssembler(
-                  properties,
-                  TokenEstimator.conservative(),
-                  repo,
-                  new RawToolResultStore(root),
-                  beans.getBeanProvider(LlmModelProvider.class),
-                  new dev.mikoto2000.rei.event.AgentEventFactory(java.time.Clock.systemUTC()),
-                  events::add,
-                  empty.getBeanProvider(dev.mikoto2000.rei.core.working.WorkingSet.class),
-                  empty.getBeanProvider(dev.mikoto2000.rei.review.ReviewTools.class),
-                  new ToolResultDeliveryProperties(),
-                  null);
+          configuration.contextAssembler(
+              properties,
+              TokenEstimator.conservative(),
+              repo,
+              new RawToolResultStore(root),
+              beans.getBeanProvider(LlmModelProvider.class),
+              new dev.mikoto2000.rei.event.AgentEventFactory(java.time.Clock.systemUTC()),
+              events::add,
+              empty.getBeanProvider(dev.mikoto2000.rei.core.working.WorkingSet.class),
+              empty.getBeanProvider(dev.mikoto2000.rei.review.ReviewTools.class),
+              new ToolResultDeliveryProperties(),
+              null);
       var execution = mock(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.class);
       when(execution.userRequest()).thenReturn("current");
       var parentContext = new java.util.HashMap<>(options.getToolContext());
