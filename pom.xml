@@ -37,7 +37,7 @@
 		<test.excludedGroups>integration | e2e | live</test.excludedGroups>
 		<test.groups></test.groups>
 		<test.dataDirectory>${project.build.directory}/test-performance/data</test.dataDirectory>
-		<checkstyle.version>14.4.0</checkstyle.version>
+		<checkstyle.version>14.5.0</checkstyle.version>
 	</properties>
 	<dependencies>
 		<dependency>
