@@ -702,4 +702,83 @@ class InventoryTest {
     assertThat(data.at("/metrics/operationSubtotal").asInt(-1)).isEqualTo(24);
     assertThat(data.path("holds").toString()).contains("JOURNAL");
   }
+
+  @Test
+  void oldReceiptsAndUncertainDocumentEditsRemainUnverified() throws Exception {
+    var copy = storage();
+    var file = copy.resolve("memory-consolidation.db");
+    var source =
+        new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:sqlite:" + file);
+    new dev.mikoto2000.rei.externalagent.ExternalReviewRepository(
+        source, java.time.Clock.systemUTC());
+    new dev.mikoto2000.rei.externalagent.ImplementationRequestRepository(
+        source, java.time.Clock.systemUTC());
+    new dev.mikoto2000.rei.core.TextChangeSetRepository(source);
+    sql(
+        file,
+        """
+        INSERT INTO external_reviews(id,project,root,session,run,status,created,result)
+        VALUES('a','p','root','s','a','STARTED',1,NULL),('b','p','root','s','b','SUCCESS',1,'protected'),
+         ('c','p','root','','c','retired',1,NULL)
+        """,
+        """
+        INSERT INTO implementation_requests(id,version,hash,project,root,session,origin_run,origin_message,
+         source,provider,base,spec,envelope,policy,status,created,updated,receipt,claim_owner)
+         SELECT s,1,s,'p','root','s',s,'m','src','p','base','spec','env','policy',s,1,2,s,'worker'
+         FROM (SELECT 'RESULT_AVAILABLE' s UNION ALL SELECT 'EXECUTING' UNION ALL SELECT 'UNKNOWN' UNION ALL SELECT 'unmapped')
+        """,
+        """
+        INSERT INTO text_document_change_sets(id,project,root,session,payload,sha,status)
+         VALUES('a','p','root','s','protected','sha','PROPOSED'),('b','p','root','s','protected','sha','UNKNOWN')
+        """);
+    seal(copy, 40);
+    var before = fingerprint(copy);
+    var result = report(copy, 40);
+    var m = result.path("metrics");
+    for (String key :
+        java.util.List.of(
+            "legacyReviewsStarted",
+            "legacyReviewResults",
+            "legacyReviewAmbiguous",
+            "legacyResultsAvailable",
+            "legacyImplementationAmbiguous",
+            "pendingDocuments",
+            "uncertainDocuments")) assertThat(m.path(key).asLong(-1)).as(key).isOne();
+    assertThat(m.path("legacyExecutionUncertain").asInt(-1)).isEqualTo(2);
+    assertThat(result.path("legacyAcceptance").asText()).isEqualTo("UNVERIFIED");
+    assertThat(result.path("holds").toString()).contains("LEGACY_RESULT", "RESULT");
+    assertThat(result.toString()).doesNotContain("protected", "unmapped");
+    assertThat(fingerprint(copy)).isEqualTo(before);
+  }
+
+  @Test
+  void unfinishedStagesSurviveStopAndAreCountedPerRevision() throws Exception {
+    Path copy = history();
+    sql(
+        copy.resolve("memory-consolidation.db"),
+        """
+        INSERT INTO implementation_events(id,seq,rev,project,session,principal,state)
+        VALUES('x',1,1,'p','s','u','ALLOCATING'),('x',2,1,'p','s','u','STOPPED'),
+         ('x',3,2,'p','s','u','ALLOCATING'),('x',4,2,'p','s','u','ALLOCATED'),
+         ('x',5,2,'p','s','u','TESTED'),('x',6,2,'p','s','u','EVALUATING'),
+         ('y',1,1,'p','s','u','TESTED'),('y',2,1,'p','s','u','EVALUATED'),
+         ('z',1,1,'p','s','u','EVALUATED'),('z',2,1,'p','s','u','ACCEPTED'),
+         ('z',3,1,'p','s','u','COMMITTED'),('z',4,1,'p','s','u','MERGE_CLAIMED'),
+         ('w',1,1,'p','s','u','EVALUATED'),('w',2,1,'p','s','u','REJECTED')
+        """);
+    seal(copy, 40);
+    var before = fingerprint(copy);
+    var m = report(copy, 40).path("metrics");
+    for (String key :
+        java.util.List.of(
+            "allocatingRevisions",
+            "awaitingEvaluation",
+            "awaitingAcceptance",
+            "acceptedUnmerged",
+            "openCommitClaims",
+            "openMergeClaims",
+            "pendingReviews")) assertThat(m.path(key).asLong(-1)).as(key).isOne();
+    assertThat(m.path("unmergedRevisions").asInt()).isEqualTo(6);
+    assertThat(fingerprint(copy)).isEqualTo(before);
+  }
 }

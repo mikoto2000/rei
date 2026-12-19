@@ -12,6 +12,7 @@ record Inventory(
     int generation,
     String storageOrigin,
     String migration,
+    String legacyAcceptance,
     Map<String, String> media,
     Map<String, Long> metrics,
     List<String> missing,
@@ -89,6 +90,17 @@ record Inventory(
         "unadoptedResponses",
         "unvalidatedResults",
         "dotMissing");
+    facts.flag(reasons, "LEGACY_RESULT", "legacyReviews", "legacyImplementations");
+    facts.flag(
+        reasons,
+        "RESULT",
+        "pendingDocuments",
+        "uncertainDocuments",
+        "uncertainChanges",
+        "allocatingRevisions",
+        "awaitingEvaluation",
+        "awaitingAcceptance",
+        "acceptedUnmerged");
     boolean bound = false;
     if (facts.values.getOrDefault("changes", 0L) > 0) {
       try {
@@ -115,6 +127,7 @@ record Inventory(
         version,
         label,
         "HOLD",
+        "UNVERIFIED",
         new TreeMap<>(media),
         facts.values,
         List.copyOf(facts.missing),
@@ -258,7 +271,85 @@ record Inventory(
           "SELECT count(*) FROM S.delegation_attempts a JOIN S.delegation_shell_activations s ON a.id=s.attempt WHERE s.reserved=2 OR (s.reserved=1 AND a.state IN ('PREPARED','READY','ACTIVE'))");
     }
 
+    // A legacy technical result carries no evidence of human acceptance or Git publication.
+    void custody() throws SQLException {
+      measure(
+          "legacyReviewsStarted", "SELECT count(*) FROM C.external_reviews WHERE status='STARTED'");
+      measure(
+          "legacyReviewResults",
+          "SELECT count(*) FROM C.external_reviews WHERE result IS NOT NULL");
+      measure(
+          "legacyReviewAmbiguous",
+          """
+          SELECT count(*) FROM C.external_reviews
+          WHERE coalesce(trim(project),'')='' OR coalesce(trim(session),'')='' OR coalesce(trim(run),'')=''
+            OR status IS NULL OR status NOT IN ('STARTED','SUCCESS','SUCCESS_WITH_WARNINGS','FAILED','UNAVAILABLE','TOTAL_TIMEOUT','INACTIVITY_TIMEOUT','CANCELLED','REJECTED')
+            OR (status IN ('SUCCESS','SUCCESS_WITH_WARNINGS') AND result IS NULL)
+          """);
+      measure(
+          "legacyResultsAvailable",
+          "SELECT count(*) FROM C.implementation_requests WHERE status='RESULT_AVAILABLE'");
+      measure(
+          "legacyExecutionUncertain",
+          "SELECT count(*) FROM C.implementation_requests WHERE status IN ('EXECUTING','VERIFYING','UNKNOWN')");
+      measure(
+          "legacyImplementationAmbiguous",
+          """
+          SELECT count(*) FROM C.implementation_requests
+           WHERE coalesce(trim(project),'')='' OR coalesce(trim(session),'')='' OR coalesce(trim(origin_run),'')=''
+            OR status IS NULL OR status NOT IN ('NEEDS_CLARIFICATION','AWAITING_APPROVAL','AUTHORIZED','EXECUTING','VERIFYING','UNKNOWN','RESULT_AVAILABLE','FAILED','REJECTED')
+            OR (status IN ('EXECUTING','VERIFYING','UNKNOWN','RESULT_AVAILABLE') AND
+               (coalesce(trim(claim_owner),'')='' OR coalesce(trim(receipt),'')=''))
+          """);
+      measure(
+          "uncertainChanges",
+          "SELECT count(*) FROM C.text_change_sets WHERE status IN ('APPLYING','FAILED_UNCERTAIN','UNKNOWN')");
+      measure(
+          "pendingDocuments",
+          "SELECT count(*) FROM C.text_document_change_sets WHERE status='PROPOSED'");
+      measure(
+          "uncertainDocuments",
+          "SELECT count(*) FROM C.text_document_change_sets WHERE status IN ('APPLYING','ROLLING_BACK','FAILED_UNCERTAIN','UNKNOWN')");
+      measure(
+          "allocatingRevisions",
+          """
+          SELECT count(*) FROM (SELECT id,rev FROM C.implementation_events GROUP BY id,rev
+          HAVING max(state='ALLOCATING')=1 AND max(state='ALLOCATED')=0)
+          """);
+      measure(
+          "awaitingEvaluation",
+          """
+          SELECT count(*) FROM (SELECT id,rev FROM C.implementation_events GROUP BY id,rev
+          HAVING max(state='TESTED')=1 AND max(state IN ('EVALUATED','REJECTED','ACCEPTED','STOPPED'))=0)
+          """);
+      measure(
+          "awaitingAcceptance",
+          """
+          SELECT count(*) FROM (SELECT id,rev FROM C.implementation_events GROUP BY id,rev
+          HAVING max(state='EVALUATED')=1 AND max(state IN ('ACCEPTED','REJECTED','STOPPED'))=0)
+          """);
+      measure(
+          "acceptedUnmerged",
+          """
+          SELECT count(*) FROM (SELECT id,rev FROM C.implementation_events GROUP BY id,rev
+          HAVING max(state='ACCEPTED')=1 AND max(state='MERGED')=0)
+          """);
+      measure(
+          "openCommitClaims",
+          """
+          SELECT count(*) FROM C.implementation_events e WHERE e.state='COMMIT_CLAIMED'
+          AND NOT EXISTS (SELECT 1 FROM C.implementation_events n WHERE n.id=e.id AND n.rev=e.rev AND n.seq>e.seq AND n.state='COMMITTED')
+          """);
+      measure(
+          "openMergeClaims",
+          """
+          SELECT count(*) FROM C.implementation_events e WHERE e.state='MERGE_CLAIMED'
+          AND NOT EXISTS (SELECT 1 FROM C.implementation_events n WHERE n.id=e.id AND n.rev=e.rev AND n.seq>e.seq AND n.state='MERGED')
+          """);
+    }
+
     void history() throws SQLException {
+      custody();
       measure(
           "findings",
           """
@@ -317,7 +408,7 @@ record Inventory(
           "SELECT count(*) FROM C.implementation_events WHERE trim(project)='' OR trim(session)='' OR trim(principal)=''");
       measure(
           "unmergedRevisions",
-          "SELECT count(*) FROM (SELECT id,rev FROM C.implementation_events GROUP BY id,rev HAVING max(state IN ('ALLOCATED','PATCHED','TESTED','EVALUATED','ACCEPTED','COMMIT_CLAIMED','COMMITTED','MERGE_CLAIMED'))=1 AND max(state='MERGED')=0)");
+          "SELECT count(*) FROM (SELECT id,rev FROM C.implementation_events GROUP BY id,rev HAVING max(state IN ('ALLOCATING','ALLOCATED','RUNNING','PROPOSED','APPLYING','PATCHED','TESTING','TEST_FAILED','TESTED','EVALUATING','ASSESSED','EVALUATED','ACCEPTED','COMMIT_CLAIMED','COMMITTED','MERGE_CLAIMED'))=1 AND max(state='MERGED')=0)");
       measure(
           "gitClaims",
           "SELECT count(*) FROM C.implementation_events WHERE state IN ('COMMIT_CLAIMED','MERGE_CLAIMED')");
