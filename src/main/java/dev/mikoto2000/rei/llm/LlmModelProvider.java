@@ -510,13 +510,14 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
   }
 
   private static boolean canUseDefaultScoringConnection(OpenAiChatOptions options) {
+    var headers = options.getCustomHeaders();
     return "https://api.openai.com/v1".equals(options.getBaseUrl())
         && options.getCredential() == null
         && options.getDeploymentName() == null
         && !options.isMicrosoftFoundry()
         && options.getProxy() == null
         && options.getOrganizationId() == null
-        && (options.getCustomHeaders() == null || options.getCustomHeaders().isEmpty());
+        && (headers == null || headers.isEmpty());
   }
 
   /** Resolve child options only after the caller has assigned the child's own scope. */
@@ -654,7 +655,8 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
     context.put(ResolvedLlmEndpoint.CONTEXT_KEY, endpoint);
     if (endpoint.capabilities().maxTools() != null)
       context.put(LlmCapabilities.MAX_TOOLS_CONTEXT_KEY, endpoint.capabilities().maxTools());
-    return builder.toolContext(context).build();
+    builder.toolContext(context);
+    return builder.build();
   }
 
   /** 用途に応じたモデル利用で用いるモデルを返す。 */
