@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Instant;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -68,10 +69,11 @@ public class ImplementationRequestRepository {
   /** 期限や記録日時の判定に使う時刻の取得元。 */
   private final Clock clock;
 
-  private final DataSource source;
+  private final JdbcTemplate checkpoint;
 
   /** New owner and separate namespace. Never make a legacy request executable. */
   public DataSource implementationEvents(java.util.function.Predicate<DataSource> owner) {
+    var source = java.util.Objects.requireNonNull(checkpoint.getDataSource());
     if (!owner.test(source)) throw new IllegalArgumentException("Checkpoint owner required");
     db.sql(
             """
@@ -87,8 +89,8 @@ public class ImplementationRequestRepository {
   /** 指定された値や利用先を使って、ImplementationRequestRepositoryを初期化する。 */
   public ImplementationRequestRepository(
       @Qualifier("memoryConsolidationDataSource") DataSource source, Clock clock) {
-    this.source = source;
-    db = JdbcClient.create(source);
+    checkpoint = new JdbcTemplate(source);
+    db = JdbcClient.create(checkpoint);
     this.clock = clock;
     db.sql(
             "CREATE TABLE IF NOT EXISTS implementation_requests(id TEXT PRIMARY KEY,version INTEGER NOT NULL,hash TEXT NOT NULL,project TEXT NOT NULL,root TEXT NOT NULL,session TEXT NOT NULL,origin_run TEXT NOT NULL,origin_message TEXT NOT NULL,source TEXT NOT NULL,provider TEXT NOT NULL,base TEXT NOT NULL,previous TEXT,spec TEXT NOT NULL,envelope TEXT NOT NULL,policy TEXT NOT NULL,authorization TEXT,status TEXT NOT NULL,receipt TEXT,result TEXT,created INTEGER NOT NULL,updated INTEGER NOT NULL,claim_owner TEXT,UNIQUE(project,session,origin_run,hash,previous))")

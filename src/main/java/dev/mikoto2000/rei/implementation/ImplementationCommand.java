@@ -1,7 +1,6 @@
 package dev.mikoto2000.rei.implementation;
 
 import static dev.mikoto2000.rei.implementation.Evidence.Failure;
-import static dev.mikoto2000.rei.implementation.Evidence.capable;
 import static dev.mikoto2000.rei.implementation.Evidence.check;
 import static dev.mikoto2000.rei.implementation.Evidence.json;
 
@@ -45,7 +44,7 @@ public final class ImplementationCommand implements Callable<Integer> {
   public Integer call() {
     DelegationCliResult result;
     try {
-      capable(service != null && selected != null);
+      if (service == null || selected == null) throw new Failure(4);
       check(format.equals("json") && arguments.size() >= 2, 2);
       result =
           DelegationCliResult.completed(

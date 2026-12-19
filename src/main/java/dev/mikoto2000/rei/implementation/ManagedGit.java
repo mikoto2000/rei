@@ -43,7 +43,7 @@ final class ManagedGit extends ExternalAgentProcessRunner {
     this.host = host;
     this.active = active;
     repo = Path.of(host.repo());
-    root = repo.getParent();
+    root = java.util.Objects.requireNonNull(repo.getParent());
     seed = root.resolve("seed");
     executable = Path.of(host.git());
   }
@@ -106,7 +106,7 @@ final class ManagedGit extends ExternalAgentProcessRunner {
       identity(root, true);
       same(
           identity(repo, true).equals(host.identity())
-              && repo.getFileName().toString().equals("synthetic.git"));
+              && Path.of("synthetic.git").equals(repo.getFileName()));
       capable(
           executable.isAbsolute()
               && executable.equals(executable.toRealPath())

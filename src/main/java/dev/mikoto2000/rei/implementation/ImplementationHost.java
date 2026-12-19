@@ -66,10 +66,12 @@ public interface ImplementationHost {
       List<Actor> evaluators) {
     public Registration {
       evaluators =
-          evaluators.stream()
-              .sorted(
-                  Comparator.comparingInt(Actor::priority).thenComparing(a -> a.binding().agent()))
-              .toList();
+          List.copyOf(
+              evaluators.stream()
+                  .sorted(
+                      Comparator.comparingInt(Actor::priority)
+                          .thenComparing(a -> a.binding().agent()))
+                  .toList());
     }
 
     void verify(ReadingRun owner, long now) {

@@ -369,7 +369,12 @@ public final class ReviewService {
       String receipt,
       String change,
       String baseline,
-      String proof) {}
+      String proof) {
+    public ImplementationCandidate {
+      manifest = List.copyOf(manifest);
+      criteria = List.copyOf(criteria);
+    }
+  }
 
   public ImplementationCandidate implementationCandidate(
       ParentBoot boot, ReadingRun owner, String id, int rev, String digest, String finding) {
