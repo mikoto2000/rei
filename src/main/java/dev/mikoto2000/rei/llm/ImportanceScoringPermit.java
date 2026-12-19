@@ -18,20 +18,22 @@ final class ImportanceScoringPermit {
   }
 
   static boolean present(ChatOptions options) {
-    return options instanceof ToolCallingChatOptions tools
-        && tools.getToolContext() != null
-        && tools.getToolContext().get(KEY) instanceof ImportanceScoringPermit;
+    if (!(options instanceof ToolCallingChatOptions tools)) return false;
+    var context = tools.getToolContext();
+    return context != null && context.get(KEY) instanceof ImportanceScoringPermit;
   }
 
   static boolean permitsNone(OpenAiResponsesChatOptions options, ResolvedLlmEndpoint endpoint) {
     var context = options.getToolContext();
+    var callbacks = options.getToolCallbacks();
     return context != null
         && context.get(KEY) instanceof ImportanceScoringPermit permit
         && permit.none
         && permit.endpoint.equals(endpoint)
-        && endpoint.model().equals(options.getModel())
+        && endpoint.model() != null
+        && java.util.Objects.equals(endpoint.model(), options.getModel())
         && Boolean.TRUE.equals(
             context.get(dev.mikoto2000.rei.modeloptions.ModelOptions.SINGLE_REQUEST_CONTEXT_KEY))
-        && (options.getToolCallbacks() == null || options.getToolCallbacks().isEmpty());
+        && (callbacks == null || callbacks.isEmpty());
   }
 }

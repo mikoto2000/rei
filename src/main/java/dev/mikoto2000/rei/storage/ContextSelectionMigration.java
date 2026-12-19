@@ -33,7 +33,7 @@ final class ContextSelectionMigration {
       try (var dirs = Files.newDirectoryStream(projects)) {
         for (Path dir : dirs) {
           StorageBackup.requireSafePath(dir);
-          UUID.fromString(dir.getFileName().toString());
+          UUID.fromString(StorageBackup.fileName(dir));
           discoverLogs(dir.resolve("conversations"), known);
         }
       }
@@ -109,7 +109,7 @@ final class ContextSelectionMigration {
           String hash =
               UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8))
                   .toString();
-          if (directory.equals(parent) && file.getFileName().toString().equals(hash + ".json")) {
+          if (directory.equals(parent) && StorageBackup.fileName(file).equals(hash + ".json")) {
             if (matched != null && !matched.equals(key))
               throw new IOException("Ambiguous legacy context identity");
             matched = key;

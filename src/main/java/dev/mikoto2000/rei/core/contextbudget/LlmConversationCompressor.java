@@ -197,12 +197,11 @@ public class LlmConversationCompressor implements ConversationCompressor {
                         plan.options(), summaryEnableThinking.get())
                     : plan.options(),
                 generationTokens(maxTokens));
+        var plannedContext = plan.options().getToolContext();
         options =
-            plan.options().getToolContext() != null
-                    && plan.options()
-                        .getToolContext()
-                        .containsKey(
-                            dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY)
+            plannedContext != null
+                    && plannedContext.containsKey(
+                        dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY)
                 ? plan.singleRequest(
                     requested, java.util.Map.of("rei.modelCallPurpose", "context-summary"))
                 : dev.mikoto2000.rei.modeloptions.ModelOptions.singleRequest(

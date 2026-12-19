@@ -150,6 +150,23 @@ class OriginalBlockSelectionTest {
     assertThat(codec.encode(annotated)).isEqualTo(codec.encode(original));
   }
 
+  @Test
+  void inheritedRunBlocksKeepTheirInternalChronologyAtOneConversationPosition() {
+    var first = block(1, "first source");
+    var second = block(3, "second source");
+    var third = block(5, "third source");
+    var inherited =
+        AssistantMessage.builder()
+            .content("display")
+            .properties(Map.of(CandidateBuilder.INHERITED_BLOCKS, List.of(third, first, second)))
+            .build();
+    assertThat(
+            CandidateBuilder.build(
+                "parent", List.of(new CandidateBuilder.Positioned(20, inherited))))
+        .extracting(ContextBlock::firstSequence)
+        .containsExactly(1L, 3L, 5L);
+  }
+
   private static ContextBlock block(long sequence, String text) {
     return CandidateBuilder.build(
             "conversation/log",

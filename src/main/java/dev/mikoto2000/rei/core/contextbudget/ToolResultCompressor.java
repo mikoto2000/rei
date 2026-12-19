@@ -51,7 +51,7 @@ public class ToolResultCompressor {
     this.saveRaw =
         (conversation, run, name, call, raw) -> store.save(conversation, run, name, call, raw);
     this.readRaw = (conversation, ref) -> store.read(conversation, ref);
-    this.readSource = store::readVerifiedSource;
+    this.readSource = (conversation, ref) -> store.readVerifiedSource(conversation, ref);
     this.estimator = estimator;
     this.threshold = threshold;
     this.tokens = tokens;

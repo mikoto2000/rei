@@ -406,15 +406,13 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
     }
     context.put(ImportanceScoringPermit.KEY, new ImportanceScoringPermit(endpoint, none));
     if (options
-        instanceof org.springframework.ai.openai.responses.OpenAiResponsesChatOptions responses)
-      options =
-          responses
-              .mutate()
-              .reasoningEffort(none ? "none" : responses.getReasoningEffort())
-              .toolContext(null)
-              .toolContext(context)
-              .build();
-    else options = options.mutate().toolContext(null).toolContext(context).build();
+        instanceof org.springframework.ai.openai.responses.OpenAiResponsesChatOptions responses) {
+      var builder = responses.mutate();
+      builder.reasoningEffort(none ? "none" : responses.getReasoningEffort());
+      builder.toolContext(null);
+      builder.toolContext(context);
+      options = builder.build();
+    } else options = options.mutate().toolContext(null).toolContext(context).build();
     return new AuxiliaryChatRequest(model, options);
   }
 

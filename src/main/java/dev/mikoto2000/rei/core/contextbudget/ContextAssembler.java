@@ -209,7 +209,7 @@ public class ContextAssembler {
     this.fitToolResults =
         (prompt, conversation, run, limit) -> tools.fit(prompt, conversation, run, limit);
     this.compressor = compressor;
-    this.verifySelectedSources = tools::verifySourceReferences;
+    this.verifySelectedSources = block -> tools.verifySourceReferences(block);
     this.events = events;
     this.publisher = publisher;
   }
@@ -223,7 +223,7 @@ public class ContextAssembler {
 
   /** モデルへ渡す文脈の管理で用いるassembleを返す。 */
   public Prompt assemble(Prompt raw, String conversation, String run, Runnable checkActive) {
-    if (!compressionEnabled.getAsBoolean()) {
+    if (!compressionEnabled.getAsBoolean() && !(summaries instanceof SelectionHistoryRepository)) {
       checkActive.run();
       var messages =
           raw.getInstructions().stream()
@@ -264,6 +264,17 @@ public class ContextAssembler {
     }
   }
 
+  private Message compactProjection(Message message, String conversation, String run) {
+    if (compressionEnabled.getAsBoolean()
+        || message instanceof ToolResponseMessage tool
+            && tool.getResponses().stream()
+                .anyMatch(response ->
+                    ToolResultCompressor.lossless(
+                        ToolResultCompressor.policy(tool, response.id()))))
+      return compactToolResult.apply(message, conversation, run);
+    return message;
+  }
+
   /** モデルへ渡す文脈の管理で用いるassemble使用中を返す。 */
   private Prompt assembleLocked(Prompt raw, String conversation, String run, Runnable check) {
     check.run();
@@ -277,8 +288,7 @@ public class ContextAssembler {
       long historical = ContextHistoryAdvisor.sequence(message);
       if (historical > 0) history.add(new Entry(historical, message));
       else if (!(message instanceof SystemMessage) && !(message instanceof UserMessage))
-        active.add(
-            new Entry(++sequence, compactToolResult.apply(message, conversation, run), message));
+        active.add(new Entry(++sequence, compactProjection(message, conversation, run), message));
     }
     String runKey = ConversationSummaryRepository.runKey(conversation, run);
     String historyKey = conversation;
@@ -314,7 +324,7 @@ public class ContextAssembler {
     var a = new Segment(runKey, runSummary, active, run);
     long before = estimate(project(raw, h, a, workingSetSnapshot));
     log.debug("Context estimated tokens={}, threshold={}, hardLimit={}", before, threshold, hard);
-    if (before > threshold) {
+    if (before > threshold && compressionEnabled.getAsBoolean()) {
       var inherited = dev.mikoto2000.rei.llm.ModelCallBudgetScope.current();
       var budget =
           execution(raw) == null

@@ -37,7 +37,13 @@ class OriginalHistoryIntegrationTest {
   }
 
   private ContextAssembler assembler(SelectionHistoryRepository repo, ImportanceScorer scorer) {
+    return assembler(repo, scorer, true);
+  }
+
+  private ContextAssembler assembler(
+      SelectionHistoryRepository repo, ImportanceScorer scorer, boolean enabled) {
     var p = properties();
+    p.setEnabled(enabled);
     var a =
         new ContextAssembler(
             p,
@@ -114,6 +120,38 @@ class OriginalHistoryIntegrationTest {
                   () -> {});
       assertThat(noAnchor.getContents()).contains("hold deployment until review");
       assertThat(repo.snapshot("conversation").throughSequence()).isEqualTo(through);
+    }
+  }
+
+  @Test
+  void disablingCompressionRetainsCommittedOriginalsWithoutScoringOrDuplicateProjection()
+      throws Exception {
+    try (var gate = new StorageMigrationCoordinator(root)) {
+      gate.prepare();
+      var repo = ContextCompressionConfiguration.selectedRepository(root);
+      var block =
+          CandidateBuilder.build(
+                  "conversation",
+                  List.of(
+                      new CandidateBuilder.Positioned(
+                          1, new UserMessage("hold deployment until review")),
+                      new CandidateBuilder.Positioned(2, new AssistantMessage("acknowledged"))))
+              .getFirst();
+      repo.commit("conversation", repo.snapshot("conversation"), List.of(block), 2);
+      var before = repo.snapshot("conversation");
+      var projection =
+          assembler(
+                  repo,
+                  (b, d, o, t, p, u) -> {
+                    throw new AssertionError("Disabled compression must not score");
+                  },
+                  false)
+              .assemble(history(), "conversation", "run", () -> {});
+      String text = projection.getContents();
+      assertThat(text).contains("hold deployment until review", "current task");
+      assertThat(text.indexOf("hold deployment until review"))
+          .isEqualTo(text.lastIndexOf("hold deployment until review"));
+      assertThat(repo.snapshot("conversation")).isEqualTo(before);
     }
   }
 

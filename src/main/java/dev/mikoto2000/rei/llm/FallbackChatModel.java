@@ -40,12 +40,12 @@ class FallbackChatModel implements ChatModel {
   @Override
   public ChatResponse call(Prompt prompt) {
     dev.mikoto2000.rei.core.chat.RunCancellation.checkActive(prompt);
+    if (ImportanceScoringPermit.present(prompt.getOptions())) return primary.call(prompt);
     try {
       return primary.call(prompt);
     } catch (RuntimeException e) {
       dev.mikoto2000.rei.core.chat.RunCancellation.checkActive(prompt);
       dev.mikoto2000.rei.core.chat.RunCancellation.propagate(e);
-      if (ImportanceScoringPermit.present(prompt.getOptions())) throw e;
       logFeatureFailure("call", e);
       return fallback.call(fallbackPrompt(prompt));
     }
