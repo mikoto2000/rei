@@ -842,13 +842,17 @@ public final class ImplementationService {
           boot.reviewFence(() -> {
             allowed(host.permits(owner, "cancel"));
             var scope = history.stopOwner(owner, id, revision);
+            boolean durable = scope.recorded();
             try {
               var stage = boot.implementationStopStage(key, StopStage.OPEN);
+              durable |= stage != StopStage.OPEN;
               boolean confirmed = boot.implementationCancelled(receipt, false);
+              durable |= confirmed;
               if (!boot.implementationCancelled(key, false)) {
                 same(!scope.recorded() && !confirmed && stage == StopStage.OPEN);
                 boot.implementationCancelled(key, true);
               }
+              durable = true;
               same(stage != StopStage.CONFIRMED || confirmed);
               boot.implementationStopStage(key, StopStage.REQUESTED);
             } catch (RuntimeException gap) {
@@ -856,16 +860,17 @@ public final class ImplementationService {
             }
             result.put("id", id);
             result.put("revision", revision);
-            result.put("stopped", true);
             result.put("stop", "REQUESTED");
             result.put("executionStop", "UNCONFIRMED");
             try {
               h = history.load(owner, id);
               if (!h.has("STOPPED")) append("STOPPED", decision(h.previous()));
+              durable = true;
               result.put("business", "RECORDED");
             } catch (RuntimeException incomplete) {
               result.put("business", "HELD");
             }
+            result.put("stopped", durable);
             return scope;
           });
       // Never hold the installation mutex over child cancellation or model callbacks.
@@ -879,6 +884,8 @@ public final class ImplementationService {
           result.put("current", "HELD");
         }
       }
+      // Try both parent stops even on media failure, but never acknowledge a volatile intent.
+      same(Boolean.TRUE.equals(result.get("stopped")));
       if (!result.containsKey("current")) {
         try {
           probe.accept("STOP_DELIVERED");

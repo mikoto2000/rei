@@ -879,12 +879,12 @@ public final class ParentBoot
           }
         });
     if (ParentAdmissionProof.implementation(k)
-        && state.equals("CLOSED")
+        && (state.equals("CLOSED") || state.equals("OPEN"))
         && origin.pendingStop(k, request)
         && Files.notExists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS)) {
       checkFile(name(k), ParentActivation.digest(k));
       checkFile(name(k) + ".pending", request);
-      // The S stop row and original revision are matched again in stop before C confirmation.
+      // C intent follows the pending proof. Never recreate it, even if the S close rolled back.
       return true;
     }
     if (state.equals("CLOSED")

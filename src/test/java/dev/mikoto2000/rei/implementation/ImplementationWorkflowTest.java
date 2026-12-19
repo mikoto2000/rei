@@ -1009,6 +1009,15 @@ public class ImplementationWorkflowTest {
 
   @Test
   void authorStopReconcilesPendingParentWithoutRestoringBusinessProof() throws Exception {
+    interruptParent(false);
+  }
+
+  @Test
+  void pendingOriginCannotRecreateMissingParentIntent() throws Exception {
+    interruptParent(true);
+  }
+
+  private void interruptParent(boolean interruptStorage) throws Exception {
     var approval = approved();
     var inModel = new java.util.concurrent.CountDownLatch(1);
     var release = new java.util.concurrent.CountDownLatch(1);
@@ -1036,6 +1045,36 @@ public class ImplementationWorkflowTest {
         assertThat(inModel.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         var missing = root.resolve("proof/implementation-" + request + ".3");
         Files.move(missing, missing.resolveSibling("offline-approval"));
+        if (interruptStorage) {
+          db.transaction(conn -> {
+            try (var st = conn.createStatement()) {
+              st.execute(
+                  "CREATE TRIGGER block_s BEFORE INSERT ON delegation_parent_stops BEGIN SELECT RAISE(ABORT,'hold'); END");
+            }
+            return null;
+          });
+          assertThat(cli(0, "cancel").path("stop").asText()).isEqualTo("REQUESTED");
+          assertThat(
+                  c.sql(
+                          "SELECT count(*) FROM checkpoint_parent_origins WHERE intent IS NOT NULL AND confirmed IS NULL")
+                      .query(Integer.class)
+                      .single())
+              .isOne();
+          db.transaction(conn -> {
+            try (var st = conn.createStatement()) {
+              st.execute("DROP TRIGGER block_s");
+            }
+            return null;
+          });
+          try (var files = Files.list(root.resolve("proof"))) {
+            var pending =
+                files.filter(p -> p.toString().endsWith(".pending")).findFirst().orElseThrow();
+            var original = Files.move(pending, pending.resolveSibling("disconnected"));
+            assertThat(cli(0, "cancel").path("stop").asText()).isEqualTo("REQUESTED");
+            assertThat(pending).doesNotExist();
+            Files.move(original, pending);
+          }
+        }
         c.sql(
                 "CREATE TRIGGER delay_confirm BEFORE UPDATE OF confirmed ON checkpoint_parent_origins BEGIN SELECT RAISE(ABORT,'hold'); END")
             .update();
@@ -1369,5 +1408,22 @@ public class ImplementationWorkflowTest {
     assertThat(event.valueDigest())
         .isEqualTo(Evidence.hash(old))
         .isNotEqualTo(Evidence.hash(event.as(Assessment.class)));
+  }
+
+  @Test
+  void noSuccessfulAcknowledgementWithoutAnyDurableStop() throws Exception {
+    var approval = approved();
+    var file = root.resolve("proof/implementation-lifetime-" + generationKey());
+    var original = Files.readString(file);
+    Files.writeString(file, "?".repeat(129));
+    c.sql(
+            "CREATE TRIGGER unavailable BEFORE INSERT ON implementation_events WHEN NEW.state='STOPPED' BEGIN SELECT RAISE(ABORT,'lost'); END")
+        .update();
+    cli(6, "cancel");
+    c.sql("DROP TRIGGER unavailable").update();
+    Files.writeString(file, original);
+    assertThat(cli(0, "cancel").path("stop").asText()).isEqualTo("CONFIRMED");
+    cli(6, "run", approval);
+    assertThat(calls.get()).isZero();
   }
 }
