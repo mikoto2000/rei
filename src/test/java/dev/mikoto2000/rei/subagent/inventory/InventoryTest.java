@@ -87,14 +87,14 @@ class InventoryTest {
     }
   }
 
-  private static void seal(Path copy, int version) throws Exception {
+  static void seal(Path copy, int version) throws Exception {
     Files.writeString(copy.resolve("inventory.scope"), "rei-offline-v1:S" + version + "\n");
     try (var walk = Files.walk(copy)) {
       for (var file : walk.sorted(java.util.Comparator.reverseOrder()).toList()) restrict(file);
     }
   }
 
-  private static com.fasterxml.jackson.databind.JsonNode report(Path copy, int version) {
+  static com.fasterxml.jackson.databind.JsonNode report(Path copy, int version) {
     var result =
         InventoryCommand.inspect(
             "--delegation-inventory", copy.toString(), String.valueOf(version), "--json");
@@ -365,7 +365,7 @@ class InventoryTest {
     assertThat(data.at("/metrics/legacyAllPlan").asInt(-1)).isZero();
   }
 
-  private static java.util.Map<String, String> fingerprint(Path root) throws Exception {
+  static java.util.Map<String, String> fingerprint(Path root) throws Exception {
     var hashes = new java.util.TreeMap<String, String>();
     try (var walk = Files.walk(root)) {
       for (var path : walk.toList()) {
@@ -794,6 +794,65 @@ class InventoryTest {
             "openMergeClaims",
             "pendingReviews")) assertThat(m.path(key).asLong(-1)).as(key).isOne();
     assertThat(m.path("unmergedRevisions").asInt()).isEqualTo(6);
+    assertThat(fingerprint(copy)).isEqualTo(before);
+  }
+
+  @Test
+  void currentRepositoriesAndReviewViewsCanBeInspectedTogether() throws Exception {
+    Path copy = storage();
+    Path c = copy.resolve("memory-consolidation.db");
+    var source =
+        new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:sqlite:" + c);
+    var clock = java.time.Clock.systemUTC();
+    var history =
+        new dev.mikoto2000.rei.externalagent.ImplementationRequestRepository(source, clock);
+    new dev.mikoto2000.rei.externalagent.ExternalReviewRepository(source, clock);
+    new dev.mikoto2000.rei.core.TextChangeSetRepository(source);
+    new dev.mikoto2000.rei.episode.EpisodeRepository(source);
+    new dev.mikoto2000.rei.subagent.DurableSubAgentRepository(
+        new org.springframework.jdbc.datasource.DriverManagerDataSource(
+            "jdbc:sqlite:" + copy.resolve("memory.db")),
+        clock);
+    var checkpoints =
+        new dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository(
+            source, new dev.mikoto2000.rei.checkpoint.CheckpointProperties());
+    try (var gate = new StorageMigrationCoordinator(temp.resolve("source"))) {
+      gate.prepare();
+      try (var boot =
+          new dev.mikoto2000.rei.storage.ParentBoot(
+              new dev.mikoto2000.rei.storage.StorageDatabase(temp.resolve("source")),
+              checkpoints.parentOrigin(),
+              Files.createDirectory(temp.resolve("independent")))) {
+        history.implementationEvents(boot::uses);
+        dev.mikoto2000.rei.fixedreview.ReviewFixture.prepareReviewSchema(source, boot);
+      }
+    }
+    try (var db = DriverManager.getConnection("jdbc:sqlite:" + c);
+        var sql = db.createStatement();
+        var rows =
+            sql.executeQuery(
+                "SELECT count(*) FROM sqlite_schema WHERE type='view' AND name like 'review_%'")) {
+      assertThat(rows.next()).isTrue();
+      assertThat(rows.getInt(1)).isEqualTo(3);
+    }
+    seal(copy, 40);
+    var before = fingerprint(copy);
+    var data = report(copy, 40);
+    assertThat(data.path("storageOrigin").asText()).isEqualTo("FRESH_AT_31");
+    assertThat(data.at("/metrics/migrationHistory").asInt(-1)).isEqualTo(40);
+    for (String key :
+        java.util.List.of(
+            "childCheckpoints",
+            "reviewRevisions",
+            "pendingReviews",
+            "legacyReviews",
+            "implementationRevisions",
+            "legacyImplementations",
+            "pendingDocuments",
+            "unknownUsage",
+            "hostCalls")) {
+      assertThat(data.path("metrics").path(key).asInt(-1)).as(key).isZero();
+    }
     assertThat(fingerprint(copy)).isEqualTo(before);
   }
 }
