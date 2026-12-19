@@ -98,3 +98,7 @@ R14 の `prepareImplementation` は F request の作成と仕様・実行条件 
 ## 8-F の本人操作
 
 [正確な引数、応答、停止と照合](implementation-progress/phase-08-f.md#本人の操作)を参照。新しい implementation は明示登録した本人の Shell に限る。親 Tool の追加、通常配布への登録、権限移譲は行わない。
+
+## 8-F 独立レビューの反映
+
+試験 Host の [cancel の応答、旧版照会と次版起票](implementation-progress/review-r103-r107.md) を参照。本人向けの操作に限定し、モデル用 Tool を追加しない。

@@ -39,3 +39,7 @@
 共通の正本は [DB と復旧](persistence-and-recovery.md)、[六 Backend の能力比較](backend-capability-matrix.md)、[CLI と Tool](cli-and-tool-contract.md)、[受け入れ試験](test-strategy.md)、[Phase 9・10・11 との境界](phase-boundaries.md)。個別の依頼書からも参照できる。
 
 [Phase 1 の確定方針](../agent-delegation-phase1/confirmed-decisions.md)と[全体要求](../agent-delegation-phase1/phase1-f/implementation-briefs/phase-08.md)を維持する。設計承認、各単位の着手指示、製品経路の合格、実環境の有効化、旧経路の切替はそれぞれ独立した判断とする。
+
+## 8-F 独立レビューの反映
+
+8-F の [R103〜R107 の操作と制限](implementation-progress/review-r103-r107.md) と [再検証](implementation-progress/review-r103-r107-verification.md) を参照。別の合成 repository で明示的に改版する。実配備は NOT READY、旧経路の撤去は HOLD。

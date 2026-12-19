@@ -47,3 +47,7 @@ A と Local の対象経路が承認済みであること。E はレビュー起
 ## 限定実装後の参照先
 
 [操作と保証範囲](../implementation-progress/phase-08-f.md)と[検証対象・比較・残課題](../implementation-progress/phase-08-f-verification.md)を参照。8-E 統合を確認済み。独立レビューと統合判断は別に行う。
+
+## 8-F 独立レビューの反映
+
+[独立レビュー後の受け入れ条件と手順](../implementation-progress/review-r103-r107.md) を適用する。R106 は案B。本人による明示的な再依頼と別登録の合成 repository を必要とし、旧成果の自動処分は許可しない。

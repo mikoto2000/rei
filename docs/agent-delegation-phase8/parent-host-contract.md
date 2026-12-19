@@ -76,3 +76,7 @@ Grant を使わない一件の手動 slot、選択世代の再確認、既存停
 ## 8-F の実装と評価
 
 [実装と証拠](implementation-progress/phase-08-f.md#実行と証拠)の各 Local 受付は C の現在の RUNNING または EVALUATING だけを親の根拠にする。実装と評価で slot、親、子、認可と予約を分け、同じ設置の排他と停止契約に従う。Host は登録変更時に必ず epoch を進める。合成試験用の明示配線だけで、旧要求、親 LLM、レビューの受領には新しい権限を渡さない。
+
+## 8-F 独立レビューの反映
+
+8-F の [世代と停止権の契約](implementation-progress/review-r103-r107.md) を参照。本人の受付を証明できないときは、親停止を試みても成功と報告しない。C に未確認の停止意図があれば S の OPEN / CLOSED の双方で元の pending を検証する。

@@ -97,3 +97,7 @@ evaluation:
 | 停止・復旧・保全 | 既存 request の不明・再起動時の receipt 照合、Worktree・commit・merge claim と未統合成果。旧に存在しない証跡を成功扱いしない | R56・R57 と個別 Git claim。未受領・却下・未マージ・副作用不明を元の権限で照合可能に保つ |
 
 **四判定を別欄で提出する。** 限定実装 PASS は要求から実際の分離テスト、独立評価、人間採否、両 Git 操作、障害復旧までの製品経路と非回帰を必要とする。配備の READY / NOT READY / UNVERIFIED は実効能力の証拠で決める。同等性は全契約の実証で PASS、差があれば PARTIAL、未調査は UNVERIFIED。撤去は [Phase 9 の正式ゲート](../agent-delegation-phase1/phase1-f/implementation-briefs/phase-09.md#r62-経路別の切替と撤去判定)でのみ GO。現時点は限定設計、実機未検証、比較上の差あり、撤去 HOLD。
+
+## 8-F 独立レビューの反映
+
+[独立評価の基準別根拠と改版手順](implementation-progress/review-r103-r107.md) を適用する。前版の却下、消費、専有領域を保ち、次版は別の登録済み合成 repository と新しい本人判断を要する。

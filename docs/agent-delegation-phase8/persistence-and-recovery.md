@@ -147,3 +147,7 @@ S 内の論理名には delegation_ を付与する案。ID はホスト発行�
 ## 固定資料の版と受領
 
 C の review_jobs / review_events と読取 view、S schema 40、保護結果の検証と片側復元時の制限は [8-E の記録](implementation-progress/phase-08-e.md) を参照。
+
+## 8-F 独立レビューの反映
+
+[8-F の原本照合と保留条件](implementation-progress/review-r103-r107.md) に従い、世代許可・停止段階・親の pending と業務履歴、保護された旧評価と使用量を区別する。欠損を停止の再提示で作り直さない。
