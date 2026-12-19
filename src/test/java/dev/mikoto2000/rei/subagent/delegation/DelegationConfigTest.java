@@ -296,4 +296,33 @@ class DelegationConfigTest {
             new SubAgentToolPolicy(Set.of("readMultiFile", "webSearchAndRead", "grepMultiQuery")),
             "loopback"::equals));
   }
+
+  @Test
+  void evaluationRequiresOneExplicitKnownRuleWhenPresent() throws Exception {
+    var file = root.resolve("agent.yaml");
+    var config = config();
+    Files.writeString(file, DEFINITION);
+    assertThat(config.reload().valid()).isTrue();
+    assertThat(config.snapshot().policies().get("reads").diversity()).isEqualTo("preferred");
+    for (var rule : List.of("allowed", "preferred", "required")) {
+      Files.writeString(
+          file,
+          DEFINITION.replace(
+              "access:", "evaluation: {model-diversity: " + rule + "}\n    access:"));
+      assertThat(config.reload().valid()).as(rule).isTrue();
+      assertThat(config.snapshot().policies().get("reads").diversity()).isEqualTo(rule);
+    }
+    for (var rule :
+        List.of(
+            "null",
+            "{}",
+            "{unknown: preferred}",
+            "{model-diversity: null}",
+            "{model-diversity: other}",
+            "{model-diversity: required, model-diversity: allowed}")) {
+      Files.writeString(
+          file, DEFINITION.replace("access:", "evaluation: " + rule + "\n    access:"));
+      assertThat(config.reload().valid()).as(rule).isFalse();
+    }
+  }
 }

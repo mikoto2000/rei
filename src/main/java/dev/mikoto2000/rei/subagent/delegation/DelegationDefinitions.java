@@ -123,7 +123,45 @@ public record DelegationDefinitions(
       Map<String, Grant> grants,
       int callLimit,
       boolean strictConcurrency,
-      boolean strictCalls) {
+      boolean strictCalls,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          String evaluationRule) {
+    public String diversity() {
+      return evaluationRule == null ? "preferred" : evaluationRule;
+    }
+
+    public Policy(
+        String id,
+        Set<String> tools,
+        int maxSteps,
+        Duration timeout,
+        boolean inheritApprovals,
+        boolean enabled,
+        DirectFilesystem filesystem,
+        Set<String> sourcePaths,
+        int maxSnapshotBytes,
+        Map<String, Grant> grants,
+        int callLimit,
+        boolean strictConcurrency,
+        boolean strictCalls) {
+      this(
+          id,
+          tools,
+          maxSteps,
+          timeout,
+          inheritApprovals,
+          enabled,
+          filesystem,
+          sourcePaths,
+          maxSnapshotBytes,
+          grants,
+          callLimit,
+          strictConcurrency,
+          strictCalls,
+          null);
+    }
+
     public Policy(
         String id,
         Set<String> tools,

@@ -386,6 +386,7 @@ final class DelegationConfigLoader {
             "limits",
             "approval",
             "budget",
+            "evaluation",
             "standing-grants");
     var access =
         p.mapping(
@@ -457,6 +458,12 @@ final class DelegationConfigLoader {
         if ("llm-calls".equals(unit)) calls = limit;
       }
     }
+    String rule = null;
+    if (p.values().containsKey("evaluation")) {
+      rule = p.mapping("evaluation", "model-diversity").required("model-diversity");
+      if (!Set.of("allowed", "preferred", "required").contains(rule))
+        throw invalid("POLICY_UNSUPPORTED", "evaluation.model-diversity");
+    }
     return new DelegationDefinitions.Policy(
         id(p.required("id"), "policy.id"),
         tools,
@@ -472,7 +479,8 @@ final class DelegationConfigLoader {
         grants,
         calls,
         units.values().containsKey("external-concurrency"),
-        units.values().containsKey("llm-calls"));
+        units.values().containsKey("llm-calls"),
+        rule);
   }
 
   private static DelegationDefinitions.Grant readGrant(Object input, Set<String> policyPaths) {
