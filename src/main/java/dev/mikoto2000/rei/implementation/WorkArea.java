@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.implementation;
 
+import static dev.mikoto2000.rei.implementation.Evidence.capable;
 import static dev.mikoto2000.rei.implementation.Evidence.hash;
 import static dev.mikoto2000.rei.implementation.Evidence.json;
 import static dev.mikoto2000.rei.implementation.Evidence.same;
@@ -70,6 +71,7 @@ final class WorkArea {
     try (var trees = Files.list(meta.getParent())) {
       same(trees.limit(2).count() == 1);
     }
+    same(Files.size(meta.resolve("index")) <= 65536);
     return new Area(
         dir.toString(),
         hash(
@@ -139,6 +141,7 @@ final class WorkArea {
   }
 
   Tests test(Patch patch, FixedPatchChecks checks) throws IOException {
+    capable(checks != null);
     verify(patch);
     var logs = new java.util.ArrayList<String>();
     var result =

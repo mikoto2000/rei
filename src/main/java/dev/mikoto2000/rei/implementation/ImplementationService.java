@@ -94,6 +94,7 @@ public final class ImplementationService {
 
   Object execute(ReadingRun owner, String op, String id, int revision, List<String> args) {
     SubAgentRunner.requireShellDelegationOwner(owner);
+    capable(host != null);
     check(revision > 0 && revision <= 24, 2);
     allowed(host.permits(owner, op));
     if (op.equals("request")) {
@@ -186,6 +187,7 @@ public final class ImplementationService {
       capable(reg != null);
       reg.verify(owner, history.clock.millis());
       var git = new ManagedGit(reg, () -> {});
+      check(args.getFirst().length() <= 32768, 2);
       var input = parse(args.getFirst(), ImplementationSpecification.class);
       var spec =
           git.locked(() -> {
@@ -436,6 +438,17 @@ public final class ImplementationService {
       if (h.has("PLANNED")) {
         data.put("plan", hash(plan()));
         data.put("base", plan().base().oid());
+        data.put("author", request().host().author());
+        data.put("budget", plan().budget());
+        data.put("deadline", request().host().expires());
+        data.put("area", plan().area());
+        data.put("forbidden", plan().forbidden());
+        data.put("repository", request().host().identity());
+        data.put("recipe", request().host().recipe());
+        data.put("requiredText", request().host().requiredText());
+        data.put("environment", request().host().environment());
+        data.put("refs", List.of(ManagedGit.SOURCE, ManagedGit.TARGET));
+        if (request().from() != null) data.put("review", request().from());
         data.put("selection", plan().selection());
         data.put("spec", request().spec());
         data.put("manifest", Map.of("note.txt", plan().base().baseline()));
@@ -443,8 +456,16 @@ public final class ImplementationService {
       if (h.has("APPROVED")) data.put("approval", h.event("APPROVED").image());
       for (String start : List.of("RUNNING", "EVALUATING"))
         if (h.has(start)) data.put(start, local.usage(h.event(start).turn()));
-      if (h.has("PATCHED")) data.put("patch", hash(patch()));
+      if (h.has("PATCHED")) {
+        data.put("patch", hash(patch()));
+        data.put("tree", patch().tree());
+      }
       if (h.has("TESTED")) data.put("artifact", artifactId());
+      if (h.has("PROPOSED"))
+        data.put("authorModel", h.event("PROPOSED").as(LocalAttempt.Result.class).sample().model());
+      if (h.has("ASSESSED"))
+        data.put(
+            "evaluatorModel", h.event("ASSESSED").as(LocalAttempt.Result.class).sample().model());
       if (h.has("EVALUATED")) {
         data.put("evaluation", hash(assessment()));
         data.put("assessment", assessment());
@@ -544,6 +565,7 @@ public final class ImplementationService {
         current();
         return g.locked(() -> {
           area(g).verify(patch());
+          g.refs(plan().base().oid(), plan().base().oid());
           if (!"VERIFIED_CHECKS".equals(tests.status())) {
             append("TEST_FAILED", tests);
             throw new Failure(1);

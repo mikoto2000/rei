@@ -106,17 +106,23 @@ public final class ImplementationLocal {
                       public reactor.core.publisher.Flux<
                               org.springframework.ai.chat.model.ChatResponse>
                           stream(org.springframework.ai.chat.prompt.Prompt p) {
-                        return reactor.core.publisher.Flux.just(
-                            new org.springframework.ai.chat.model.ChatResponse(
-                                List.of(
-                                    new org.springframework.ai.chat.model.Generation(
-                                        new org.springframework.ai.chat.messages.AssistantMessage(
-                                            response.apply(model, p.getUserMessage().getText())))),
-                                org.springframework.ai.chat.metadata.ChatResponseMetadata.builder()
-                                    .model(actual.apply(model))
-                                    .usage(
-                                        new org.springframework.ai.chat.metadata.DefaultUsage(4, 6))
-                                    .build()));
+                        return reactor.core.publisher.Mono.fromCallable(() ->
+                                new org.springframework.ai.chat.model.ChatResponse(
+                                    List.of(
+                                        new org.springframework.ai.chat.model.Generation(
+                                            new org.springframework.ai.chat.messages
+                                                .AssistantMessage(
+                                                response.apply(
+                                                    model, p.getUserMessage().getText())))),
+                                    org.springframework.ai.chat.metadata.ChatResponseMetadata
+                                        .builder()
+                                        .model(actual.apply(model))
+                                        .usage(
+                                            new org.springframework.ai.chat.metadata.DefaultUsage(
+                                                4, 6))
+                                        .build()))
+                            .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic())
+                            .flux();
                       }
                     },
                 ignored ->

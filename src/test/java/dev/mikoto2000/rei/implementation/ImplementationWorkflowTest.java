@@ -164,8 +164,12 @@ public class ImplementationWorkflowTest {
   String verdict = "VERIFIED";
   String replacement = "after\n";
 
+  java.util.function.Consumer<String> modelGate = ignored -> {};
+  boolean measure;
+
   String reply(String model, String input) {
     calls.incrementAndGet();
+    modelGate.accept(model);
     Object body;
     if (model.equals("author")) {
       assertThat(input).contains("before");
@@ -267,7 +271,12 @@ public class ImplementationWorkflowTest {
                 "--rev",
                 String.valueOf(revision)));
     words.addAll(List.of(args));
-    assertThat(command.execute(words.toArray(String[]::new))).as(op + " " + output).isEqualTo(exit);
+    long start = System.nanoTime();
+    int actual = command.execute(words.toArray(String[]::new));
+    if (measure)
+      System.out.println(
+          "implementation-ms " + op + " " + actual + " " + ((System.nanoTime() - start) / 1000000));
+    assertThat(actual).as(op + " " + output).isEqualTo(exit);
     return JSON.readTree(output.toString()).path("data");
   }
 
@@ -287,6 +296,7 @@ public class ImplementationWorkflowTest {
 
   @Test
   void independentReceiptAndSeparateGitDecisions() throws Exception {
+    measure = true;
     tested();
     cli(6, "accept", artifact, sha("absent"));
     var evaluation = cli(0, "evaluate", artifact).get("evaluation").asText();
@@ -317,6 +327,17 @@ public class ImplementationWorkflowTest {
     System.out.println("implementation-ledger roots=2 local=2 tokens=20 accepted=1 git=2");
 
     assertThat(cli(0, "status").get("state").asText()).isEqualTo("MERGED");
+    var bytes =
+        db.<Long>read(conn -> {
+          try (var st = conn.createStatement();
+              var row =
+                  st.executeQuery(
+                      "SELECT sum(size) FROM delegation_snapshots WHERE principal='implementation/local-shell'")) {
+            return row.getLong(1);
+          }
+        });
+    System.out.println("implementation-bytes " + bytes);
+    assertThat(bytes).isPositive();
     assertThat(
             c.sql("SELECT count(*) FROM implementation_events WHERE root IS NOT NULL")
                 .query(Integer.class)
@@ -703,5 +724,119 @@ public class ImplementationWorkflowTest {
     Files.move(witness, witness.resolveSibling("offline"));
     cli(6, "merge", commit, ManagedGit.SOURCE, ManagedGit.TARGET, base);
     git.refs(commit, base);
+  }
+
+  @Test
+  void cancelWhileEvaluatorHasSubscribedNeverReopensReceipt() throws Exception {
+    tested();
+    var entered = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.CountDownLatch(1);
+    modelGate =
+        ignored -> {
+          entered.countDown();
+          try {
+            assertThat(release.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          }
+        };
+    var evaluator = service();
+    try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var outcome =
+          pool.submit(() -> {
+            try {
+              evaluator.execute(owner, "evaluate", request, 1, List.of(artifact));
+              return true;
+            } catch (RuntimeException stopped) {
+              return false;
+            }
+          });
+      try {
+        assertThat(entered.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        measure = true;
+        cli(0, "cancel");
+      } finally {
+        release.countDown();
+      }
+      assertThat(outcome.get(30, java.util.concurrent.TimeUnit.SECONDS)).isFalse();
+    }
+    var status = cli(0, "status");
+    assertThat(status.path("state").asText()).isEqualTo("STOPPED");
+    assertThat(status.path("EVALUATING").path("calls").asInt()).isOne();
+    assertThat(status.has("evaluation")).isFalse();
+    cli(3, "evaluate", artifact);
+    cli(3, "accept", artifact, sha("fake"));
+    git.refs(base, base);
+  }
+
+  @Test
+  void failedTestAndUnownedDirtyWorktreeNeverOpenGit() throws Exception {
+    String approval = approved();
+    git.bare("worktree", "add", "--detach", root.resolve("foreign").toString(), base);
+    Path other = Files.writeString(root.resolve("foreign/untracked"), "preserve");
+    var claim = Files.writeString(root.resolve("legacy.merge-claim"), "never remove");
+    cli(6, "run", approval);
+    assertThat(other).hasContent("preserve");
+    assertThat(claim).hasContent("never remove");
+    assertThat(calls.get()).isZero();
+    git.refs(base, base);
+  }
+
+  @Test
+  void sourceMovementAfterMergeObjectPreservesTarget() throws Exception {
+    accepted();
+    String commit = cli(0, "commit", artifact, ManagedGit.SOURCE, base).get("commit").asText();
+    probe =
+        phase -> {
+          if (phase.equals("MERGE_OBJECT")) git.bare("update-ref", "-d", ManagedGit.SOURCE, commit);
+        };
+    cli(6, "merge", commit, ManagedGit.SOURCE, ManagedGit.TARGET, base);
+    var status = cli(0, "status");
+    assertThat(status.path("outcome").asText()).isEqualTo("UNKNOWN");
+    cli(6, "reconcile", status.path("claim").asText());
+    assertThat(git.bare("rev-parse", ManagedGit.TARGET)).isEqualTo(base);
+  }
+
+  @Test
+  void changedFundingOrAuthorityCannotReuseDecision() throws Exception {
+    var approval = approved();
+    var a = host.author();
+    var alternate =
+        new Actor(
+            a.binding(),
+            a.subject(),
+            a.controller(),
+            a.runtime(),
+            a.lineage(),
+            a.destination(),
+            a.accountGeneration(),
+            "api",
+            a.certificate(),
+            1,
+            true,
+            true);
+    host = changed("author", alternate);
+    cli(3, "run", approval);
+    host = changed("author", a);
+    host = changed("epoch", 2);
+    cli(3, "run", approval);
+    assertThat(calls.get()).isZero();
+  }
+
+  @Test
+  void proposalOutOfBoundsNeverWrites() throws Exception {
+    replacement = "x".repeat(1025);
+    String approval = approved();
+    cli(6, "run", approval);
+    cli(6, "run", approval);
+    try (var paths = Files.list(root)) {
+      var output =
+          paths
+              .filter(dir -> dir.getFileName().toString().startsWith("work-"))
+              .findFirst()
+              .orElseThrow();
+      assertThat(output.resolve("note.txt")).hasContent("before");
+    }
+    git.refs(base, base);
   }
 }

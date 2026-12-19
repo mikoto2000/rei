@@ -18,6 +18,9 @@ public interface ImplementationHost {
 
   Registration current(ReadingRun selected);
 
+  /**
+   * Current purpose-specific decision. Revocation, narrower bounds or re-grant must advance epoch.
+   */
   boolean permits(ReadingRun selected, String purpose);
 
   record Actor(
