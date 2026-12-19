@@ -76,8 +76,9 @@ production の依存レポートで根拠を確認し、C-business に19辺、C-
 E に4辺を追加しました。処理本体の新しい結合を追加したものではなく、検出対象の拡張に伴う
 ベースラインの移行です。A / B の予算と、新規辺を拒否するゲートは維持しています。
 
-`PackageArchitectureTest`は既定テストにもfullにも含まれます。Java regression CIは専用ステップでも
-`ArchitectureGuardTest`と合わせて実行し、レポートをartifactに保存します。
+`PackageArchitectureTest`は既定テストにもfullにも含まれます。Java regression CIのWindows Aでは、
+full回帰の中で`PackageArchitectureTest`、`ArchitectureGuardTest`、`ArchitectureSourceReportTest`を実行します。
+この回帰で生成したアーキテクチャレポートをartifactに保存します。
 
 | ID | 監視対象 | 初期クラス辺数 |
 | --- | --- | --- |
