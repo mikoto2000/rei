@@ -435,7 +435,8 @@ public class RunService implements AutoCloseable {
   private RunStatus terminalStatus(AgentEvent event) {
     return switch (event.type()) {
       case AGENT_RUN_COMPLETED -> RunStatus.COMPLETED;
-      case AGENT_RUN_FAILED -> event.isRunCancellation() ? RunStatus.CANCELLED : RunStatus.FAILED;
+      case AGENT_RUN_FAILED ->
+          event.representsRunCancellation() ? RunStatus.CANCELLED : RunStatus.FAILED;
       case AGENT_RUN_CANCELLED -> RunStatus.CANCELLED;
       default -> null;
     };

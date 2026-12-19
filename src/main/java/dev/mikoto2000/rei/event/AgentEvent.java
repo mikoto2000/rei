@@ -122,7 +122,7 @@ public record AgentEvent(
   }
 
   /** Chat also reports cancellation through its legacy Run failure event. */
-  public boolean isRunCancellation() {
+  public boolean representsRunCancellation() {
     return type == AgentEventType.AGENT_RUN_CANCELLED
         || type == AgentEventType.AGENT_RUN_FAILED
             && payload instanceof AgentRunFailedPayload failed
