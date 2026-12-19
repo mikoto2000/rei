@@ -220,8 +220,9 @@ public class ReiApplication {
 
   /** れいの起動の起動要求を受け付け、実行を開始する。 */
   public static void main(String[] args) throws IOException {
-    if (dev.mikoto2000.rei.subagent.inventory.InventoryCommand.requested(args)) {
-      System.exit(dev.mikoto2000.rei.subagent.inventory.InventoryCommand.run(args, System.out));
+    var inventory = dev.mikoto2000.rei.subagent.SubAgentCommand.offlineInventory(args, System.out);
+    if (inventory.isPresent()) {
+      System.exit(inventory.getAsInt());
       return;
     }
     dev.mikoto2000.rei.launcher.BackendMode mode;
