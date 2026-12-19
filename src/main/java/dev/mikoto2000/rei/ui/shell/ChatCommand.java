@@ -167,6 +167,8 @@ public class ChatCommand implements Runnable {
     ChatExecutionResult result = executeChat.apply(String.join(" ", prompts));
     if (result.success()) {
       chatResponseNarrator.narrateIfCompleted(result.text());
+    } else if (result.failed()) {
+      chatResponseNarrator.recordFailedCommand();
     }
   }
 }

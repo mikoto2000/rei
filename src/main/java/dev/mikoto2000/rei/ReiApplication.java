@@ -107,6 +107,8 @@ public class ReiApplication {
   /** 音通知通知サービス。 */
   private final Runnable notifyCommandCompletion;
 
+  private final BooleanSupplier notifyRunFailure;
+
   /** チャット応答読み上げの案内。 */
   private final ChatResponseNarrator chatResponseNarrator;
 
@@ -180,6 +182,7 @@ public class ReiApplication {
     this.commandCompletionNotificationPolicy = commandCompletionNotificationPolicy;
     this.commandUserInputDisplayPolicy = commandUserInputDisplayPolicy;
     this.activeEmbeddings = () -> asyncVectorDocumentService.hasActiveEmbeddings();
+    this.notifyRunFailure = () -> soundNotificationService.notifyRunFailure();
     this.notifyCommandCompletion =
         () -> soundNotificationService.notify(COMMAND_COMPLETION_MESSAGE);
     this.chatResponseNarrator = chatResponseNarrator;
@@ -616,8 +619,10 @@ public class ReiApplication {
       command.setShellOutput(writer);
     var resume = cmd.getSubcommands().get("resume");
     if (resume != null
-        && resume.getCommand() instanceof dev.mikoto2000.rei.checkpoint.ResumeCommand command)
+        && resume.getCommand() instanceof dev.mikoto2000.rei.checkpoint.ResumeCommand command) {
       command.setShellOutput(writer);
+      command.setShellRunOutcome(ChatResponseNarrator::currentCommandOutcome);
+    }
     var approval = cmd.getSubcommands().get("approval");
     var timer = cmd.getSubcommands().get("timer");
     var dependency = cmd.getSubcommands().get("dependency");
@@ -641,8 +646,11 @@ public class ReiApplication {
         && timer.getCommand() instanceof dev.mikoto2000.rei.temporal.TimerCommand command)
       command.setShellOutput(writer);
     if (approval != null
-        && approval.getCommand() instanceof dev.mikoto2000.rei.core.policy.ApprovalCommand command)
+        && approval.getCommand()
+            instanceof dev.mikoto2000.rei.core.policy.ApprovalCommand command) {
       command.setShellOutput(writer);
+      command.setShellContinuationOutcome(ChatResponseNarrator::currentCommandOutcome);
+    }
     if (work != null
         && work.getCommand() instanceof dev.mikoto2000.rei.workcontext.WorkCommand command)
       command.setShellOutput(writer);
@@ -668,6 +676,12 @@ public class ReiApplication {
   protected void executeInterruptibly(
       CommandLine cmd, Terminal terminal, ExecutorService commandExecutor, String... args)
       throws IOException {
+    var outcome = new java.util.concurrent.atomic.AtomicReference<CommandRunOutcome>();
+    java.util.function.BiConsumer<
+            java.util.concurrent.CompletionStage<java.util.Optional<Boolean>>, Boolean>
+        observe =
+            (failure, announceFailure) ->
+                outcome.set(new CommandRunOutcome(failure, announceFailure));
     if (args.length > 0
         && ("llm".equals(args[0])
             || ("resume".equals(args[0]) && args.length == 1)
@@ -686,12 +700,16 @@ public class ReiApplication {
                 && cmd.getSubcommands().get("chat").getCommand()
                     instanceof dev.mikoto2000.rei.ui.shell.ChatCommand chat
                 && chat.acceptsAsynchronously()))) {
-      cmd.execute(args);
+      ChatResponseNarrator.executeShellCommand(() -> cmd.execute(args), observe);
+      finishCommandNotification(outcome.get(), false);
       return;
     }
     Attributes originalAttributes = terminal.enterRawMode();
     try {
-      var future = commandExecutor.submit(() -> executeWithOutputPolicy(cmd, args));
+      var future =
+          commandExecutor.submit(() ->
+              ChatResponseNarrator.executeShellCommand(
+                  () -> executeWithOutputPolicy(cmd, args), observe));
       try {
         boolean consoleExit =
             environment != null
@@ -722,12 +740,34 @@ public class ReiApplication {
       }
     } finally {
       terminal.setAttributes(originalAttributes);
-      if (!chatResponseNarrator.wasNarrated()
-          && commandCompletionNotificationPolicy.shouldNotify(args)) {
-        notifyCommandCompletion.run();
-      }
+      boolean completion =
+          !chatResponseNarrator.wasNarrated()
+              && commandCompletionNotificationPolicy.shouldNotify(args);
       chatResponseNarrator.reset();
+      finishCommandNotification(outcome.get(), completion);
     }
+  }
+
+  private record CommandRunOutcome(
+      java.util.concurrent.CompletionStage<java.util.Optional<Boolean>> failed,
+      boolean announceFailure) {}
+
+  private void finishCommandNotification(CommandRunOutcome outcome, boolean completion) {
+    if (outcome == null) {
+      if (completion) notifyCommandCompletion.run();
+      return;
+    }
+    java.util.function.Consumer<java.util.Optional<Boolean>> announce =
+        failed -> {
+          if (failed.isEmpty()) return;
+          if (failed.get()
+              && (!outcome.announceFailure() || notifyRunFailure.getAsBoolean()))
+            return;
+          if (completion) notifyCommandCompletion.run();
+        };
+    var settled = outcome.failed().toCompletableFuture();
+    if (completion && settled.isDone()) announce.accept(settled.getNow(java.util.Optional.empty()));
+    else settled.thenAcceptAsync(announce, Thread::startVirtualThread);
   }
 
   /** 依頼された操作を進めるため、付き出力判断基準を実行する。 */

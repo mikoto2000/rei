@@ -2,7 +2,12 @@ package dev.mikoto2000.rei.checkpoint;
 
 import dev.mikoto2000.rei.core.project.ProjectService;
 import dev.mikoto2000.rei.output.CommandOutput;
+import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionStage;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
@@ -35,10 +40,21 @@ public class ResumeCommand implements Callable<Integer> {
   @FunctionalInterface
   private interface ResumeFromShell {
     PersistentCheckpointService.ResumeResult resume(
-        String project, String task, java.util.function.Consumer<String> beforeSubmit);
+        String project,
+        String task,
+        Consumer<String> beforeSubmit,
+        BiConsumer<CompletionStage<Optional<Boolean>>, Boolean> observeFailure);
   }
 
   private final ResumeFromShell resumeFromShell;
+
+  private Supplier<BiConsumer<CompletionStage<Optional<Boolean>>, Boolean>> shellRunOutcome =
+      () -> null;
+
+  public void setShellRunOutcome(
+      Supplier<BiConsumer<CompletionStage<Optional<Boolean>>, Boolean>> observer) {
+    shellRunOutcome = observer;
+  }
 
   /** プロジェクト一覧。 */
   private final java.util.function.Supplier<String> currentProjectId;
@@ -139,7 +155,11 @@ public class ResumeCommand implements Callable<Integer> {
     this.findCheckpoint = (project, task) -> service.get(project, task);
     this.inspectCheckpoint = (project, task) -> service.inspect(project, task);
     this.abandonCheckpoint = (project, task) -> service.abandon(project, task);
-    this.resumeFromShell = (project, task, before) -> service.resumeForShell(project, task, before);
+    this.resumeFromShell =
+        (project, task, before, observe) ->
+            observe == null
+                ? service.resumeForShell(project, task, before)
+                : service.resumeForShell(project, task, before, observe);
     this.registeredProjects =
         () -> projects.registeredProjects().stream().map(p -> p.id()).toList();
     this.projectName =
@@ -265,7 +285,8 @@ public class ResumeCommand implements Callable<Integer> {
               selected[0] = true;
               selectSession.accept(sessionId);
             }
-          });
+          },
+          shellRunOutcome.get());
     } catch (RuntimeException | Error error) {
       if (selected[0]) {
         selectSession.accept(previousSession);

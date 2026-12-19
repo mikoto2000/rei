@@ -373,6 +373,101 @@ class PersistentCheckpointServiceTest {
         factory.getBeanProvider(dev.mikoto2000.rei.llm.ChatConnectionService.class));
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void voiceCheckpointFailureUsesTheSameAudioRouteAsNewShellInput(boolean tracked) {
+    var voiceOwner =
+        new AgentRunContext(
+            "voice-run",
+            "voice-session",
+            root,
+            "A",
+            AgentRunContext.RequestSource.SHELL,
+            AgentRunContext.Mode.EXCLUSIVE,
+            true);
+    service.start(voiceOwner, "voice request");
+    var task = service.activeParentTask(voiceOwner);
+    service.finish(voiceOwner, "FAILED");
+    var events = new AgentEventFactory(Clock.systemUTC());
+    var execution = org.mockito.Mockito.mock(ChatExecutionService.class);
+    org.mockito.Mockito.when(
+            execution.execute(
+                org.mockito.ArgumentMatchers.any(AgentRunContext.class),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any(
+                    dev.mikoto2000.rei.core.chat.UserInterventionQueue.class)))
+        .thenAnswer(call -> {
+          AgentRunContext context = call.getArgument(0);
+          assertTrue(context.voiceInput());
+          bus.publish(events.runFailed(context.runId(), null).withOwnership(context));
+          return dev.mikoto2000.rei.core.chat.ChatExecutionResult.failed("fixture failure");
+        });
+    var audio = org.mockito.Mockito.mock(java.util.concurrent.ExecutorService.class);
+    org.mockito.Mockito.doAnswer(
+            call -> {
+              queue.add(call.getArgument(0));
+              return null;
+            })
+        .when(audio)
+        .execute(org.mockito.ArgumentMatchers.any());
+    var playback = org.mockito.Mockito.mock(dev.mikoto2000.rei.voice.VoicePlaybackService.class);
+    org.mockito.Mockito.when(playback.enabledFor(org.mockito.ArgumentMatchers.any()))
+        .thenAnswer(call -> call.<AgentRunContext>getArgument(0).voiceInput());
+    var narrator =
+        org.mockito.Mockito.mock(dev.mikoto2000.rei.ui.shell.sound.ChatResponseNarrator.class);
+    factory.addBean("playback", playback);
+    var config = new dev.mikoto2000.rei.bootstrap.AgentRunConfiguration();
+    config.setVoicePlayback(
+        factory.getBeanProvider(dev.mikoto2000.rei.voice.VoicePlaybackService.class));
+    var inputs = config.conversationInputRouter(audio, execution, narrator, events, bus::publish);
+    factory.addBean("router", inputs);
+    var registry = new dev.mikoto2000.rei.application.run.RunRegistry(Clock.systemUTC());
+    try (var runs =
+        new dev.mikoto2000.rei.application.run.RunService(
+            registry,
+            bus,
+            events,
+            new dev.mikoto2000.rei.core.service.CommandCancellationService(),
+            inputs::cancelQueued)) {
+      if (tracked) {
+        factory.addBean("registry", registry);
+        factory.addBean("runs", runs);
+      }
+      config.shellConversations(
+          org.mockito.Mockito.mock(dev.mikoto2000.rei.core.project.ProjectService.class),
+          org.mockito.Mockito.mock(dev.mikoto2000.rei.application.session.SessionLifecycle.class),
+          inputs,
+          false,
+          tracked,
+          false,
+          factory.getBeanProvider(dev.mikoto2000.rei.application.run.RunRegistry.class),
+          factory.getBeanProvider(dev.mikoto2000.rei.application.run.RunService.class),
+          audio,
+          narrator);
+      var outcome = new java.util.concurrent.CompletableFuture<Boolean>();
+      var resumed =
+          service.resumeForShell(
+              "A",
+              task,
+              ignored -> {},
+              (failure, announceFailure) -> {
+                assertFalse(announceFailure);
+                failure.thenAccept(result -> outcome.complete(result.orElseThrow()));
+              });
+      assertFalse(outcome.isDone());
+      queue.removeFirst().run();
+      assertTrue(outcome.join());
+      if (tracked)
+        assertEquals(
+            dev.mikoto2000.rei.application.run.RunStatus.FAILED,
+            runs.get(resumed.runId()).status());
+      org.mockito.Mockito.verify(playback, org.mockito.Mockito.never())
+          .offer(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString());
+      org.mockito.Mockito.verifyNoInteractions(narrator);
+      assertTrue(queue.isEmpty());
+    }
+  }
+
   private static RunLlmConnection currentConnection() {
     var endpoint =
         new ResolvedLlmEndpoint(

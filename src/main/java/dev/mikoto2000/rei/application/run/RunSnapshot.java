@@ -45,4 +45,8 @@ public record RunSnapshot(
       RunFailure failure) {
     this(context, status, startedAt, completedAt, failure, null);
   }
+
+  public boolean hasChildOrigin() {
+    return childOrigin != null;
+  }
 }
