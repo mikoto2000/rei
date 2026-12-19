@@ -68,9 +68,26 @@ public class ImplementationRequestRepository {
   /** 期限や記録日時の判定に使う時刻の取得元。 */
   private final Clock clock;
 
+  private final DataSource source;
+
+  /** New owner and separate namespace. Never make a legacy request executable. */
+  public DataSource implementationEvents(dev.mikoto2000.rei.storage.ParentBoot boot) {
+    if (!boot.uses(source)) throw new IllegalArgumentException("Checkpoint owner required");
+    db.sql(
+            """
+            CREATE TABLE IF NOT EXISTS implementation_events(
+              id TEXT NOT NULL,seq INTEGER NOT NULL,rev INTEGER NOT NULL,project TEXT NOT NULL,session TEXT NOT NULL,
+              principal TEXT NOT NULL,state TEXT NOT NULL,slot TEXT UNIQUE,parent TEXT UNIQUE,authority TEXT UNIQUE,root TEXT UNIQUE,
+              evidence TEXT NOT NULL,previous TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(id,seq))
+            """)
+        .update();
+    return source;
+  }
+
   /** 指定された値や利用先を使って、ImplementationRequestRepositoryを初期化する。 */
   public ImplementationRequestRepository(
       @Qualifier("memoryConsolidationDataSource") DataSource source, Clock clock) {
+    this.source = source;
     db = JdbcClient.create(source);
     this.clock = clock;
     db.sql(

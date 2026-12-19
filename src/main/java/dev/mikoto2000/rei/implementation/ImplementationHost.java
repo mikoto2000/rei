@@ -1,0 +1,91 @@
+package dev.mikoto2000.rei.implementation;
+
+import static dev.mikoto2000.rei.implementation.Evidence.*;
+
+import dev.mikoto2000.rei.subagent.delegation.DelegationAdministration.ImplementationBinding;
+import dev.mikoto2000.rei.tooldelivery.ReadingRun;
+import java.util.Comparator;
+import java.util.List;
+
+/** Installed explicitly on an isolated test host. No production implementation or CLI override. */
+public interface ImplementationHost {
+  // Resolved from authoritative, monotonic registrations. All changes take the ParentBoot change
+  // fence.
+  Registration current(ReadingRun selected);
+
+  record Actor(
+      ImplementationBinding binding,
+      String subject,
+      String controller,
+      String runtime,
+      String lineage,
+      String destination,
+      String accountGeneration,
+      String funding,
+      String certificate,
+      int priority,
+      boolean freshReadOnly,
+      boolean permitted) {
+    public Actor {
+      java.util.Objects.requireNonNull(binding);
+    }
+  }
+
+  record Registration(
+      String project,
+      String session,
+      String projectRoot,
+      long epoch,
+      long expires,
+      String repo,
+      String identity,
+      String git,
+      String gitHash,
+      String protection,
+      String isolation,
+      boolean disposable,
+      boolean exclusive,
+      boolean protectedTarget,
+      String recipe,
+      String environment,
+      String requiredText,
+      String floor,
+      String rule,
+      String catalog,
+      Actor author,
+      List<Actor> evaluators) {
+    public Registration {
+      evaluators =
+          evaluators.stream()
+              .sorted(
+                  Comparator.comparingInt(Actor::priority).thenComparing(a -> a.binding().agent()))
+              .toList();
+    }
+
+    void verify(ReadingRun owner, long now) {
+      allowed(
+          project.equals(owner.projectId())
+              && session.equals(owner.conversationId())
+              && projectRoot.equals(owner.projectRoot().toString())
+              && epoch > 0
+              && expires > now
+              && !protectedTarget);
+      capable(
+          disposable
+              && exclusive
+              && identity != null
+              && !identity.isBlank()
+              && gitHash.matches("[0-9a-f]{64}")
+              && valid(protection)
+              && valid(isolation)
+              && valid(catalog)
+              && "literal-v1".equals(recipe)
+              && environment.matches("[0-9a-f]{64}")
+              && !requiredText.isBlank()
+              && requiredText.length() < 512
+              && evaluators.size() <= 16
+              && evaluators.stream().map(a -> a.binding().agent()).distinct().count()
+                  == evaluators.size());
+    }
+  }
+}
