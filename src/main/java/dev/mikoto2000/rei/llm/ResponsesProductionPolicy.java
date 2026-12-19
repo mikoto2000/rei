@@ -53,9 +53,16 @@ final class ResponsesProductionPolicy {
   /** Reapply the accepted request values without mutating the caller's authority or options. */
   static org.springframework.ai.openai.responses.OpenAiResponsesChatOptions requestOptions(
       org.springframework.ai.openai.responses.OpenAiResponsesChatOptions options) {
+    return requestOptions(options, null);
+  }
+
+  static org.springframework.ai.openai.responses.OpenAiResponsesChatOptions requestOptions(
+      org.springframework.ai.openai.responses.OpenAiResponsesChatOptions options,
+      ResolvedLlmEndpoint endpoint) {
+    boolean scoringNone = endpoint != null && ImportanceScoringPermit.permitsNone(options, endpoint);
     var include = options.getInclude();
     var metadata = options.getMetadata();
-    if (options.getReasoningEffort() != null && !"low".equals(options.getReasoningEffort())
+    if (options.getReasoningEffort() != null && !"low".equals(options.getReasoningEffort()) && !(scoringNone && "none".equals(options.getReasoningEffort()))
         || options.getServiceTier() != null && !"default".equals(options.getServiceTier())
         || metadata != null && !metadata.isEmpty()
         || options.getPromptCacheKey() != null
@@ -65,7 +72,7 @@ final class ResponsesProductionPolicy {
             && !include.equals(java.util.List.of("reasoning.encrypted_content")))
       throw new IllegalArgumentException(
           "Responses request differs from the supported OpenAI settings");
-    return options.mutate().reasoningEffort("low").serviceTier("default").build();
+    return options.mutate().reasoningEffort(scoringNone ? "none" : "low").serviceTier("default").build();
   }
 
   private static ResponsesConfigurationException unavailable() {

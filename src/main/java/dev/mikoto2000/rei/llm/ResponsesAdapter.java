@@ -355,7 +355,7 @@ final class ResponsesAdapter implements LlmProtocolAdapter, ChatModel {
     if (supplied != null && !(supplied instanceof OpenAiResponsesChatOptions))
       throw new IllegalArgumentException("Responses native options required");
     var options = supplied == null ? getOptions() : (OpenAiResponsesChatOptions) supplied;
-    if (production) options = ResponsesProductionPolicy.requestOptions(options);
+    if (production) options = ResponsesProductionPolicy.requestOptions(options, endpoint);
     if (acceptedConnection != null)
       ResponsesProfilePolicy.requireRequest(acceptedConnection, options);
     var include = options.getInclude();
