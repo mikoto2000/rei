@@ -61,6 +61,7 @@ public sealed interface AgentEventPayload
         FileSummaryStaleSkippedPayload,
         CheckpointSavedPayload,
         CheckpointLifecyclePayload,
+        CheckpointProtocolRepairedPayload,
         BackgroundProcessStartedPayload,
         BackgroundProcessCompletedPayload,
         BackgroundProcessFailedPayload,

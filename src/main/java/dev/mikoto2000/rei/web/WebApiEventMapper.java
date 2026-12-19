@@ -38,6 +38,7 @@ public final class WebApiEventMapper {
               MEMORY_RETRIEVAL_COMPLETED ->
               "sleepRunId preview processedTurns candidateCount memoryCount status";
           case APPLICATION_SHUTDOWN_STARTED -> "reason";
+          case CHECKPOINT_PROTOCOL_REPAIRED -> "omittedToolCalls";
           case CONTEXT_COMPRESSION_STARTED,
               CONTEXT_COMPRESSION_COMPLETED,
               CONTEXT_COMPRESSION_FAILED,
@@ -56,9 +57,10 @@ public final class WebApiEventMapper {
           case TOOL_STARTED -> "toolCallId toolName";
           case TOOL_COMPLETED -> "toolCallId toolName duration files bytes matches items";
           case TOOL_FAILED -> "toolCallId toolName error";
-          case LLM_REQUEST_STARTED -> "requestId feature";
-          case LLM_RESPONSE_FIRST_TOKEN, LLM_RESPONSE_COMPLETED -> "requestId durationMs";
-          case LLM_REQUEST_FAILED -> "requestId durationMs error";
+          case LLM_REQUEST_STARTED -> "requestId feature requestedModel";
+          case LLM_RESPONSE_FIRST_TOKEN -> "requestId durationMs";
+          case LLM_RESPONSE_COMPLETED -> "requestId durationMs model";
+          case LLM_REQUEST_FAILED -> "requestId durationMs error model";
           case SKILL_SELECTION_STARTED -> "selectionId";
           case SKILL_SELECTION_COMPLETED -> "selectionId explicitSkillNames implicitSkillNames";
           case SKILL_SELECTION_FAILED -> "selectionId error";

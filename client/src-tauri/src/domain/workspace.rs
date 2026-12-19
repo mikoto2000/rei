@@ -25,6 +25,12 @@ pub struct BackgroundReceipt {
     deny_unknown_fields
 )]
 pub enum WorkspaceOperation {
+    AutonomousPublished {
+        limit: i32,
+    },
+    AutonomousHistory {
+        limit: i32,
+    },
     AutonomousNotifications {
         limit: i32,
     },
@@ -37,7 +43,10 @@ pub enum WorkspaceOperation {
     AutonomousDraft {
         id: String,
     },
-    AutonomousGenerate,
+    AutonomousGenerate {
+        #[serde(default)]
+        web_search: bool,
+    },
     AutonomousEdit {
         id: String,
         expected_revision: i32,

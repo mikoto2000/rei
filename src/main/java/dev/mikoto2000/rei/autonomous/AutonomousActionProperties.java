@@ -19,6 +19,7 @@ public record AutonomousActionProperties(
   public record Bluesky(
       @DefaultValue("false") boolean enabled,
       @DefaultValue("true") boolean scheduledEnabled,
+      @DefaultValue("PT4M") Duration scheduledGenerationTimeout,
       @DefaultValue("0 0 12 * * *") String cron,
       @DefaultValue("") String zone,
       @DefaultValue("1") int maxDraftsPerDay,
@@ -27,7 +28,7 @@ public record AutonomousActionProperties(
       @DefaultValue("PT72H") Duration draftExpiration,
       @DefaultValue("3") int maxRegenerations,
       @DefaultValue("PT1H") Duration regenerationCooldown,
-      @DefaultValue("あなたは AI 秘書のれいです。公開許可された話題から投稿案を考えてください。話題がなければ SKIP を返してください。")
+      @DefaultValue("あなたは AI 秘書のれいです。会話や活動、必要な検索から投稿案を考えてください。公開せずドラフトに保存し、話題がなければ SKIP を返してください。")
           String systemPrompt) {
     @ConstructorBinding
     public Bluesky {
@@ -36,11 +37,42 @@ public record AutonomousActionProperties(
       if (!zone.isBlank()) ZoneId.of(zone);
       if (maxDraftsPerDay < 1 || maxPendingDrafts < 1 || maxRegenerations < 0)
         throw new IllegalArgumentException("Invalid autonomous draft limits");
+      requirePositive(scheduledGenerationTimeout);
+      if (scheduledGenerationTimeout.toMillis() == 0)
+        throw new IllegalArgumentException(
+            "Scheduled draft timeout must be at least one millisecond");
       requirePositive(cooldown);
       requirePositive(draftExpiration);
       requirePositive(regenerationCooldown);
       if (systemPrompt == null || systemPrompt.isBlank() || systemPrompt.length() > 16384)
         throw new IllegalArgumentException("Invalid autonomous system prompt");
+    }
+
+    public Bluesky(
+        boolean enabled,
+        boolean scheduledEnabled,
+        String cron,
+        String zone,
+        int maxDraftsPerDay,
+        int maxPendingDrafts,
+        Duration cooldown,
+        Duration draftExpiration,
+        int maxRegenerations,
+        Duration regenerationCooldown,
+        String systemPrompt) {
+      this(
+          enabled,
+          scheduledEnabled,
+          Duration.ofMinutes(4),
+          cron,
+          zone,
+          maxDraftsPerDay,
+          maxPendingDrafts,
+          cooldown,
+          draftExpiration,
+          maxRegenerations,
+          regenerationCooldown,
+          systemPrompt);
     }
 
     public Bluesky(
@@ -87,7 +119,7 @@ public record AutonomousActionProperties(
           Duration.ofHours(72),
           3,
           Duration.ofHours(1),
-          "あなたは AI 秘書のれいです。公開許可された話題から投稿案を考えてください。話題がなければ SKIP を返してください。");
+          "あなたは AI 秘書のれいです。会話や活動、必要な検索から投稿案を考えてください。公開せずドラフトに保存し、話題がなければ SKIP を返してください。");
     }
   }
 }

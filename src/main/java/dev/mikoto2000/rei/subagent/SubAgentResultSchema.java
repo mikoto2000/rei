@@ -71,6 +71,17 @@ public final class SubAgentResultSchema {
     this.json = node.toString();
   }
 
+  /** Compile already-read, confined configuration bytes with external references disabled. */
+  public static SubAgentResultSchema fromLocalDocument(byte[] bytes) {
+    try {
+      if (bytes.length > MAX_SCHEMA_BYTES) throw invalid();
+      var decoded = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes));
+      return new SubAgentResultSchema(new SubAgentResultParser().parse(decoded.toString()));
+    } catch (IOException | RuntimeException error) {
+      throw invalid();
+    }
+  }
+
   /** 保存された情報を読み込み、現在の処理で使える形にする。 */
   public static SubAgentResultSchema load(Path definition, String location) {
     try (InputStream stream = open(definition, location)) {

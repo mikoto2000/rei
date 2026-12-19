@@ -15,6 +15,7 @@ import picocli.CommandLine.Spec;
 @RegisterReflectionForBinding({
   AutonomousDraft.class,
   AutonomousDraftNotifications.Item.class,
+  AutonomousHistory.Opportunity.class,
   AutonomousPublicSources.Source.class,
   AutonomousGenerationService.Result.class
 })
@@ -23,6 +24,44 @@ import picocli.CommandLine.Spec;
     description = "自発投稿案の確認・編集・手動生成と公開用話題の管理",
     mixinStandardHelpOptions = true)
 public final class AutonomousCommand implements java.util.concurrent.Callable<Integer> {
+  /** Fixed first-argument choices shared by Shell completion and the lightweight CLI catalog. */
+  public static final class ActionCandidates
+      implements dev.mikoto2000.rei.application.cli.CliCatalog.FixedChoices {
+    @Override
+    public java.util.Iterator<String> iterator() {
+      return java.util.List.of(
+              "published",
+              "history",
+              "notifications",
+              "ack-notice",
+              "generate",
+              "drafts",
+              "draft",
+              "edit",
+              "regenerate",
+              "reject",
+              "hold",
+              "publish",
+              "reconcile",
+              "sources",
+              "source",
+              "add-source",
+              "edit-source",
+              "permit-source",
+              "revoke-source")
+          .iterator();
+    }
+  }
+
+  private java.util.function.Function<java.util.List<AutonomousDraft>, java.util.Optional<String>>
+      draftMenu;
+
+  public void setDraftMenu(
+      java.util.function.Function<java.util.List<AutonomousDraft>, java.util.Optional<String>>
+          menu) {
+    this.draftMenu = menu;
+  }
+
   private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
       new com.fasterxml.jackson.databind.ObjectMapper()
           .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule())
@@ -33,6 +72,7 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
   private final Supplier<AutonomousGenerationService> generation;
   private final Supplier<AutonomousPublicationService> publication;
   private final Supplier<AutonomousDraftNotifications> notifications;
+  private final Supplier<AutonomousHistory> history;
 
   @Spec picocli.CommandLine.Model.CommandSpec spec;
 
@@ -40,8 +80,9 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
       index = "0",
       arity = "0..1",
       defaultValue = "sources",
+      completionCandidates = ActionCandidates.class,
       paramLabel =
-          "notifications|ack-notice|generate|drafts|draft|edit|regenerate|reject|hold|publish|reconcile|sources|source|add-source|edit-source|permit-source|revoke-source")
+          "published|history|notifications|ack-notice|generate|drafts|draft|edit|regenerate|reject|hold|publish|reconcile|sources|source|add-source|edit-source|permit-source|revoke-source")
   String action;
 
   @Parameters(index = "1", arity = "0..1", paramLabel = "id")
@@ -58,6 +99,9 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
 
   @Option(names = "--public-use", description = "新規登録する本文を投稿案生成に利用してよいと明示する")
   boolean publicUse;
+
+  @Option(names = "--web-search", description = "generate で今回の投稿案生成に Web 検索を許可する")
+  boolean webSearch;
 
   @Option(names = "--limit", defaultValue = "20", description = "一覧の件数（1～200）")
   int limit;
@@ -78,7 +122,6 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
     this(sources, drafts, generation::getIfAvailable);
   }
 
-  @Autowired
   public AutonomousCommand(
       AutonomousPublicSources sources,
       AutonomousDraftStore drafts,
@@ -91,6 +134,23 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
         generation::getIfAvailable,
         publication::getIfAvailable,
         notifications::getIfAvailable);
+  }
+
+  @Autowired
+  public AutonomousCommand(
+      AutonomousPublicSources sources,
+      AutonomousDraftStore drafts,
+      ObjectProvider<AutonomousGenerationService> generation,
+      ObjectProvider<AutonomousPublicationService> publication,
+      ObjectProvider<AutonomousDraftNotifications> notifications,
+      ObjectProvider<AutonomousHistory> history) {
+    this(
+        sources,
+        drafts,
+        generation::getIfAvailable,
+        publication::getIfAvailable,
+        notifications::getIfAvailable,
+        history::getIfAvailable);
   }
 
   AutonomousCommand(
@@ -119,18 +179,32 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
       Supplier<AutonomousGenerationService> generation,
       Supplier<AutonomousPublicationService> publication,
       Supplier<AutonomousDraftNotifications> notifications) {
+    this(sources, drafts, generation, publication, notifications, () -> null);
+  }
+
+  AutonomousCommand(
+      AutonomousPublicSources sources,
+      AutonomousDraftStore drafts,
+      Supplier<AutonomousGenerationService> generation,
+      Supplier<AutonomousPublicationService> publication,
+      Supplier<AutonomousDraftNotifications> notifications,
+      Supplier<AutonomousHistory> history) {
     this.sources = sources;
     this.drafts = drafts;
     this.generation = generation;
     this.publication = publication;
     this.notifications = notifications;
+    this.history = history;
   }
 
   @Override
   public Integer call() {
     var out = spec.commandLine().getOut();
     try {
-      if (("ack-notice".equals(action) || "notifications".equals(action))
+      if (("ack-notice".equals(action)
+              || "notifications".equals(action)
+              || "published".equals(action)
+              || "history".equals(action))
           && (text != null || revision != null || reason != null || publicUse))
         throw new IllegalArgumentException("Notification operations do not change drafts");
       if (publicUse && !"add-source".equals(action))
@@ -139,8 +213,17 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
         throw new IllegalArgumentException("--reason is only valid for reject");
       if (text != null && ("publish".equals(action) || "reconcile".equals(action)))
         throw new IllegalArgumentException("Publication uses only the saved draft text");
+      if (webSearch && !"generate".equals(action))
+        throw new IllegalArgumentException("--web-search requires generate");
+      if ("publish".equals(action) && id == null) return publishFromMenu(out);
       Object result =
           switch (action) {
+            case "published", "history" -> {
+              if (id != null) throw new IllegalArgumentException("No ID for history listing");
+              yield "published".equals(action)
+                  ? history().published(limit)
+                  : history().considerations(limit);
+            }
             case "notifications" -> {
               if (id != null) throw new IllegalArgumentException("No ID for notification listing");
               yield notifications().listNotices(limit);
@@ -151,7 +234,7 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
               yield service == null
                   ? new AutonomousGenerationService.Result(
                       AutonomousGenerationService.Status.SKIPPED, "disabled", null)
-                  : service.manual();
+                  : webSearch ? service.manual(true) : service.manual();
             }
             case "sources" -> sources.list(limit);
             case "drafts" -> drafts.list(limit);
@@ -204,9 +287,49 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
     return id;
   }
 
+  private int publishFromMenu(java.io.PrintWriter out) throws java.io.IOException {
+    if (revision != null)
+      throw new IllegalArgumentException("A revision without a draft ID is invalid");
+    if (draftMenu == null) {
+      out.println("対話端末で /autonomous publish を実行するか、ID と --revision を指定してください。");
+      return 2;
+    }
+    var displayed =
+        drafts.list(limit).stream()
+            .filter(draft -> draft.state() == AutonomousDraft.State.PENDING_REVIEW)
+            .toList();
+    if (displayed.isEmpty()) {
+      out.println("公開を選択できるドラフトはありません。");
+      return 0;
+    }
+    var choice = draftMenu.apply(displayed);
+    if (choice.isEmpty()) {
+      out.println("公開せずにキャンセルしました。");
+      return 0;
+    }
+    var selected =
+        displayed.stream()
+            .filter(draft -> draft.id().equals(choice.get()))
+            .findFirst()
+            .orElseThrow(AutonomousConflictException::new);
+    var current = drafts.get(selected.id());
+    if (current.state() != AutonomousDraft.State.PENDING_REVIEW
+        || !current.content().equals(selected.content())
+        || !current.target().equals(selected.target())) throw new AutonomousConflictException();
+    var result = publication().publish(selected.id(), selected.content().revision(), "shell");
+    out.println(JSON.writeValueAsString(result));
+    return 0;
+  }
+
   private AutonomousDraftNotifications notifications() {
     var service = notifications.get();
     if (service == null) throw new IllegalStateException("Notifications are unavailable");
+    return service;
+  }
+
+  private AutonomousHistory history() {
+    var service = history.get();
+    if (service == null) throw new IllegalStateException("History is unavailable");
     return service;
   }
 

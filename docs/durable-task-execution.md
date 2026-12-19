@@ -57,6 +57,43 @@ LongRunBaselineTest は既存台帳について、中央の未処理範囲、再
 `ReviewAccessRecoveryTest` は Project・会話・Run の不一致での拒否、元レビューと参加者の不変、
 拒否後の新規レビュー開始、異なるProject・会話への再開拒否を実ツール境界で検証する。
 
+## リポジトリレビューの除外と自動継続
+
+`beginRepositoryReview` は `.worktrees`、`node_modules`、`target`、`.rei` を
+ルートと入れ子の両方で既定除外する。`excludes` の指定は既定値への追加であり、
+`review/**` や空リストを渡しても既定除外を解除しない。WORKTREE と COMMIT の
+両モードで除外理由を Snapshot に残し、WORKTREE では除外ディレクトリに降りない。
+保存済み Snapshot の対象集合は変更しない。
+
+モデルが暫定回答または空応答で終了しようとしても、現在の Run に未完了レビューが
+あれば、通常実行・チェックポイント再開とも同じ Run 内で自動継続する。
+継続プロンプトは現在の Run の Task ID と保存済み状態を渡し、
+`reviewTaskStatus` → `scanReviewSnapshot`（SEALED まで）→
+`readNextReviewWorkItems` / `readNextReviewWorkItem` → `submitReviewWorkItem`
+へ戻す。旧形式のレビューは既存の範囲取得・評価登録手順を続ける。
+報告書の保存や自然文の完了宣言だけでは完了と判定せず、確定済み評価を保持する。
+
+自動継続は既存の権限内で実行し、呼び出し・トークン・再計画予算を補充しない。
+取消、通信障害、予算超過、繰り返す停滞は引き続き停止する。
+`RepositoryReviewEntryTest` と `ReviewModelBoundaryTest` が、追加除外指定、入れ子、
+両 Snapshot モード、通常実行・再開・空応答からの実ツールによる完了を検証する。
+
+未完了回答からの継続中は、ホストが台帳から次の工程を選ぶ。列挙中は
+`scanReviewSnapshot`、未取得作業は `readNextReviewWorkItem(s)`、取得済みで未評価の
+作業は `submitReviewWorkItem` と必要時の同一作業再読込にツールを絞る。
+対応する OpenAI リクエストでは `tool_choice=required` を指定し、文章だけの再終了や
+`setReviewToolProfile` の反復を防ぐ。全作業の完了後は元のツールと選択設定に戻る。
+この制御は既存の承認済みツールの範囲で行い、予算を補充しない。
+
+`ReviewModelBoundaryTest` は複数作業を順に完了する間の工程別ツール制限、
+無関係な操作の除外、完了後の復元を検証する。ローカル HTTP サーバー経由でも
+実際の送信リクエストのツール定義と `tool_choice` を確認する。
+
+復旧指示の `rei.reviewRecoveryGuidance` は、モデルメッセージの検証・保存で扱う
+既知の真偽値メタデータとして登録する。推論承認前の入力凍結でも指示を保持し、
+不明なメタデータや不正な型の拒否は維持する。Codec、推論承認の入力凍結・承認消費、
+レビュー継続のHTTPテストでこの境界を検証する。
+
 ## データモデル
 
 同じ管理 SQLite 内に追加し、既存テーブルの読み取り・再開を維持する。

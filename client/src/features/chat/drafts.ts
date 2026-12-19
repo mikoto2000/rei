@@ -2,12 +2,12 @@ import type { RunMode } from "../../entities/models";
 
 export type Draft = {
   message: string;
-  mode: RunMode | "INTERVENTION";
+  mode: RunMode | "AUTO" | "INTERVENTION";
   targetRun: string;
 };
 
 export const emptyDraft: Draft = {
   message: "",
-  mode: "EXCLUSIVE",
+  mode: "AUTO",
   targetRun: "",
 };

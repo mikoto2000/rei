@@ -98,12 +98,14 @@ public final class DotController {
   /** 指定された対象の情報を、呼び出し元が参照できる形で返す。 */
   @GetMapping("/{id}")
   public Map<String, Object> get(@PathVariable String projectId, @PathVariable String id) {
+    service.requirePolling(projectId, id);
     return resumes.status(projectId, id);
   }
 
   /** Web APIによる操作で用いる結果を返す。 */
   @GetMapping("/{id}/result")
   public Map<String, Object> result(@PathVariable String projectId, @PathVariable String id) {
+    service.requirePolling(projectId, id);
     return service.result(projectId, id);
   }
 
@@ -139,6 +141,7 @@ public final class DotController {
   @PostMapping("/{id}/verify")
   public Map<String, Object> verify(
       @PathVariable String projectId, @PathVariable String id, @RequestBody ReviewRequest request) {
+    service.requirePolling(projectId, id);
     return resumes.verify(projectId, id, request.payload());
   }
 
@@ -146,6 +149,7 @@ public final class DotController {
   @PostMapping("/{id}/resume")
   public Map<String, Object> resume(
       @PathVariable String projectId, @PathVariable String id, @RequestBody ResumeRequest request) {
+    service.requirePolling(projectId, id);
     return resumes.resume(
         projectId, id, Collections.singletonMap("confirmed", request.confirmed()));
   }
@@ -153,6 +157,7 @@ public final class DotController {
   /** 対象の実行をキャンセルする。 */
   @PostMapping("/{id}/cancel")
   public Map<String, Object> cancel(@PathVariable String projectId, @PathVariable String id) {
+    service.requirePolling(projectId, id);
     return service.cancel(projectId, id);
   }
 }

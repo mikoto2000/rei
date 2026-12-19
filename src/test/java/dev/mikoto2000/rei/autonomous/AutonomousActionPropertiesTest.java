@@ -30,10 +30,11 @@ class AutonomousActionPropertiesTest {
     assertThat(settings.bluesky().cooldown()).isEqualTo(Duration.ofHours(1));
     assertThat(settings.bluesky().draftExpiration()).isEqualTo(Duration.ofHours(72));
     assertThat(settings.bluesky().maxRegenerations()).isEqualTo(3);
+    assertThat(settings.bluesky().scheduledGenerationTimeout()).isEqualTo(Duration.ofMinutes(4));
   }
 
   @Test
-  void frequencyDoesNotChangeDailyLimitAndPromptIsConfigurable() {
+  void frequencyDoesNotChangeDailyLimitAndPromptAndScheduledTimeoutAreConfigurable() {
     var settings =
         bind(
             Map.of(
@@ -41,10 +42,13 @@ class AutonomousActionPropertiesTest {
                 "0 */10 * * * *",
                 "rei.autonomous-action.bluesky.system-prompt",
                 "custom",
+                "rei.autonomous-action.bluesky.scheduled-generation-timeout",
+                "6m",
                 "rei.autonomous-action.bluesky.zone",
                 "Asia/Tokyo"));
     assertThat(settings.bluesky().maxDraftsPerDay()).isEqualTo(1);
     assertThat(settings.bluesky().systemPrompt()).isEqualTo("custom");
+    assertThat(settings.bluesky().scheduledGenerationTimeout()).isEqualTo(Duration.ofMinutes(6));
     assertThat(settings.bluesky().zone()).isEqualTo("Asia/Tokyo");
   }
 
@@ -57,7 +61,8 @@ class AutonomousActionPropertiesTest {
     "cooldown,PT0S",
     "draft-expiration,-PT1H",
     "max-regenerations,-1",
-    "regeneration-cooldown,PT0S"
+    "regeneration-cooldown,PT0S",
+    "scheduled-generation-timeout,0s"
   })
   void invalidSettingsFailEvenWhileFeatureIsDisabled(String key, String value) {
     assertThatThrownBy(() -> bind(Map.of("rei.autonomous-action.bluesky." + key, value)))

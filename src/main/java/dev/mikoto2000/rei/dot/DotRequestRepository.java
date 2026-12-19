@@ -28,13 +28,38 @@ import java.util.UUID;
  */
 public class DotRequestRepository {
   /** データベースへのアクセス。 */
-  private final StorageDatabase db;
+  final StorageDatabase db;
+
+  interface JobWork<T> {
+    T run(Connection c) throws SQLException;
+  }
+
+  <T> T inspect(JobWork<T> work) {
+    return read(work::run);
+  }
+
+  <T> T transaction(JobWork<T> work) {
+    return db.transaction(work::run);
+  }
+
+  <T> T fenced(
+      dev.mikoto2000.rei.toolcontract.ParentCommands.DotInstallation boot,
+      java.util.function.Supplier<T> action) {
+    return boot.dotFence(() -> {
+      DotJob.require(db.ownsInstallation(boot));
+      return action.get();
+    });
+  }
+
+  static String digest(String value) {
+    return dev.mikoto2000.rei.conversation.ConversationAdmissionStore.hash(value);
+  }
 
   /** 期限や記録日時の判定に使う時刻の取得元。 */
-  private final Clock clock;
+  final Clock clock;
 
   /** 利用者の状態表示において、親利用可能に該当するか判定する。 */
-  private static boolean parentAvailable(Connection c, Owner owner) throws SQLException {
+  static boolean parentAvailable(Connection c, Owner owner) throws SQLException {
     if (owner.run() == null) return true;
     return count(
             c,
@@ -53,6 +78,72 @@ public class DotRequestRepository {
   }
 
   /** 活動中上限／実行待ち上限。 */
+  record Delivery(
+      String generation,
+      String receipt,
+      String member,
+      String role,
+      String definition,
+      String epoch) {}
+
+  // Bound only around repository operations by the selected Host. Never set for MCP or the model.
+  private static final ScopedValue<String> HOST = ScopedValue.newInstance();
+
+  static <T> T hosted(String id, java.util.function.Supplier<T> work) {
+    return ScopedValue.where(HOST, id).call(work::get);
+  }
+
+  static boolean managed(String id) {
+    return HOST.isBound() && HOST.get().equals(id);
+  }
+
+  boolean hostRequest(String project, String id) {
+    return read(c ->
+        count(
+                c,
+                "SELECT count(*) FROM dot_requests WHERE id=? AND project=? AND delivery='HOST'",
+                id,
+                project)
+            == 1);
+  }
+
+  String fixedReceipt(String id) {
+    return inspect(c -> {
+      try (var st = c.prepareStatement("SELECT receipt FROM dot_members WHERE request=?")) {
+        st.setString(1, id);
+        try (var row = st.executeQuery()) {
+          DotJob.require(row.next());
+          return row.getString(1);
+        }
+      }
+    });
+  }
+
+  private final Path directory;
+
+  // A POLL-only repository must reject reuse even without a live ParentBoot.
+  private void deliveryFence(String id, String run, boolean reserve) {
+    var keys = new java.util.ArrayList<String>();
+    keys.add(DotJob.hash("request", id));
+    if (run != null) keys.add(DotJob.hash("run", run));
+    for (var key : keys) {
+      var marker = directory.resolve(".dot-host-" + key);
+      if (!java.nio.file.Files.notExists(marker, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        throw new DotException("REQUEST_CONFLICT");
+      if (reserve) {
+        try (var channel =
+            java.nio.channels.FileChannel.open(
+                marker,
+                java.nio.file.StandardOpenOption.CREATE_NEW,
+                java.nio.file.StandardOpenOption.WRITE)) {
+          channel.force(true);
+        } catch (java.io.IOException unavailable) {
+          throw new DotException("REQUEST_CONFLICT");
+        }
+      }
+    }
+  }
+
   private int activeLimit = 2, queueLimit = 8;
 
   /** 利用権／結果保持期間／要求保持期間。 */
@@ -62,6 +153,7 @@ public class DotRequestRepository {
 
   /** 指定された値や利用先を使って、DotRequestRepositoryを初期化する。 */
   public DotRequestRepository(Path root, Clock clock) {
+    directory = root.toAbsolutePath().normalize();
     db = new StorageDatabase(root);
     this.clock = clock;
   }
@@ -102,7 +194,7 @@ public class DotRequestRepository {
       String validation) {}
 
   /** 利用者の状態表示で用いる保存・受け渡しに使うJSON変換を返す。 */
-  private static String json(Object value) {
+  static String json(Object value) {
     try {
       return StorageDatabase.JSON.writeValueAsString(value);
     } catch (Exception e) {
@@ -111,7 +203,7 @@ public class DotRequestRepository {
   }
 
   /** 利用者の状態表示で用いる文書を返す。 */
-  private static Map<String, Object> document(String text) {
+  static Map<String, Object> document(String text) {
     try {
       return text == null
           ? Map.of()
@@ -122,7 +214,7 @@ public class DotRequestRepository {
   }
 
   /** 指定された変更を、管理中の情報へ反映する。 */
-  private static int update(Connection c, String sql, Object... values) throws SQLException {
+  static int update(Connection c, String sql, Object... values) throws SQLException {
     try (var s = c.prepareStatement(sql)) {
       for (int i = 0; i < values.length; i++) s.setObject(i + 1, values[i]);
       return s.executeUpdate();
@@ -130,7 +222,7 @@ public class DotRequestRepository {
   }
 
   /** 対象の規模を判断するため、状態表示要求保存と検索の窓口を数える。 */
-  private static long count(Connection c, String sql, Object... values) throws SQLException {
+  static long count(Connection c, String sql, Object... values) throws SQLException {
     try (var s = c.prepareStatement(sql)) {
       for (int i = 0; i < values.length; i++) s.setObject(i + 1, values[i]);
       try (var r = s.executeQuery()) {
@@ -141,12 +233,16 @@ public class DotRequestRepository {
   }
 
   /** 利用者の状態表示で用いる所有者を返す。 */
-  private static Owner owner(Connection c, String project, String id) throws SQLException {
-    try (var s = c.prepareStatement("SELECT * FROM dot_requests WHERE id=? AND project=?")) {
+  static Owner owner(Connection c, String project, String id) throws SQLException {
+    try (var s =
+        c.prepareStatement(
+            "SELECT *,EXISTS(SELECT 1 FROM dot_members WHERE request=dot_requests.id) AS fixed FROM dot_requests WHERE id=? AND project=?")) {
       s.setString(1, id);
       s.setString(2, project);
       try (var r = s.executeQuery()) {
-        if (!r.next()) throw new DotException("NOT_FOUND");
+        if (!r.next()
+            || !(managed(id) ? "HOST" : "POLL").equals(r.getString("delivery"))
+            || managed(id) != r.getBoolean("fixed")) throw new DotException("NOT_FOUND");
         return new Owner(
             id,
             project,
@@ -182,7 +278,9 @@ public class DotRequestRepository {
   /** 利用者の状態表示で用いるプロジェクトを返す。 */
   public Optional<String> project(String id) {
     return read(c -> {
-      try (var s = c.prepareStatement("SELECT project FROM dot_requests WHERE id=?")) {
+      try (var s =
+          c.prepareStatement(
+              "SELECT project FROM dot_requests WHERE id=? AND delivery='POLL' AND NOT EXISTS(SELECT 1 FROM dot_members WHERE request=dot_requests.id)")) {
         s.setString(1, id);
         try (var r = s.executeQuery()) {
           return r.next() ? Optional.of(r.getString(1)) : Optional.empty();
@@ -192,7 +290,7 @@ public class DotRequestRepository {
   }
 
   /** 利用者の状態表示に関する監査記録を処理する。 */
-  private void audit(
+  void audit(
       Connection c, String id, String project, String actor, String operation, String outcome)
       throws SQLException {
     update(
@@ -235,6 +333,21 @@ public class DotRequestRepository {
       Map<String, Object> publication,
       Duration timeout,
       String requestId) {
+    return create(project, session, run, root, publication, timeout, requestId, null, null);
+  }
+
+  Map<String, Object> create(
+      String project,
+      String session,
+      String run,
+      String root,
+      Map<String, Object> publication,
+      Duration timeout,
+      String requestId,
+      Delivery delivery,
+      DotHost selected) {
+    DotJob.require((selected != null) == (delivery != null));
+    if ((delivery != null) != managed(requestId)) throw new DotException("REQUEST_CONFLICT");
     if (timeout == null
         || timeout.compareTo(Duration.ofSeconds(1)) < 0
         || timeout.compareTo(Duration.ofHours(24)) > 0) throw new DotException("INVALID_ARGUMENT");
@@ -246,14 +359,19 @@ public class DotRequestRepository {
     String fingerprint =
         dev.mikoto2000.rei.conversation.ConversationAdmissionStore.hash(
             json(Arrays.asList(project, session, run, root, publication, timeout.toMillis())));
+    String creation =
+        delivery == null
+            ? fingerprint
+            : dev.mikoto2000.rei.conversation.ConversationAdmissionStore.hash(
+                json(List.of(id, fingerprint, delivery)));
     return db.transaction(c -> {
+      if (delivery == null) deliveryFence(id, run, false);
       try (var query =
           c.prepareStatement("SELECT project,creation_fingerprint FROM dot_requests WHERE id=?")) {
         query.setString(1, id);
         try (var existing = query.executeQuery()) {
           if (existing.next()) {
-            if (!project.equals(existing.getString(1))
-                || !fingerprint.equals(existing.getString(2)))
+            if (!project.equals(existing.getString(1)) || !creation.equals(existing.getString(2)))
               throw new DotException("REQUEST_CONFLICT");
             audit(c, id, project, "human", "CREATE", "REPLAYED");
             return get(c, project, id);
@@ -270,8 +388,8 @@ public class DotRequestRepository {
       update(
           c,
           "INSERT INTO"
-              + " dot_requests(id,project,session,run,root,publication,status,created,expires,published,creation_fingerprint)"
-              + " VALUES(?,?,?,?,?,?,'PENDING',?,?,?,?)",
+              + " dot_requests(id,project,session,run,root,publication,status,created,expires,published,creation_fingerprint,delivery)"
+              + " VALUES(?,?,?,?,?,?,'PENDING',?,?,?,?,?)",
           id,
           project,
           session,
@@ -281,7 +399,22 @@ public class DotRequestRepository {
           clock.millis(),
           clock.instant().plus(timeout).toEpochMilli(),
           run == null ? 1 : 0,
-          fingerprint);
+          creation,
+          delivery == null ? "POLL" : "HOST");
+      if (delivery != null) {
+        update(
+            c,
+            "INSERT INTO dot_members(request,generation,receipt,member,role,ordinal,definition,epoch) VALUES(?,?,?,?,?,0,?,?)",
+            id,
+            delivery.generation(),
+            delivery.receipt(),
+            delivery.member(),
+            delivery.role(),
+            delivery.definition(),
+            delivery.epoch());
+        deliveryFence(id, run, true);
+        selected.origin(owner(c, project, id), delivery.receipt());
+      }
       audit(c, id, project, run == null ? "human" : "parent-llm", "CREATE", "PENDING");
       return get(c, project, id);
     });
@@ -313,7 +446,7 @@ public class DotRequestRepository {
           c.prepareStatement(
               """
               SELECT id,project,publication,status,created,expires FROM dot_requests
-              WHERE project IN (SELECT value FROM json_each(?))
+              WHERE project IN (SELECT value FROM json_each(?)) AND delivery='POLL' AND NOT EXISTS(SELECT 1 FROM dot_members WHERE request=dot_requests.id)
                 AND status=? AND id>? AND publication IS NOT NULL AND published=1
               ORDER BY id LIMIT ?
               """)) {
@@ -378,8 +511,15 @@ public class DotRequestRepository {
   /** 対象を処理する担当を決めるため、状態表示要求保存と検索の窓口の利用権を確保する。 */
   public Map<String, Object> claim(String project, String id, String claim) {
     maintain();
+    return claim(project, id, claim, 0, null);
+  }
+
+  Map<String, Object> claim(String project, String id, String claim, long revision, Runnable seal) {
+    DotJob.require(managed(id) == (seal != null));
+
     return db.transaction(c -> {
       var o = owner(c, project, id);
+      if (seal == null) deliveryFence(id, o.run(), false);
       try (var s = c.prepareStatement("SELECT claim,claim_json FROM dot_requests WHERE id=?")) {
         s.setString(1, id);
         try (var r = s.executeQuery()) {
@@ -388,8 +528,12 @@ public class DotRequestRepository {
           if (r.getString(1) != null) throw new DotException("CLAIM_CONFLICT");
         }
       }
-      if (count(c, "SELECT count(*) FROM dot_requests WHERE id=? AND published=1", id) != 1)
-        throw new DotException("NOT_FOUND");
+      if (count(
+              c,
+              "SELECT count(*) FROM dot_requests WHERE id=? AND published=?",
+              id,
+              managed(id) ? 2 : 1)
+          != 1) throw new DotException("NOT_FOUND");
       if (!parentAvailable(c, o)) throw new DotException("PARENT_NOT_WAITING");
       if (!o.status().equals("PENDING") || o.expires() <= clock.millis())
         throw new DotException("REQUEST_NOT_PENDING");
@@ -420,7 +564,20 @@ public class DotRequestRepository {
               deadline,
               id)
           != 1) throw new DotException("CLAIM_CONFLICT");
-      audit(c, id, project, "local-mcp", "CLAIM", "CLAIMED");
+      audit(c, id, project, managed(id) ? "rei-dot" : "local-mcp", "CLAIM", "CLAIMED");
+      if (seal != null) {
+        DotJob.require(
+            revision > 0
+                && update(
+                        c,
+                        "UPDATE dot_members SET checkpoint=? WHERE request=? AND receipt=? AND stopped=0 AND checkpoint IS NULL",
+                        revision,
+                        id,
+                        claim)
+                    == 1);
+        // Write the independent fence last, still before SQL commit and publication.
+        seal.run();
+      }
       return response;
     });
   }
@@ -433,16 +590,31 @@ public class DotRequestRepository {
       String submission,
       Map<String, Object> result,
       String fingerprint) {
+    return submit(project, id, claim, submission, result, fingerprint, null, null);
+  }
+
+  Map<String, Object> submit(
+      String project,
+      String id,
+      String claim,
+      String submission,
+      Map<String, Object> result,
+      String fingerprint,
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Projection output,
+      String proof) {
+    if ((output != null) != managed(id)) throw new DotException("CLAIM_MISMATCH");
     maintain();
     return db.transaction(c -> {
       var o = owner(c, project, id);
       try (var s =
           c.prepareStatement(
-              "SELECT submission,fingerprint,receipt FROM dot_receipts WHERE request=?")) {
+              "SELECT submission,fingerprint,receipt,result FROM dot_receipts WHERE request=?")) {
         s.setString(1, id);
         try (var r = s.executeQuery()) {
           if (r.next()) {
-            if (submission.equals(r.getString(1)) && fingerprint.equals(r.getString(2)))
+            if (submission.equals(r.getString(1))
+                && fingerprint.equals(r.getString(2))
+                && (output == null || json(result).equals(r.getString(4))))
               return document(r.getString(3));
             throw new DotException("SUBMISSION_CONFLICT");
           }
@@ -461,6 +633,18 @@ public class DotRequestRepository {
         throw new DotException("LATE_RESULT");
       if (count(c, "SELECT count(*) FROM dot_receipts WHERE submission=?", submission) > 0)
         throw new DotException("SUBMISSION_CONFLICT");
+      if (output != null
+          && update(
+                  c,
+                  "UPDATE dot_members SET admission=?,child=?,response=?,digest=?,proof=? WHERE request=? AND receipt=? AND stopped=0 AND proof IS NULL",
+                  output.receipt(),
+                  output.child(),
+                  output.reference(),
+                  output.digest(),
+                  proof,
+                  id,
+                  claim)
+              != 1) throw new DotException("LATE_RESULT");
       var receipt =
           Map.<String, Object>of(
               "schema_version",
@@ -497,7 +681,7 @@ public class DotRequestRepository {
           "UPDATE dot_requests SET status='RESULT_RECEIVED',validation='PENDING_REVIEW' WHERE"
               + " id=?",
           id);
-      audit(c, id, project, "local-mcp", "RESULT_SUBMIT", "PERSISTED");
+      audit(c, id, project, managed(id) ? "rei-dot" : "local-mcp", "RESULT_SUBMIT", "PERSISTED");
       return receipt;
     });
   }
@@ -548,7 +732,7 @@ public class DotRequestRepository {
     return read(c ->
         count(
                 c,
-                "SELECT count(*) FROM dot_requests WHERE id=? AND project=? AND published=1",
+                "SELECT count(*) FROM dot_requests WHERE id=? AND project=? AND published=1 AND delivery='POLL' AND NOT EXISTS(SELECT 1 FROM dot_members WHERE request=dot_requests.id)",
                 id,
                 project)
             == 1);
@@ -591,7 +775,12 @@ public class DotRequestRepository {
       var o = owner(c, project, id);
       if (o.task() == null || o.dependency() == null || !o.status().equals("PENDING"))
         throw new DotException("ADMISSION_UNKNOWN");
-      update(c, "UPDATE dot_requests SET published=1 WHERE id=? AND project=?", id, project);
+      update(
+          c,
+          "UPDATE dot_requests SET published=? WHERE id=? AND project=? AND published=0",
+          managed(id) ? 2 : 1,
+          id,
+          project);
       audit(c, id, project, "parent-llm", "WAIT", "PUBLISHED");
       return null;
     });
@@ -632,11 +821,11 @@ public class DotRequestRepository {
           c, "UPDATE dot_requests SET status='EXPIRED' WHERE status='PENDING' AND expires<=?", now);
       update(
           c,
-          "UPDATE dot_receipts SET result=NULL WHERE received<=?",
+          "UPDATE dot_receipts SET result=NULL WHERE result IS NOT NULL AND received<=?",
           now - resultRetention.toMillis());
       update(
           c,
-          "UPDATE dot_requests SET publication=NULL,review_note=NULL WHERE created<=?",
+          "UPDATE dot_requests SET publication=NULL,review_note=NULL WHERE (publication IS NOT NULL OR review_note IS NOT NULL) AND created<=?",
           now - requestRetention.toMillis());
       update(c, "DELETE FROM dot_audit WHERE created<=?", now - requestRetention.toMillis());
       return null;
@@ -646,6 +835,17 @@ public class DotRequestRepository {
   /** 利用者の状態表示で用いるレビューを返す。 */
   public Map<String, Object> review(
       String project, String id, String status, List<Integer> satisfied, String note) {
+    return review(project, id, status, satisfied, note, null);
+  }
+
+  Map<String, Object> review(
+      String project,
+      String id,
+      String status,
+      List<Integer> satisfied,
+      String note,
+      DotReviews.Change change) {
+    DotJob.require(managed(id) == (change != null));
     maintain();
     return db.transaction(c -> {
       var o = owner(c, project, id);
@@ -668,9 +868,25 @@ public class DotRequestRepository {
           "UPDATE dot_requests SET status=?,validation=?,review_note=? WHERE id=?",
           status,
           status,
-          json(Map.of("note", safe, "satisfied", satisfied)),
+          json(
+              change == null
+                  ? Map.of("note", safe, "satisfied", satisfied)
+                  : Map.of("note", safe, "satisfied", satisfied, "history", change.history())),
           id);
+      if (change != null) {
+        DotJob.require(
+            parentAvailable(c, o)
+                && o.expires() > clock.millis()
+                && update(
+                        c,
+                        "UPDATE dot_members SET reviewed=? WHERE request=? AND stopped=0 AND proof IS NOT NULL AND adopted IS NULL AND reviewed IS ?",
+                        change.key(),
+                        id,
+                        change.expected())
+                    == 1);
+      }
       audit(c, id, project, "human", "VERIFY", status);
+      if (change != null) change.seal().run();
       return get(c, project, id);
     });
   }
@@ -793,7 +1009,7 @@ public class DotRequestRepository {
           c.prepareStatement(
               "SELECT q.id,q.status,q.validation,q.publication,q.created,q.expires,i.status AS"
                   + " resume_status FROM dot_requests q LEFT JOIN dot_resume_intents i ON"
-                  + " q.id=i.request WHERE q.project=? AND q.status IN"
+                  + " q.id=i.request WHERE q.project=? AND q.delivery='POLL' AND NOT EXISTS(SELECT 1 FROM dot_members WHERE request=q.id) AND q.status IN"
                   + " ('PENDING','CLAIMED','RESULT_RECEIVED','UNKNOWN') ORDER BY q.created,q.id"
                   + " LIMIT 20")) {
         q.setString(1, project);

@@ -12,6 +12,8 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.messages.part.OpaquePayload;
 import org.springframework.ai.chat.messages.part.ReasoningPart;
 import org.springframework.ai.chat.messages.part.TextPart;
@@ -455,7 +457,7 @@ class ApprovalProtocolHistoryTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-  void oversizedContinuationsDoNotPublishPayloadReferences(boolean oversizedHistory) {
+  void oversizedContinuationsDoNotPublishPayloadReferences(boolean oversizedDocument) {
     var source = new org.sqlite.SQLiteDataSource();
     source.setUrl("jdbc:sqlite:" + directory.resolve("capacity.db"));
     var owner = new AgentRunContext("run", "session", directory, "project");
@@ -467,11 +469,10 @@ class ApprovalProtocolHistoryTest {
                     dev.mikoto2000.rei.modelmessage.ModelTokenUsage.METADATA_KEY,
                     new dev.mikoto2000.rei.modelmessage.ModelTokenUsage(1L, 1L, 2L, null, null)))
             .build();
-    var history =
-        java.util.Collections.<org.springframework.ai.chat.messages.Message>nCopies(
-            oversizedHistory ? 257 : 1, message);
+    List<Message> history =
+        oversizedDocument ? List.of(new UserMessage("x".repeat(1_048_577))) : List.of(message);
     var calls =
-        java.util.stream.IntStream.range(0, oversizedHistory ? 1 : 33)
+        java.util.stream.IntStream.range(0, oversizedDocument ? 1 : 33)
             .mapToObj(index ->
                 new AssistantMessage.ToolCall("call-" + index, "function", "fixture", "{}"))
             .toList();
