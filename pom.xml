@@ -37,7 +37,7 @@
 		<test.excludedGroups>integration | e2e | live</test.excludedGroups>
 		<test.groups></test.groups>
 		<test.dataDirectory>${project.build.directory}/test-performance/data</test.dataDirectory>
-		<checkstyle.version>14.4.0</checkstyle.version>
+		<checkstyle.version>14.5.0</checkstyle.version>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -87,7 +87,7 @@
 		<dependency>
 			<groupId>com.google.re2j</groupId>
 			<artifactId>re2j</artifactId>
-			<version>1.8</version>
+			<version>1.9</version>
 		</dependency>
 		<!-- Direct PDFBox API usage; also aligns the document readers supplied by Tika. -->
 		<dependency>
@@ -124,7 +124,7 @@
 		<dependency>
 			<groupId>com.openai</groupId>
 			<artifactId>openai-java-client-okhttp</artifactId>
-			<version>4.101.0</version>
+			<version>4.116.0</version>
 			<exclusions>
 				<!-- Retain Spring AI's Jackson 3 schema module, rather than SDK's Jackson 2 module. -->
 				<exclusion>
@@ -246,7 +246,7 @@
 			<dependency>
 				<groupId>org.jline</groupId>
 				<artifactId>jline</artifactId>
-				<version>4.7.0</version>
+				<version>4.7.1</version>
 			</dependency>
 			<!-- Used by the document readers through Apache Tika. -->
 			<dependency>

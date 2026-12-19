@@ -233,7 +233,7 @@ final class HeuristicSourceIndex {
           if (packageSection) {
             var match = Pattern.compile("^name\\s*=\\s*\"([A-Za-z0-9_-]{1,128})\"").matcher(value);
             if (match.find()) {
-              identity = match.group(1).replace('-', '_');
+              identity = Objects.requireNonNull(match.group(1)).replace('-', '_');
               break;
             }
           }
@@ -276,13 +276,14 @@ final class HeuristicSourceIndex {
         var arrow = TS_ARROW.matcher(value);
         var method = TS_METHOD.matcher(value);
         if (type.find()) {
+          String kind = Objects.requireNonNull(type.group(1));
           add(
               symbols,
               namespace + "." + type.group(2),
-              type.group(1).toUpperCase(Locale.ROOT),
+              kind.toUpperCase(Locale.ROOT),
               lineNumber,
               false);
-          if (Set.of("class", "interface").contains(type.group(1)) && value.contains("{")) {
+          if (Set.of("class", "interface").contains(kind) && value.contains("{")) {
             owner = type.group(2);
             ownerDepth = depth + 1;
           }
@@ -309,7 +310,7 @@ final class HeuristicSourceIndex {
           ownerDepth = depth + 1;
         }
         if (declaration.find()) {
-          String kind = declaration.group(1), name = declaration.group(2);
+          String kind = Objects.requireNonNull(declaration.group(1)), name = declaration.group(2);
           boolean method = kind.equals("fn") && owner != null && depth == ownerDepth;
           add(
               symbols,
