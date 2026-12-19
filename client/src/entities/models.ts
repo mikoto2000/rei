@@ -156,6 +156,12 @@ export const canSubmit = (
 const errors: Record<string, string> = {
   ChatAcceptanceUnconfirmed:
     "送信の受付を確認できませんでした。接続が回復したら、同じ内容と実行モードで再試行してください。",
+  GuidanceAcceptanceUnconfirmed:
+    "追加指示の受付を確認できませんでした。再送の前に対象 Run を確認してください。",
+  GuidanceUnavailable:
+    "対象 Run は終了したか、現在は追加指示を受け付けられません。",
+  GuidanceMailboxFull:
+    "対象 Run の追加指示が上限に達しています。時間をおいて再試行してください。",
   ChatReceiptExpired:
     "送信の受付記録が期限切れです。サーバーの会話履歴で実行結果を確認してください。",
   Conflict: "既存のリソースと競合しています。入力内容を確認してください。",

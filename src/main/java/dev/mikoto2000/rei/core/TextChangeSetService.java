@@ -223,6 +223,28 @@ public class TextChangeSetService {
 
   /** 後続の判断で選べる候補を用意するため、テキスト変更集合サービスを提案する。 */
   public View propose(ProjectContext project, Request request) throws IOException {
+    return propose(project, request, true);
+  }
+
+  public String reviewProposal(
+      javax.sql.DataSource source,
+      String project,
+      String root,
+      String path,
+      String baseline,
+      String replacement)
+      throws IOException {
+    if (!repository.uses(source)
+        || !org.springframework.transaction.support.TransactionSynchronizationManager.hasResource(
+            source)) throw new IllegalStateException("Review transaction required");
+    return propose(
+            new ProjectContext(project, project, Path.of(root)),
+            new Request(path, baseline, replacement),
+            false)
+        .id();
+  }
+
+  private View propose(ProjectContext project, Request request, boolean prune) throws IOException {
     RunCancellation.propagate(null);
     if (request == null) throw new IllegalArgumentException("Change Set request required");
     TextEditEngine.requestSize(
@@ -290,7 +312,7 @@ public class TextChangeSetService {
             "PROPOSED",
             clock.instant());
     RunCancellation.propagate(null);
-    repository.save(saved);
+    repository.save(saved, prune);
     return view(saved, base);
   }
 

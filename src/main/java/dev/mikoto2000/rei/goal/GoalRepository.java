@@ -270,6 +270,12 @@ public class GoalRepository {
   /** データベースへのアクセス。 */
   private final JdbcClient db;
 
+  private final GoalDelegations delegations;
+
+  public GoalDelegations delegations() {
+    return delegations;
+  }
+
   /** 一連の更新。 */
   private final TransactionTemplate transaction;
 
@@ -344,6 +350,7 @@ public class GoalRepository {
     db.sql(
             "CREATE TABLE IF NOT EXISTS agent_goal_history(sequence INTEGER PRIMARY KEY AUTOINCREMENT,goal TEXT NOT NULL,status TEXT NOT NULL,reason TEXT NOT NULL,timestamp INTEGER NOT NULL)")
         .update();
+    delegations = new GoalDelegations(this, clock, source);
   }
 
   /** 行。 */
@@ -663,6 +670,18 @@ public class GoalRepository {
   }
 
   /** 条件に合う対象を一覧にして、呼び出し元が参照できるようにする。 */
+  List<Goal> visibleToShell(String project, String root, String session) {
+    return db.sql(
+            """
+            SELECT * FROM agent_goals a WHERE a.project=? AND ((root=? AND session=?) OR
+              NOT EXISTS (SELECT 1 FROM goal_delegation_origins o WHERE o.goal=a.id))
+            ORDER BY id LIMIT 256
+            """)
+        .params(project, root, session)
+        .query(ROW)
+        .list();
+  }
+
   public List<Goal> list(String project) {
     return transaction.execute(status ->
         db.sql("SELECT * FROM agent_goals WHERE project=? ORDER BY id LIMIT 256")
@@ -701,7 +720,8 @@ public class GoalRepository {
   /** 対象を処理する担当を決めるため、目標保存と検索の窓口の利用権を確保する。 */
   public Claim claim(String project, String id) {
     return transaction.execute(status -> {
-      get(project, id);
+      var goalBefore = get(project, id);
+      if (delegations.selected(id)) delegations.requireStartable(goalBefore);
       String token = UUID.randomUUID().toString();
       var goal =
           db.sql(
@@ -749,6 +769,7 @@ public class GoalRepository {
       db.sql("INSERT INTO agent_goal_attempts(goal,run,number,status) VALUES(?,?,?,'RUNNING')")
           .params(goal.id(), run, goal.attempts())
           .update();
+      delegations.begin(goal, run);
       return run;
     });
   }
@@ -825,7 +846,7 @@ public class GoalRepository {
     return new dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation() {
       /** 目標の達成管理で判断に用いる試行予約の条件を確認する。 */
       public boolean tryReserve() {
-        return reserveLlm(claim, run);
+        return delegations.reserve(claim, run);
       }
 
       /** 目標の達成管理で用いる残量を返す。 */
@@ -912,7 +933,10 @@ public class GoalRepository {
   public Goal stop(Claim claim, String state, String reason) {
     if (!Set.of("COMPLETED", "FAILED", "PAUSED", "BLOCKED", "WAITING_APPROVAL").contains(state))
       throw new IllegalArgumentException("Invalid Goal state");
+    var receipts = state.equals("COMPLETED") ? delegations.completion(claim.goal().id()) : null;
     transaction.executeWithoutResult(status -> {
+      delegations.requireClosed(claim.goal().id());
+      if (receipts != null) receipts.run();
       String effectiveState = state;
       String effectiveReason = reason;
       if (state.equals("COMPLETED")) {
@@ -978,7 +1002,9 @@ public class GoalRepository {
         expected.completion() == null ? null : completionEncode(expected.completion());
     String proof =
         expected.completionProof() == null ? null : completionEncode(expected.completionProof());
+    var receipts = delegations.completion(id);
     transaction.executeWithoutResult(status -> {
+      receipts.run();
       get(project, id);
       String reason = verifiedReason;
       if (db.sql(
@@ -1001,6 +1027,7 @@ public class GoalRepository {
    */
   public Goal reconcile(String project, String id, String expectedRunId) {
     transaction.executeWithoutResult(status -> {
+      delegations.requireClosed(id);
       get(project, id);
       if (db.sql(
                   "UPDATE agent_goals SET status='PAUSED',reason='uncertain_run_reconciled',token=NULL,tokens_unknown=CASE WHEN max_tokens>0 AND tokens_pending>0 THEN 1 ELSE tokens_unknown END WHERE project=? AND id=? AND status='RUNNING' AND run IS ?")
@@ -1030,6 +1057,7 @@ public class GoalRepository {
   /** 対象の実行をキャンセルする。 */
   private Goal cancel(String project, String id, String expectedRun, Long expectedAttempts) {
     transaction.executeWithoutResult(status -> {
+      delegations.requireClosed(id);
       get(project, id);
       if (db.sql(
                   "UPDATE agent_goals SET status='CANCELLED',reason='human_cancelled',token=NULL,tokens_unknown=CASE WHEN max_tokens>0 AND tokens_pending>0 THEN 1 ELSE tokens_unknown END WHERE project=:project AND id=:id AND status NOT IN ('COMPLETED','CANCELLED') AND (:attempts IS NULL OR (attempts=:attempts AND run IS :run))")

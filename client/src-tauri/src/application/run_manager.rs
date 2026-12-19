@@ -103,18 +103,43 @@ impl RunManager {
             retry_unit,
         }
     }
-    pub fn register(&self, mut p: Projection) -> Result<()> {
+    pub fn register(&self, p: Projection) -> Result<()> {
+        self.register_projection(p, false).map(|_| ())
+    }
+    /// Join a Run already followed by a recovery view. Returns true for a new projection.
+    pub(super) fn register_recovered_chat(&self, p: Projection) -> Result<bool> {
+        self.register_projection(p, true)
+    }
+    fn register_projection(&self, mut p: Projection, recovering_chat: bool) -> Result<bool> {
         let key = (p.server_id.clone(), p.run_id.clone());
         let mut runs = self.runs.lock().unwrap();
-        if runs.contains_key(&key) {
-            return Err(AppError::Busy);
+        if let Some(existing) = runs.get_mut(&key) {
+            if !recovering_chat
+                || existing.project_id != p.project_id
+                || existing.session_id != p.session_id
+                || existing.turn_id != p.turn_id
+                || (!existing.conversation_id.is_empty()
+                    && existing.conversation_id != p.conversation_id)
+            {
+                return Err(AppError::Busy);
+            }
+            if existing.conversation_id.is_empty() {
+                existing.conversation_id = p.conversation_id;
+                existing.prompt = p.prompt;
+                existing.mode = p.mode;
+                existing.revision += 1;
+                let view = RunView::from(&*existing);
+                drop(runs);
+                self.observer.changed(view);
+            }
+            return Ok(false);
         }
         p.registered_order = runs.len();
         let view = RunView::from(&p);
         runs.insert(key, p);
         drop(runs);
         self.observer.changed(view);
-        Ok(())
+        Ok(true)
     }
     pub fn get(&self, server: &str, run: &str) -> Result<RunView> {
         self.runs
@@ -425,5 +450,157 @@ impl Drop for RunManager {
         for task in self.tasks.get_mut().unwrap().values() {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Observer(Mutex<Vec<RunView>>);
+    impl RunObserver for Observer {
+        fn changed(&self, view: RunView) {
+            self.0.lock().unwrap().push(view);
+        }
+    }
+    impl NotificationPort for Observer {
+        fn notify(&self, _: &RunView) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn chat(server: &str, conversation: &str) -> Projection {
+        Projection::new(
+            server,
+            conversation,
+            "project",
+            ChatReceipt {
+                run_id: "run".into(),
+                session_id: "session".into(),
+                turn_id: "turn".into(),
+            },
+            "request",
+        )
+    }
+
+    #[test]
+    fn recovered_chat_reuses_only_matching_owners_and_keeps_normal_busy() {
+        let observer = Arc::new(Observer::default());
+        let manager = RunManager::new(observer.clone(), observer.clone(), Duration::from_secs(1));
+        let mut tracked = chat("server", "");
+        tracked.status = RunStatus::Completed;
+        manager.register(tracked).unwrap();
+        assert_eq!(
+            manager.register(chat("server", "conversation")),
+            Err(AppError::Busy)
+        );
+
+        for (project, session, turn) in [
+            ("other", "session", "turn"),
+            ("project", "other", "turn"),
+            ("project", "session", "other"),
+        ] {
+            let mut receipt = chat("server", "conversation");
+            receipt.project_id = project.into();
+            receipt.session_id = session.into();
+            receipt.turn_id = turn.into();
+            assert_eq!(
+                manager.register_recovered_chat(receipt),
+                Err(AppError::Busy)
+            );
+        }
+        assert!(manager
+            .get("server", "run")
+            .unwrap()
+            .conversation_id
+            .is_empty());
+        assert_eq!(observer.0.lock().unwrap().len(), 1);
+
+        let mut receipt = chat("server", "conversation");
+        receipt.mode = RunMode::ReadOnly;
+        assert!(!manager.register_recovered_chat(receipt).unwrap());
+        assert!(!manager
+            .register_recovered_chat(chat("server", "conversation"))
+            .unwrap());
+        assert_eq!(
+            manager.register_recovered_chat(chat("server", "other-conversation")),
+            Err(AppError::Busy)
+        );
+        let reused = manager.get("server", "run").unwrap();
+        assert_eq!(reused.conversation_id, "conversation");
+        assert_eq!(reused.status, RunStatus::Completed);
+        assert_eq!(reused.mode, RunMode::ReadOnly);
+        assert_eq!(observer.0.lock().unwrap().len(), 2);
+
+        assert!(manager
+            .register_recovered_chat(chat("other-server", "conversation"))
+            .unwrap());
+        assert_eq!(
+            manager.get("server", "run").unwrap().revision,
+            reused.revision
+        );
+        assert_eq!(
+            manager.get("other-server", "run").unwrap().status,
+            RunStatus::Queued
+        );
+        let mut other_run = chat("server", "conversation");
+        other_run.run_id = "other-run".into();
+        assert!(manager.register_recovered_chat(other_run).unwrap());
+        assert_eq!(
+            manager.get("server", "run").unwrap().revision,
+            reused.revision
+        );
+        assert_eq!(
+            manager.get("server", "other-run").unwrap().status,
+            RunStatus::Queued
+        );
+    }
+
+    #[test]
+    fn competing_checkpoint_and_receipt_registrations_leave_one_bound_projection() {
+        let observer = Arc::new(Observer::default());
+        let manager = RunManager::new(observer.clone(), observer.clone(), Duration::from_secs(1));
+        let start = std::sync::Barrier::new(2);
+        let (checkpoint, receipt_registered) = std::thread::scope(|scope| {
+            let checkpoint = scope.spawn(|| {
+                start.wait();
+                manager.register(chat("server", ""))
+            });
+            start.wait();
+            let receipt = manager
+                .register_recovered_chat(chat("server", "conversation"))
+                .unwrap();
+            (checkpoint.join().unwrap(), receipt)
+        });
+        assert_eq!(
+            checkpoint,
+            if receipt_registered {
+                Err(AppError::Busy)
+            } else {
+                Ok(())
+            }
+        );
+        assert_eq!(manager.all().len(), 1);
+        assert_eq!(
+            manager.get("server", "run").unwrap().conversation_id,
+            "conversation"
+        );
+        let mut revisions = observer
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|view| view.revision)
+            .collect::<Vec<_>>();
+        revisions.sort_unstable();
+        assert_eq!(
+            revisions,
+            if receipt_registered {
+                vec![0]
+            } else {
+                vec![0, 1]
+            }
+        );
     }
 }

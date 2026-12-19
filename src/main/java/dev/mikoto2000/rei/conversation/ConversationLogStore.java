@@ -38,8 +38,7 @@ public class ConversationLogStore {
         || run.length() > 1024
         || run.indexOf('\0') >= 0
         || pointers == null
-        || pointers.isEmpty()
-        || pointers.size() > 256)
+        || pointers.isEmpty())
       throw new IllegalStateException("Cannot persist conversation protocol history");
     var batch = pointers.stream().map(java.util.Map::copyOf).toList();
     for (var pointer : batch)

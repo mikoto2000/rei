@@ -68,41 +68,47 @@ class ConcurrentChatHttpTest {
         AgentEventFactory events,
         CommandCancellationService cancellation,
         ConversationTurnStore turns,
+        dev.mikoto2000.rei.application.run.RunRegistry registry,
         Control control) {
-      return new ConversationInputRouter(
-          executor,
-          (owner, prompt, input) -> {
-            var binding = AgentRunScope.open(owner);
-            try (binding) {
-              cancellation.begin(Thread.currentThread());
-              turns.start(owner, prompt);
-              bus.publish(events.runStarted(owner.runId(), "fixture", null).withOwnership(owner));
-              try {
-                if (prompt.equals("long task")) {
-                  control.started.countDown();
-                  control.release.await();
-                }
-                input.discardAndFinish();
-                if (prompt.equals("failure")) {
-                  turns.finish(owner, ConversationTurnStore.Status.FAILED);
+      var router =
+          new ConversationInputRouter(
+              executor,
+              (owner, prompt, input) -> {
+                var binding = AgentRunScope.open(owner);
+                try (binding) {
+                  cancellation.begin(Thread.currentThread());
+                  turns.start(owner, prompt);
                   bus.publish(
-                      events
-                          .runFailed(
-                              owner.runId(), new ErrorInformation("FixtureFailure", "failed", null))
-                          .withOwnership(owner));
-                } else {
-                  turns.finish(owner, ConversationTurnStore.Status.COMPLETED, "answer");
-                  bus.publish(events.runCompleted(owner.runId(), 1).withOwnership(owner));
+                      events.runStarted(owner.runId(), "fixture", null).withOwnership(owner));
+                  try {
+                    if (prompt.equals("long task")) {
+                      control.started.countDown();
+                      control.release.await();
+                    }
+                    input.discardAndFinish();
+                    if (prompt.equals("failure")) {
+                      turns.finish(owner, ConversationTurnStore.Status.FAILED);
+                      bus.publish(
+                          events
+                              .runFailed(
+                                  owner.runId(),
+                                  new ErrorInformation("FixtureFailure", "failed", null))
+                              .withOwnership(owner));
+                    } else {
+                      turns.finish(owner, ConversationTurnStore.Status.COMPLETED, "answer");
+                      bus.publish(events.runCompleted(owner.runId(), 1).withOwnership(owner));
+                    }
+                  } catch (InterruptedException stopped) {
+                    input.discardAndFinish();
+                    turns.finish(owner, ConversationTurnStore.Status.CANCELLED);
+                    bus.publish(events.runCancelled(owner.runId(), null).withOwnership(owner));
+                  } finally {
+                    cancellation.clear();
+                  }
                 }
-              } catch (InterruptedException stopped) {
-                input.discardAndFinish();
-                turns.finish(owner, ConversationTurnStore.Status.CANCELLED);
-                bus.publish(events.runCancelled(owner.runId(), null).withOwnership(owner));
-              } finally {
-                cancellation.clear();
-              }
-            }
-          });
+              });
+      router.setRunningGuidanceCheck(registry::isRunning);
+      return router;
     }
   }
 
@@ -125,18 +131,32 @@ class ConcurrentChatHttpTest {
         var task = chat(client, port, project, null, "long task", "EXCLUSIVE");
         String taskId = task.get("runId").asText(), session = task.get("sessionId").asText();
         assertThat(context.getBean(Control.class).started.await(3, TimeUnit.SECONDS)).isTrue();
-        var conflict =
-            send(
-                client,
-                port,
-                "/api/v1/chat",
-                "{\"projectId\":\""
-                    + project
-                    + "\",\"sessionId\":\""
-                    + session
-                    + "\",\"message\":\"question\",\"mode\":\"CONVERSATION\"}");
-        assertThat(conflict.statusCode()).isEqualTo(409);
-        assertThat(conflict.body()).contains(taskId, session);
+        String targetPath = "/api/v1/runs/input-targets?projectId=" + project + "&sessionId=";
+        assertThat(send(client, port, targetPath + session, null).body())
+            .isEqualTo("[\"" + taskId + "\"]");
+        assertThat(send(client, port, targetPath + "other-session", null).body()).isEqualTo("[]");
+        assertThat(
+                send(client, port, targetPath.replace(project, "other-project") + session, null)
+                    .body())
+            .isEqualTo("[]");
+        var unauthenticated =
+            HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + targetPath + session))
+                .build();
+        assertThat(
+                client.send(unauthenticated, HttpResponse.BodyHandlers.discarding()).statusCode())
+            .isEqualTo(401);
+        for (String mode : java.util.List.of("EXCLUSIVE", "CONVERSATION", "READ_ONLY")) {
+          var request =
+              new com.fasterxml.jackson.databind.ObjectMapper()
+                  .createObjectNode()
+                  .put("projectId", project)
+                  .put("sessionId", session)
+                  .put("message", "Independent request")
+                  .put("mode", mode);
+          var conflict = send(client, port, "/api/v1/chat", request.toString());
+          assertThat(conflict.statusCode()).isEqualTo(409);
+          assertThat(conflict.body()).contains(taskId, session);
+        }
         var question = chat(client, port, project, null, "question", "CONVERSATION");
         questionId = question.get("runId").asText();
         assertThat(questionId).isNotEqualTo(taskId);
@@ -156,6 +176,21 @@ class ConcurrentChatHttpTest {
                             + "\",\"message\":\"guidance\"}")
                     .statusCode())
             .isEqualTo(202);
+        String inputPath = "/api/v1/runs/" + taskId + "/input";
+        String message =
+            new com.fasterxml.jackson.databind.ObjectMapper()
+                .createObjectNode()
+                .put("projectId", project)
+                .put("sessionId", session)
+                .put("message", "guided")
+                .toString();
+        assertThat(send(client, port, inputPath + "?automatic=true", message).statusCode())
+            .isEqualTo(202);
+        for (int i = 2; i < 32; i++)
+          assertThat(send(client, port, inputPath, message).statusCode()).isEqualTo(202);
+        assertThat(send(client, port, inputPath, message).statusCode()).isEqualTo(409);
+        assertThat(send(client, port, inputPath + "?automatic=true", message).statusCode())
+            .isEqualTo(429);
         assertThat(
                 send(
                         client,
@@ -168,9 +203,30 @@ class ConcurrentChatHttpTest {
         var reader = chat(client, port, project, null, "read", "READ_ONLY");
         String readId = reader.get("runId").asText();
         assertThat(send(client, port, "/api/v1/runs/" + readId, null).body()).contains("QUEUED");
+        assertThat(send(client, port, targetPath + reader.get("sessionId").asText(), null).body())
+            .isEqualTo("[]");
         assertThat(send(client, port, "/api/v1/runs/" + taskId + "/cancel", "{}").statusCode())
             .isEqualTo(202);
         awaitStatus(client, port, readId, "COMPLETED");
+        assertThat(send(client, port, targetPath + session, null).body()).isEqualTo("[]");
+        var guidance =
+            new com.fasterxml.jackson.databind.ObjectMapper()
+                .createObjectNode()
+                .put("projectId", project)
+                .put("sessionId", session)
+                .put("message", "Late guidance");
+        assertThat(
+                send(client, port, "/api/v1/runs/" + taskId + "/input", guidance.toString())
+                    .statusCode())
+            .isEqualTo(409);
+        assertThat(
+                send(client, port, inputPath + "?automatic=true", guidance.toString()).statusCode())
+            .isEqualTo(409);
+        guidance.put("sessionId", "other-session");
+        assertThat(
+                send(client, port, "/api/v1/runs/" + taskId + "/input", guidance.toString())
+                    .statusCode())
+            .isEqualTo(404);
       }
       var reopened = new SpringApplication(Config.class);
       WebApplication.configure(reopened, "integration-key");

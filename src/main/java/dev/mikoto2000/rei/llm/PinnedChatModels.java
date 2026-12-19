@@ -13,13 +13,17 @@ final class PinnedChatModels implements AutoCloseable {
   private final org.springframework.util.ConcurrentLruCache<RunLlmConnection, ChatModel> cache;
   private final java.util.concurrent.atomic.AtomicBoolean closed =
       new java.util.concurrent.atomic.AtomicBoolean();
-  private final okhttp3.OkHttpClient transport =
-      new okhttp3.OkHttpClient.Builder()
-          .proxy(java.net.Proxy.NO_PROXY)
-          .followRedirects(false)
-          .followSslRedirects(false)
-          .retryOnConnectionFailure(false)
-          .build();
+  private final okhttp3.OkHttpClient transport;
+
+  private static okhttp3.OkHttpClient transport(okhttp3.Dns dns) {
+    return new okhttp3.OkHttpClient.Builder()
+        .dns(dns)
+        .proxy(java.net.Proxy.NO_PROXY)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .build();
+  }
 
   PinnedChatModels(
       Function<RunLlmConnection, String> credential,
@@ -50,6 +54,17 @@ final class PinnedChatModels implements AutoCloseable {
       dev.mikoto2000.rei.llm.capture.CaptureStore captures,
       int capacity,
       java.util.function.BiFunction<RunLlmConnection, ChatModel, ChatModel> decorate) {
+    this(credential, verify, captures, capacity, decorate, okhttp3.Dns.SYSTEM);
+  }
+
+  PinnedChatModels(
+      Function<RunLlmConnection, String> credential,
+      Consumer<RunLlmConnection> verify,
+      dev.mikoto2000.rei.llm.capture.CaptureStore captures,
+      int capacity,
+      java.util.function.BiFunction<RunLlmConnection, ChatModel, ChatModel> decorate,
+      okhttp3.Dns dns) {
+    this.transport = transport(dns);
     if (capacity < 1) throw new IllegalArgumentException("Model cache capacity must be positive");
     this.credential = java.util.Objects.requireNonNull(credential);
     this.verify = java.util.Objects.requireNonNull(verify);
@@ -81,6 +96,9 @@ final class PinnedChatModels implements AutoCloseable {
           .sorted()
           .toList();
     } catch (RuntimeException failure) {
+      var denial = dev.mikoto2000.rei.toolcontract.DelegationProblem.find(failure);
+      if (denial != null)
+        throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(denial.code());
       var status =
           failure instanceof com.openai.errors.OpenAIServiceException response
               ? ": HTTP " + response.statusCode()

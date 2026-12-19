@@ -38,6 +38,7 @@ public final class WebApiEventMapper {
               MEMORY_RETRIEVAL_COMPLETED ->
               "sleepRunId preview processedTurns candidateCount memoryCount status";
           case APPLICATION_SHUTDOWN_STARTED -> "reason";
+          case CHECKPOINT_PROTOCOL_REPAIRED -> "omittedToolCalls";
           case CONTEXT_COMPRESSION_STARTED,
               CONTEXT_COMPRESSION_COMPLETED,
               CONTEXT_COMPRESSION_FAILED,

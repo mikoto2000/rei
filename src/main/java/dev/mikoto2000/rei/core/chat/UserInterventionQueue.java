@@ -49,6 +49,10 @@ public final class UserInterventionQueue {
     return true;
   }
 
+  synchronized boolean isOpen() {
+    return !finished;
+  }
+
   /** 会話の実行で用いる残っている対象の処理を返す。 */
   public synchronized List<String> drain() {
     return drainEntries().stream().map(Entry::text).toList();

@@ -360,6 +360,13 @@ public class ApprovalContinuationService implements RunContinuation {
    */
   public ToolApprovalRepository.Request decide(
       String project, String id, boolean approved, boolean continueRun) {
+    return acceptDecision(project, id, approved, continueRun).request();
+  }
+
+  private record AcceptedDecision(ToolApprovalRepository.Request request, boolean queued) {}
+
+  private AcceptedDecision acceptDecision(
+      String project, String id, boolean approved, boolean continueRun) {
     if (continueRun && !approved)
       throw new IllegalArgumentException("Only approval can continue a Run");
     String verifiedInferenceDocument = null;
@@ -389,7 +396,8 @@ public class ApprovalContinuationService implements RunContinuation {
             || !current.runId().equals(owner.runId())
             || !current.sessionId().equals(owner.conversationId()))
           throw new IllegalArgumentException("Approval continuation ownership mismatch");
-        if (Set.of("QUEUED", "RESUMING", "COMPLETED").contains(saved.state())) return current;
+        if (Set.of("QUEUED", "RESUMING", "COMPLETED").contains(saved.state()))
+          return new AcceptedDecision(current, false);
         if (!saved.state().equals("WAITING_APPROVAL"))
           throw new IllegalStateException(
               "Continuation is " + saved.state() + "; inspect before retrying");
@@ -418,7 +426,7 @@ public class ApprovalContinuationService implements RunContinuation {
       if (continueRun && !store.get().queue(id))
         throw new IllegalStateException("Continuation acceptance conflict");
       if (!approved) entry.ifPresent(saved -> store.get().deny(id));
-      return decided;
+      return new AcceptedDecision(decided, continueRun);
     });
   }
 
@@ -653,6 +661,35 @@ public class ApprovalContinuationService implements RunContinuation {
         || !registry.getObject().ownsExecution(owner.runId()))
       throw new java.util.concurrent.CancellationException(
           "Continuation Run no longer owns execution");
+  }
+
+  /** Bind audio after the approval commits and before the local pump can dispatch the Run. */
+  public synchronized ToolApprovalRepository.Request decideInShell(
+      String project,
+      String id,
+      java.util.function.BiConsumer<
+              java.util.concurrent.CompletionStage<Optional<Boolean>>, Boolean>
+          observe) {
+    // A rejected decision or a replay has no new Run outcome to announce.
+    observe.accept(java.util.concurrent.CompletableFuture.completedStage(Optional.empty()), false);
+    var decision = acceptDecision(project, id, true, true);
+    try {
+      var runner = runs.getIfAvailable();
+      if (decision.queued() && runner != null) {
+        String runId = decision.request().runId();
+        var run = runner.get(runId);
+        var context = run.context();
+        boolean announceFailure =
+            !run.hasChildOrigin()
+                && router.getObject().allowsShellFailureAnnouncement(context)
+                && runner.claimShellFailureAnnouncement(runId);
+        observe.accept(runner.shellCommandFailureOutcome(runId), announceFailure);
+      }
+    } catch (RuntimeException unavailable) {
+      org.slf4j.LoggerFactory.getLogger(ApprovalContinuationService.class)
+          .debug("Continued Run notification outcome unavailable", unavailable);
+    }
+    return decision.request();
   }
 
   /** ツール利用の権限制御に関するpumpを処理する。 */

@@ -222,6 +222,14 @@ export function AutonomousDrafts({
         </button>
         <button
           disabled={!visible || pending}
+          onClick={() =>
+            void run({ operation: "autonomousGenerate", webSearch: true })
+          }
+        >
+          Web検索して投稿案を生成
+        </button>
+        <button
+          disabled={!visible || pending}
           onClick={() => setTopics((value) => !value)}
         >
           公開用の話題を管理
@@ -388,7 +396,7 @@ export function AutonomousDrafts({
                 再生成
               </button>
               <p>
-                再生成は会話・活動・必要な検索と、利用を許可した投稿方針を使います。失敗・見送りも試行回数に含まれます。
+                再生成は会話・活動と、利用を許可した投稿方針を使います。失敗・見送りも試行回数に含まれます。
               </p>
               <label>
                 見送り理由（非公開・任意）

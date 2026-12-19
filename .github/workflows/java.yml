@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [A, B]
+        shard: [A, B, C]
     steps:
       - name: Preserve repository LF fixtures
         run: git config --global core.autocrlf false
@@ -108,3 +108,4 @@ jobs:
         run: >
           ./scripts/check-test-partition.ps1 -ShardA target/shard-reports/java-regression-A
           -ShardB target/shard-reports/java-regression-B -ShardList .github/ci/java-shard-a.txt
+          -ShardC target/shard-reports/java-regression-C -ShardCList .github/ci/java-shard-c.txt

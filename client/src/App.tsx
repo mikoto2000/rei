@@ -96,6 +96,14 @@ export function App({
   );
   const [pending, setPending] = useState(false);
   const [sending, setSending] = useState<string[]>([]);
+  const submitting = useRef(new Set<string>());
+  const unconfirmedChats = useRef(new Set<string>());
+  const [guidanceChoices, setGuidanceChoices] = useState<
+    Record<string, string[]>
+  >({});
+  const [guidanceAccepted, setGuidanceAccepted] = useState<
+    Record<string, string | null>
+  >({});
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedRun, setSelectedRun] = useState<string>();
   const [connections, setConnections] = useState<Record<string, Connection>>(
@@ -275,41 +283,71 @@ export function App({
     void perform(() =>
       call(name, { serverId: run.serverId, runId: run.runId }),
     );
-  const input = async (run: Run, message: string): Promise<boolean> => {
-    const id = run.conversationId;
-    setSending((s) => [...s, id]);
-    setChatErrors((e) => ({ ...e, [id]: null }));
-    try {
-      await call("run_input", {
-        serverId: run.serverId,
-        runId: run.runId,
-        message,
-      });
-      return true;
-    } catch (e) {
-      setChatErrors((errors) => ({ ...errors, [id]: String(e) }));
-      return false;
-    } finally {
-      setSending((s) => s.filter((v) => v !== id));
-    }
-  };
-  const send = async (message: string, mode?: RunMode): Promise<boolean> => {
+  const send = async (
+    message: string,
+    mode?: RunMode,
+    targetRun?: string,
+  ): Promise<boolean> => {
     if (!selectedConversation) return false;
     const id = selectedConversation.localId;
+    if (submitting.current.has(id)) return false;
+    submitting.current.add(id);
     setSending((s) => [...s, id]);
     setChatErrors((e) => ({ ...e, [id]: null }));
+    setGuidanceAccepted((results) => ({ ...results, [id]: null }));
+    let automatic = false;
+    let submittingChat = false;
     try {
+      if (
+        !mode &&
+        !targetRun &&
+        selectedConversation.sessionId &&
+        !unconfirmedChats.current.has(id)
+      ) {
+        const targets = await call("chat_guidance_targets", {
+          conversationId: id,
+        });
+        if (targets.length > 1) {
+          setGuidanceChoices((choices) => ({ ...choices, [id]: targets }));
+          return false;
+        }
+        targetRun = targets[0];
+        automatic = !!targetRun;
+      }
+      if (targetRun) {
+        const fixedTarget = targetRun;
+        await call("chat_guidance", {
+          conversationId: id,
+          runId: fixedTarget,
+          message,
+          ...(automatic ? { automatic: true } : {}),
+        });
+        setGuidanceAccepted((results) => ({ ...results, [id]: fixedTarget }));
+        setGuidanceChoices((choices) => ({ ...choices, [id]: [] }));
+        void reload().catch(() => {});
+        return true;
+      }
+      submittingChat = true;
       const run = await call("chat_submit", {
         conversationId: id,
         message,
         ...(mode ? { mode } : {}),
       });
+      unconfirmedChats.current.delete(id);
       setData((d) => ({ ...d, runs: mergeRun(d.runs, run) }));
+      setGuidanceChoices((choices) => ({ ...choices, [id]: [] }));
       await reload().catch(() => {});
       void history.pager.refresh();
       void turns.pager.refresh();
       return true;
     } catch (e) {
+      if (e === "ChatAcceptanceUnconfirmed" || e === "ChatReceiptExpired") {
+        // An outstanding new request takes precedence over any Run chosen by lookup.
+        if (submittingChat || automatic) unconfirmedChats.current.add(id);
+      } else if (targetRun) {
+        const fixedTarget = targetRun;
+        setGuidanceChoices((choices) => ({ ...choices, [id]: [fixedTarget] }));
+      }
       setChatErrors((errors) => ({
         ...errors,
         [id]: typeof e === "string" ? e : "Unknown",
@@ -317,6 +355,7 @@ export function App({
       await reload().catch(() => {});
       return false;
     } finally {
+      submitting.current.delete(id);
       setSending((s) => s.filter((c) => c !== id));
     }
   };
@@ -959,7 +998,18 @@ export function App({
                     void refreshMetadata().catch(() => {});
                   }}
                   onSend={send}
-                  onInput={input}
+                  onInput={(run, message) =>
+                    send(message, undefined, run.runId)
+                  }
+                  onTargetInput={(run, message) =>
+                    send(message, undefined, run)
+                  }
+                  guidanceChoices={
+                    guidanceChoices[selectedConversation.localId]
+                  }
+                  guidanceAccepted={
+                    guidanceAccepted[selectedConversation.localId]
+                  }
                   onStop={(r) => runAction("run_cancel", r)}
                   onRefresh={(r) => runAction("run_get", r)}
                   onSubscribe={(r) => runAction("run_subscribe", r)}

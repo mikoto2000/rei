@@ -174,6 +174,7 @@ public enum AgentEventType {
   FILE_SUMMARY_STALE_SKIPPED("file_summary.stale_skipped"),
   /** 再開用の記録保存済み。 */
   CHECKPOINT_SAVED("checkpoint.saved"),
+  CHECKPOINT_PROTOCOL_REPAIRED("checkpoint.protocol_repaired"),
   /** 再開用の記録改訂番号保存済み。 */
   CHECKPOINT_REVISION_SAVED("checkpoint.revision.saved"),
   /** 再開用の記録RECONCILED。 */

@@ -22,9 +22,18 @@ public record LlmResponseCompletedPayload(
   }
 
   public LlmResponseCompletedPayload(
-      String requestId, long durationMs, Long firstResponseMillis,
-      Integer promptTokens, Integer completionTokens) {
-    this(requestId, durationMs, firstResponseMillis, promptTokens, completionTokens, LlmModelName.UNKNOWN);
+      String requestId,
+      long durationMs,
+      Long firstResponseMillis,
+      Integer promptTokens,
+      Integer completionTokens) {
+    this(
+        requestId,
+        durationMs,
+        firstResponseMillis,
+        promptTokens,
+        completionTokens,
+        LlmModelName.UNKNOWN);
   }
 
   public LlmResponseCompletedPayload(String requestId, long durationMs) {

@@ -201,6 +201,42 @@ public class ExternalAgentProcessRunner {
 
   /** 外部エージェントへの委譲に関する後片付けを処理する。 */
   private static void cleanup(Process process, Set<ProcessHandle> known) {
+    cleanup(process, known, Long.MAX_VALUE, process::destroyForcibly);
+  }
+
+  /** Tracks descendants only while the owned root and its start time can be verified. */
+  public static final class OwnedTree implements AutoCloseable {
+    private final Process process;
+    private final Set<ProcessHandle> children = new LinkedHashSet<>();
+
+    public OwnedTree(Process process) {
+      this.process = process;
+    }
+
+    public boolean hasDescendants() {
+      rememberDescendants(process, children);
+      return !children.isEmpty();
+    }
+
+    @Override
+    public void close() {
+      try {
+        // Process.destroyForcibly() can synchronously close a pipe held by a blocked writer.
+        cleanup(
+            process,
+            children,
+            System.nanoTime() + TimeUnit.SECONDS.toNanos(1),
+            process.toHandle()::destroyForcibly);
+      } finally {
+        if (process.isAlive()) process.toHandle().destroyForcibly();
+      }
+      if (process.isAlive() || children.stream().anyMatch(ProcessHandle::isAlive))
+        throw new IllegalStateException("Owned process cleanup incomplete");
+    }
+  }
+
+  private static void cleanup(
+      Process process, Set<ProcessHandle> known, long waitUntil, Runnable terminateRoot) {
     rememberDescendants(process, known);
     // Kill children while their parent can still reap them; retain handles across parent exit.
     List<ProcessHandle> children = new ArrayList<>(known);
@@ -214,7 +250,12 @@ public class ExternalAgentProcessRunner {
     boolean interrupted = false;
     for (var child : children) {
       try {
-        child.onExit().get(500, TimeUnit.MILLISECONDS);
+        long wait =
+            waitUntil == Long.MAX_VALUE
+                ? TimeUnit.MILLISECONDS.toNanos(500)
+                : Math.min(TimeUnit.MILLISECONDS.toNanos(500), waitUntil - System.nanoTime());
+        if (wait <= 0) break;
+        child.onExit().get(wait, TimeUnit.NANOSECONDS);
       } catch (InterruptedException failure) {
         interrupted = true;
         break;
@@ -224,7 +265,7 @@ public class ExternalAgentProcessRunner {
       }
     }
     try {
-      if (process.isAlive()) process.destroyForcibly();
+      if (process.isAlive()) terminateRoot.run();
       process.waitFor(1, TimeUnit.SECONDS);
     } catch (InterruptedException failure) {
       interrupted = true;
@@ -295,13 +336,28 @@ public class ExternalAgentProcessRunner {
     if (!process.isAlive() || !started.equals(process.info().startInstant())) return;
     Set<Long> protectedIds = protectedProcessIds();
     for (var child : snapshot) {
-      var childStarted = child.info().startInstant();
       if (child.isAlive()
           && !protectedIds.contains(child.pid())
           && child.pid() != process.pid()
-          && childStarted.isPresent()
-          && !childStarted.get().isBefore(started.get())) known.add(child);
+          && ownedDescendant(process.toHandle(), child)) known.add(child);
     }
+  }
+
+  static boolean ownedDescendant(ProcessHandle root, ProcessHandle child) {
+    // A newer leaf can descend from an older, unrelated process whose parent PID was reused.
+    // Verify every live link before retaining the handle for cleanup, even on Windows.
+    var born = child.info().startInstant();
+    for (int depth = 0; depth < 64 && born.isPresent(); depth++) {
+      var parent = child.parent();
+      if (parent.isEmpty()) return false;
+      child = parent.get();
+      var parentBorn = child.info().startInstant();
+      if (parentBorn.isEmpty() || parentBorn.get().isAfter(born.get()) || !child.isAlive())
+        return false;
+      if (child.equals(root)) return true;
+      born = parentBorn;
+    }
+    return false;
   }
 
   /** 外部エージェントへの委譲に必要な取得記録を扱う。 */
