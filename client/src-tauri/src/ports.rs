@@ -144,6 +144,9 @@ pub trait ReiClient: Send + Sync {
         self.chat_mode(project, session, message, mode).await
     }
     async fn run(&self, run: &str) -> Result<RunSnapshot>;
+    async fn intervention_targets(&self, _project: &str, _session: &str) -> Result<Vec<String>> {
+        Err(AppError::RunNotFound)
+    }
     async fn input(
         &self,
         _run: &str,

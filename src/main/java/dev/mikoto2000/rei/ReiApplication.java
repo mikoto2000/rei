@@ -314,6 +314,11 @@ public class ReiApplication {
     rootCommand.configureCommands(cmd);
     var terminal = terminalBuilder(System.out).build();
     configureCommandOutput(cmd, terminal);
+    var chat = cmd.getSubcommands().get("chat");
+    if (chat != null
+        && chat.getCommand() instanceof dev.mikoto2000.rei.ui.shell.ChatCommand command) {
+      command.setShellOutput(cmd.getOut());
+    }
     dev.mikoto2000.rei.ui.shell.ShellProjectCommands.configure(
         cmd, projects, client, projectShellActivity);
 
@@ -468,7 +473,7 @@ public class ReiApplication {
                 String pasted = readPasteBlock(reader);
                 if (!pasted.isBlank()) {
                   printUserInput(pasted, terminal);
-                  executeInterruptibly(cmd, terminal, commandExecutor, "chat", pasted);
+                  executeInterruptibly(cmd, terminal, commandExecutor, "chat", "--", pasted);
                 }
               }
               case COMMAND -> {
@@ -487,7 +492,7 @@ public class ReiApplication {
               }
               case CHAT -> {
                 printUserInput(input.text(), terminal);
-                executeInterruptibly(cmd, terminal, commandExecutor, "chat", input.text());
+                executeInterruptibly(cmd, terminal, commandExecutor, "chat", "--", input.text());
               }
             }
 

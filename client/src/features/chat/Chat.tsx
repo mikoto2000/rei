@@ -2,7 +2,7 @@ import { runStatusLabel, modeLabel, streamLabel } from "../../shared/labels";
 import { Answer, CopyText } from "../../shared/Answer";
 import { RunActivity, RunTimeline } from "./RunActivity";
 import { timeline } from "../history/timeline";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LlmControls } from "./LlmControls";
 import { Avatar } from "../../shared/Avatar";
 import {
@@ -31,6 +31,9 @@ interface Props {
   error: string | null;
   onSend: (message: string, mode?: RunMode) => Promise<boolean>;
   onInput?: (run: Run, message: string) => Promise<boolean>;
+  onTargetInput?: (runId: string, message: string) => Promise<boolean>;
+  guidanceChoices?: string[];
+  guidanceAccepted?: string | null;
   onStop: (run: Run) => void;
   onContinue: () => void;
   onRefresh: (run: Run) => void;
@@ -53,6 +56,9 @@ export function Chat({
   error,
   onSend,
   onInput,
+  onTargetInput,
+  guidanceChoices,
+  guidanceAccepted,
   onStop,
   onContinue,
   onRefresh,
@@ -66,6 +72,7 @@ export function Chat({
 }: Props) {
   const [llmBusy, setLlmBusy] = useState(false);
   const llmBusyRef = useRef(false);
+  const submitting = useRef(false);
   const selectionBusy = useCallback((busy: boolean) => {
     llmBusyRef.current = busy;
     setLlmBusy(busy);
@@ -76,24 +83,43 @@ export function Chat({
   const [localDraft, setLocalDraft] = useState<Draft>(emptyDraft);
   const currentDraft = draft ?? localDraft;
   const { message, mode, targetRun } = currentDraft;
+  const latestDraft = useRef(currentDraft);
+  useEffect(() => {
+    latestDraft.current = currentDraft;
+  }, [currentDraft]);
   const updateDraft = (patch: Partial<Draft>) => {
-    const next = { ...currentDraft, ...patch };
+    const next = { ...latestDraft.current, ...patch };
+    latestDraft.current = next;
     setLocalDraft(next);
     onDraft?.(next);
   };
   const setMessage = (message: string) => updateDraft({ message });
   const setMode = (mode: Draft["mode"]) => updateDraft({ mode });
-  const setTargetRun = (targetRun: string) => updateDraft({ targetRun });
+  const setTargetRun = (targetRun: string) =>
+    updateDraft({ targetRun, mode: "INTERVENTION" });
   const inputTargets = runs.filter(
     (r) => r.conversationId === conversation.localId && r.status === "RUNNING",
   );
+  const choiceRequired = mode === "AUTO" && !!guidanceChoices?.length;
+  const guidanceMode = mode === "INTERVENTION" || choiceRequired;
+  const targetIds = choiceRequired
+    ? guidanceChoices!
+    : [
+        ...new Set([
+          ...(guidanceChoices ?? []),
+          ...inputTargets.map((run) => run.runId),
+        ]),
+      ];
   const inputTarget = inputTargets.find((r) => r.runId === targetRun);
+  const targetKnown = targetIds.includes(targetRun);
   const submitDisabled =
     (mode !== "INTERVENTION" && llmBusy) ||
     !canSubmit(conversation.localId, message, runs, pending) ||
     error === "SessionNotFound" ||
     history?.error === "SessionNotFound" ||
-    (mode === "INTERVENTION" && (!inputTarget || !onInput));
+    choiceRequired ||
+    (mode === "INTERVENTION" &&
+      (!targetKnown || (!onTargetInput && (!onInput || !inputTarget))));
   return (
     <section className="chat-page">
       <header className="page-heading">
@@ -365,50 +391,66 @@ export function Chat({
             )}
           </div>
         )}
+        {guidanceAccepted && (
+          <div role="status">
+            Run {guidanceAccepted} に追加指示を受け付けました。
+          </div>
+        )}
+        {choiceRequired && !error && (
+          <div className="notice" role="status">
+            追加指示の対象 Run を選択してください。
+          </div>
+        )}
         <form
           className="composer"
           onSubmit={async (e) => {
             e.preventDefault();
             if (
               submitDisabled ||
+              submitting.current ||
               (mode !== "INTERVENTION" && llmBusyRef.current)
             )
               return;
-            if (
-              await (mode === "INTERVENTION"
-                ? onInput!(inputTarget!, message)
-                : mode === "EXCLUSIVE"
+            submitting.current = true;
+            try {
+              const accepted = await (mode === "INTERVENTION"
+                ? onTargetInput
+                  ? onTargetInput(targetRun, message)
+                  : onInput!(inputTarget!, message)
+                : mode === "AUTO"
                   ? onSend(message)
-                  : onSend(message, mode))
-            )
-              setMessage("");
+                  : onSend(message, mode));
+              if (accepted && latestDraft.current.message === message)
+                setMessage("");
+            } finally {
+              submitting.current = false;
+            }
           }}
         >
           <details
-            open={advanced}
+            open={advanced || choiceRequired}
             onToggle={(event) => setAdvanced(event.currentTarget.open)}
           >
             <summary>
               送信オプション ·{" "}
               {mode === "INTERVENTION"
                 ? "追加指示"
-                : mode === "EXCLUSIVE"
-                  ? "作業を依頼"
-                  : mode === "CONVERSATION"
-                    ? "相談"
-                    : "読み取り調査"}
+                : mode === "AUTO"
+                  ? "通常送信"
+                  : mode === "EXCLUSIVE"
+                    ? "新規依頼"
+                    : mode === "CONVERSATION"
+                      ? "相談"
+                      : "読み取り調査"}
             </summary>
             <label htmlFor="run-mode">送信方法</label>
             <select
               id="run-mode"
               value={mode}
-              onChange={(e) =>
-                setMode(e.target.value as RunMode | "INTERVENTION")
-              }
+              onChange={(e) => setMode(e.target.value as Draft["mode"])}
             >
-              <option value="EXCLUSIVE">
-                作業（同じProjectでは順番に実行）
-              </option>
+              <option value="AUTO">通常送信</option>
+              <option value="EXCLUSIVE">新規依頼</option>
               <option value="CONVERSATION">
                 相談（Toolを使わず並行して回答）
               </option>
@@ -419,18 +461,23 @@ export function Chat({
                 <option value="INTERVENTION">実行中の作業への追加指示</option>
               )}
             </select>
-            {mode === "INTERVENTION" && (
+            {guidanceMode && (
               <>
                 <label htmlFor="input-run">追加指示の対象作業</label>
                 <select
                   id="input-run"
-                  value={targetRun}
+                  value={choiceRequired ? "" : targetRun}
                   onChange={(e) => setTargetRun(e.target.value)}
                 >
                   <option value="">対象Runを選択</option>
-                  {inputTargets.map((r) => (
-                    <option key={r.runId} value={r.runId}>
-                      {r.runId} — {r.prompt.slice(0, 80)}
+                  {targetIds.map((id) => (
+                    <option key={id} value={id}>
+                      {id}
+                      {inputTargets
+                        .find((run) => run.runId === id)
+                        ?.prompt.slice(0, 80)
+                        ? ` — ${inputTargets.find((run) => run.runId === id)!.prompt.slice(0, 80)}`
+                        : ""}
                     </option>
                   ))}
                 </select>

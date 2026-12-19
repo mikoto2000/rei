@@ -125,18 +125,32 @@ class ConcurrentChatHttpTest {
         var task = chat(client, port, project, null, "long task", "EXCLUSIVE");
         String taskId = task.get("runId").asText(), session = task.get("sessionId").asText();
         assertThat(context.getBean(Control.class).started.await(3, TimeUnit.SECONDS)).isTrue();
-        var conflict =
-            send(
-                client,
-                port,
-                "/api/v1/chat",
-                "{\"projectId\":\""
-                    + project
-                    + "\",\"sessionId\":\""
-                    + session
-                    + "\",\"message\":\"question\",\"mode\":\"CONVERSATION\"}");
-        assertThat(conflict.statusCode()).isEqualTo(409);
-        assertThat(conflict.body()).contains(taskId, session);
+        String targetPath = "/api/v1/runs/input-targets?projectId=" + project + "&sessionId=";
+        assertThat(send(client, port, targetPath + session, null).body())
+            .isEqualTo("[\"" + taskId + "\"]");
+        assertThat(send(client, port, targetPath + "other-session", null).body()).isEqualTo("[]");
+        assertThat(
+                send(client, port, targetPath.replace(project, "other-project") + session, null)
+                    .body())
+            .isEqualTo("[]");
+        var unauthenticated =
+            HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + targetPath + session))
+                .build();
+        assertThat(
+                client.send(unauthenticated, HttpResponse.BodyHandlers.discarding()).statusCode())
+            .isEqualTo(401);
+        for (String mode : java.util.List.of("EXCLUSIVE", "CONVERSATION", "READ_ONLY")) {
+          var request =
+              new com.fasterxml.jackson.databind.ObjectMapper()
+                  .createObjectNode()
+                  .put("projectId", project)
+                  .put("sessionId", session)
+                  .put("message", "Independent request")
+                  .put("mode", mode);
+          var conflict = send(client, port, "/api/v1/chat", request.toString());
+          assertThat(conflict.statusCode()).isEqualTo(409);
+          assertThat(conflict.body()).contains(taskId, session);
+        }
         var question = chat(client, port, project, null, "question", "CONVERSATION");
         questionId = question.get("runId").asText();
         assertThat(questionId).isNotEqualTo(taskId);
@@ -168,9 +182,27 @@ class ConcurrentChatHttpTest {
         var reader = chat(client, port, project, null, "read", "READ_ONLY");
         String readId = reader.get("runId").asText();
         assertThat(send(client, port, "/api/v1/runs/" + readId, null).body()).contains("QUEUED");
+        assertThat(send(client, port, targetPath + reader.get("sessionId").asText(), null).body())
+            .isEqualTo("[]");
         assertThat(send(client, port, "/api/v1/runs/" + taskId + "/cancel", "{}").statusCode())
             .isEqualTo(202);
         awaitStatus(client, port, readId, "COMPLETED");
+        assertThat(send(client, port, targetPath + session, null).body()).isEqualTo("[]");
+        var guidance =
+            new com.fasterxml.jackson.databind.ObjectMapper()
+                .createObjectNode()
+                .put("projectId", project)
+                .put("sessionId", session)
+                .put("message", "Late guidance");
+        assertThat(
+                send(client, port, "/api/v1/runs/" + taskId + "/input", guidance.toString())
+                    .statusCode())
+            .isEqualTo(409);
+        guidance.put("sessionId", "other-session");
+        assertThat(
+                send(client, port, "/api/v1/runs/" + taskId + "/input", guidance.toString())
+                    .statusCode())
+            .isEqualTo(404);
       }
       var reopened = new SpringApplication(Config.class);
       WebApplication.configure(reopened, "integration-key");

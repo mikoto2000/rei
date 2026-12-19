@@ -92,46 +92,49 @@ public class AgentRunConfiguration {
       ChatResponseNarrator narrator,
       dev.mikoto2000.rei.event.AgentEventFactory events,
       dev.mikoto2000.rei.event.AgentEventPublisher publisher) {
-    return new ConversationInputRouter(
-        agentRunExecutor,
-        (context, prompt, queue) -> {
-          try {
-            var result = execution.execute(context, prompt, queue);
-            if (result.success()
-                && context.requestSource() == AgentRunContext.RequestSource.SHELL) {
-              var playback = voicePlayback == null ? null : voicePlayback.getIfAvailable();
-              if (playback != null && playback.enabledFor(context)) {
-                playback.offer(context, result.text());
-                return;
-              }
-              // Audio can block for minutes; it is not an active AgentRun and must not hold its
-              // mailbox open.
+    var router =
+        new ConversationInputRouter(
+            agentRunExecutor,
+            (context, prompt, queue) -> {
               try {
-                agentRunExecutor.execute(() -> {
-                  var scope = AgentRunScope.open(context);
-                  try (scope) {
-                    narrator.narrateCompletedRun(result.text());
+                var result = execution.execute(context, prompt, queue);
+                if (result.success()
+                    && context.requestSource() == AgentRunContext.RequestSource.SHELL) {
+                  var playback = voicePlayback == null ? null : voicePlayback.getIfAvailable();
+                  if (playback != null && playback.enabledFor(context)) {
+                    playback.offer(context, result.text());
+                    return;
                   }
-                });
-              } catch (RejectedExecutionException closing) {
+                  // Audio can block for minutes; it is not an active AgentRun and must not hold its
+                  // mailbox open.
+                  try {
+                    agentRunExecutor.execute(() -> {
+                      var scope = AgentRunScope.open(context);
+                      try (scope) {
+                        narrator.narrateCompletedRun(result.text());
+                      }
+                    });
+                  } catch (RejectedExecutionException closing) {
+                    org.slf4j.LoggerFactory.getLogger(AgentRunConfiguration.class)
+                        .debug("Narration skipped during shutdown");
+                  }
+                }
+              } catch (RuntimeException error) {
                 org.slf4j.LoggerFactory.getLogger(AgentRunConfiguration.class)
-                    .debug("Narration skipped during shutdown");
+                    .error("Agent run failed: {}", context.runId(), error);
+                publisher.publish(
+                    events
+                        .runFailed(
+                            context.runId(), dev.mikoto2000.rei.event.ErrorInformation.from(error))
+                        .withOwnership(context));
               }
-            }
-          } catch (RuntimeException error) {
-            org.slf4j.LoggerFactory.getLogger(AgentRunConfiguration.class)
-                .error("Agent run failed: {}", context.runId(), error);
-            publisher.publish(
-                events
-                    .runFailed(
-                        context.runId(), dev.mikoto2000.rei.event.ErrorInformation.from(error))
-                    .withOwnership(context));
-          }
-        },
-        (context, entry) ->
-            publisher.publish(
-                events
-                    .intervention(context.runId(), entry.id(), entry.text(), false)
-                    .withOwnership(context)));
+            },
+            (context, entry) ->
+                publisher.publish(
+                    events
+                        .intervention(context.runId(), entry.id(), entry.text(), false)
+                        .withOwnership(context)));
+    router.setGuidancePromptCheck(execution::acceptsGuidance);
+    return router;
   }
 }

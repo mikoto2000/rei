@@ -554,6 +554,32 @@ impl Application {
     pub async fn submit(&self, id: &str, message: &str) -> Result<RunView> {
         self.submit_mode(id, message, RunMode::Exclusive).await
     }
+    pub async fn intervention_targets(&self, id: &str) -> Result<Vec<String>> {
+        let conversation = self.conversations.get(id)?;
+        let Some(session) = conversation.session_id else {
+            return Ok(vec![]);
+        };
+        match self
+            .api(&conversation.server_profile_id, true)?
+            .intervention_targets(&conversation.project_id, &session)
+            .await
+        {
+            Err(AppError::RunNotFound) => Ok(vec![]), // Backend predates guidance lookup.
+            result => result,
+        }
+    }
+    pub async fn intervene_selected(&self, id: &str, run: &str, message: &str) -> Result<()> {
+        if message.trim().is_empty() || message.encode_utf16().count() > 16384 {
+            return Err(AppError::InvalidInput);
+        }
+        let conversation = self.conversations.get(id)?;
+        let session = conversation
+            .session_id
+            .ok_or(AppError::GuidanceUnavailable)?;
+        self.api(&conversation.server_profile_id, true)?
+            .input(run, &conversation.project_id, &session, message)
+            .await
+    }
     pub async fn intervene(&self, server: &str, run: &str, message: &str) -> Result<()> {
         if message.trim().is_empty() || message.chars().count() > 16384 {
             return Err(AppError::InvalidInput);

@@ -23,10 +23,12 @@ class ChatCommandAsyncTest {
 
   /** ターミナルでの対話で、指定した条件に対する結果と状態の変化を確認する。 */
   @Test
-  void shellSeparatesIndependentConsultationFromExplicitRunGuidance() {
+  void shellSeparatesNormalAndExplicitRunGuidanceFromIndependentModes() throws Exception {
     var tasks = new ArrayList<Runnable>();
     var contexts = new ArrayList<AgentRunContext>();
     var inputs = new java.util.LinkedHashMap<String, java.util.List<String>>();
+    var started = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.CountDownLatch(1);
     var projects =
         new dev.mikoto2000.rei.core.project.ProjectService(
             temp,
@@ -38,6 +40,15 @@ class ChatCommandAsyncTest {
             tasks::add,
             (owner, prompt, queue) -> {
               contexts.add(owner);
+              if (prompt.equals("long task")) {
+                started.countDown();
+                try {
+                  assertThat(release.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException stopped) {
+                  Thread.currentThread().interrupt();
+                  throw new AssertionError(stopped);
+                }
+              }
               inputs.put(owner.runId(), queue.drain());
             });
     var shell =
@@ -51,21 +62,40 @@ class ChatCommandAsyncTest {
     var command =
         new ChatCommand(mock(ChatExecutionService.class), mock(ChatResponseNarrator.class));
     command.setShellConversations(shell);
+    var output = new java.io.StringWriter();
+    command.setShellOutput(new java.io.PrintWriter(output));
     var cli = new picocli.CommandLine(command);
     var scope = projects.newClient().open();
     try (scope) {
       var task = shell.submit("long task");
-      assertThat(cli.execute("--mode", "CONVERSATION", "question")).isZero();
-      assertThat(cli.execute("--run", task.runId(), "guidance")).isZero();
-      assertThat(tasks).hasSize(2);
-      tasks.forEach(Runnable::run);
+      var execution = java.util.concurrent.CompletableFuture.runAsync(tasks.removeFirst());
+      try {
+        assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(cli.execute("guidance")).isZero();
+        assertThat(cli.execute("--run", task.runId(), "explicit guidance")).isZero();
+        assertThat(output.toString().lines())
+            .containsExactly(
+                "Guidance accepted by Run " + task.runId(),
+                "Guidance accepted by Run " + task.runId());
+        assertThat(tasks).isEmpty();
+        assertThat(cli.execute("--mode", "CONVERSATION", "question")).isZero();
+        assertThat(cli.execute("--mode", "EXCLUSIVE", "another task")).isZero();
+        assertThat(tasks).hasSize(1);
+      } finally {
+        release.countDown();
+        execution.get(5, java.util.concurrent.TimeUnit.SECONDS);
+      }
+      while (!tasks.isEmpty()) tasks.removeFirst().run();
       assertThat(contexts)
           .extracting(AgentRunContext::mode)
-          .containsExactly(AgentRunContext.Mode.EXCLUSIVE, AgentRunContext.Mode.CONVERSATION);
+          .containsExactly(
+              AgentRunContext.Mode.EXCLUSIVE,
+              AgentRunContext.Mode.CONVERSATION,
+              AgentRunContext.Mode.EXCLUSIVE);
       assertThat(contexts)
           .extracting(AgentRunContext::conversationId)
           .containsOnly(task.conversationId());
-      assertThat(inputs.get(task.runId())).containsExactly("guidance");
+      assertThat(inputs.get(task.runId())).containsExactly("guidance", "explicit guidance");
     }
   }
 

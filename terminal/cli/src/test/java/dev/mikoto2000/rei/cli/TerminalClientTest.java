@@ -481,6 +481,118 @@ class TerminalClientTest {
     }
   }
 
+  @Test
+  void chatSelectsAndPinsGuidanceAndExplicitModesBypassLookup() throws Exception {
+    var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    var lookupStatus = new java.util.concurrent.atomic.AtomicInteger(200);
+    var inputStatus = new java.util.concurrent.atomic.AtomicInteger(202);
+    var targets = new java.util.concurrent.atomic.AtomicReference<>("[\"live\"]");
+    var lookups = new java.util.concurrent.CopyOnWriteArrayList<String>();
+    var guidance = new java.util.concurrent.CopyOnWriteArrayList<String>();
+    var newChats = new java.util.concurrent.CopyOnWriteArrayList<String>();
+    String projects =
+        "[{\"id\":\"one\",\"name\":\"One\",\"path\":"
+            + BackendClient.JSON.writeValueAsString(directory.toString())
+            + "}]";
+    server.createContext(
+        "/api/v1/",
+        exchange -> {
+          try (exchange) {
+            String response = "{}";
+            int status = 200;
+            switch (exchange.getRequestURI().getPath()) {
+              case "/api/v1/projects" -> response = projects;
+              case "/api/v1/sessions" -> response = "{\"items\":[]}";
+              case "/api/v1/sessions/chosen" ->
+                  response = "{\"sessionId\":\"chosen\",\"projectId\":\"one\"}";
+              case "/api/v1/runs/input-targets" -> {
+                lookups.add(exchange.getRequestURI().getQuery());
+                response = targets.get();
+                status = lookupStatus.get();
+              }
+              case "/api/v1/runs/live/input" -> {
+                var body = BackendClient.JSON.readTree(exchange.getRequestBody());
+                if (!"one".equals(body.path("projectId").asText())
+                    || !"chosen".equals(body.path("sessionId").asText())) {
+                  exchange.sendResponseHeaders(400, -1);
+                  return;
+                }
+                guidance.add(body.path("message").asText());
+                exchange.sendResponseHeaders(inputStatus.get(), -1);
+                return;
+              }
+              case "/api/v1/chat" -> {
+                var body = BackendClient.JSON.readTree(exchange.getRequestBody());
+                newChats.add(body.path("mode").asText());
+                exchange.sendResponseHeaders(409, -1); // A Run already owns the Session.
+                return;
+              }
+              default -> status = 404;
+            }
+            byte[] bytes = response.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, bytes.length);
+            exchange.getResponseBody().write(bytes);
+          }
+        });
+    server.start();
+    var output = new ByteArrayOutputStream();
+    try (var backend =
+            new BackendClient(
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "fixture");
+        var client =
+            new TerminalClient(
+                backend,
+                directory,
+                true,
+                new DumbTerminal(new ByteArrayInputStream(new byte[0]), output))) {
+      client.command("/project select one");
+      client.command("/session select chosen");
+      client.command("/chat note");
+      assertEquals(java.util.List.of("note"), guidance);
+      assertEquals(java.util.List.of("projectId=one&sessionId=chosen"), lookups);
+      assertTrue(output.toString().contains("Guidance accepted by Run live"));
+
+      targets.set("[\"live\",\"other\"]");
+      assertTrue(
+          assertThrows(IllegalArgumentException.class, () -> client.command("/chat pick target"))
+              .getMessage()
+              .contains("/chat --run"));
+      assertEquals(1, guidance.size());
+      client.command("/chat --run live selected");
+      assertEquals(2, lookups.size());
+
+      targets.set("[\"live\"]");
+      inputStatus.set(409);
+      assertTrue(
+          assertThrows(IllegalArgumentException.class, () -> client.command("/chat late"))
+              .getMessage()
+              .contains("Run live has ended"));
+      assertEquals(java.util.List.of("note", "selected", "late"), guidance);
+      assertTrue(newChats.isEmpty());
+
+      for (var mode : java.util.List.of("exclusive", "conversation", "read-only"))
+        assertThrows(
+            BackendClient.ApiException.class,
+            () -> client.command("/chat --mode " + mode + " independent"));
+      client.command("/run-mode exclusive");
+      assertThrows(
+          BackendClient.ApiException.class, () -> client.command("/chat explicit default"));
+      assertEquals(3, lookups.size());
+      assertEquals(
+          java.util.List.of("EXCLUSIVE", "CONVERSATION", "READ_ONLY", "EXCLUSIVE"), newChats);
+
+      client.command("/run-mode auto");
+      lookupStatus.set(503);
+      assertThrows(BackendClient.ApiException.class, () -> client.command("/chat unavailable"));
+      assertEquals(4, newChats.size());
+      lookupStatus.set(404); // Feature absent on an older Backend.
+      assertThrows(BackendClient.ApiException.class, () -> client.command("/chat older backend"));
+      assertEquals(5, newChats.size());
+    } finally {
+      server.stop(0);
+    }
+  }
+
   /** クライアント会話を保持することを確認する。 */
   @Test
   void changingToTheSameProjectPreservesTheClientSession() throws Exception {

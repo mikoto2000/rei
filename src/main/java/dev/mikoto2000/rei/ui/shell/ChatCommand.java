@@ -13,9 +13,9 @@ import dev.mikoto2000.rei.llm.LlmProperties;
 import dev.mikoto2000.rei.llm.OutputLimitReplanner;
 import dev.mikoto2000.rei.memory.service.MemoryConsolidatorService;
 import dev.mikoto2000.rei.ui.shell.sound.ChatResponseNarrator;
+import java.io.PrintWriter;
 import java.util.Optional;
-import java.util.function.BiConsumer;
-import java.util.function.BiPredicate;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,29 +35,25 @@ public class ChatCommand implements Runnable {
   private final ChatResponseNarrator chatResponseNarrator;
 
   /** 会話一覧。 */
-  private BiConsumer<String, Mode> submitConversation;
+  private dev.mikoto2000.rei.application.session.ShellConversationService conversations;
 
-  private BiPredicate<String, String> intervene;
+  private Consumer<String> output = line -> System.out.println(line);
+
+  /** Use the Shell terminal's writer for guidance receipts. */
+  public void setShellOutput(PrintWriter writer) {
+    this.output = writer::println;
+  }
 
   /** ターミナルでの対話で使用するシェル会話一覧を設定する。 */
   @Autowired
   public void setShellConversations(
       dev.mikoto2000.rei.application.session.ShellConversationService conversations) {
-    this.intervene =
-        conversations == null ? null : (run, text) -> conversations.intervene(run, text);
-    this.submitConversation =
-        conversations == null
-            ? null
-            : (text, requestedMode) -> {
-              if (requestedMode == null || requestedMode == Mode.EXCLUSIVE)
-                conversations.submit(text);
-              else conversations.submit(text, requestedMode);
-            };
+    this.conversations = conversations;
   }
 
   /** ターミナルでの対話で判断に用いるacceptsAsynchronouslyの条件を確認する。 */
   public boolean acceptsAsynchronously() {
-    return submitConversation != null;
+    return conversations != null;
   }
 
   /** プロンプト一覧。 */
@@ -67,7 +63,6 @@ public class ChatCommand implements Runnable {
   /** 動作モード。 */
   @picocli.CommandLine.Option(
       names = "--mode",
-      defaultValue = "EXCLUSIVE",
       description = "実行モード（EXCLUSIVE / CONVERSATION / READ_ONLY）")
   private Mode mode;
 
@@ -141,11 +136,19 @@ public class ChatCommand implements Runnable {
   /** AI と会話しますを行う。 */
   @Override
   public void run() {
-    if (submitConversation != null) {
+    if (conversations != null) {
+      String message = String.join(" ", prompts);
       if (targetRun != null) {
-        if (mode != Mode.EXCLUSIVE || !intervene.test(targetRun, String.join(" ", prompts)))
-          throw new IllegalArgumentException("Target Run is unavailable for guidance");
-      } else submitConversation.accept(String.join(" ", prompts), mode);
+        if (mode != null && mode != Mode.EXCLUSIVE || !conversations.intervene(targetRun, message))
+          throw new IllegalArgumentException("Run " + targetRun + " is unavailable for guidance");
+        output.accept("Guidance accepted by Run " + targetRun);
+      } else if (mode == null) {
+        conversations
+            .send(message)
+            .ifPresent(run -> output.accept("Guidance accepted by Run " + run));
+      } else {
+        conversations.submit(message, mode);
+      }
       return;
     }
     if (targetRun != null || mode != null && mode != Mode.EXCLUSIVE)

@@ -11,7 +11,7 @@ import java.util.*;
  * @param mode 動作モード
  * @param message メッセージ
  */
-record ChatInput(String runId, String mode, String message) {
+record ChatInput(String runId, String mode, String message, boolean explicitMode) {
   /** 受け取った入力を解釈し、機能内で扱える情報へ変換する。 */
   static ChatInput parse(List<String> words, String defaultMode) {
     String run = null, mode = defaultMode;
@@ -44,7 +44,7 @@ record ChatInput(String runId, String mode, String message) {
         || prompt.isEmpty()) throw invalid();
     String message = String.join(" ", prompt);
     if (message.isBlank() || message.length() > 16384) throw invalid();
-    return new ChatInput(run, mode, message);
+    return new ChatInput(run, mode, message, seen.contains("--mode"));
   }
 
   /** 受け付けられない指定について、入力の問題を伝える。 */

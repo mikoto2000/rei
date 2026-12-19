@@ -41,6 +41,148 @@ class ConversationInputRouterTest {
     assertThat(router.offerIntervention("A", "session", "first", "late")).isFalse();
   }
 
+  @Test
+  void interactiveTargetsExcludeReservedAndClosedMailboxesAndNeverReassign() {
+    var scheduled = new ArrayList<Runnable>();
+    var project = "A";
+    var session = "session";
+    var first = new AgentRunContext("first", session, Path.of("."), project);
+    ConversationInputRouter[] holder = new ConversationInputRouter[1];
+    var router =
+        new ConversationInputRouter(
+            scheduled::add,
+            (owner, prompt, input) -> {
+              var running = holder[0];
+              assertThat(running.interventionTargets(project, session)).containsExactly("first");
+              assertThat(running.interventionTargets(project, "other")).isEmpty();
+              assertThat(running.interventionTargets("other", session)).isEmpty();
+              for (int i = 0; i < 32; i++)
+                assertThat(running.offerRunningIntervention(project, session, "first", "guidance"))
+                    .isEqualTo(ConversationInputRouter.GuidanceResult.ACCEPTED);
+              assertThat(running.interventionTargets(project, session)).containsExactly("first");
+              assertThat(running.offerRunningIntervention(project, session, "first", "full"))
+                  .isEqualTo(ConversationInputRouter.GuidanceResult.FULL);
+              assertThat(input.drain()).hasSize(32);
+              assertThat(input.finishIfEmpty()).isTrue();
+              assertThat(running.interventionTargets(project, session)).isEmpty();
+              assertThat(running.offerRunningIntervention(project, session, "first", "late"))
+                  .isEqualTo(ConversationInputRouter.GuidanceResult.UNAVAILABLE);
+            });
+    holder[0] = router;
+    router.submit(first, "task");
+    assertThat(router.interventionTargets(project, session)).isEmpty();
+    scheduled.getFirst().run();
+    assertThat(router.interventionTargets(project, session)).isEmpty();
+  }
+
+  @Test
+  void discoveryReturnsAllLiveCandidatesWithoutOfferingInput() throws Exception {
+    var started = new java.util.concurrent.CountDownLatch(2);
+    var release = new java.util.concurrent.CountDownLatch(1);
+    try (var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var router =
+          new ConversationInputRouter(
+              workers,
+              (owner, prompt, mailbox) -> {
+                started.countDown();
+                try {
+                  assertThat(release.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                  assertThat(mailbox.drain()).isEmpty();
+                } catch (InterruptedException stopped) {
+                  Thread.currentThread().interrupt();
+                }
+              });
+      try {
+        for (String runId : List.of("two", "one")) {
+          router.submit(
+              new AgentRunContext(
+                  runId,
+                  "session",
+                  Path.of("."),
+                  "project",
+                  AgentRunContext.RequestSource.SHELL,
+                  AgentRunContext.Mode.CONVERSATION),
+              "task");
+        }
+        assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(router.interventionTargets("project", "session")).containsExactly("one", "two");
+      } finally {
+        release.countDown();
+      }
+    }
+  }
+
+  @Test
+  void approvalWaitAndStopExcludeAnOtherwiseOpenMailbox() {
+    var run = new AgentRunContext("run", "session", Path.of("."), "A");
+    var registry = new dev.mikoto2000.rei.application.run.RunRegistry(java.time.Clock.systemUTC());
+    var cancellation = new dev.mikoto2000.rei.core.service.CommandCancellationService();
+    ConversationInputRouter[] holder = new ConversationInputRouter[1];
+    var router =
+        new ConversationInputRouter(
+            Runnable::run,
+            (owner, prompt, mailbox) -> {
+              var running = holder[0];
+              assertThat(running.interventionTargets("A", "session")).containsExactly("run");
+              registry.transition(
+                  "run", dev.mikoto2000.rei.application.run.RunStatus.WAITING_APPROVAL, null);
+              assertThat(mailbox.isOpen()).isTrue();
+              assertThat(running.interventionTargets("A", "session")).isEmpty();
+              assertThat(running.offerRunningIntervention("A", "session", "run", "late"))
+                  .isEqualTo(ConversationInputRouter.GuidanceResult.UNAVAILABLE);
+              registry.transition(
+                  "run", dev.mikoto2000.rei.application.run.RunStatus.RUNNING, null);
+              var stop = cancellation.requestRun("run");
+              assertThat(stop.accepted()).isTrue();
+              assertThat(running.interventionTargets("A", "session")).isEmpty();
+              assertThat(running.offerRunningIntervention("A", "session", "run", "stopped"))
+                  .isEqualTo(ConversationInputRouter.GuidanceResult.UNAVAILABLE);
+              assertThat(mailbox.drain()).isEmpty();
+              stop.dispatch().run();
+              Thread.interrupted();
+            });
+    holder[0] = router;
+    router.setCancellation(cancellation);
+    router.setRunRegistry(registry);
+    registry.register(run);
+    router.submit(
+        run,
+        "task",
+        work -> {
+          registry.transition("run", dev.mikoto2000.rei.application.run.RunStatus.RUNNING, null);
+          work.run();
+        });
+  }
+
+  @Test
+  void excludesExternalSessionsAndOperationsWithoutAMailbox() {
+    var tasks = new ArrayList<Runnable>();
+    ConversationInputRouter[] holder = new ConversationInputRouter[1];
+    var router =
+        new ConversationInputRouter(
+            tasks::add,
+            (owner, prompt, input) -> {
+              assertThat(holder[0].interventionTargets(owner.projectId(), owner.conversationId()))
+                  .isEmpty();
+              assertThat(
+                      holder[0].offerRunningIntervention(
+                          owner.projectId(), owner.conversationId(), owner.runId(), "guidance"))
+                  .isEqualTo(ConversationInputRouter.GuidanceResult.UNAVAILABLE);
+            });
+    holder[0] = router;
+    router.setExternalSessionCheck((project, session) -> session.equals("external"));
+    router.setGuidancePromptCheck(prompt -> !prompt.equals("structured"));
+    router.submit(new AgentRunContext("slack", "external", Path.of("."), "A"), "task");
+    tasks.removeFirst().run();
+    router.submit(new AgentRunContext("structured", "ordinary", Path.of("."), "A"), "structured");
+    tasks.removeFirst().run();
+    router.submitOperation(
+        new AgentRunContext("operation", "ordinary", Path.of("."), "A"),
+        () -> assertThat(router.interventionTargets("A", "ordinary")).isEmpty(),
+        Runnable::run);
+    tasks.removeFirst().run();
+  }
+
   /** 会話の実行で、保存した情報を、再起動や復元後の処理へ正しく引き継ぐことを確認する。 */
   @Test
   void persistentProjectIdentityOwnsMailboxEvenIfLocationChanges() {

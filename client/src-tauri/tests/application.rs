@@ -20,6 +20,66 @@ fn app(path: &std::path::Path) -> Application {
 }
 
 #[tokio::test]
+async fn guidance_lookup_and_fixed_run_input_use_the_selected_owner() {
+    let routes =
+        Router::new()
+            .route(
+                "/api/v1/runs/input-targets",
+                get(
+                    |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
+                        assert_eq!(headers["authorization"], "Bearer fixture");
+                        assert_eq!(uri.query(), Some("projectId=project&sessionId=session"));
+                        Json(json!(["live"]))
+                    },
+                ),
+            )
+            .route(
+                "/api/v1/runs/{id}/input",
+                post(
+                    |axum::extract::Path(id): axum::extract::Path<String>,
+                     Json(body): Json<Value>| async move {
+                        assert_eq!(body["projectId"], "project");
+                        assert_eq!(body["sessionId"], "session");
+                        assert_eq!(body["message"], "guidance");
+                        match id.as_str() {
+                            "live" => StatusCode::ACCEPTED,
+                            "full" => StatusCode::TOO_MANY_REQUESTS,
+                            "finished" => StatusCode::CONFLICT,
+                            "another-session" => StatusCode::NOT_FOUND,
+                            "uncertain" => StatusCode::SERVICE_UNAVAILABLE,
+                            _ => panic!("unexpected guidance target: {id}"),
+                        }
+                    },
+                ),
+            );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let api =
+        rei_client_lib::api::HttpReiClient::new(&endpoint, Some(Secret::new("fixture".into())))
+            .unwrap();
+    assert_eq!(
+        api.intervention_targets("project", "session")
+            .await
+            .unwrap(),
+        ["live"]
+    );
+    for (run, result) in [
+        ("live", Ok(())),
+        ("full", Err(AppError::GuidanceMailboxFull)),
+        ("finished", Err(AppError::GuidanceUnavailable)),
+        ("another-session", Err(AppError::GuidanceUnavailable)),
+        ("uncertain", Err(AppError::GuidanceAcceptanceUnconfirmed)),
+    ] {
+        assert_eq!(
+            api.input(run, "project", "session", "guidance").await,
+            result
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn connection_test_keeps_http_errors_separate_from_unreachable() {
     for (health, projects, expected, state) in [
         (

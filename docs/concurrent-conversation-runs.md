@@ -1,25 +1,28 @@
 # 長時間タスク中の相談と追加指示
 
 `rei.conversation.concurrent-enabled=true` で明示的に有効にする。既定false。
-従来の投稿は `EXCLUSIVE` のまま。同じProjectの変更処理は順番に実行する。
+同じ Project の変更処理は順番に実行する。
 
 ## 入力の選択
 
-Nativeの送信方法で「作業」「相談」「読み取り」「実行中Runへの追加指示」を選ぶ。
-相談と読み取りは、同じSessionへ新しいUser Turnと別Runを作る。
-追加指示は対象Runを選び、既存Runのmailboxへ入れる。新しいRunを作らない。
+Native GUI・組み込み Shell・軽量 CLI の通常送信では、選択した Project・Session に追加指示を受け付ける実行中 Run が 1 件あれば、その Run に文面を追加する。候補がなければ新しい作業を依頼し、複数あれば対象の指定を求める。受付前に対象が終了した場合は、送信結果にその旨を表示する。追加指示から新しい Run が作成されることはない。
+
+Native GUI では「新規依頼」「相談」「読み取り」で自動振り分けを切り替え、「実行中の作業への追加指示」で対象を指定できる。同じ Session の実行所有者は 1 件に制限される。実行中の依頼と独立して作業するには、既存の操作で別の Session を選ぶ。組み込み Shell で別の Session を作る場合は `/new`、軽量 CLI では `/session new` を使う。
 RunカードにモードとRun IDを表示する。個別停止は選んだRunだけに作用する。
 Session終了は会話の選択・活動を終了する操作で、Run全体取消ではない。
 
 Shell:
 
 ```text
-chat --mode CONVERSATION 今のタスクとは別に相談したい
-chat --mode READ_ONLY 調査してください
-chat --run <run-id> このRunへの追加指示
+/chat --mode EXCLUSIVE 新しい作業を依頼する
+/chat --mode CONVERSATION 今のタスクとは別に相談したい
+/chat --mode READ_ONLY 調査してください
+/chat --run <run-id> このRunへの追加指示
 ```
 
-HTTPの `POST /api/v1/chat` は任意の `mode` を受け付ける:
+軽量 CLI の `/run-mode` で明示モードを継続して使える。`/run-mode auto` で通常送信の振り分けに戻る。
+
+HTTP の `POST /api/v1/chat` は任意の `mode` を受け付ける。GUI と軽量 CLI は `GET /api/v1/runs/input-targets` に `projectId` と `sessionId` を指定して候補を確認し、追加指示は選んだ Run の `POST /api/v1/runs/{runId}/input` へ送る。
 
 ```json
 {"projectId":"<project-id>","sessionId":"<session-id>","message":"別の相談","mode":"CONVERSATION"}

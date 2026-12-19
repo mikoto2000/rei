@@ -1,12 +1,14 @@
 package dev.mikoto2000.rei.web;
 
 import dev.mikoto2000.rei.application.run.RunService;
-import java.util.function.BiPredicate;
+import dev.mikoto2000.rei.core.chat.ConversationInputRouter;
+import java.util.List;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** 実行をWeb APIの操作として受け付ける。 */
@@ -20,7 +22,7 @@ public class RunController {
   private final RunService runs;
 
   /** 入力一覧。 */
-  private final BiPredicate<String, InputRequest> offerInput;
+  private final ConversationInputRouter inputs;
 
   /** 並行有効状態。 */
   private final boolean concurrentEnabled;
@@ -34,15 +36,12 @@ public class RunController {
   @org.springframework.beans.factory.annotation.Autowired
   public RunController(
       RunService runs,
-      dev.mikoto2000.rei.core.chat.ConversationInputRouter inputs,
+      ConversationInputRouter inputs,
       @org.springframework.beans.factory.annotation.Value(
               "${rei.conversation.concurrent-enabled:false}")
           boolean concurrentEnabled) {
     this.runs = runs;
-    this.offerInput =
-        (runId, request) ->
-            inputs.offerIntervention(
-                request.projectId(), request.sessionId(), runId, request.message());
+    this.inputs = inputs;
     this.concurrentEnabled = concurrentEnabled;
   }
 
@@ -55,6 +54,12 @@ public class RunController {
    */
   public record InputRequest(String projectId, String sessionId, String message)
       implements StrictApiRequest {}
+
+  /** Return live guidance targets for the authenticated client's selection. */
+  @GetMapping("/api/v1/runs/input-targets")
+  public List<String> inputTargets(@RequestParam String projectId, @RequestParam String sessionId) {
+    return concurrentEnabled ? inputs.interventionTargets(projectId, sessionId) : List.of();
+  }
 
   /** Web APIによる操作で用いる入力を返す。 */
   @PostMapping("/api/v1/runs/{runId}/input")
@@ -76,11 +81,19 @@ public class RunController {
       throw new dev.mikoto2000.rei.application.run.RunNotFoundException();
     var stop = runs.cancellationDiagnostic(runId);
     if (stop != null && stop.requestedAt() != null
-        || run.status() != dev.mikoto2000.rei.application.run.RunStatus.RUNNING
-        || !offerInput.test(runId, request))
+        || run.status() != dev.mikoto2000.rei.application.run.RunStatus.RUNNING)
       throw new org.springframework.web.server.ResponseStatusException(
           org.springframework.http.HttpStatus.CONFLICT);
-    return org.springframework.http.ResponseEntity.accepted().build();
+    return switch (inputs.offerRunningIntervention(
+        request.projectId(), request.sessionId(), runId, request.message())) {
+      case ACCEPTED -> org.springframework.http.ResponseEntity.accepted().build();
+      case UNAVAILABLE ->
+          throw new org.springframework.web.server.ResponseStatusException(
+              org.springframework.http.HttpStatus.CONFLICT);
+      case FULL ->
+          throw new org.springframework.web.server.ResponseStatusException(
+              org.springframework.http.HttpStatus.TOO_MANY_REQUESTS);
+    };
   }
 
   /** 指定された対象の情報を、呼び出し元が参照できる形で返す。 */

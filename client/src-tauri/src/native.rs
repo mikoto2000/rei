@@ -309,6 +309,20 @@ async fn chat_submit(
         .await
 }
 #[tauri::command]
+async fn chat_guidance_targets(app: App<'_>, conversation_id: String) -> Result<Vec<String>> {
+    app.intervention_targets(&conversation_id).await
+}
+#[tauri::command]
+async fn chat_guidance(
+    app: App<'_>,
+    conversation_id: String,
+    run_id: String,
+    message: String,
+) -> Result<()> {
+    app.intervene_selected(&conversation_id, &run_id, &message)
+        .await
+}
+#[tauri::command]
 async fn run_get(app: App<'_>, server_id: String, run_id: String) -> Result<RunView> {
     app.runs
         .refresh(&server_id, &run_id, app.api(&server_id, true)?)
@@ -572,6 +586,8 @@ pub fn run() {
             conversation_select,
             conversation_delete,
             chat_submit,
+            chat_guidance_targets,
+            chat_guidance,
             run_input,
             run_get,
             run_subscribe,

@@ -59,6 +59,8 @@ public final class TerminalClient implements AutoCloseable {
   /** 動作モード。 */
   private String mode = "EXCLUSIVE";
 
+  private boolean explicitRunMode;
+
   /** プロジェクト／会話。 */
   private volatile String project, session;
 
@@ -144,7 +146,7 @@ public final class TerminalClient implements AutoCloseable {
           "/runs", List.of("manage", "history"),
           "/history", List.of("off", "on"),
           "/input-history", List.of("off", "on"),
-          "/run-mode", List.of("exclusive", "read-only", "conversation"));
+          "/run-mode", List.of("auto", "exclusive", "read-only", "conversation"));
 
   /** 軽量CLIでの対話を利用するため、指定を補って共通の初期化へ引き渡す。 */
   public TerminalClient(BackendClient backend, Path historyDirectory, boolean noHistory)
@@ -602,14 +604,25 @@ public final class TerminalClient implements AutoCloseable {
 
   /** 軽量CLIでの対話に関する送信を処理する。 */
   private void send(String message) throws IOException, InterruptedException {
-    send(message, mode);
+    send(message, mode, explicitRunMode);
   }
 
   /** 軽量CLIでの対話に関する送信を処理する。 */
-  private void send(String message, String access) throws IOException, InterruptedException {
+  private void send(String message, String access, boolean explicit)
+      throws IOException, InterruptedException {
     requireProject();
-    // 扱える量を超える要求を検出し、上限に応じた扱いを選ぶ。
+    if (message.isBlank()) throw new IllegalArgumentException("Message is empty");
     if (message.length() > 16384) throw new IllegalArgumentException("Input capacity exceeded");
+    if (!explicit && session != null) {
+      var targets = guidanceTargets();
+      if (targets.size() > 1)
+        throw new IllegalArgumentException(
+            "Choose a guidance target with /chat --run <Run ID>: " + String.join(", ", targets));
+      if (targets.size() == 1) {
+        sendGuidance(targets.getFirst(), message);
+        return;
+      }
+    }
     String key = UUID.randomUUID().toString();
     out("Receipt: " + key);
     var accepted = backend.submit(project, session, message, key, access);
@@ -618,6 +631,56 @@ public final class TerminalClient implements AutoCloseable {
     out("Run: " + run);
     watch(run);
     refresh();
+  }
+
+  private List<String> guidanceTargets() throws IOException, InterruptedException {
+    try {
+      var targets =
+          backend.get(
+              "/api/v1/runs/input-targets?projectId="
+                  + BackendClient.segment(project)
+                  + "&sessionId="
+                  + BackendClient.segment(session));
+      if (!targets.isArray()) throw new IOException("Invalid guidance target response");
+      var ids = new java.util.ArrayList<String>();
+      for (var target : targets) {
+        if (!target.isTextual() || !target.asText().matches("[A-Za-z0-9-]{1,256}"))
+          throw new IOException("Invalid guidance target");
+        ids.add(target.asText());
+      }
+      return ids;
+    } catch (BackendClient.ApiException rejected) {
+      if (rejected.status() == 404) return List.of(); // Backend predates guidance lookup.
+      throw rejected;
+    }
+  }
+
+  private void sendGuidance(String target, String message)
+      throws IOException, InterruptedException {
+    requireProject();
+    requireSession();
+    try {
+      backend.post(
+          "/api/v1/runs/" + BackendClient.segment(target) + "/input",
+          Map.of("projectId", project, "sessionId", session, "message", message));
+    } catch (BackendClient.ApiException rejected) {
+      String reason =
+          switch (rejected.status()) {
+            case 404, 409 -> "has ended or is unavailable for guidance";
+            case 408, 500, 502, 503, 504 ->
+                "guidance acceptance could not be confirmed. Check the Run before retrying.";
+            case 429 -> "guidance mailbox is full";
+            default -> "rejected guidance (HTTP " + rejected.status() + ")";
+          };
+      throw new IllegalArgumentException("Run " + target + " " + reason, rejected);
+    } catch (IOException failure) {
+      throw new IllegalArgumentException(
+          "Guidance acceptance by Run "
+              + target
+              + " could not be confirmed. Check the Run before retrying.",
+          failure);
+    }
+    out("Guidance accepted by Run " + target);
   }
 
   /** 軽量CLIでの対話で用いる所属プロジェクトの識別子を返す。 */
@@ -1301,22 +1364,18 @@ public final class TerminalClient implements AutoCloseable {
       }
       case "/chat" -> {
         var input = ChatInput.parse(words, mode);
-        if (input.runId() == null) send(input.message(), input.mode());
-        else {
-          requireProject();
-          requireSession();
-          show(
-              backend.post(
-                  "/api/v1/runs/" + BackendClient.segment(input.runId()) + "/input",
-                  Map.of("projectId", project, "sessionId", session, "message", input.message())));
-        }
+        if (input.runId() == null)
+          send(input.message(), input.mode(), explicitRunMode || input.explicitMode());
+        else sendGuidance(input.runId(), input.message());
       }
       case "/run-mode" -> {
         String selected = argument(words, 1).toUpperCase(Locale.ROOT).replace('-', '_');
-        if (!Set.of("EXCLUSIVE", "READ_ONLY", "CONVERSATION").contains(selected))
-          throw new IllegalArgumentException("Usage: /run-mode exclusive|read-only|conversation");
-        mode = selected;
-        out("Run access: " + mode);
+        if (!Set.of("AUTO", "EXCLUSIVE", "READ_ONLY", "CONVERSATION").contains(selected))
+          throw new IllegalArgumentException(
+              "Usage: /run-mode auto|exclusive|read-only|conversation");
+        explicitRunMode = !selected.equals("AUTO");
+        mode = explicitRunMode ? selected : "EXCLUSIVE";
+        out("Run access: " + selected);
       }
       case "/cancel" -> {
         if (words.size() > 2) throw new IllegalArgumentException("Usage: /cancel [RUN_ID]");

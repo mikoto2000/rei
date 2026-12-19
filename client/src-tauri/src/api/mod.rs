@@ -380,6 +380,14 @@ impl ReiClient for HttpReiClient {
         )
         .await
     }
+    async fn intervention_targets(&self, project: &str, session: &str) -> Result<Vec<String>> {
+        Self::json(
+            self.request(Method::GET, "/api/v1/runs/input-targets", true)?
+                .query(&[("projectId", project), ("sessionId", session)]),
+            Operation::Run,
+        )
+        .await
+    }
     async fn input(&self, run: &str, project: &str, session: &str, message: &str) -> Result<()> {
         let response = Self::checked(
             self.request(Method::POST, &Self::run_path(run, "/input")?, true)?
@@ -387,11 +395,17 @@ impl ReiClient for HttpReiClient {
                     &serde_json::json!({"projectId":project,"sessionId":session,"message":message}),
                 )
                 .timeout(Duration::from_secs(30)),
-            Operation::Chat,
+            Operation::Guidance,
         )
-        .await?;
+        .await
+        .map_err(|error| match error {
+            AppError::RequestTimeout
+            | AppError::ServerUnreachable
+            | AppError::UnexpectedServerError => AppError::GuidanceAcceptanceUnconfirmed,
+            other => other,
+        })?;
         if response.status() != reqwest::StatusCode::ACCEPTED {
-            return Err(AppError::InvalidResponse);
+            return Err(AppError::GuidanceAcceptanceUnconfirmed);
         }
         Ok(())
     }
