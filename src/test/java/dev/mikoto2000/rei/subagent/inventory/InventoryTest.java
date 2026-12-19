@@ -13,10 +13,18 @@ import org.sqlite.SQLiteConnection;
 class InventoryTest {
   @TempDir Path temp;
 
-  private Path storage() throws Exception {
+  private Path storage(String... seed) throws Exception {
     Path source = temp.resolve("source");
     try (var coordinator = new StorageMigrationCoordinator(source)) {
       coordinator.prepare();
+      if (seed.length > 0)
+        new dev.mikoto2000.rei.storage.StorageDatabase(source)
+            .transaction(db -> {
+              try (var st = db.createStatement()) {
+                for (String statement : seed) st.execute(statement);
+              }
+              return null;
+            });
     }
     Path copy = Files.createDirectory(temp.resolve("offline"));
     try (var db = DriverManager.getConnection("jdbc:sqlite:" + source.resolve("storage.db"));
@@ -138,5 +146,140 @@ class InventoryTest {
     Files.createFile(copy.resolve("storage.db-wal"));
     assertThat(InventoryCommand.inspect("--delegation-inventory", copy.toString(), "40").exitCode())
         .isEqualTo(5);
+  }
+
+  private static final String PAYER = "plan-" + "a".repeat(64);
+  private static final String CLAIM = "11111111-1111-1111-1111-111111111111";
+
+  private Path unresolved() throws Exception {
+    return storage(
+        "UPDATE delegation_rollout_origin SET pristine=0",
+        "INSERT INTO delegation_grant_authorities(lineage,purpose,scope,project,session,principal,state) VALUES('x','p','*','','','','LEGACY_UNRESOLVED'),('line','q','"
+            + PAYER
+            + "','secret-project','session','actor','LEGACY_UNRESOLVED')",
+        "INSERT INTO delegation_grant_aliases VALUES('secret-project','session','actor','alias','line'),('secret-project','session','actor','another','line')",
+        "INSERT INTO delegation_dispatch_routes VALUES('" + PAYER + "','LEGACY')",
+        "INSERT INTO delegation_exposure VALUES('" + PAYER + "',1,0)",
+        "INSERT INTO delegation_decisions VALUES('d','line','GRANT')",
+        "INSERT INTO delegation_grants VALUES('line','bind','d',1,1,1000,1)",
+        """
+        INSERT INTO delegation_attempts(id,project,session,principal,admission,digest,plan_ref,snapshot_ref,snapshot_digest,
+        profile_revision,registration,model,exposure_scope,deadline,payload_digests,binding_digest,grant_lineage,
+        activation,approval_consumed,state,epoch)
+        SELECT 'id','secret-project','session','actor','admission','digest','plan','missing','bad',
+        'revision','token-secret','model',scope,100,'[]','bind','line','activation',1,'UNKNOWN',1
+        FROM delegation_exposure
+        """,
+        "INSERT INTO delegation_grant_debits VALUES('id','line','activation')",
+        "INSERT INTO delegation_operations VALUES('"
+            + CLAIM
+            + "','id',1,1,'x',1,'POSSIBLE',NULL,NULL,NULL),('two','id',2,1,'x',1,'TERMINAL','raw-secret',17,NULL)");
+  }
+
+  @Test
+  void unresolvedLineagesKeepDebtAndExposureAcrossAliases() throws Exception {
+    var copy = unresolved();
+    seal(copy, 40);
+    var result = report(copy, 40);
+    assertThat(result.at("/storageOrigin").asText()).isEqualTo("PRE_EXISTING");
+    var m = result.path("metrics");
+    for (String key :
+        java.util.List.of(
+            "legacyScopes",
+            "legacyAllPlan",
+            "legacyAttributed",
+            "grantOwnersMissing",
+            "legacyDebits",
+            "legacyUnknownAttempts",
+            "legacyUnconfirmed",
+            "unknownUsage",
+            "unconfirmedExternal",
+            "unvalidatedResults",
+            "consumed",
+            "missingSnapshots",
+            "aliasesBeyondFirst")) {
+      assertThat(m.path(key).asInt(-1)).as(key).isOne();
+    }
+    assertThat(m.path("observedSubtotal").asLong()).isEqualTo(17);
+    assertThat(result.path("holds").toString())
+        .contains("ALL_PLAN", "BILLING_SCOPE", "OWNER", "UNCONFIRMED", "SNAPSHOT");
+    assertThat(result.toString())
+        .doesNotContain("secret-project", "token-secret", "raw-secret", CLAIM, PAYER);
+    assertThat(report(copy, 40)).isEqualTo(result);
+  }
+
+  @Test
+  void correlatesDetachedWitnessesByScopeAndOperationNotCount() throws Exception {
+    var copy = unresolved();
+    var dir = Files.createDirectories(copy.resolve("delegation-witnesses").resolve(PAYER));
+    Files.writeString(dir.resolve("legacy"), "legacy");
+    var op = Files.writeString(dir.resolve("op-" + CLAIM), "issued");
+    seal(copy, 40);
+    var first = report(copy, 40);
+    assertThat(first.at("/metrics/matchedIssues").asInt(-1)).isOne();
+    assertThat(first.at("/metrics/missingIssues").asInt(-1)).isOne();
+    Files.move(op, dir.resolve("op-22222222-2222-2222-2222-222222222222"));
+    var second = report(copy, 40);
+    assertThat(second.at("/metrics/orphanIssues").asInt(-1)).isOne();
+    assertThat(second.at("/metrics/matchedIssues").asInt(-1)).isZero();
+    assertThat(second.at("/media/W")).isNotEqualTo(first.at("/media/W"));
+    assertThat(second.at("/media/S")).isEqualTo(first.at("/media/S"));
+    assertThat(second.path("migration").asText()).isEqualTo("HOLD");
+  }
+
+  private Path history() throws Exception {
+    var copy = storage();
+    sql(
+        copy.resolve("memory-consolidation.db"),
+        "CREATE TABLE implementation_events(id,seq,rev,project,session,principal,state,slot,parent,authority,root,evidence,previous,created)",
+        """
+        INSERT INTO implementation_events(id,seq,rev,project,session,principal,state,evidence) VALUES
+        ('same',1,1,'project','session','user','COMMIT_CLAIMED','worktree-secret'),
+        ('same',2,1,'project','session','user','COMMITTED','oid-secret'),
+        ('same',3,1,'project','session','user','MERGE_CLAIMED','ref-secret'),
+        ('same',4,1,'project','session','user','MERGED','published-secret'),
+        ('same',5,2,'project','session','user','COMMIT_CLAIMED','worktree-secret')
+        """,
+        "CREATE TABLE review_jobs(id,rev,owner,project,session,principal,slot,parent,authority,root,job)",
+        "CREATE TABLE review_events(id,rev,seq,state,event)",
+        "INSERT INTO review_jobs(id,rev,project,session,principal) VALUES('same',1,'other','other-session','someone')",
+        "INSERT INTO review_events VALUES('same',1,1,'REVIEWABLE','secret-body')",
+        "CREATE TABLE tool_approvals(id,project,session,run,tool,digest,preview,status,expires)",
+        "INSERT INTO tool_approvals VALUES('approval','other','s','r','tool','d','Cookie-secret','APPROVED',1)",
+        "CREATE TABLE checkpoint_parent_origins(root,project,session,principal,parent,authority)",
+        "INSERT INTO checkpoint_parent_origins VALUES('orphan','other','s','p','pa','a')");
+    sql(
+        copy.resolve("memory.db"),
+        "CREATE TABLE subagent_checkpoints(id,revision,snapshot)",
+        "INSERT INTO subagent_checkpoints VALUES('same',4,'{\"graphId\":\"protected-graph\"}')");
+    return copy;
+  }
+
+  @Test
+  void retainsRevisionClaimsPendingReceiptsAndCrossStoreGaps() throws Exception {
+    var copy = history();
+    seal(copy, 40);
+    var before = report(copy, 40);
+    assertThat(before.toString())
+        .doesNotContain("secret", "someone", "protected-graph", "other-session");
+    for (String key :
+        java.util.List.of(
+            "unmergedRevisions",
+            "openGitClaims",
+            "published",
+            "pendingReviews",
+            "unusedApprovals",
+            "checkpointRootGaps",
+            "graphs")) {
+      assertThat(before.path("metrics").path(key).asInt(-1)).as(key).isOne();
+    }
+    assertThat(before.at("/metrics/gitClaims").asInt(-1)).isEqualTo(3);
+    assertThat(before.path("holds").toString()).contains("CROSS_STORE", "GIT");
+    sql(
+        copy.resolve("memory-consolidation.db"),
+        "UPDATE review_events SET event='different-secret'");
+    var after = report(copy, 40);
+    assertThat(after.path("metrics")).isEqualTo(before.path("metrics"));
+    assertThat(after.at("/media/C")).isNotEqualTo(before.at("/media/C"));
   }
 }

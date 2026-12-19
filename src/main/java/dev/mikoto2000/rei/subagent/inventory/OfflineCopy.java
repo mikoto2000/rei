@@ -128,6 +128,57 @@ final class OfflineCopy {
     database(db, "M", "memory.db");
   }
 
+  // Look only inside a deliberately staged copy of PlanRouteWitness, never in credentials.
+  private java.util.Set<String> witnesses(boolean verify) throws IOException {
+    Path directory = root.resolve("delegation-witnesses");
+    if (Files.notExists(directory, NO_LINK)) {
+      if (media.containsKey("W")) throw new IOException();
+      return null;
+    }
+    requireDirectory(directory);
+    var entries = new TreeMap<String, String>();
+    var issues = new java.util.HashSet<String>();
+    int count = 0;
+    try (var scopes = Files.newDirectoryStream(directory)) {
+      for (Path scope : scopes) {
+        if (++count > 4096) throw new IOException();
+        String name = scope.getFileName().toString();
+        if (!name.matches("(plan|copilot)-[a-f0-9]{64}|anthropic-api-shared")) continue;
+        requireDirectory(scope);
+        entries.put(name, "directory");
+        try (var files = Files.newDirectoryStream(scope)) {
+          for (Path file : files) {
+            if (++count > 4096) throw new IOException();
+            String leaf = file.getFileName().toString();
+            if (!leaf.matches("managed|legacy|retired|grant-[0-9]+|op-[a-f0-9-]{36}")) continue;
+            byte[] value = read(file, 4096);
+            entries.put(name + "/" + leaf, hash(value));
+            if (leaf.startsWith("op-")
+                && Arrays.equals(value, "issued".getBytes(StandardCharsets.US_ASCII)))
+              issues.add(name + "/" + leaf.substring(3));
+          }
+        }
+      }
+    }
+    if (entries.isEmpty()) {
+      if (media.containsKey("W")) throw new IOException();
+      return null;
+    }
+    String stamp = hash(entries.toString().getBytes(StandardCharsets.US_ASCII));
+    if (!verify) media.put("W", stamp);
+    else if (!stamp.equals(media.get("W"))) throw new IOException();
+    return issues;
+  }
+
+  private void requireDirectory(Path directory) throws IOException {
+    var a = attributes(directory);
+    if (!a.isDirectory()
+        || a.isOther()
+        || a.isSymbolicLink()
+        || !directory.equals(directory.toRealPath())) throw denied();
+    requirePrivate(directory);
+  }
+
   Inventory inspect() throws SQLException, IOException {
     try (var db =
             DriverManager.getConnection("jdbc:sqlite::memory:").unwrap(SQLiteConnection.class);
@@ -153,7 +204,8 @@ final class OfflineCopy {
       try (var row = sql.executeQuery("PRAGMA S.user_version")) {
         if (!row.next() || row.getInt(1) != version) throw new IOException();
       }
-      var report = Inventory.assess(db, version, media);
+      var report = Inventory.assess(db, version, media, witnesses(false));
+      witnesses(true);
       images(null);
       authorize();
       return report;
