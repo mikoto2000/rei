@@ -641,8 +641,15 @@ public class ReiApplication {
         && timer.getCommand() instanceof dev.mikoto2000.rei.temporal.TimerCommand command)
       command.setShellOutput(writer);
     if (approval != null
-        && approval.getCommand() instanceof dev.mikoto2000.rei.core.policy.ApprovalCommand command)
+        && approval.getCommand()
+            instanceof dev.mikoto2000.rei.core.policy.ApprovalCommand command) {
       command.setShellOutput(writer);
+      command.setShellContinuationOutcome(() -> {
+        var outcome = ChatResponseNarrator.currentCommandOutcome();
+        // The original Shell invocation owns the Run's failure announcement.
+        return outcome == null ? null : failure -> outcome.accept(failure, false);
+      });
+    }
     if (work != null
         && work.getCommand() instanceof dev.mikoto2000.rei.workcontext.WorkCommand command)
       command.setShellOutput(writer);
@@ -668,9 +675,9 @@ public class ReiApplication {
   protected void executeInterruptibly(
       CommandLine cmd, Terminal terminal, ExecutorService commandExecutor, String... args)
       throws IOException {
-    var outcome =
-        new java.util.concurrent.atomic.AtomicReference<
-            java.util.concurrent.CompletionStage<Boolean>>();
+    var outcome = new java.util.concurrent.atomic.AtomicReference<CommandRunOutcome>();
+    java.util.function.BiConsumer<java.util.concurrent.CompletionStage<Boolean>, Boolean> observe =
+        (failure, announceFailure) -> outcome.set(new CommandRunOutcome(failure, announceFailure));
     if (args.length > 0
         && ("llm".equals(args[0])
             || ("resume".equals(args[0]) && args.length == 1)
@@ -689,7 +696,7 @@ public class ReiApplication {
                 && cmd.getSubcommands().get("chat").getCommand()
                     instanceof dev.mikoto2000.rei.ui.shell.ChatCommand chat
                 && chat.acceptsAsynchronously()))) {
-      ChatResponseNarrator.executeShellCommand(() -> cmd.execute(args), outcome::set);
+      ChatResponseNarrator.executeShellCommand(() -> cmd.execute(args), observe);
       finishCommandNotification(outcome.get(), false);
       return;
     }
@@ -698,7 +705,7 @@ public class ReiApplication {
       var future =
           commandExecutor.submit(() ->
               ChatResponseNarrator.executeShellCommand(
-                  () -> executeWithOutputPolicy(cmd, args), outcome::set));
+                  () -> executeWithOutputPolicy(cmd, args), observe));
       try {
         boolean consoleExit =
             environment != null
@@ -737,19 +744,22 @@ public class ReiApplication {
     }
   }
 
-  private void finishCommandNotification(
-      java.util.concurrent.CompletionStage<Boolean> outcome, boolean completion) {
+  private record CommandRunOutcome(
+      java.util.concurrent.CompletionStage<Boolean> failed, boolean announceFailure) {}
+
+  private void finishCommandNotification(CommandRunOutcome outcome, boolean completion) {
     if (outcome == null) {
       if (completion) notifyCommandCompletion.run();
       return;
     }
     java.util.function.Consumer<Boolean> announce =
         failed -> {
-          if (failed && soundNotificationService.notifyRunFailure()) return;
+          if (failed && (!outcome.announceFailure() || soundNotificationService.notifyRunFailure()))
+            return;
           if (completion) notifyCommandCompletion.run();
         };
-    var settled = outcome.toCompletableFuture();
-    if (settled.isDone()) announce.accept(settled.getNow(false));
+    var settled = outcome.failed().toCompletableFuture();
+    if (completion && settled.isDone()) announce.accept(settled.getNow(false));
     else settled.thenAcceptAsync(announce, Thread::startVirtualThread);
   }
 

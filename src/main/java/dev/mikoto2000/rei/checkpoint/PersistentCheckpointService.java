@@ -648,7 +648,8 @@ public class PersistentCheckpointService implements AutoCloseable {
       String project,
       String task,
       java.util.function.Consumer<String> beforeSubmit,
-      java.util.function.Consumer<java.util.concurrent.CompletionStage<Boolean>> observeFailure) {
+      java.util.function.BiConsumer<java.util.concurrent.CompletionStage<Boolean>, Boolean>
+          observeFailure) {
     return resumeChecked(
         project,
         task,
@@ -755,7 +756,8 @@ public class PersistentCheckpointService implements AutoCloseable {
       boolean rebuildInput,
       java.util.function.Consumer<String> beforeSubmit,
       Runnable entry,
-      java.util.function.Consumer<java.util.concurrent.CompletionStage<Boolean>> observeFailure) {
+      java.util.function.BiConsumer<java.util.concurrent.CompletionStage<Boolean>, Boolean>
+          observeFailure) {
     if (!checkpointsEnabled.getAsBoolean())
       throw new CheckpointException(
           CheckpointException.Code.DISABLED, "Checkpoint saving is disabled");
@@ -850,6 +852,7 @@ public class PersistentCheckpointService implements AutoCloseable {
                       : next.toolScope());
       var registry = runs.getIfAvailable();
       var runner = lifecycle.getIfAvailable();
+      boolean announceFailure;
       var untrackedFailure =
           observeFailure != null && runner == null
               ? new java.util.concurrent.CompletableFuture<Boolean>()
@@ -882,6 +885,7 @@ public class PersistentCheckpointService implements AutoCloseable {
               }
             };
         var inputs = router.getObject();
+        announceFailure = observeFailure != null && inputs.allowsShellFailureAnnouncement(context);
         if (untrackedFailure == null) inputs.submit(context, prompt, resumeWork);
         else
           inputs.submitWithFailureOutcome(context, prompt, resumeWork, untrackedFailure::complete);
@@ -901,7 +905,8 @@ public class PersistentCheckpointService implements AutoCloseable {
       if (observeFailure != null) {
         try {
           observeFailure.accept(
-              untrackedFailure == null ? runner.failedOutcome(run) : untrackedFailure);
+              untrackedFailure == null ? runner.failedOutcome(run) : untrackedFailure,
+              announceFailure);
         } catch (RuntimeException unavailable) {
           org.slf4j.LoggerFactory.getLogger(PersistentCheckpointService.class)
               .debug("Resumed Run notification outcome unavailable", unavailable);

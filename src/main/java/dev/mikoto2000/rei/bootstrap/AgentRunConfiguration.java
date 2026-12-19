@@ -6,6 +6,8 @@ import dev.mikoto2000.rei.core.chat.ChatExecutionResult;
 import dev.mikoto2000.rei.core.chat.ChatExecutionService;
 import dev.mikoto2000.rei.core.chat.ConversationInputRouter;
 import dev.mikoto2000.rei.ui.shell.sound.ChatResponseNarrator;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -50,6 +52,12 @@ public class AgentRunConfiguration {
           service,
       ExecutorService agentRunExecutor,
       ChatResponseNarrator narrator) {
+    router.setShellFailureAnnouncement(context -> {
+      var playback =
+          voicePlayback == null || !context.voiceInput() ? null : voicePlayback.getIfAvailable();
+      return context.requestSource() == AgentRunContext.RequestSource.SHELL
+          && (playback == null || !playback.enabledFor(context));
+    });
     var shell =
         new dev.mikoto2000.rei.application.session.ShellConversationService(
             projects,
@@ -57,39 +65,35 @@ public class AgentRunConfiguration {
             (context, prompt) -> {
               var runs = registry.getIfAvailable();
               var runner = service.getIfAvailable();
-              var playback =
-                  voicePlayback == null || !context.voiceInput()
-                      ? null
-                      : voicePlayback.getIfAvailable();
-              boolean announceFailure =
-                  context.requestSource() == AgentRunContext.RequestSource.SHELL
-                      && (playback == null || !playback.enabledFor(context));
+              var command = ChatResponseNarrator.currentCommandOutcome();
+              boolean announceFailure = router.allowsShellFailureAnnouncement(context);
+              boolean observeFailure = command != null || announceFailure;
+              CompletionStage<Boolean> failure;
               if (!(enabled || tasksEnabled || todayEnabled) || runs == null || runner == null) {
-                if (announceFailure)
-                  router.submitWithFailureOutcome(
-                      context,
-                      prompt,
-                      Runnable::run,
-                      failed -> {
-                        if (failed) enqueueFailureNotification(agentRunExecutor, narrator);
-                      });
-                else router.submit(context, prompt);
-                return;
+                if (!observeFailure) {
+                  router.submit(context, prompt);
+                  return;
+                }
+                var untracked = new CompletableFuture<Boolean>();
+                router.submitWithFailureOutcome(
+                    context, prompt, Runnable::run, untracked::complete);
+                failure = untracked;
+              } else {
+                runs.register(context);
+                try {
+                  failure = observeFailure ? runner.failedOutcome(context.runId()) : null;
+                  router.submit(context, prompt, work -> runner.execute(context, work));
+                } catch (RuntimeException | Error error) {
+                  runner.forgetTerminalOutcome(context.runId());
+                  runs.forget(context.runId());
+                  throw error;
+                }
               }
-              runs.register(context);
-              try {
-                if (announceFailure)
-                  runner
-                      .failedOutcome(context.runId())
-                      .thenAccept(failed -> {
-                        if (failed) enqueueFailureNotification(agentRunExecutor, narrator);
-                      });
-                router.submit(context, prompt, work -> runner.execute(context, work));
-              } catch (RuntimeException | Error error) {
-                runner.forgetTerminalOutcome(context.runId());
-                runs.forget(context.runId());
-                throw error;
-              }
+              if (command != null) command.accept(failure, announceFailure);
+              else if (announceFailure)
+                failure.thenAccept(failed -> {
+                  if (failed) enqueueFailureNotification(agentRunExecutor, narrator);
+                });
             },
             enabled,
             router);

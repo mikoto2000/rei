@@ -37,6 +37,10 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
   private Function<String, List<ToolApprovalRepository.Request>> listContinuations;
 
   private Function<DecisionTarget, ToolApprovalRepository.Request> decideContinuation;
+  private Function<String, java.util.concurrent.CompletionStage<Boolean>> continuedRunFailure =
+      runId -> null;
+  private Supplier<java.util.function.Consumer<java.util.concurrent.CompletionStage<Boolean>>>
+      shellContinuationOutcome = () -> null;
   private Function<String, Optional<String>> continuationState = id -> Optional.empty();
   private BiFunction<String, String, Optional<ApprovalContinuationService.InferenceView>>
       inferenceView = (project, id) -> Optional.empty();
@@ -53,6 +57,13 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
                     decision.project(), decision.id(), decision.approved(), decision.continueRun());
     this.continuationState = service == null ? id -> Optional.empty() : service::state;
     this.inferenceView = service == null ? (project, id) -> Optional.empty() : service::inference;
+    this.continuedRunFailure = service == null ? runId -> null : service::continuedRunFailure;
+  }
+
+  public void setShellContinuationOutcome(
+      Supplier<java.util.function.Consumer<java.util.concurrent.CompletionStage<Boolean>>>
+          observer) {
+    shellContinuationOutcome = observer;
   }
 
   /** continue実行。 */
@@ -181,12 +192,13 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
           inferenceView
               .apply(project, request.id())
               .ifPresent(view -> printInference(writer, view));
-        if (continueRun)
+        if (continueRun) {
+          observeContinuation(request.runId());
           writer.println(
               "続行受付: "
                   + continuationState.apply(request.id()).orElse("UNKNOWN")
                   + "（重複操作でも二重実行しません）。");
-        else if (!"deny".equals(action)) printResume(writer, request);
+        } else if (!"deny".equals(action)) printResume(writer, request);
       } else writer.println(result);
       return 0;
     } catch (RuntimeException error) {
@@ -194,6 +206,19 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
       return 2;
     } finally {
       writer.flush();
+    }
+  }
+
+  private void observeContinuation(String runId) {
+    var observer = shellContinuationOutcome.get();
+    if (observer != null) {
+      try {
+        var outcome = continuedRunFailure.apply(runId);
+        if (outcome != null) observer.accept(outcome);
+      } catch (RuntimeException unavailable) {
+        org.slf4j.LoggerFactory.getLogger(ApprovalCommand.class)
+            .debug("Continued Run notification outcome unavailable", unavailable);
+      }
     }
   }
 

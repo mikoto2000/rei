@@ -655,6 +655,12 @@ public class ApprovalContinuationService implements RunContinuation {
           "Continuation Run no longer owns execution");
   }
 
+  /** Observe the existing Run so approve --continue can wait on its command announcement. */
+  public java.util.concurrent.CompletionStage<Boolean> continuedRunFailure(String runId) {
+    var runner = runs.getIfAvailable();
+    return runner == null ? null : runner.failedOutcome(runId);
+  }
+
   /** ツール利用の権限制御に関するpumpを処理する。 */
   @Scheduled(fixedDelay = 500, scheduler = "approvalContinuationScheduler")
   public synchronized void pump() {

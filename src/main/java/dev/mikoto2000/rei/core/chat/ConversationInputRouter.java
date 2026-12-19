@@ -15,6 +15,7 @@ import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * 会話への入力を実行状況に応じて振り分け、新規実行や追加入力として受け付ける。
@@ -23,6 +24,16 @@ import java.util.function.Consumer;
  */
 public final class ConversationInputRouter {
   private ChatRunAdmission chatRunAdmission;
+  private Predicate<AgentRunContext> shellFailureAnnouncement = context -> true;
+
+  /** Provide the Shell's audio route when the same router also handles explicit resume. */
+  public void setShellFailureAnnouncement(Predicate<AgentRunContext> allowed) {
+    shellFailureAnnouncement = Objects.requireNonNull(allowed);
+  }
+
+  public boolean allowsShellFailureAnnouncement(AgentRunContext context) {
+    return shellFailureAnnouncement.test(context);
+  }
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   public void setChatRunAdmission(ChatRunAdmission admission) {

@@ -4,6 +4,7 @@ import dev.mikoto2000.rei.core.project.ProjectService;
 import dev.mikoto2000.rei.output.CommandOutput;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
@@ -41,14 +42,14 @@ public class ResumeCommand implements Callable<Integer> {
         String project,
         String task,
         Consumer<String> beforeSubmit,
-        Consumer<CompletionStage<Boolean>> observeFailure);
+        BiConsumer<CompletionStage<Boolean>, Boolean> observeFailure);
   }
 
   private final ResumeFromShell resumeFromShell;
 
-  private Supplier<Consumer<CompletionStage<Boolean>>> shellRunOutcome = () -> null;
+  private Supplier<BiConsumer<CompletionStage<Boolean>, Boolean>> shellRunOutcome = () -> null;
 
-  public void setShellRunOutcome(Supplier<Consumer<CompletionStage<Boolean>>> observer) {
+  public void setShellRunOutcome(Supplier<BiConsumer<CompletionStage<Boolean>, Boolean>> observer) {
     shellRunOutcome = observer;
   }
 
