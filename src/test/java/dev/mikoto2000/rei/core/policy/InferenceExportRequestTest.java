@@ -15,13 +15,46 @@ import org.springframework.ai.tool.definition.ToolDefinition;
 
 /** Preparing an approval input performs no model call, credential lookup, or tool execution. */
 class InferenceExportRequestTest {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void reviewRecoveryInstructionsSurviveInferenceExportPreparation(boolean enabled) {
+    var instructions =
+        SystemMessage.builder()
+            .text("Continue unfinished review using the offered ledger operations")
+            .metadata(java.util.Map.of("rei.reviewRecoveryGuidance", enabled))
+            .build();
+    var options =
+        org.springframework.ai.openai.OpenAiChatOptions.builder()
+            .model("fixture-model")
+            .toolCallbacks(List.of())
+            .toolChoice("required")
+            .build();
+    var prepared = InferenceExportRequest.prepare(new Prompt(List.of(instructions), options));
+    assertThat(prepared.prompt().getInstructions().getFirst().getMetadata())
+        .containsEntry("rei.reviewRecoveryGuidance", enabled);
+    assertThat(
+            ((org.springframework.ai.openai.OpenAiChatOptions) prepared.prompt().getOptions())
+                .getToolChoice())
+        .isEqualTo("required");
+    assertThat(InferenceExportRequest.prepare(prepared.prompt()).fingerprint())
+        .isEqualTo(prepared.fingerprint());
+    var changed =
+        instructions
+            .mutate()
+            .metadata(java.util.Map.of("rei.reviewRecoveryGuidance", !enabled))
+            .build();
+    assertThat(InferenceExportRequest.prepare(new Prompt(List.of(changed), options)).fingerprint())
+        .isNotEqualTo(prepared.fingerprint());
+  }
+
   @Test
   void historicalNotificationCanBeFrozenForInference() {
     var history =
         dev.mikoto2000.rei.core.contextbudget.ContextHistoryAdvisor.historical(
             org.springframework.ai.chat.messages.AssistantMessage.builder()
                 .content("historical notification")
-                .properties(java.util.Map.of("source", "BEHAVIOR_NOTIFICATION", "sourceId", "notice"))
+                .properties(
+                    java.util.Map.of("source", "BEHAVIOR_NOTIFICATION", "sourceId", "notice"))
                 .build(),
             1);
     var prompt =

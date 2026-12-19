@@ -3,13 +3,14 @@
 ## Overview
 
 プロファイルログは、Rei の Agent Event を後から集計・グラフ化するための追記専用ログです。
-アプリケーション起動中に発行された Agent Event は、起動ディレクトリ配下の `.rei/profile.log` に JSON Lines 形式で保存されます。
+アプリケーション起動中に発行された Agent Event は、データディレクトリ内の管理ログへ JSON Lines 形式で保存されます。
 
 このログは実行時の観測と性能分析を目的とします。会話履歴の永続化は `.rei/conversation-logs/` が担当し、プロファイルログには本文系 payload の全文を保存しません。
 
 ## File
 
-- 保存先: `.rei/profile.log`
+- 保存先: データディレクトリの `logs/activity-archives/`、Project 所有イベントは `projects/<project-id>/logs/activity-archives/`。対象ファイルは `storage.db` の `activity_segments` で管理します。
+- 明示ファイル指定や旧形式の `profile.log` も読み込み可能です。`/profile path` で現在の対象を確認できます。
 - 形式: UTF-8 の JSON Lines
 - 書き込み方式: 1 イベント 1 行の append-only
 - 作成タイミング: 最初の Agent Event 書き込み時
@@ -82,6 +83,26 @@
 
 集計値は event type ごとに `count`, `avg`, `min`, `max`, `total` をミリ秒単位で表示します。
 
+### LLM のモデル名とモデル別時間
+
+新しいテキスト LLM イベントには次の項目を保存します。
+
+| Event | Field | Meaning |
+| --- | --- | --- |
+| `llm.request.started` | `requestedModel` | 呼び出しの要求モデル。要求オプションを優先し、未指定なら委譲モデルの既定オプションを参照します |
+| `llm.response.completed` | `model` | プロバイダーが応答 metadata で報告したモデル |
+| `llm.request.failed` | `model` | 失敗前の部分応答で報告されたモデル。応答前の失敗では不明 |
+
+`model` は実際の応答を記録します。ストリームの後続チャンクがモデル名を省略しても、同じ呼び出しで取得済みのモデル名を保持します。usage が空でもモデル名は記録します。イベント発行時のモデル識別子は128文字以内の英数字と `._:/@+-` に限定し、`://` を含む URL 形式は受け付けません。取得できないモデルは `UNKNOWN` として記録します。
+
+`/profile` と `/profile summary` のモデル別表は、応答モデル別から指定モデル別に変更しました。見出しは `LLM requested models(ms):` です。集計単位はれいが記録した LLM 呼び出し1件で、`llm.response.completed` または `llm.request.failed` の所要時間で件数・平均・最小・最大・合計を表示します。時間は終端の `durationMs` を使い、旧形式の `duration` がある場合は従来どおりそちらを優先します。開始・最初のチャンク・Run 終端や、終端を持たない取消は、この表の所要時間に含みません。重複する終端は従来どおり個別に数えます。
+
+既存の集計範囲で、呼び出しごとに生成した UUID の `requestId` を使い、終端を `llm.request.started` に照合します。開始に記録された `requestedModel` をそのまま集計キーに使い、同じモデル名を複数の接続先で使った場合は同じ行に合算します。同じ指定モデルの開始記録が重複しても、終端の件数には影響しません。開始や照合キーの欠落、指定モデルの欠落・空白・型違い、開始記録間の矛盾がある呼び出しは「不明」に計上します。現在の設定、接続先の既定値、応答モデル名での補完は行いません。
+
+旧ログでは指定モデルを取得できず、「不明」が増えることがあります。既存のログ形式をそのまま利用でき、マイグレーションは不要です。応答モデル名は従来どおり終端イベントに残ります。
+
+例えば A を指定し、内部で B にフォールバックして5秒で応答した場合、A に1件・5秒を計上します。この値には待機や内部フォールバックも含まれるため、実際に応答したモデル単体の推論性能は測れません。並列処理では延べ時間が実経過時間を超える場合があります。独立した検索プロバイダー等、LLM イベントを発行しない経路は対象外です。
+
 ## Commands
 
 `/profile` は `/profile summary` と同じ出力です。
@@ -89,7 +110,7 @@
 | Command | Description |
 | --- | --- |
 | `/profile path` | プロファイルログのパスを表示します |
-| `/profile summary` | event type ごとの件数と duration 集計を表示します |
+| `/profile summary` | event type ごとの件数・所要時間と、指定モデル別の LLM 所要時間を表示します |
 | `/profile chart` | 時間バケットごとのイベント件数を ASCII 棒グラフで表示します |
 | `/profile mermaid` | event type ごとの件数を Mermaid `xychart-beta` で出力します |
 
@@ -109,7 +130,7 @@
 ## Graphing Workflow
 
 1. Rei を通常通り起動します。
-2. Agent Event が発行されると `.rei/profile.log` に追記されます。
+2. Agent Event が発行されると管理ログへ追記されます。
 3. `/profile summary` で event type と duration を確認します。
 4. `/profile chart --bucket-seconds 30` で時系列のイベント量を確認します。
 5. `/profile mermaid` の出力を Mermaid 対応 Markdown へ貼り付けると棒グラフとして表示できます。

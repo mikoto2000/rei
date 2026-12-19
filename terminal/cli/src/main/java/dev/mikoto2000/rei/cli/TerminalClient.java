@@ -59,6 +59,8 @@ public final class TerminalClient implements AutoCloseable {
   /** 動作モード。 */
   private String mode = "EXCLUSIVE";
 
+  private boolean explicitRunMode;
+
   /** プロジェクト／会話。 */
   private volatile String project, session;
 
@@ -144,7 +146,7 @@ public final class TerminalClient implements AutoCloseable {
           "/runs", List.of("manage", "history"),
           "/history", List.of("off", "on"),
           "/input-history", List.of("off", "on"),
-          "/run-mode", List.of("exclusive", "read-only", "conversation"));
+          "/run-mode", List.of("auto", "exclusive", "read-only", "conversation"));
 
   /** 軽量CLIでの対話を利用するため、指定を補って共通の初期化へ引き渡す。 */
   public TerminalClient(BackendClient backend, Path historyDirectory, boolean noHistory)
@@ -602,14 +604,25 @@ public final class TerminalClient implements AutoCloseable {
 
   /** 軽量CLIでの対話に関する送信を処理する。 */
   private void send(String message) throws IOException, InterruptedException {
-    send(message, mode);
+    send(message, mode, explicitRunMode);
   }
 
   /** 軽量CLIでの対話に関する送信を処理する。 */
-  private void send(String message, String access) throws IOException, InterruptedException {
+  private void send(String message, String access, boolean explicit)
+      throws IOException, InterruptedException {
     requireProject();
-    // 扱える量を超える要求を検出し、上限に応じた扱いを選ぶ。
+    if (message.isBlank()) throw new IllegalArgumentException("Message is empty");
     if (message.length() > 16384) throw new IllegalArgumentException("Input capacity exceeded");
+    if (!explicit && session != null) {
+      var targets = guidanceTargets();
+      if (targets.size() > 1)
+        throw new IllegalArgumentException(
+            "Choose a guidance target with /chat --run <Run ID>: " + String.join(", ", targets));
+      if (targets.size() == 1) {
+        sendGuidance(targets.getFirst(), message, true);
+        return;
+      }
+    }
     String key = UUID.randomUUID().toString();
     out("Receipt: " + key);
     var accepted = backend.submit(project, session, message, key, access);
@@ -618,6 +631,60 @@ public final class TerminalClient implements AutoCloseable {
     out("Run: " + run);
     watch(run);
     refresh();
+  }
+
+  private List<String> guidanceTargets() throws IOException, InterruptedException {
+    try {
+      var targets =
+          backend.get(
+              "/api/v1/runs/input-targets?projectId="
+                  + BackendClient.segment(project)
+                  + "&sessionId="
+                  + BackendClient.segment(session));
+      if (!targets.isArray()) throw new IOException("Invalid guidance target response");
+      var ids = new java.util.ArrayList<String>();
+      for (var target : targets) {
+        if (!target.isTextual() || !target.asText().matches("[A-Za-z0-9-]{1,256}"))
+          throw new IOException("Invalid guidance target");
+        ids.add(target.asText());
+      }
+      return ids;
+    } catch (BackendClient.ApiException rejected) {
+      if (rejected.status() == 404) return List.of(); // Backend predates guidance lookup.
+      throw rejected;
+    }
+  }
+
+  private void sendGuidance(String target, String message, boolean automatic)
+      throws IOException, InterruptedException {
+    requireProject();
+    requireSession();
+    try {
+      backend.sendGuidance(target, project, session, message, automatic);
+    } catch (BackendClient.ApiException rejected) {
+      String reason =
+          switch (rejected.status()) {
+            case 404, 409 -> "has ended or is unavailable for guidance";
+            case 408, 500, 502, 503, 504 ->
+                "guidance acceptance could not be confirmed. Check the Run before retrying.";
+            case 429 -> "guidance mailbox is full";
+            default -> "rejected guidance (HTTP " + rejected.status() + ")";
+          };
+      throw new IllegalArgumentException("Run " + target + " " + reason, rejected);
+    } catch (IOException failure) {
+      throw new IllegalArgumentException(
+          "Guidance acceptance by Run "
+              + target
+              + " could not be confirmed. Check the Run before retrying.",
+          failure);
+    } catch (InterruptedException interrupted) {
+      var unknown =
+          new InterruptedException(
+              "Guidance acceptance by Run " + target + " could not be confirmed.");
+      unknown.initCause(interrupted);
+      throw unknown;
+    }
+    out("Guidance accepted by Run " + target);
   }
 
   /** 軽量CLIでの対話で用いる所属プロジェクトの識別子を返す。 */
@@ -746,7 +813,7 @@ public final class TerminalClient implements AutoCloseable {
                 + "/checkpoints/"
                 + BackendClient.segment(row.path("taskId").asText())
                 + "/resume",
-            Map.of());
+            Map.of("current", true));
     String resumedSession = response.path("sessionId").asText();
     String resumedRun = response.path("runId").asText();
     if (resumedSession.isBlank() || resumedRun.isBlank())
@@ -844,7 +911,7 @@ public final class TerminalClient implements AutoCloseable {
     if (name.equals("/resume")
         && (words.size() > 1 && words.get(1).startsWith("--")
             || words.size() == 1 && ApprovalDisplayState.interactive(terminal))) {
-      resumeCandidates(words);
+      resumeCandidates(words.equals(List.of("/resume", "--current")) ? List.of("/resume") : words);
       return;
     }
     if (name.equals("/resume") && action.equals("overview") && words.size() == 2) {
@@ -854,6 +921,15 @@ public final class TerminalClient implements AutoCloseable {
     }
     if (name.equals("/llm") && action.equals("chat")) {
       chatEndpointCommand(words);
+      return;
+    }
+    if (name.equals("/autonomous") && action.equals("publish") && words.size() == 2) {
+      if (!ApprovalDisplayState.interactive(terminal)) {
+        out("対話端末で /autonomous publish を実行するか、ID と --revision を指定してください。");
+        return;
+      }
+      publishDraftMenu(items ->
+          dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.choose(reader, items));
       return;
     }
     if (catalog.requiresSubcommand(words)) {
@@ -1292,22 +1368,18 @@ public final class TerminalClient implements AutoCloseable {
       }
       case "/chat" -> {
         var input = ChatInput.parse(words, mode);
-        if (input.runId() == null) send(input.message(), input.mode());
-        else {
-          requireProject();
-          requireSession();
-          show(
-              backend.post(
-                  "/api/v1/runs/" + BackendClient.segment(input.runId()) + "/input",
-                  Map.of("projectId", project, "sessionId", session, "message", input.message())));
-        }
+        if (input.runId() == null)
+          send(input.message(), input.mode(), explicitRunMode || input.explicitMode());
+        else sendGuidance(input.runId(), input.message(), false);
       }
       case "/run-mode" -> {
         String selected = argument(words, 1).toUpperCase(Locale.ROOT).replace('-', '_');
-        if (!Set.of("EXCLUSIVE", "READ_ONLY", "CONVERSATION").contains(selected))
-          throw new IllegalArgumentException("Usage: /run-mode exclusive|read-only|conversation");
-        mode = selected;
-        out("Run access: " + mode);
+        if (!Set.of("AUTO", "EXCLUSIVE", "READ_ONLY", "CONVERSATION").contains(selected))
+          throw new IllegalArgumentException(
+              "Usage: /run-mode auto|exclusive|read-only|conversation");
+        explicitRunMode = !selected.equals("AUTO");
+        mode = explicitRunMode ? selected : "EXCLUSIVE";
+        out("Run access: " + selected);
       }
       case "/cancel" -> {
         if (words.size() > 2) throw new IllegalArgumentException("Usage: /cancel [RUN_ID]");
@@ -1631,6 +1703,61 @@ public final class TerminalClient implements AutoCloseable {
   /** 通常入力・コマンド・貼り付けで Shell と同じ入力枠を使う。 */
   void printUserInput(String input) {
     printUserInput(input, true);
+  }
+
+  void publishDraftMenu(
+      java.util.function.Function<
+              List<dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate>,
+              java.util.Optional<
+                  dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate>>
+          menu)
+      throws IOException, InterruptedException {
+    var rows = backend.get("/api/v1/autonomous/drafts?limit=20");
+    if (!rows.isArray() || rows.size() > 20) throw new IOException("Invalid draft list");
+    var candidates =
+        new ArrayList<dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate>();
+    var shown = new java.util.HashMap<String, com.fasterxml.jackson.databind.JsonNode>();
+    for (var row : rows) {
+      if (!row.path("state").asText().equals("PENDING_REVIEW")) continue;
+      String id = row.path("id").asText();
+      int revision = row.path("content").path("revision").asInt();
+      if (id.isBlank() || id.length() > 128 || revision < 1 || shown.putIfAbsent(id, row) != null)
+        throw new IOException("Invalid draft identity");
+      candidates.add(
+          new dev.mikoto2000.rei.core.completion.PublicationSelectionMenu.Candidate(
+              id,
+              row.path("target").path("handle").asText()
+                  + " / "
+                  + row.path("target").path("did").asText(),
+              revision,
+              row.path("content").path("text").asText()));
+    }
+    if (candidates.isEmpty()) {
+      out("公開を選択できるドラフトはありません。");
+      return;
+    }
+    var choice = menu.apply(List.copyOf(candidates));
+    if (choice.isEmpty()) {
+      out("公開せずにキャンセルしました。");
+      return;
+    }
+    var selected = choice.get();
+    if (!candidates.contains(selected)) throw new IOException("Unknown draft selection");
+    String path = "/api/v1/autonomous/drafts/" + BackendClient.segment(selected.id());
+    var current = backend.get(path);
+    var displayed = shown.get(selected.id());
+    if (!current.path("state").asText().equals("PENDING_REVIEW")
+        || !current.path("content").equals(displayed.path("content"))
+        || !current.path("target").equals(displayed.path("target"))) {
+      out("投稿案が変更されています。一覧を開き直して全文を確認してください。");
+      return;
+    }
+    show(
+        backend.mutation(
+            "POST",
+            path + "/publish",
+            Map.of("expectedRevision", selected.revision()),
+            java.time.Duration.ofSeconds(180)));
   }
 
   private void printUserInput(String input, boolean commandInput) {

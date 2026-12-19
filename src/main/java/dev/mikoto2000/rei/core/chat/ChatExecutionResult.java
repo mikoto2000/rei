@@ -46,6 +46,10 @@ public record ChatExecutionResult(
     return status == Status.SUCCESS;
   }
 
+  public boolean failed() {
+    return status == Status.FAILED;
+  }
+
   /** 会話の実行で用いるキャンセル済みを返す。 */
   public static ChatExecutionResult cancelled() {
     return new ChatExecutionResult(Status.CANCELLED, "", false, "chat run cancelled");

@@ -64,7 +64,7 @@ public final class AutonomousPostResponse {
     fields(draft, Set.of("text", "sourceIds"));
     String body = text(draft.path("text"));
     var identifiers = draft.path("sourceIds");
-    if (!identifiers.isArray() || identifiers.isEmpty() || identifiers.size() > 64) throw invalid();
+    if (!identifiers.isArray() || identifiers.size() > 64) throw invalid();
     var actual = new ArrayList<String>();
     var distinct = new HashSet<String>();
     for (var identifier : identifiers) {

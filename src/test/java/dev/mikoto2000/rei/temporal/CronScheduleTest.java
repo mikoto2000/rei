@@ -65,6 +65,39 @@ class CronScheduleTest {
 
   /** 時刻と期間の解釈で、異常条件を所定の失敗として扱い、結果を呼び出し元へ伝えることを確認する。 */
   @Test
+  void idleClaimsDoNotDependOnUnrelatedHistory() {
+    var timer = scheduler(now);
+    var sql = timer.receipts.db;
+    sql.sql(
+            """
+            WITH RECURSIVE timers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM timers WHERE n<256)
+            INSERT INTO agent_schedules(id,created,due,action,session,project,root,status)
+              SELECT 'timer-'||n,0,?,'task','s','p','root','SCHEDULED' FROM timers
+            """)
+        .param(now.plusSeconds(3600).toEpochMilli())
+        .update();
+    sql.sql(
+            """
+            WITH RECURSIVE history(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<10000)
+            INSERT INTO agent_schedule_history(id,status,timestamp,detail)
+              SELECT 'timer-'||(n%256+1),'COMPLETED',n,'x' FROM history
+            """)
+        .update();
+    var samples = new long[50];
+    for (int i = 0; i < samples.length; i++) {
+      long start = System.nanoTime();
+      assertTrue(timer.claimDue().isEmpty());
+      samples[i] = (System.nanoTime() - start) / 1000;
+    }
+    java.util.Arrays.sort(samples);
+    org.slf4j.LoggerFactory.getLogger(getClass())
+        .info("Idle claim microseconds, n=50 p50={} p95={}", samples[24], samples[47]);
+    assertEquals(
+        10000,
+        sql.sql("SELECT count(*) FROM agent_schedule_history").query(Integer.class).single());
+  }
+
+  @Test
   void invalidConfigurationLeavesNoPartialSchedule() {
     var scheduler = scheduler(now);
     for (String cron : new String[] {"bad", "* * * * * *", "0 0 0 31 2 *"})
@@ -106,6 +139,46 @@ class CronScheduleTest {
     String id = create(scheduler, "0 30 2 * * *", "America/New_York", 2);
     assertEquals(
         Instant.parse("2026-03-09T06:30:00Z"), scheduler.get("project", id).task().executeAt());
+  }
+
+  @Test
+  void repeatedWallTimeUsesDistinctInstantsAndNeverOverlapsTheRunningClaim() throws Exception {
+    var first = scheduler(Instant.parse("2026-11-01T05:00:00Z"));
+    String id = create(first, "0 30 1 * * *", "America/New_York", 2);
+    first.activate("project", id);
+    var due = Instant.parse("2026-11-01T05:30:00Z");
+    var a = scheduler(due);
+    var b = scheduler(due);
+    var gate = new java.util.concurrent.CyclicBarrier(2);
+    try (var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var left =
+          workers.submit(() -> {
+            gate.await();
+            return a.claimDue();
+          });
+      var right =
+          workers.submit(() -> {
+            gate.await();
+            return b.claimDue();
+          });
+      var winners =
+          java.util.stream.Stream.of(left.get(), right.get())
+              .flatMap(java.util.Optional::stream)
+              .toList();
+      assertEquals(1, winners.size());
+      var claim = winners.getFirst();
+      assertEquals(due, claim.task().executeAt());
+      assertTrue(scheduler(due.plusSeconds(3600)).claimDue().isEmpty());
+      assertThrows(IllegalStateException.class, () -> b.cancel("project", id));
+      a.finish(claim, "COMPLETED", "ok");
+      assertEquals(due.plusSeconds(3600), b.get("project", id).task().executeAt());
+      assertTrue(scheduler(due.minusSeconds(3600)).claimDue().isEmpty());
+      var late = scheduler(due.plusSeconds(7200));
+      var second = late.claimDue().orElseThrow();
+      assertEquals(due.plusSeconds(3600), second.task().executeAt());
+      late.finish(second, "COMPLETED", "ok");
+      assertEquals(0, b.cron("project", id).orElseThrow().remaining());
+    }
   }
 
   /** 完全一致の会話所有権を維持することを確認する。 */

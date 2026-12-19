@@ -16,10 +16,15 @@ Backend が Session と Run を所有します。軽量 CLI の Project / Sessio
 
 ## 機能別の設計資料
 
-Bluesky 自発投稿案の調査・詳細設計・未解決の承認境界は
-[自発的行動 Phase 0](docs/autonomous-action-design.md) を参照してください。
-行動判断・投稿案永続化・Shell 手動生成は [自発的行動の実装状況](docs/autonomous-action.md) を
-参照してください。公開経路の安全性ゲートは未通過で、有効化していません。
+通常 Rei の会話・活動・検索によるドラフト生成と、上下キー・Enter・Esc での選択公開は
+[文脈からの投稿案](docs/autonomous-contextual-drafts.md) を参照してください。
+Bluesky 自発投稿案の設定、定期検討、GUI/Shell、選択した版の明示公開、障害時の操作は
+[自発的行動の利用・検証ガイド](docs/autonomous-action.md) を参照してください。
+生成はドラフト保存までで、公開には既存の Bluesky 送信権限を使う別の明示操作が必要です。
+機能は既定で無効です。既存 API キー・同じ OS 権限を持つ任意プログラムからの
+人間の偽装を防ぐ保証は初期版の対象外です。当初設計との差分と調査は
+[Phase 0 設計](docs/autonomous-action-design.md)、フェーズ横断の検証と拡張点は
+[総合検証](docs/autonomous-action-verification.md) に記録しています。
 
 Responses API の段階実装は [設計と安全境界](docs/responses-api-design.md) と
 [進捗・検証記録](docs/responses-api-implementation-progress.md) を参照してください。
@@ -108,10 +113,12 @@ Picocli のコマンドや引数を変更した場合は、対応する GraalVM 
 起動時 agent として読み込み、テスト JVM の CDS は使用しません。Maven・アプリの起動・
 Surefire は必要な native access を明示します。警告の抑制設定を足さずに原因を解消してください。
 
-CI の Java 全件回帰は Windows の2ジョブで実行します。Shard A は
-[`.github/ci/java-shard-a.txt`](.github/ci/java-shard-a.txt) にあるクラスを実行し、
-Shard B は Surefire の既定対象からそのクラスを除いた残りを実行します。
-新規クラスは既定で Shard B に入り、Shard A のクラスを改名・削除する場合は一覧も更新します。
+CI の Java 全件回帰は Windows の3ジョブで実行します。
+[元の A 一覧](.github/ci/java-shard-a.txt) のうち、時間のかかる
+[C 一覧](.github/ci/java-shard-c.txt) のクラスを Shard C、残りを Shard A が実行します。
+Shard B は Surefire の既定対象から元の A 一覧全体を除いた残りを実行します。
+新規クラスは既定で Shard B に入ります。クラスを改名・削除する場合は該当する一覧も更新します。
+C 一覧は A 一覧の部分集合とし、両ジョブの合計が元の A 一覧に一致することを検査します。
 Ubuntu では別ジョブが `sh ./build.sh` と両起動スクリプトの `--help` に加え、
 書き込み時の POSIX ファイル権限の保持、シンボリックリンク経由の読み取り拒否、外部プロセスの起動・終了・取り消しを検証します。
 Windows と Ubuntu のジョブの成功後、`test` ジョブがクラスの割り当て、テスト ID の重複、

@@ -126,7 +126,7 @@ public final class OutputLimitRunBudget {
    *
    * <p>Optional durable parent budget. Reservations precede every model call.
    */
-  public interface LlmCallReservation {
+  public interface LlmCallReservation extends dev.mikoto2000.rei.modeloptions.ModelCallReservation {
     /** Adapt a durable owner without retaining an executor or changing the shared ceilings. */
     static LlmCallReservation of(
         java.util.function.BooleanSupplier reserve, java.util.function.IntSupplier remaining) {
@@ -140,6 +140,35 @@ public final class OutputLimitRunBudget {
         public int remaining() {
           return remaining.getAsInt();
         }
+      };
+    }
+
+    /** The admitted Local stream owns usage. BoundedToolLoop must not also debit its aggregate. */
+    static LlmCallReservation localStream(
+        dev.mikoto2000.rei.modeloptions.ModelCallReservation delegate,
+        java.util.function.Function<java.util.function.BooleanSupplier, Boolean> fence) {
+      return new LlmCallReservation() {
+        public boolean tryReserve() {
+          return Boolean.TRUE.equals(fence.apply(delegate::tryReserve));
+        }
+
+        public int remaining() {
+          return delegate.remaining();
+        }
+
+        public boolean tokenLimitEnabled() {
+          return delegate.tokenLimitEnabled();
+        }
+
+        public boolean tokenExhausted() {
+          return delegate.tokenExhausted();
+        }
+
+        public boolean usageUnknown() {
+          return delegate.usageUnknown();
+        }
+
+        // Deliberately inherit the no-op aggregate sink.
       };
     }
 
@@ -180,28 +209,6 @@ public final class OutputLimitRunBudget {
     }
 
     /** 用途に応じたモデル利用で判断に用いる試行予約の条件を確認する。 */
-    boolean tryReserve();
-
-    /** 用途に応じたモデル利用で用いる残量を返す。 */
-    int remaining();
-
-    /** 使用したトークン数を実行予算へ記録する。 */
-    default void recordTotalTokens(Integer tokens) {}
-
-    /** トークン数による実行予算の制限が有効かどうかを返す。 */
-    default boolean tokenLimitEnabled() {
-      return false;
-    }
-
-    /** 用途に応じたモデル利用において、トークン残量なしに該当するか判定する。 */
-    default boolean tokenExhausted() {
-      return false;
-    }
-
-    /** 用途に応じたモデル利用において、使用状況不明に該当するか判定する。 */
-    default boolean usageUnknown() {
-      return false;
-    }
   }
 
   /** 予約。 */
@@ -369,6 +376,11 @@ public final class OutputLimitRunBudget {
   /** 使用したトークン数を実行予算へ記録する。 */
   public synchronized void recordTotalTokens(Integer tokens) {
     if (!tokenLimitEnabled()) return;
+    recordLocalTokens(tokens);
+  }
+
+  /** A Local child reports evidence even without a configured ceiling or after parent stop. */
+  public synchronized void recordLocalTokens(Integer tokens) {
     if (tokens == null || tokens <= 0) usageUnknown = true;
     else
       totalTokens = totalTokens > Long.MAX_VALUE - tokens ? Long.MAX_VALUE : totalTokens + tokens;

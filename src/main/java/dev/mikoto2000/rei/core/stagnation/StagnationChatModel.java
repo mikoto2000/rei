@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.core.stagnation;
 
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.llm.OutputLimitDetector;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -32,6 +33,11 @@ import reactor.core.scheduler.Schedulers;
  * handling.
  */
 public final class StagnationChatModel implements ChatModel {
+  private static final String REVIEW_RECOVERY = "rei.incompleteReviewRecovery";
+
+  private final java.util.function.Function<
+          dev.mikoto2000.rei.core.chat.AgentRunContext, java.util.Set<String>>
+      reviewRecoveryTools;
   private java.util.function.BiFunction<
           Prompt, RunExecutionContext, dev.mikoto2000.rei.llm.discovery.ToolDiscovery.Session>
       discoveryStart;
@@ -119,6 +125,7 @@ public final class StagnationChatModel implements ChatModel {
         (history, owner) ->
             assembler.preserveToolResults(history, owner.conversationId(), owner.runId());
     this.reviewContinuation = owner -> assembler.reviewContinuation(owner);
+    this.reviewRecoveryTools = owner -> assembler.reviewRecoveryTools(owner);
     this.requireReviewed = owner -> assembler.requireReviewed(owner);
     this.finishReview =
         (owner, cancelled) -> assembler.finishReviewRun(owner, cancelled, false, null);
@@ -220,11 +227,18 @@ public final class StagnationChatModel implements ChatModel {
       context.checkModelTokenBudget();
       if (!prepaid) context.consumeNextLlmCall();
       boolean pendingInference = context.takePendingInferenceInput();
-      Prompt actionPrompt = pendingInference ? prompt : resumeRecoveryPrompt(prompt, context);
+      Prompt actionPrompt =
+          pendingInference
+              ? prompt
+              : reviewRecoveryPrompt(resumeRecoveryPrompt(prompt, context), context);
       String feedback =
           pendingInference ? "" : context.progressFeedback() + context.resumeBatchFeedback();
       String reviewGuidance = "";
-      if (!pendingInference && hasReviewProtocol(prompt)) {
+      boolean ledgerRecovery =
+          actionPrompt.getInstructions().stream()
+              .anyMatch(
+                  m -> Boolean.TRUE.equals(m.getMetadata().get("rei.reviewRecoveryGuidance")));
+      if (!pendingInference && !ledgerRecovery && hasReviewProtocol(prompt)) {
         if (prompt.getOptions() instanceof ToolCallingChatOptions reviewOptions
             && java.util.Objects.requireNonNullElse(
                     reviewOptions.getToolCallbacks(), List.<ToolCallback>of())
@@ -355,10 +369,15 @@ public final class StagnationChatModel implements ChatModel {
                 context.checkModelTokenBudget();
                 var outbound = context.prepareInference(projectTools(invocationPrompt, context));
                 context.captureModelInput(outbound);
+                context.beforeParentModel();
                 invoked.set(true);
                 sent.set(outbound);
                 return StreamTimeoutRetry.stream(
-                    delegate, outbound, context, maxStreamTimeoutRetries, aggregate::set);
+                    delegate,
+                    outbound,
+                    context,
+                    context.parentCommands() == null ? maxStreamTimeoutRetries : 0,
+                    aggregate::set);
               })
               : Mono.fromCallable(
                       () -> {
@@ -386,10 +405,15 @@ public final class StagnationChatModel implements ChatModel {
                     context.checkModelTokenBudget();
                     var outbound = context.prepareInference(projectTools(projected, context));
                     context.captureModelInput(outbound);
+                    context.beforeParentModel();
                     invoked.set(true);
                     sent.set(outbound);
                     return StreamTimeoutRetry.stream(
-                        delegate, outbound, context, maxStreamTimeoutRetries, aggregate::set);
+                        delegate,
+                        outbound,
+                        context,
+                        context.parentCommands() == null ? maxStreamTimeoutRetries : 0,
+                        aggregate::set);
                   });
       Flux<ChatResponse> response = requests;
       return response
@@ -542,12 +566,16 @@ public final class StagnationChatModel implements ChatModel {
     var callbacks = options.getToolCallbacks();
     if (callbacks == null) return false;
     var names = callbacks.stream().map(t -> t.getToolDefinition().name()).toList();
-    return names.containsAll(List.of("beginReview", "readReviewFile"))
-        && (names.contains("submitReviewPage") || names.contains("submitReviewResult"));
+    return (names.containsAll(List.of("beginReview", "readReviewFile"))
+            && (names.contains("submitReviewPage") || names.contains("submitReviewResult")))
+        || names.containsAll(
+            List.of("scanReviewSnapshot", "readNextReviewWorkItem", "submitReviewWorkItem"));
   }
 
   private Flux<ChatResponse> continueIncompleteReview(
       Prompt prompt, AssistantMessage reply, RunExecutionContext context, long progressAtLimit) {
+    if (!(prompt.getOptions() instanceof ToolCallingChatOptions options))
+      throw new ExecutionStoppedException(ExecutionStoppedException.Reason.REVIEW_PARTIAL);
     String notice = context.requestReplan();
     var messages = new ArrayList<Message>(withoutResumeWorkReminder(prompt.getInstructions()));
     if (reply != null) messages.add(reply);
@@ -555,15 +583,72 @@ public final class StagnationChatModel implements ChatModel {
         SystemMessage.builder()
             .text(
                 "The persisted review ledger still has unfinished or stale ranges. This response"
-                    + " cannot complete the review. Continue with"
-                    + " reviewPending/readReviewFile/submitReviewResult; preserve already verified"
-                    + " assessments. Do not restart all files or append another unread-file report"
-                    + " in place of assessing a delivered range."
+                    + " cannot complete the review. Continue the existing authorized review now;"
+                    + " do not stop at a partial report or ask for another resume request. For"
+                    + " currentRunTasks in the saved ledger, use each id as taskId and inspect"
+                    + " reviewTaskStatus. If enumeration is SCANNING or VALIDATING, call"
+                    + " scanReviewSnapshot until SEALED. Then readNextReviewWorkItems (or"
+                    + " readNextReviewWorkItem) and submitReviewWorkItem for each delivered unit"
+                    + " using its workItemId and attempt, until the task is COMPLETE. For legacy"
+                    + " review jobs, use reviewStatus/reviewPending/readReviewFile and"
+                    + " submitReviewPage or submitReviewResult; revalidate stale versions through"
+                    + " restartReview. Preserve already verified assessments. Ordinary file reads"
+                    + " and saving a Markdown report do not register assessments. Do not restart"
+                    + " all files or append another unread-file report in place of assessing a"
+                    + " delivered range. Inspect explicit enumeration errors rather than repeatedly"
+                    + " scanning a FAILED snapshot. Existing cancellation, stagnation and shared"
+                    + " call/token/replan limits still apply."
                     + reviewContinuation.apply(context.runContext())
                     + (notice == null ? "" : " " + notice))
             .metadata(java.util.Map.of("rei.resumeWorkReminder", true))
             .build());
-    return iteration(new Prompt(messages, prompt.getOptions()), context, false, progressAtLimit);
+    var toolContext = new HashMap<String, Object>();
+    var configuredContext = options.getToolContext();
+    if (configuredContext != null) toolContext.putAll(configuredContext);
+    toolContext.put(REVIEW_RECOVERY, true);
+    return iteration(
+        new Prompt(messages, options.mutate().toolContext(toolContext).build()),
+        context,
+        false,
+        progressAtLimit);
+  }
+
+  /** Keep recovery on ledger work rather than profile switches, report rewrites or final prose. */
+  private Prompt reviewRecoveryPrompt(Prompt prompt, RunExecutionContext context) {
+    if (assemblePrompt == null || !(prompt.getOptions() instanceof ToolCallingChatOptions options))
+      return prompt;
+    var toolContext = options.getToolContext();
+    if (toolContext == null || !Boolean.TRUE.equals(toolContext.get(REVIEW_RECOVERY)))
+      return prompt;
+    var required = reviewRecoveryTools.apply(context.runContext());
+    var availableCallbacks = options.getToolCallbacks();
+    if (required == null || required.isEmpty() || availableCallbacks == null) return prompt;
+    var callbacks =
+        availableCallbacks.stream()
+            .filter(t -> required.contains(t.getToolDefinition().name()))
+            .toList();
+    if (callbacks.isEmpty()) return prompt;
+    var messages = new ArrayList<>(withoutResumeWorkReminder(prompt.getInstructions()));
+    messages.add(
+        SystemMessage.builder()
+            .text(
+                "Continue the unfinished review using the offered ledger operations. The host selected"
+                    + " the next phase from saved state: "
+                    + required
+                    + ". Do not switch tool profiles, rewrite the report or return another final answer"
+                    + " while work remains. Assess delivered evidence honestly; reread the claimed unit"
+                    + " if its source is no longer visible. Saved results remain valid."
+                    + reviewContinuation.apply(context.runContext()))
+            .metadata(java.util.Map.of("rei.reviewRecoveryGuidance", true))
+            .build());
+    if (options instanceof org.springframework.ai.openai.OpenAiChatOptions openAi
+        && (openAi.getToolChoice() == null || "auto".equals(openAi.getToolChoice()))) {
+      var builder = openAi.mutate();
+      builder.toolCallbacks(callbacks);
+      builder.toolChoice("required");
+      return new Prompt(messages, builder.build());
+    }
+    return new Prompt(messages, options.mutate().toolCallbacks(callbacks).build());
   }
 
   private Flux<ChatResponse> finishOrContinueReview(
@@ -572,8 +657,7 @@ public final class StagnationChatModel implements ChatModel {
       try {
         requireReviewed.accept(context.runContext());
       } catch (ExecutionStoppedException incomplete) {
-        if (!context.isResumedContext()
-            || incomplete.reason() != ExecutionStoppedException.Reason.REVIEW_PARTIAL
+        if (incomplete.reason() != ExecutionStoppedException.Reason.REVIEW_PARTIAL
             || !hasReviewProtocol(prompt)) throw incomplete;
         return continueIncompleteReview(prompt, reply, context, progressAtLimit);
       }
@@ -613,6 +697,7 @@ public final class StagnationChatModel implements ChatModel {
             !(m instanceof SystemMessage
                 && (Boolean.TRUE.equals(m.getMetadata().get("rei.resumeWorkReminder"))
                     || Boolean.TRUE.equals(m.getMetadata().get("rei.progressFeedback"))
+                    || Boolean.TRUE.equals(m.getMetadata().get("rei.reviewRecoveryGuidance"))
                     || Boolean.TRUE.equals(m.getMetadata().get("rei.reviewGuidance")))))
         .toList();
   }
@@ -670,8 +755,12 @@ public final class StagnationChatModel implements ChatModel {
     toolContext.put("rei.contextSequenceOffset", context.nextContextSegment());
     List<ToolCallback> callbacks = new ArrayList<>();
     var configuredCallbacks = options.getToolCallbacks();
+    var owner = context.runContext();
+    boolean limitedTools = owner != null && owner.toolScope() != ToolScope.STANDARD;
     if (configuredCallbacks != null)
-      for (ToolCallback callback : configuredCallbacks) callbacks.add(observe(callback, context));
+      for (ToolCallback callback : configuredCallbacks)
+        if (!limitedTools || owner.toolScope().permits(callback.getToolDefinition().name()))
+          callbacks.add(observe(callback, context));
     String fingerprint = null;
     if (configuredContext != null
         && configuredContext.containsKey(
@@ -709,7 +798,7 @@ public final class StagnationChatModel implements ChatModel {
                 .toolContext(toolContext)
                 .toolCallbacks(dev.mikoto2000.rei.llm.StableToolDefinitions.callbacks(callbacks))
                 .build());
-    if (discoveryStart != null && context.toolDiscovery() == null)
+    if (!limitedTools && discoveryStart != null && context.toolDiscovery() == null)
       context.setToolDiscovery(discoveryStart.apply(prepared, context));
     return prepared;
   }

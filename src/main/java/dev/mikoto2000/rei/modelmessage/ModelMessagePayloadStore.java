@@ -213,9 +213,8 @@ public final class ModelMessagePayloadStore {
       identifier(run);
       java.util.Objects.requireNonNull(origin);
       entries = java.util.List.copyOf(entries);
-      if (schemaVersion != 1
-          || entries.size() > 256
-          || input != null && input.traceSize() > entries.size()) throw rejected();
+      if (schemaVersion != 1 || input != null && input.traceSize() > entries.size())
+        throw rejected();
     }
 
     /** The latest actual input followed by responses accepted after that request was sent. */
@@ -240,6 +239,25 @@ public final class ModelMessagePayloadStore {
       return java.util.List.copyOf(result.values());
     }
 
+    /** Drop an incomplete replay batch while preserving the input's position in the trace. */
+    public History withoutReferences(java.util.Set<Ref> omitted) {
+      var retained =
+          entries.stream().filter(entry -> !omitted.contains(entry.reference())).toList();
+      var retainedInput =
+          input == null
+              ? null
+              : new Input(
+                  input.entries().stream()
+                      .filter(entry -> !omitted.contains(entry.reference()))
+                      .toList(),
+                  (int)
+                      entries.subList(0, input.traceSize()).stream()
+                          .filter(entry -> !omitted.contains(entry.reference()))
+                          .count(),
+                  input.preparationFingerprint());
+      return new History(schemaVersion, run, origin, retained, retainedInput);
+    }
+
     public record Input(
         java.util.List<Entry> entries,
         int traceSize,
@@ -253,7 +271,6 @@ public final class ModelMessagePayloadStore {
       public Input {
         entries = java.util.List.copyOf(entries);
         if (entries.isEmpty()
-            || entries.size() > 256
             || traceSize < 0
             || preparationFingerprint != null && !preparationFingerprint.matches("[0-9a-f]{64}"))
           throw rejected();
@@ -434,12 +451,39 @@ public final class ModelMessagePayloadStore {
     });
   }
 
+  /** Verify that an older summary's entire history unit has released its scoped references. */
+  public boolean historyWasReleased(Scope scope, String owner, java.util.List<Ref> references) {
+    validate(scope);
+    identifier(owner);
+    var refs = java.util.List.copyOf(references);
+    return transaction(db -> {
+      for (var ref : refs) {
+        if (scalar(
+                    db,
+                    "SELECT COUNT(*) FROM model_message_receipts WHERE project=? AND root_path=? AND conversation=? AND payload_id=? AND sha256=?",
+                    scope.project(),
+                    scope.root(),
+                    scope.conversation(),
+                    ref.id(),
+                    ref.sha256())
+                != 1
+            || scalar(
+                    db,
+                    "SELECT COUNT(*) FROM model_message_references WHERE payload_id=? AND kind='HISTORY' AND owner=?",
+                    ref.id(),
+                    owner)
+                != 0) return false;
+      }
+      return !refs.isEmpty();
+    });
+  }
+
   /** Retire one fully summarized history unit without loading a private protocol body. */
   public int releaseHistory(Scope scope, String owner, java.util.List<Ref> references) {
     validate(scope);
     identifier(owner);
     var refs = java.util.List.copyOf(references);
-    if (refs.isEmpty() || refs.size() > 256) throw rejected();
+    if (refs.isEmpty()) throw rejected();
     return transaction(db -> {
       int removed = 0;
       for (var ref : refs) {

@@ -33,6 +33,14 @@ public final class StorageDatabase {
     /** 処理中に再利用するデータベース接続。 */
     Connection retained;
 
+    java.nio.channels.FileLock grantOwner;
+    final java.util.concurrent.ConcurrentHashMap<String, GrantPolicy> grantPolicies =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    volatile Path planWitnessDirectory;
+    final java.util.concurrent.atomic.AtomicReference<ParentBoot> parentBoot =
+        new java.util.concurrent.atomic.AtomicReference<>();
+
     /** アプリケーションが接続を保持しているか。 */
     volatile boolean keepOpen;
 
@@ -78,6 +86,69 @@ public final class StorageDatabase {
     read(connection -> null);
   }
 
+  /**
+   * A live managed account needs an independent installation witness outside the restored data
+   * directory.
+   */
+  public boolean usePlanCredentialDirectory(Path credentials) {
+    if (credentials == null || !credentials.isAbsolute()) return false;
+    var directory = credentials.toAbsolutePath().normalize().resolve("delegation-witnesses");
+    if (directory.startsWith(file.getParent())) return false;
+    return withWriterLock(() -> {
+      if (state.planWitnessDirectory != null && !directory.equals(state.planWitnessDirectory))
+        return false;
+      state.planWitnessDirectory = directory;
+      return true;
+    });
+  }
+
+  static void grantOwner(Path root, java.nio.channels.FileLock owner, boolean opening) {
+    var shared =
+        WRITERS.computeIfAbsent(
+            root.toAbsolutePath().normalize().resolve("storage.db"), p -> new WriterState());
+    synchronized (shared) {
+      if (opening) shared.grantOwner = owner;
+      else if (shared.grantOwner == owner) {
+        shared.grantOwner = null;
+        shared.grantPolicies.clear();
+      }
+    }
+  }
+
+  java.util.Map<String, GrantPolicy> grantPolicies() {
+    return state.grantPolicies;
+  }
+
+  void requireGrantOwner() {
+    synchronized (state) {
+      if (state.grantOwner == null || !state.grantOwner.isValid())
+        throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+            dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.OWNERSHIP_UNAVAILABLE);
+      var boot = state.parentBoot.get();
+      if (boot != null) boot.verify();
+    }
+  }
+
+  public boolean ownsInstallation(
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Authority expected) {
+    return expected != null && state.parentBoot.get() == expected;
+  }
+
+  java.util.concurrent.atomic.AtomicReference<ParentBoot> parentBoot() {
+    return state.parentBoot;
+  }
+
+  Path storageFile() {
+    return file;
+  }
+
+  Path planWitnessDirectory() {
+    return state.planWitnessDirectory != null
+        ? state.planWitnessDirectory
+        : java.util.Objects.requireNonNull(file.getParent())
+            .resolve(".storage/plan-route-witnesses");
+  }
+
   /** 同じ保存先への書き込みと関連する処理を一続きに実行する。 */
   public <T> T withWriterLock(Supplier<T> action) {
     synchronized (state) {
@@ -111,6 +182,7 @@ public final class StorageDatabase {
           query.execute("PRAGMA wal_autocheckpoint=" + Math.max(1, WAL_TARGET_BYTES / pageSize));
         }
         requireCurrentSchema(connection);
+        if (!readOnly) GrantWriter.connect(connection);
       }
       configured = true;
       return connection;
@@ -255,7 +327,7 @@ public final class StorageDatabase {
         try (owned) {
           try {
             connection.setAutoCommit(false);
-            if (retained) requireCurrentSchema(connection);
+            requireCurrentSchema(connection);
             T result = work.run(connection);
             connection.commit();
             return result;

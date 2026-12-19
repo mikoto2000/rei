@@ -34,6 +34,99 @@ class ChatConnectionServiceTest {
   @TempDir Path root;
 
   @Test
+  void auxiliaryRequestsFollowSelectionAndKeepAcceptedParentsAcrossSwitches() throws Exception {
+    try (var first = new PinnedChatModelsTest.Fixture();
+        var second = new PinnedChatModelsTest.Fixture()) {
+      var properties =
+          named(
+              first.pin("first", "ignored", LlmAuthentication.NONE).endpoint().baseUrl(),
+              second.pin("second", "ignored", LlmAuthentication.NONE).endpoint().baseUrl());
+      var emptySelector = new LlmProperties.Server();
+      emptySelector.setBaseUrl("");
+      emptySelector.setModel("");
+      properties.setFeature("agent-skills", emptySelector);
+      try (var service =
+          service(properties, new ModelHolderService("ambient"), new ArrayList<>())) {
+        var models = new LlmModelProvider(mock(ChatModel.class), properties);
+        models.setChatConnections(provider(ChatConnectionService.class, service));
+        service.selectModel("picked-first");
+        var owner = owner("auxiliary-parent", AgentRunContext.Mode.EXCLUSIVE);
+        var accepted = service.accept(owner);
+        var parentOptions = service.options(owner);
+        service.select("second");
+        service.selectModel("picked-second");
+        for (String feature : List.of("agent-skills", "chat", "context-summary")) {
+          var current = models.inheritedChatRequest(feature, null);
+          var currentOptions = current.singleRequest(current.options(), Map.of());
+          current.model().call(new Prompt("independent", currentOptions));
+          var inherited = models.inheritedChatRequest(feature, parentOptions);
+          var inheritedOptions =
+              inherited.singleRequest(inherited.options(), parentOptions.getToolContext());
+          assertThat(inheritedOptions.getToolContext())
+              .containsEntry(
+                  dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY, accepted)
+              .doesNotContainKeys(
+                  dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY,
+                  dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY);
+          inherited.model().call(new Prompt("parent", inheritedOptions));
+        }
+        try (var scope = dev.mikoto2000.rei.core.chat.AgentRunScope.open(owner)) {
+          var selector = models.inheritedChatRequest("agent-skills", null);
+          assertThat(selector.options().getModel()).isEqualTo("picked-first");
+        }
+        assertThat(first.bodies)
+            .hasSize(3)
+            .allSatisfy(body -> assertThat(body.path("model").asText()).isEqualTo("picked-first"));
+        assertThat(second.bodies)
+            .hasSize(3)
+            .allSatisfy(body -> assertThat(body.path("model").asText()).isEqualTo("picked-second"));
+      }
+    }
+  }
+
+  @Test
+  void localDelegationUsesOnlyTheExplicitLoopbackConnection() throws Exception {
+    try (var fixture = new PinnedChatModelsTest.Fixture()) {
+      var loopback =
+          fixture.pin("fixture", "fixture-model", LlmAuthentication.NONE).endpoint().baseUrl();
+      var properties = named(loopback, "http://remote.invalid/v1");
+      try (var service =
+          service(properties, new ModelHolderService("holder"), new ArrayList<>(), true)) {
+        service.select("second");
+        assertThatThrownBy(() -> service.captureLocalDelegation("second", null))
+            .hasMessageContaining("LOCAL_ENDPOINT_DENIED");
+        var pinned = service.captureLocalDelegation("first", null);
+        assertThat(pinned.endpoint().model()).isEqualTo("first-model");
+        var owner = owner("local-delegation", AgentRunContext.Mode.READ_ONLY);
+        var output =
+            service
+                .localDelegationModel(pinned)
+                .call(new Prompt("fixture", service.localDelegationOptions(pinned, owner)));
+        assertThat(output.getResult().getOutput().getText()).isEqualTo("fixture-answer");
+        assertThat(fixture.headers).containsExactly("<none>");
+        assertThat(service.selection().endpoint()).isEqualTo("second");
+      }
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"agent-skills", "context-summary"})
+  void explicitAuxiliaryConnectionOrModelKeepsItsFeaturePath(String feature) {
+    for (boolean endpoint : List.of(false, true)) {
+      var properties = new LlmProperties();
+      var server = new LlmProperties.Server();
+      if (endpoint) server.setBaseUrl("http://dedicated.invalid");
+      else server.setModel("dedicated-model");
+      properties.setFeature(feature, server);
+      var models = new LlmModelProvider(mock(ChatModel.class), properties);
+      var connections = mock(ChatConnectionService.class);
+      models.setChatConnections(provider(ChatConnectionService.class, connections));
+      assertThat(models.inheritedChatRequest(feature, null)).isNull();
+      org.mockito.Mockito.verifyNoInteractions(connections);
+    }
+  }
+
+  @Test
   void independentStaticLocalInferencePreservesItsConfiguredModelAndNoAuth() throws Exception {
     try (var fixture = new PinnedChatModelsTest.Fixture()) {
       var properties = named("http://first.invalid/v1", "http://second.invalid/v1");

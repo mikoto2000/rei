@@ -226,11 +226,15 @@ public final class DelegationToolPermissionResolver {
         required.add(ActionCapability.EXTERNAL_SIDE_EFFECT);
         required.addAll(capabilities.apply("requestChatGptPlanSubAgent"));
       }
-      case "codex-app-server" -> {
+      case "codex-app-server", "copilot" -> {
         required.add(ActionCapability.NETWORK_WRITE);
         required.add(ActionCapability.EXTERNAL_SIDE_EFFECT);
         required.add(ActionCapability.EXECUTE);
-        required.addAll(capabilities.apply("requestCodexAppServerSubAgent"));
+        required.addAll(
+            capabilities.apply(
+                "copilot".equals(backend.asString())
+                    ? "requestCopilotSubAgent"
+                    : "requestCodexAppServerSubAgent"));
       }
       default -> {
         return all();

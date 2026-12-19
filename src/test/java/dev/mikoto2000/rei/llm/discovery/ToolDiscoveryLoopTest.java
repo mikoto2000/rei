@@ -39,7 +39,7 @@ class ToolDiscoveryLoopTest {
     var initial = prompt(execution("disabled"));
     assertThatThrownBy(() -> disabled.validateOutbound(initial))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("184");
+        .hasMessageContaining("187");
     var unowned =
         new Prompt(
             initial.getInstructions(),
@@ -49,7 +49,7 @@ class ToolDiscoveryLoopTest {
                 .withToolDiscovery(disabled)
                 .call(unowned))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("184");
+        .hasMessageContaining("187");
   }
 
   static RunExecutionContext execution(String id) {
@@ -209,7 +209,7 @@ class ToolDiscoveryLoopTest {
   }
 
   @Test
-  void reviewVisibilityCannotPublishNonReviewOperationsOrRestoreAll184() throws Exception {
+  void reviewVisibilityCannotPublishNonReviewOperationsOrRestoreAll187() throws Exception {
     var run = execution("review-profile");
     var template = prompt(run);
     var options = (OpenAiChatOptions) template.getOptions();
