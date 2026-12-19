@@ -129,7 +129,10 @@ public final class ModelMessageCodec {
               "rei.context.originalBlocks",
               "rei.context.source-unavailable",
               "rei.context.sourceBarrier",
-              "rei.context.sourceScope")
+              "rei.context.sourceScope",
+              "rei.context.completedRunSlot",
+              "rei.context.completedRunBarrier",
+              "rei.context.completedRunProjectionThrough")
           .contains(entry.getKey())) continue;
       if (message instanceof ToolResponseMessage
           && Set.of(

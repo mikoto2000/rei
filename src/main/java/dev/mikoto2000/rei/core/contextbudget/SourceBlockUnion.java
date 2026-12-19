@@ -124,7 +124,7 @@ final class SourceBlockUnion {
     return ContextBlock.union(primary, order, ordered, origins, references);
   }
 
-  private static void validateTransactions(List<ContextBlock.OriginalMessage> messages) {
+  static void validateTransactions(List<ContextBlock.OriginalMessage> messages) {
     var pending = new HashMap<String, String>();
     for (var message : messages) {
       if ("ASSISTANT".equals(message.role())) {

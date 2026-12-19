@@ -70,7 +70,15 @@ public record ContextBlock(
         origins == null || origins.isEmpty()
             ? List.of(new SourceSpan(scope, firstSequence, throughSequence))
             : List.copyOf(origins);
-    if (origins.stream().anyMatch(origin -> !lineage(scope).equals(lineage(origin.scope())))
+    if (origins.stream()
+            .anyMatch(origin ->
+                !lineage(scope).equals(lineage(origin.scope()))
+                    && !(conversation(scope).equals(conversation(origin.scope()))
+                        && origin
+                            .scope()
+                            .matches(
+                                java.util.regex.Pattern.quote(conversation(scope) + "/run/")
+                                    + "[^/]+")))
         || origins.stream().distinct().count() != origins.size())
       throw new IllegalArgumentException("Invalid source origins");
     String expectedOriginHash =

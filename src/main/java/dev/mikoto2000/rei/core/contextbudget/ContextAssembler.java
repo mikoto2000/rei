@@ -310,6 +310,13 @@ public class ContextAssembler {
     String workingSetSnapshot = captureWorkingSet(raw);
     int hard = hardLimit(raw);
     int threshold = Math.min(compressionThreshold.getAsInt(), hard - 1);
+    CompletedRunHistory completedRuns = null;
+    if (summaries instanceof SelectionHistoryRepository selected) {
+      completedRuns = CompletedRunHistory.resolve(raw, conversation, run, selected);
+      for (var past : completedRuns.runs())
+        selected.snapshot(past.slot().scope()).blocks().forEach(verifySelectedSources);
+      raw = completedRuns.project(raw);
+    }
     var history = new ArrayList<Entry>();
     var active = new ArrayList<Entry>();
     if (summaries instanceof SelectionHistoryRepository selected) {
@@ -396,10 +403,13 @@ public class ContextAssembler {
       for (var message : raw.getInstructions()) {
         if (historyKey.equals(message.getMetadata().get("rei.context.sourceScope"))
             && message.getMetadata().get("rei.context.sourceBarrier") instanceof Number barrier)
-          available = Math.min(available, barrier.longValue());
+          available =
+              Math.min(
+                  available, CompletedRunHistory.projectionThrough(message, barrier.longValue()));
       }
       long limit = available;
-      history.removeIf(e -> e.sequence() > limit);
+      history.removeIf(
+          e -> e.sequence() > limit && !CompletedRunHistory.retainedAtBarrier(e.message(), limit));
     }
     if (summaries instanceof SelectionHistoryRepository selected) {
       var previous = selected.snapshot(runKey);
@@ -459,7 +469,55 @@ public class ContextAssembler {
           execution(raw) == null
               ? (inherited == null ? newStandaloneSummaryBudget.get() : inherited)
               : null;
-      compress(h, raw, check, budget, true);
+      if (completedRuns != null
+          && !completedRuns.runs().isEmpty()
+          && summaries instanceof SelectionHistoryRepository selected) {
+        for (var past : completedRuns.runs()) {
+          for (int chunk = 0; chunk < 64 && completedRuns.pending(past); chunk++) {
+            var pending = completedRuns.unprocessed(past);
+            if (pending.isEmpty()) break;
+            var entries = new ArrayList<Entry>();
+            for (var entry : pending)
+              entries.add(
+                  new Entry(
+                      entry.sequence(),
+                      new SystemMessage(
+                          "Unprocessed completed Run source data: "
+                              + ContextBlock.encode(CandidateBuilder.original(entry.message()))),
+                      entry.message()));
+            long previous = selected.snapshot(past.slot().scope()).throughSequence();
+            compress(
+                new Segment(past.slot().scope(), summaries.read(past.slot().scope()), entries, run),
+                raw,
+                check,
+                budget,
+                true);
+            if (selected.snapshot(past.slot().scope()).throughSequence() <= previous) break;
+          }
+          if (completedRuns.pending(past)) break;
+        }
+        raw = completedRuns.project(raw);
+        long through = selected.sourceThrough(historyKey);
+        for (var message : raw.getInstructions())
+          if (historyKey.equals(message.getMetadata().get("rei.context.sourceScope"))
+              && message.getMetadata().get("rei.context.sourceBarrier") instanceof Number value)
+            through =
+                Math.min(
+                    through, CompletedRunHistory.projectionThrough(message, value.longValue()));
+        long available = through;
+        history.clear();
+        raw.getInstructions().stream()
+            .filter(message ->
+                ContextHistoryAdvisor.sequence(message) > conversationSummary.throughSequence())
+            .filter(message ->
+                ContextHistoryAdvisor.sequence(message) <= available
+                    || CompletedRunHistory.retainedAtBarrier(message, available))
+            .filter(message -> ContextHistoryAdvisor.sequence(message) > 0)
+            .forEach(message ->
+                history.add(new Entry(ContextHistoryAdvisor.sequence(message), message)));
+      }
+      if (estimate(project(raw, h, a, workingSetSnapshot)) > threshold)
+        compress(h, raw, check, budget, true);
       if (estimate(project(raw, h, a, workingSetSnapshot)) > threshold)
         compress(a, raw, check, budget, false);
     }

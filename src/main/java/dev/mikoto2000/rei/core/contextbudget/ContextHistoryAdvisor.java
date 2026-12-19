@@ -260,13 +260,9 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
               entry.timestamp() == null ? null : timeline.floorEntry(entry.timestamp().toInstant());
           var turn = previous == null ? null : previous.getValue();
           if (turn != null && turn.completed() && entry.content().equals(turn.assistantMessage())) {
-            var summary = summaries.read(ConversationSummaryRepository.runKey(id, turn.runId()));
-            if (!summary.summary().isBlank())
-              messages.add(
-                  historical(
-                      runObservations(
-                          ConversationSummaryRepository.runKey(id, turn.runId()), summary),
-                      entry.sequence() * 3L + 2));
+            observation(id, turn.runId())
+                .ifPresent(observation ->
+                    messages.add(historical(observation, entry.sequence() * 3L + 2)));
           }
         }
       }
@@ -307,13 +303,9 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
                   new UserMessage(turn.request()),
                   ordinal * 3L + 1,
                   "turn:" + turn.runId() + ":request"));
-        var runSummary = summaries.read(ConversationSummaryRepository.runKey(id, turn.runId()));
-        if (!runSummary.summary().isBlank())
-          messages.add(
-              historical(
-                  runObservations(
-                      ConversationSummaryRepository.runKey(id, turn.runId()), runSummary),
-                  ordinal * 3L + 2));
+        if (turn.completed())
+          observation(id, turn.runId())
+              .ifPresent(observation -> messages.add(historical(observation, ordinal * 3L + 2)));
         if ((turn.assistantMessage() != null && !turn.assistantMessage().isBlank())
             || dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.hasHistoryReference(
                 turn.metadata())) {
@@ -460,6 +452,19 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
     return limit;
   }
 
+  private Optional<AssistantMessage> observation(String conversation, String run) {
+    String key = ConversationSummaryRepository.runKey(conversation, run);
+    if (summaries instanceof SelectionHistoryRepository selections) {
+      var snapshot = selections.snapshot(key);
+      if (snapshot.throughSequence() < snapshot.legacyThrough() || !snapshot.blocks().isEmpty())
+        return Optional.of(CompletedRunHistory.marker(key, run));
+    }
+    var summary = summaries.read(key);
+    return summary.summary().isBlank()
+        ? Optional.empty()
+        : Optional.of(runObservations(key, summary));
+  }
+
   private AssistantMessage runObservations(String key, ConversationSummary summary) {
     if (summaries instanceof SelectionHistoryRepository selections)
       return AssistantMessage.builder()
@@ -595,6 +600,10 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
           }
         }
       }
+      if (last * 3 + 2 > through && last * 3 + 2 <= sourceThrough)
+        observation(owner.conversationId(), run)
+            .ifPresent(
+                observation -> projected.put(last * 3 + 2, historical(observation, last * 3 + 2)));
       if (rebuildInput || !origin.endpoint().equals(endpoint)) {
         if (partial) {
           replaced.add(run);
@@ -607,6 +616,42 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
           var operations =
               commonHistory(
                   store, exchange.scope(), rows, run, first, last, count, through, projected);
+          if (summaries instanceof SelectionHistoryRepository) {
+            var originals = new ArrayList<CandidateBuilder.Positioned>();
+            boolean plain = true;
+            for (var row : rows) {
+              var message = store.restoreHistory(exchange.scope(), row.metadata()).orElseThrow();
+              if (message instanceof UserMessage user && !user.getMedia().isEmpty()) {
+                plain = false;
+                break;
+              }
+              originals.add(
+                  new CandidateBuilder.Positioned(
+                      row.sequence() * 3 + 1,
+                      CandidateBuilder.source(
+                          message,
+                          "payload:"
+                              + row.metadata().get(ModelMessagePayloadStore.HISTORY_ID)
+                              + ":"
+                              + row.metadata().get(ModelMessagePayloadStore.HISTORY_HASH))));
+            }
+            if (plain) {
+              String sourceScope =
+                  dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(
+                      owner.conversationId() + "/log",
+                      ConversationTurnStore.promptHistoryFor(turns).generation());
+              var blocks = CandidateBuilder.build(sourceScope, originals);
+              projected.put(
+                  last * 3 + 1,
+                  historical(
+                      AssistantMessage.builder()
+                          .content(BlockSelector.HEADER + BlockSelector.render(blocks))
+                          .properties(Map.of(CandidateBuilder.INHERITED_BLOCKS, blocks))
+                          .build(),
+                      last * 3 + 1));
+              continue;
+            }
+          }
           if (!operations.isEmpty())
             projected.put(
                 last * 3 + 1,
@@ -680,15 +725,6 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
           references.add(row.metadata());
         }
       }
-      var summary =
-          summaries.read(ConversationSummaryRepository.runKey(owner.conversationId(), run));
-      if (!summary.summary().isBlank() && last * 3 + 2 > through && last * 3 + 2 <= sourceThrough)
-        projected.put(
-            last * 3 + 2,
-            historical(
-                runObservations(
-                    ConversationSummaryRepository.runKey(owner.conversationId(), run), summary),
-                last * 3 + 2));
     }
     ModelMessagePayloadStore.HistoryReplayGrant grant = null;
     if (!references.isEmpty()) {
