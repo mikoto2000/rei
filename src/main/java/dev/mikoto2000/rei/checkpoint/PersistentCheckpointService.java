@@ -641,6 +641,14 @@ public class PersistentCheckpointService implements AutoCloseable {
   /** 実行開始前に表示先を切り替えて、Shell から保存タスクを再開する。 */
   public ResumeResult resumeForShell(
       String project, String task, java.util.function.Consumer<String> beforeSubmit) {
+    return resumeForShell(project, task, beforeSubmit, null);
+  }
+
+  public ResumeResult resumeForShell(
+      String project,
+      String task,
+      java.util.function.Consumer<String> beforeSubmit,
+      java.util.function.Consumer<java.util.concurrent.CompletionStage<Boolean>> observeFailure) {
     return resumeChecked(
         project,
         task,
@@ -651,13 +659,9 @@ public class PersistentCheckpointService implements AutoCloseable {
         null,
         true,
         true,
-        beforeSubmit);
-  }
-
-  /** Observe the new Run returned to Shell by an explicit resume. */
-  public java.util.concurrent.CompletionStage<Boolean> resumedRunFailure(String runId) {
-    var service = lifecycle.getIfAvailable();
-    return service == null ? null : service.failedOutcome(runId);
+        beforeSubmit,
+        () -> {},
+        observeFailure);
   }
 
   /**
@@ -708,7 +712,8 @@ public class PersistentCheckpointService implements AutoCloseable {
         false,
         false,
         context -> beforeQueue.run(),
-        entry);
+        entry,
+        null);
   }
 
   /** 中断した作業を引き継ぐため、確認済みを再開する。 */
@@ -734,7 +739,8 @@ public class PersistentCheckpointService implements AutoCloseable {
         explicitUserResume,
         rebuildInput,
         beforeSubmit,
-        () -> {});
+        () -> {},
+        null);
   }
 
   private ResumeResult resumeChecked(
@@ -748,7 +754,8 @@ public class PersistentCheckpointService implements AutoCloseable {
       boolean explicitUserResume,
       boolean rebuildInput,
       java.util.function.Consumer<String> beforeSubmit,
-      Runnable entry) {
+      Runnable entry,
+      java.util.function.Consumer<java.util.concurrent.CompletionStage<Boolean>> observeFailure) {
     if (!checkpointsEnabled.getAsBoolean())
       throw new CheckpointException(
           CheckpointException.Code.DISABLED, "Checkpoint saving is disabled");
@@ -843,37 +850,41 @@ public class PersistentCheckpointService implements AutoCloseable {
                       : next.toolScope());
       var registry = runs.getIfAvailable();
       var runner = lifecycle.getIfAvailable();
+      var untrackedFailure =
+          observeFailure != null && runner == null
+              ? new java.util.concurrent.CompletableFuture<Boolean>()
+              : null;
       String prompt = resumePrompt(task);
       if (next.mode() != AgentRunContext.Mode.EXCLUSIVE) prompt = next.request();
       try {
         if (registry != null) registry.register(context);
         long queuedRevision = next.revision();
         beforeSubmit.accept(next.sessionId());
-        router
-            .getObject()
-            .submit(
-                context,
-                prompt,
-                work -> {
-                  try {
-                    try {
-                      entry.run();
-                    } catch (RuntimeException | Error denied) {
-                      // A rejected worker does not own terminal cleanup of a replaced checkpoint.
-                      if (!repository.holds(project, task, queuedRevision, run)) active.remove(run);
-                      throw denied;
-                    }
-                    if (runner != null) runner.execute(context, work);
-                    else work.run();
-                  } finally {
-                    if (active.containsKey(run))
-                      finish(
-                          context,
-                          registry != null && registry.get(run).status() == RunStatus.CANCELLED
-                              ? "CANCELLED"
-                              : "INTERRUPTED");
-                  }
-                });
+        java.util.function.Consumer<Runnable> resumeWork =
+            work -> {
+              try {
+                try {
+                  entry.run();
+                } catch (RuntimeException | Error denied) {
+                  // A rejected worker does not own terminal cleanup of a replaced checkpoint.
+                  if (!repository.holds(project, task, queuedRevision, run)) active.remove(run);
+                  throw denied;
+                }
+                if (runner != null) runner.execute(context, work);
+                else work.run();
+              } finally {
+                if (active.containsKey(run))
+                  finish(
+                      context,
+                      registry != null && registry.get(run).status() == RunStatus.CANCELLED
+                          ? "CANCELLED"
+                          : "INTERRUPTED");
+              }
+            };
+        var inputs = router.getObject();
+        if (untrackedFailure == null) inputs.submit(context, prompt, resumeWork);
+        else
+          inputs.submitWithFailureOutcome(context, prompt, resumeWork, untrackedFailure::complete);
       } catch (RuntimeException | Error e) {
         if (registry != null) registry.forget(run);
         if (rebuildInput && active.containsKey(run)) {
@@ -887,6 +898,15 @@ public class PersistentCheckpointService implements AutoCloseable {
       }
       submitted = true;
       publish(next, AgentEventType.CHECKPOINT_RESUMED, result.decision());
+      if (observeFailure != null) {
+        try {
+          observeFailure.accept(
+              untrackedFailure == null ? runner.failedOutcome(run) : untrackedFailure);
+        } catch (RuntimeException unavailable) {
+          org.slf4j.LoggerFactory.getLogger(PersistentCheckpointService.class)
+              .debug("Resumed Run notification outcome unavailable", unavailable);
+        }
+      }
       return new ResumeResult(task, run, state.runId(), state.revision(), next.sessionId(), result);
     } finally {
       if (!submitted) {

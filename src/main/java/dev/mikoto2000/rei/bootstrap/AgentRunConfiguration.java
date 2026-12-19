@@ -66,11 +66,12 @@ public class AgentRunConfiguration {
                       && (playback == null || !playback.enabledFor(context));
               if (!(enabled || tasksEnabled || todayEnabled) || runs == null || runner == null) {
                 if (announceFailure)
-                  router.submitWithResult(
+                  router.submitWithFailureOutcome(
                       context,
                       prompt,
-                      result -> {
-                        if (result.failed()) enqueueFailureNotification(agentRunExecutor, narrator);
+                      Runnable::run,
+                      failed -> {
+                        if (failed) enqueueFailureNotification(agentRunExecutor, narrator);
                       });
                 else router.submit(context, prompt);
                 return;

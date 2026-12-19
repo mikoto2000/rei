@@ -183,7 +183,11 @@ public final class ConversationInputRouter {
    * @param execution 実行処理
    */
   private record Slot(
-      AgentRunContext context, String prompt, UserInterventionQueue queue, Runner execution) {}
+      AgentRunContext context,
+      String prompt,
+      UserInterventionQueue queue,
+      Runner execution,
+      Runnable afterCleanup) {}
 
   /** 会話の実行を利用するため、指定を補って共通の初期化へ引き渡す。 */
   public ConversationInputRouter(Executor executor, Runner runner) {
@@ -324,21 +328,24 @@ public final class ConversationInputRouter {
     return enqueue(slot(context, prompt), lifecycle);
   }
 
-  /** Expose an untracked chat result after releasing its active view, mailbox and cancellation. */
-  public Disposition submitWithResult(
-      AgentRunContext context, String prompt, Consumer<ChatExecutionResult> completed) {
-    var result = new java.util.concurrent.atomic.AtomicReference<ChatExecutionResult>();
+  /** Report whether an untracked chat finally failed, after releasing its execution resources. */
+  public Disposition submitWithFailureOutcome(
+      AgentRunContext context,
+      String prompt,
+      Consumer<Runnable> lifecycle,
+      Consumer<Boolean> completed) {
+    var failed = new java.util.concurrent.atomic.AtomicBoolean();
     var slot =
-        slot(
+        new Slot(
             context,
             prompt,
-            (owner, text, queue) -> result.set(runner.execute(owner, text, queue)));
-    return enqueue(
-        slot,
-        Runnable::run,
-        () -> {
-          if (result.get() != null) completed.accept(result.get());
-        });
+            new UserInterventionQueue(entry -> received.accept(context, entry)),
+            (owner, text, queue) -> {
+              var result = runner.execute(owner, text, queue);
+              failed.set(result != null && result.failed());
+            },
+            () -> completed.accept(failed.get()));
+    return enqueue(slot, lifecycle);
   }
 
   /** 承認後の会話を、同じ実行の追加入力を受け付けるキューで続行する。 */
@@ -465,15 +472,12 @@ public final class ConversationInputRouter {
         context,
         prompt,
         new UserInterventionQueue(entry -> received.accept(context, entry)),
-        execution);
+        execution,
+        () -> {});
   }
 
   /** 実行順序を管理するため、会話入力入力の振り分けを実行待ちに登録する。 */
   private Disposition enqueue(Slot slot, Consumer<Runnable> lifecycle) {
-    return enqueue(slot, lifecycle, () -> {});
-  }
-
-  private Disposition enqueue(Slot slot, Consumer<Runnable> lifecycle, Runnable afterCleanup) {
     var context = slot.context();
     if (admissions != null) admissions.reserveKnownSession(context);
     try {
@@ -500,7 +504,6 @@ public final class ConversationInputRouter {
                 } finally {
                   agentSlots.remove(context.runId());
                   forget(slot);
-                  afterCleanup.run();
                 }
               },
               () -> {
@@ -577,6 +580,7 @@ public final class ConversationInputRouter {
             .warn("Run cleanup observer unavailable: {}", failure.getClass().getSimpleName());
       }
     changed();
+    slot.afterCleanup().run();
   }
 
   /** 会話の実行に関する変更済みを処理する。 */
