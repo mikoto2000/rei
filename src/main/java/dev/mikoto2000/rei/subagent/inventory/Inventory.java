@@ -50,7 +50,11 @@ record Inventory(
     if (!facts.missing.isEmpty()) reasons.add("INCOMPLETE");
     if (!"FRESH_AT_31".equals(label) || facts.values.getOrDefault("migrations", 0L) != 1)
       reasons.add("ORIGIN");
+    if (version < 37 || facts.missing.contains("legacyAllPlan")) reasons.add("ALL_PLAN");
     facts.flag(reasons, "ALL_PLAN", "legacyAllPlan");
+    facts.flag(reasons, "REGISTRATION_REVIEW", "multiRegistrationScopes");
+    facts.flag(reasons, "HOST_INDEPENDENT_EVIDENCE", "hostCalls");
+    facts.flag(reasons, "JOURNAL", "journalConflicts");
     facts.flag(reasons, "BILLING_SCOPE", "legacyAttributed", "legacyScopes", "deniedScopes");
     facts.flag(
         reasons,
@@ -97,6 +101,13 @@ record Inventory(
       }
       if (!bound) reasons.add("CHANGE_BINDING");
     }
+    // Only the project-bound, offline C projection can qualify. Reject every other risk signal.
+    boolean candidate =
+        bound
+            && version == 40
+            && java.util.Set.of("INDEPENDENT_RESTORE_NOT_PROVEN", "INCOMPLETE", "RESULT")
+                .containsAll(reasons)
+            && facts.idleStorage();
     return new Inventory(
         version,
         label,
@@ -105,7 +116,7 @@ record Inventory(
         facts.values,
         List.copyOf(facts.missing),
         List.copyOf(reasons),
-        Comparison.routes(bound));
+        Comparison.routes(bound, candidate));
   }
 
   private static final class Facts {
@@ -180,19 +191,54 @@ record Inventory(
       measure("activeAttempts", "SELECT count(*) FROM S.delegation_attempts WHERE state='ACTIVE'");
       measure(
           "stoppedAttempts", "SELECT count(*) FROM S.delegation_attempts WHERE state='STOPPED'");
+      measure(
+          "multiRegistrationScopes",
+          """
+          SELECT count(*) FROM (SELECT exposure_scope FROM S.delegation_attempts
+          GROUP BY exposure_scope HAVING count(DISTINCT registration)>1)
+          """);
+      measure(
+          "journalConflicts",
+          """
+          SELECT count(*) FROM S.delegation_operations o JOIN S.delegation_attempts a ON o.attempt_id=a.id
+          LEFT JOIN S.delegation_cli_processes x ON x.operation=o.id
+          LEFT JOIN S.delegation_claude_processes y ON y.operation=o.id
+          LEFT JOIN S.delegation_copilot_sessions c ON c.operation=o.id
+          LEFT JOIN S.delegation_app_sessions p ON p.operation=o.id
+          WHERE (x.operation IS NOT NULL AND a.plan_ref NOT LIKE 'cli-v1:%')
+             OR (y.operation IS NOT NULL AND a.plan_ref NOT LIKE 'claude-v1:%')
+             OR (c.operation IS NOT NULL AND a.plan_ref NOT LIKE 'copilot-v1:%')
+             OR (p.operation IS NOT NULL AND a.plan_ref NOT LIKE 'app-v1:%')
+          """);
+      measure(
+          "operationUsageMissing",
+          "SELECT count(*) FROM S.delegation_operations WHERE observed_tokens IS NULL");
+      measure("operationSubtotal", "SELECT sum(observed_tokens) FROM S.delegation_operations");
       measure("operations", "SELECT count(*) FROM S.delegation_operations");
       measure(
           "operationGaps",
           "SELECT count(*) FROM S.delegation_operations o LEFT JOIN S.delegation_attempts a ON o.attempt_id=a.id WHERE a.id IS NULL OR o.epoch>a.epoch");
       measure(
           "unknownUsage",
-          "SELECT count(*) FROM S.delegation_operations o LEFT JOIN S.delegation_copilot_sessions c ON c.operation=o.id WHERE o.observed_tokens IS NULL OR c.operation IS NOT NULL");
+          """
+          SELECT count(*) FROM S.delegation_operations o LEFT JOIN S.delegation_attempts a ON a.id=o.attempt_id
+          WHERE o.observed_tokens IS NULL OR a.plan_ref LIKE 'copilot-v1:%'
+          OR a.plan_ref LIKE 'cli-v1:%' OR a.plan_ref LIKE 'claude-v1:%' OR a.plan_ref LIKE 'app-v1:source:%'
+          """);
       measure(
           "observedSubtotal",
           """
-          SELECT sum(CASE WHEN c.operation IS NOT NULL THEN c.observed_tokens ELSE coalesce(p.observed_tokens,o.observed_tokens) END)
-           FROM S.delegation_operations o LEFT JOIN S.delegation_app_sessions p ON p.operation=o.id
-           LEFT JOIN S.delegation_copilot_sessions c ON c.operation=o.id
+          SELECT sum(CASE
+            WHEN a.plan_ref LIKE 'cli-v1:%' THEN x.subtotal
+            WHEN a.plan_ref LIKE 'claude-v1:%' THEN y.subtotal
+            WHEN a.plan_ref LIKE 'copilot-v1:%' THEN c.observed_tokens
+            WHEN a.plan_ref LIKE 'app-v1:%' THEN p.observed_tokens
+            ELSE o.observed_tokens END)
+          FROM S.delegation_operations o JOIN S.delegation_attempts a ON a.id=o.attempt_id
+          LEFT JOIN S.delegation_cli_processes x ON x.operation=o.id
+          LEFT JOIN S.delegation_claude_processes y ON y.operation=o.id
+          LEFT JOIN S.delegation_copilot_sessions c ON c.operation=o.id
+          LEFT JOIN S.delegation_app_sessions p ON p.operation=o.id
           """);
       measure(
           "unconfirmedExternal",
@@ -322,6 +368,30 @@ record Inventory(
       measure("published", "SELECT count(*) FROM C.implementation_events WHERE state='MERGED'");
       measure("rejected", "SELECT count(*) FROM C.implementation_events WHERE state='REJECTED'");
       measure("accepted", "SELECT count(*) FROM C.implementation_events WHERE state='ACCEPTED'");
+    }
+
+    boolean idleStorage() {
+      for (String key :
+          List.of(
+              "grantOwnersMissing",
+              "legacyAllPlan",
+              "legacyAttributed",
+              "legacyScopes",
+              "managedScopes",
+              "grants",
+              "billingScopes",
+              "attempts",
+              "operations",
+              "parentRoots",
+              "hostCalls",
+              "dotRequests",
+              "corruptSnapshots",
+              "unassigned",
+              "ownerGaps",
+              "lineageGaps")) {
+        if (values.getOrDefault(key, -1L) != 0) return false;
+      }
+      return true;
     }
 
     void flag(TreeSet<String> reasons, String reason, String... keys) {

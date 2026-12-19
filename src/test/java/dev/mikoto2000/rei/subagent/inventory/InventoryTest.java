@@ -325,6 +325,12 @@ class InventoryTest {
     assertThat(result.at("/migration").asText()).isEqualTo("HOLD");
     assertThat(result.toString())
         .doesNotContain("secret", "sample.md", legacy.proposalSha256(), fixed);
+    sql(copy.resolve("storage.db"), "PRAGMA user_version=36");
+    seal(copy, 36);
+    assertThat(report(copy, 36).at("/comparison/changeBinding/rehearsal").asText())
+        .isEqualTo("HOLD");
+    sql(copy.resolve("storage.db"), "PRAGMA user_version=40");
+    seal(copy, 40);
     sql(c, "UPDATE text_change_sets SET proposed='drift'");
     var changed = report(copy, 40);
     assertThat(changed.at("/comparison/changeBinding/rehearsal").asText()).isEqualTo("HOLD");
@@ -498,5 +504,110 @@ class InventoryTest {
     var result = report(copy, 40);
     assertThat(result.at("/metrics/corruptSnapshots").asInt(-1)).isOne();
     assertThat(result.path("holds").toString()).contains("SNAPSHOT");
+  }
+
+  @Test
+  void launchOptionIsNeverTakenFromChatOrAfterAnArgumentSeparator() {
+    assertThat(InventoryCommand.requested(new String[] {"--", "--delegation-inventory"})).isFalse();
+    assertThat(InventoryCommand.requested(new String[] {"--message", "--delegation-inventory"}))
+        .isFalse();
+    assertThat(InventoryCommand.requested(new String[] {"--delegation-inventory"})).isTrue();
+    assertThat(InventoryCommand.inspect("--delegation-inventory", "/\\offline", "40").exitCode())
+        .isEqualTo(2);
+  }
+
+  @Test
+  void schema36CannotResolveLegacyGrantsEvenWithNoVisibleAttempts() throws Exception {
+    Path copy = Files.createDirectory(temp.resolve("older"));
+    sql(
+        copy.resolve("storage.db"),
+        "PRAGMA user_version=36",
+        "CREATE TABLE delegation_grants(lineage,revoked)",
+        "INSERT INTO delegation_grants VALUES('secret-lineage',1)");
+    seal(copy, 36);
+    var before = fingerprint(copy);
+    var result = report(copy, 36);
+    assertThat(result.at("/metrics/revoked").asInt()).isOne();
+    assertThat(result.path("holds").toString()).contains("ALL_PLAN");
+    assertThat(result.path("missing").toString()).contains("legacyAllPlan");
+    assertThat(fingerprint(copy)).isEqualTo(before);
+  }
+
+  @Test
+  void eachCliJournalContributesOneSubtotalAndNoFinalBill() throws Exception {
+    var copy =
+        storage(
+            "INSERT INTO delegation_exposure VALUES('scope',1,0)",
+            """
+            INSERT INTO delegation_attempts(id,project,session,principal,admission,digest,plan_ref,snapshot_ref,snapshot_digest,
+            profile_revision,registration,model,exposure_scope,deadline,payload_digests,binding_digest,state,epoch)
+            SELECT name,'project','session','actor',name,'digest',name||'-v1:abc','missing','bad',
+            'revision',name||'-secret','model','scope',100,'[]','bind','UNKNOWN',1
+            FROM (SELECT 'cli' AS name UNION ALL SELECT 'claude')
+            """,
+            "INSERT INTO delegation_operations VALUES('first','cli',1,1,'x',1,'POSSIBLE',NULL,NULL,NULL),('second','claude',1,1,'x',1,'TERMINAL','raw-secret',13,NULL)",
+            "INSERT INTO delegation_cli_processes(operation,instance,subtotal) VALUES('first','one',11)",
+            "INSERT INTO delegation_claude_processes(operation,instance,subtotal) VALUES('second','two',13)");
+    seal(copy, 40);
+    var result = report(copy, 40);
+    assertThat(result.at("/metrics/multiRegistrationScopes").asInt(-1)).isOne();
+    assertThat(result.path("holds").toString()).contains("REGISTRATION_REVIEW");
+    assertThat(result.at("/metrics/observedSubtotal").asInt(-1)).isEqualTo(24);
+    assertThat(result.at("/metrics/unknownUsage").asInt(-1)).isEqualTo(2);
+    assertThat(result.at("/metrics/unconfirmedExternal").asInt(-1)).isOne();
+  }
+
+  @Test
+  void generation37KeepsNamedAndGlobalHoldsWithoutModernJournals() throws Exception {
+    var copy = Files.createDirectory(temp.resolve("grant"));
+    sql(
+        copy.resolve("storage.db"),
+        "PRAGMA user_version=37",
+        "CREATE TABLE delegation_grant_authorities(lineage,purpose,scope,project,session,principal,revision,state)",
+        "INSERT INTO delegation_grant_authorities VALUES('old','one','*','','','',0,'LEGACY_UNRESOLVED'),('known','two','"
+            + PAYER
+            + "','p','s','actor',0,'LEGACY_UNRESOLVED')");
+    seal(copy, 37);
+    var before = fingerprint(copy);
+    var data = report(copy, 37);
+    assertThat(data.at("/metrics/legacyAttributed").asInt()).isOne();
+    assertThat(data.at("/metrics/legacyAllPlan").asInt()).isOne();
+    assertThat(data.path("holds").toString()).contains("ALL_PLAN", "BILLING_SCOPE", "OWNER");
+    assertThat(data.path("comparison").toString()).doesNotContain("CANDIDATE");
+    assertThat(fingerprint(copy)).isEqualTo(before);
+  }
+
+  @Test
+  void changedPayerWitnessIsNotAnIdenticalRestorePoint() throws Exception {
+    var copy = storage();
+    Path marker =
+        Files.createDirectory(copy.resolve("delegation-witnesses"))
+            .resolve("verified-copilot-payer");
+    Files.writeString(marker, "copilot-" + "a".repeat(64));
+    seal(copy, 40);
+    var result = report(copy, 40);
+    Files.writeString(marker, "copilot-" + "b".repeat(64));
+    var changed = report(copy, 40);
+    assertThat(result.at("/media/W").asText()).hasSize(64);
+    assertThat(changed.at("/media/W")).isNotEqualTo(result.at("/media/W"));
+    assertThat(changed.at("/migration").asText()).isEqualTo("HOLD");
+  }
+
+  @Test
+  void unrecognizedImagesAndLiveWalHeadersStayUntouched() throws Exception {
+    var copy = storage();
+    var file = copy.resolve("storage.db");
+    var image = Files.readAllBytes(file);
+    image[18] = 2;
+    Files.write(file, image);
+    seal(copy, 40);
+    var before = fingerprint(copy);
+    assertThat(InventoryCommand.inspect("--delegation-inventory", copy.toString(), "40").exitCode())
+        .isEqualTo(5);
+    assertThat(fingerprint(copy)).isEqualTo(before);
+    Files.writeString(file, "not-a-database");
+    assertThat(InventoryCommand.inspect("--delegation-inventory", copy.toString(), "40").exitCode())
+        .isEqualTo(5);
+    assertThat(Files.readString(file)).isEqualTo("not-a-database");
   }
 }

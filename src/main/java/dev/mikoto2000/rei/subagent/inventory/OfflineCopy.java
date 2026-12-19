@@ -52,6 +52,10 @@ final class OfflineCopy {
   }
 
   private void requirePrivate(Path file) throws IOException {
+    var acl =
+        Files.getFileAttributeView(
+            file, java.nio.file.attribute.AclFileAttributeView.class, NO_LINK);
+    if (acl != null && acl.getAcl().isEmpty()) throw denied();
     if (!Files.isReadable(file)
         || !owner.equals(Files.getOwner(file, NO_LINK))
         || !RegisteredCredentialFile.privateAccess(file)) throw denied();
@@ -142,14 +146,18 @@ final class OfflineCopy {
     try (var scopes = Files.newDirectoryStream(directory)) {
       for (Path scope : scopes) {
         if (++count > 4096) throw new IOException();
-        String name = scope.getFileName().toString();
+        String name = java.util.Objects.requireNonNull(scope.getFileName()).toString();
+        if (name.equals("verified-copilot-payer")) {
+          entries.put(name, hash(read(scope, 4096)));
+          continue;
+        }
         if (!name.matches("(plan|copilot)-[a-f0-9]{64}|anthropic-api-shared")) continue;
         requireDirectory(scope);
         entries.put(name, "directory");
         try (var files = Files.newDirectoryStream(scope)) {
           for (Path file : files) {
             if (++count > 4096) throw new IOException();
-            String leaf = file.getFileName().toString();
+            String leaf = java.util.Objects.requireNonNull(file.getFileName()).toString();
             if (!leaf.matches("managed|legacy|retired|grant-[0-9]+|op-[a-f0-9-]{36}")) continue;
             byte[] value = read(file, 4096);
             entries.put(name + "/" + leaf, hash(value));
@@ -180,9 +188,9 @@ final class OfflineCopy {
   }
 
   Inventory inspect() throws SQLException, IOException {
-    try (var db =
-            DriverManager.getConnection("jdbc:sqlite::memory:").unwrap(SQLiteConnection.class);
-        var sql = db.createStatement()) {
+    try (var connection = DriverManager.getConnection("jdbc:sqlite::memory:");
+        var sql = connection.createStatement()) {
+      var db = connection.unwrap(SQLiteConnection.class);
       sql.execute("PRAGMA trusted_schema=OFF");
       sql.execute("PRAGMA temp_store=MEMORY");
       sql.execute("ATTACH ':memory:' AS S");

@@ -11,7 +11,7 @@ import java.util.TreeMap;
 /** Contract-level rehearsal only. A route never inherits the eligibility of a stored artifact. */
 record Comparison(
     String original, String managed, String equivalence, String rehearsal, String evidence) {
-  static Map<String, Comparison> routes(boolean bound) {
+  static Map<String, Comparison> routes(boolean bound, boolean candidate) {
     var routes = new TreeMap<String, Comparison>();
     routes.put(
         "changeBinding",
@@ -19,7 +19,7 @@ record Comparison(
             "ExternalAgent/propose",
             "fixed-review/reviewProposal",
             bound ? "EQUIVALENT" : "UNVERIFIED",
-            bound ? "CANDIDATE" : "HOLD",
+            candidate ? "CANDIDATE" : "HOLD",
             "C_PROPOSAL_DIGEST_ONLY"));
     routes.put(
         "manual",
@@ -75,6 +75,7 @@ record Comparison(
   // Mirror the persisted TextChangeSetService.propose commitment. Never resolve the stored path.
   static long verify(Connection db) throws SQLException {
     var ids = new HashSet<String>();
+    var roots = new java.util.HashMap<String, String>();
     long matched = 0;
     try (var sql = db.createStatement();
         var r =
@@ -85,6 +86,9 @@ record Comparison(
                 """)) {
       while (r.next()) {
         if (ids.size() >= 4096 || !valid(r) || !ids.add(r.getString(1))) return -1;
+        String root = r.getString(3);
+        String retained = roots.putIfAbsent(r.getString(2), root);
+        if (retained != null && !retained.equals(root)) return -1;
         matched++;
       }
     }
@@ -99,7 +103,8 @@ record Comparison(
           || (i <= 4 && (value.isBlank() || value.indexOf(0) >= 0))) return false;
     }
     String project = r.getString(2);
-    if (!project.matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+    if (!r.getString(1).matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+        || !project.matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
         || !"PROPOSED".equals(r.getString(10))) return false;
     String base = digest(r.getString(5));
     String proposed = digest(r.getString(6));
