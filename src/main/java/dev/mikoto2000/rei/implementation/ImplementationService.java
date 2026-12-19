@@ -57,13 +57,17 @@ public final class ImplementationService {
     history = new ImplementationHistory(repository, storage, boot, clock);
   }
 
+  record Predecessor(
+      int revision, String decision, String receipt, String specification, String repository) {}
+
   record Request(
       String delivery,
       String origin,
       ImplementationSpecification spec,
       String canonical,
       Registration host,
-      ReviewService.ImplementationCandidate from) {}
+      ReviewService.ImplementationCandidate from,
+      Predecessor previous) {}
 
   record Plan(
       String request,
@@ -121,6 +125,7 @@ public final class ImplementationService {
     final int revision;
     final String op;
     History h;
+    private int latest;
 
     Session(ReadingRun owner, String id, int revision, String op) {
       this.owner = owner;
@@ -132,8 +137,11 @@ public final class ImplementationService {
     <T> T fenced(Supplier<T> operation) {
       return boot.reviewFence(() -> {
         var saved = history.load(owner, id);
-        same(saved.rev() == revision && (h == null || saved.previous().equals(h.previous())));
-        h = saved;
+        latest = saved.rev();
+        same(
+            (latest == revision || op.equals("status") && revision < latest)
+                && (h == null || saved.previous().equals(h.previous())));
+        h = latest == revision ? saved : saved.through(revision);
         if (!host.permits(owner, op)) {
           if (!Set.of("status", "reconcile").contains(op)) observe(false);
           throw new Failure(3);
@@ -211,7 +219,22 @@ public final class ImplementationService {
               : candidate(
                   new FindingOrigin(
                       args.get(1), Integer.parseInt(args.get(2)), args.get(3), args.get(4)));
-      var r = new Request(delivery, owner.runId(), spec.specification(), spec.sha256(), reg, from);
+      same(revision == h.rev() || revision == h.rev() + 1);
+      Predecessor prior = null;
+      if (revision > 1) {
+        var previous = h.through(revision - 1);
+        var last = previous.event("REQUESTED").as(Request.class);
+        prior =
+            new Predecessor(
+                previous.rev(),
+                previous.last().state(),
+                previous.previous(),
+                last.canonical(),
+                last.host().identity());
+      }
+      var r =
+          new Request(
+              delivery, owner.runId(), spec.specification(), spec.sha256(), reg, from, prior);
       if (h.rev() == revision) {
         same(h.event("REQUESTED").body().equals(json(r)));
         return summary();
@@ -232,6 +255,18 @@ public final class ImplementationService {
               && (h.rev() == 0
                   || Set.of("REQUESTED", "PLANNED", "APPROVED", "REJECTED", "TEST_FAILED")
                       .contains(h.last().state())));
+      if (revision > 1) {
+        for (var entry : h.events()) {
+          if (!entry.state().equals("REQUESTED")) continue;
+          var old = entry.as(Request.class).host();
+          same(
+              reg.epoch() > old.epoch()
+                  && !reg.repo().equals(old.repo())
+                  && !reg.identity().equals(old.identity()));
+        }
+        preservePrevious();
+        git.locked(git::inspect);
+      }
       long issued = history.clock.millis();
       long tick = ticks.getAsLong();
       allowed(issued < reg.expires());
@@ -289,9 +324,35 @@ public final class ImplementationService {
       observe(permitted && admin.safetyRevision(false).equals(r.author().binding().revision()));
     }
 
+    // Read-only custody check. An earlier decision never supplies authority to the successor.
+    private void preservePrevious() {
+      for (int n = 1; n < revision; n++) {
+        var earlier = new Session(owner, id, n, "status");
+        earlier.h = h.through(n);
+        if (!earlier.h.has("ALLOCATING")) continue;
+        earlier.ownerWitness(false);
+        var old = earlier.request().host();
+        var repo =
+            new ManagedGit(
+                old,
+                () -> {
+                  throw new Failure(6);
+                });
+        try {
+          same(ManagedGit.identity(repo.repo, true).equals(old.identity()));
+          earlier.area(repo).verify(earlier.patch());
+        } catch (java.io.IOException lost) {
+          throw new Failure(6);
+        }
+        earlier.verifyAttempt("RUNNING", "PROPOSED");
+        if (earlier.h.has("ASSESSED")) earlier.verifyAttempt("EVALUATING", "ASSESSED");
+      }
+    }
+
     void current() {
       allowed(!stopped());
       live();
+      preservePrevious();
       var r = request();
       observe(admin.safetyRevision(true).equals(r.host().author().binding().revision()));
       local.checkActor(r.host().author());
@@ -346,6 +407,12 @@ public final class ImplementationService {
       if (op.equals("status")) {
         check(args.isEmpty(), 2);
         var data = summary();
+        if (latest > revision) {
+          data.put("successor", revision + 1);
+          data.put("latestRevision", latest);
+          data.put("current", "HISTORICAL");
+          return data;
+        }
         try {
           current();
           if (h.has("PATCHED")) {
@@ -472,6 +539,7 @@ public final class ImplementationService {
       var data = new LinkedHashMap<String, Object>();
       data.put("id", id);
       data.put("revision", revision);
+      if (request().previous() != null) data.put("previous", request().previous());
       data.put("state", h.last().state());
       data.put("scope", "SYNTHETIC_LOCAL_ONLY");
       data.put("deployment", "NOT READY");

@@ -74,6 +74,12 @@ public class ImplementationWorkflowTest {
             this::reply,
             model -> fallback && model.equals("auditor") ? "different" : model);
     admin.registerParentAuthority(boot);
+    registerRepository(root, text);
+  }
+
+  private void registerRepository(Path home, String text) throws Exception {
+    repo = home.resolve("synthetic.git");
+    baseline = text;
     var binary =
         java.util.Arrays.stream(System.getenv("PATH").split(java.io.File.pathSeparator))
             .map(dir ->
@@ -89,7 +95,7 @@ public class ImplementationWorkflowTest {
             owner.projectId(),
             owner.conversationId(),
             owner.projectRoot().toString(),
-            1,
+            revision,
             clock.millis() + 300000,
             repo.toString(),
             ManagedGit.identity(repo, true),
@@ -111,7 +117,7 @@ public class ImplementationWorkflowTest {
             List.of(actor("judge")));
     git = new ManagedGit(host, () -> {});
     git.git(
-        root,
+        home,
         "",
         "init",
         "--template=",
@@ -120,7 +126,7 @@ public class ImplementationWorkflowTest {
         "--initial-branch=unused",
         repo.toString());
     Files.writeString(repo.resolve("config"), ManagedGit.CONFIG);
-    Files.writeString(Files.createDirectory(root.resolve("seed")).resolve("note.txt"), text);
+    Files.writeString(Files.createDirectory(home.resolve("seed")).resolve("note.txt"), text);
     String blob = git.git(repo, text, "hash-object", "-w", "--stdin").strip();
     String tree = git.git(repo, "100644 blob " + blob + "\tnote.txt\n", "mktree").strip();
     String who = "Fixture <f@invalid> 1700000000 +0000\n";
@@ -162,6 +168,7 @@ public class ImplementationWorkflowTest {
   boolean fallback;
   String artifact;
   String verdict = "VERIFIED";
+  String baseline;
   String replacement = "after\n";
 
   java.util.function.Consumer<String> modelGate = ignored -> {};
@@ -172,7 +179,7 @@ public class ImplementationWorkflowTest {
     modelGate.accept(model);
     Object body;
     if (model.equals("author")) {
-      assertThat(input).contains("before");
+      assertThat(input).contains(baseline.strip());
       body =
           Map.of(
               "edits",
@@ -181,7 +188,7 @@ public class ImplementationWorkflowTest {
                       "path",
                       "note.txt",
                       "expectedSha256",
-                      sha("before\n"),
+                      sha(baseline),
                       "replacement",
                       replacement)));
     } else {
@@ -479,6 +486,7 @@ public class ImplementationWorkflowTest {
     cli(3, "run", approval);
     denied = "";
     revision = 2;
+    registerRepository(Files.createDirectory(root.resolve("next")), "revised base\n");
     cli(0, "request", spec().replace("Update text", "Revised objective"));
     revision = 1;
     cli(6, "run", approval);
@@ -1138,5 +1146,113 @@ public class ImplementationWorkflowTest {
     cli(3, "accept", artifact, result.get("evaluation").asText());
     git.refs(base, base);
     assertThat(calls.get()).isEqualTo(2);
+  }
+
+  @Test
+  void revisionTwoOwnsAnotherRepositoryAndCannotReplayRevisionOne() throws Exception {
+    verdict = "FAILED";
+    tested();
+    String original = request;
+    String oldArtifact = artifact;
+    var old = cli(0, "evaluate", artifact);
+    String judgment = old.path("evaluation").asText();
+    String proof = old.get("approval").asText();
+    cli(0, "reject", artifact, judgment);
+    var first = git;
+    String firstBase = base;
+    var oldWork = root.resolve("work-" + old.path("area").asText().substring(0, 24));
+    var oldWitnesses =
+        c.sql("SELECT evidence FROM implementation_events WHERE rev=1 ORDER BY seq")
+            .query(String.class)
+            .list();
+    revision = 2;
+    verdict = "VERIFIED";
+    registerRepository(Files.createDirectory(root.resolve("next")), "second before\n");
+    String next = spec().replace("Update text", "Correct the rejected text");
+    var fresh = cli(0, "request", next);
+    assertThat(fresh.get("id").asText()).isEqualTo(original);
+    assertThat(fresh.path("previous").path("decision").asText()).isEqualTo("REJECTED");
+    assertThat(cli(0, "request", next).path("revision").asInt()).isEqualTo(2);
+    var plan = cli(0, "plan");
+    cli(6, "approve-run", old.get("plan").asText());
+    cli(6, "run", proof);
+    var approval = cli(0, "approve-run", plan.get("plan").asText()).get("approval").asText();
+    cli(6, "run", proof);
+    var patch = cli(0, "run", approval).get("patch").asText();
+    cli(0, "run", approval);
+    artifact = cli(0, "test", patch).get("artifact").asText();
+    cli(6, "evaluate", oldArtifact);
+    var eval = cli(0, "evaluate", artifact).get("evaluation").asText();
+    cli(0, "evaluate", artifact);
+    cli(6, "accept", artifact, judgment);
+    cli(0, "accept", artifact, eval);
+    cli(6, "commit", oldArtifact, ManagedGit.SOURCE, firstBase);
+    var commit = cli(0, "commit", artifact, ManagedGit.SOURCE, base).get("commit").asText();
+    cli(6, "merge", commit, ManagedGit.SOURCE, ManagedGit.TARGET, firstBase);
+    var merge =
+        cli(0, "merge", commit, ManagedGit.SOURCE, ManagedGit.TARGET, base).get("merge").asText();
+    git.refs(commit, merge);
+    first.refs(firstBase, firstBase);
+    revision = 1;
+    var prior = cli(0, "status");
+    assertThat(prior.get("state").asText()).isEqualTo("REJECTED");
+    assertThat(prior.get("evaluation").asText()).isEqualTo(judgment);
+    assertThat(prior.get("successor").asInt()).isEqualTo(2);
+    assertThat(prior.path("assessment").path("passed").asBoolean()).isFalse();
+    assertThat(prior.path("EVALUATING").path("tokens").asInt()).isEqualTo(10);
+    assertThat(Files.readString(oldWork.resolve("note.txt"))).isEqualTo("after\n");
+    assertThat(
+            c.sql("SELECT evidence FROM implementation_events WHERE rev=1 ORDER BY seq")
+                .query(String.class)
+                .list())
+        .isEqualTo(oldWitnesses);
+    cli(6, "run", proof);
+    cli(6, "cancel");
+    assertThat(calls.get()).isEqualTo(4);
+    assertThat(
+            c.sql("SELECT count(DISTINCT root) FROM implementation_events")
+                .query(Integer.class)
+                .single())
+        .isEqualTo(4);
+    db.read(conn -> {
+      try (var st = conn.createStatement();
+          var row =
+              st.executeQuery(
+                  "SELECT count(*),sum(local_reserved),sum(local_tokens) FROM delegation_parent_admissions WHERE path='implementation'")) {
+        assertThat(row.next()).isTrue();
+        assertThat(row.getInt(1)).isEqualTo(4);
+        assertThat(row.getInt(2)).isEqualTo(4);
+        assertThat(row.getLong(3)).isEqualTo(40);
+      }
+      return null;
+    });
+    System.out.println("revision-ledger roots=4 reserved=4 tokens=40 rejected=1 accepted=1 git=2");
+    revision = 2;
+    assertThat(c.sql("DELETE FROM implementation_events WHERE rev=2 AND state='MERGED'").update())
+        .isOne();
+    cli(6, "status");
+    cli(6, "merge", commit, ManagedGit.SOURCE, ManagedGit.TARGET, base);
+    first.refs(firstBase, firstBase);
+    git.refs(commit, merge);
+  }
+
+  @Test
+  void failedChecksAllowFreshRequestOnlyWithPreservedPriorOwnership() throws Exception {
+    replacement = "unsatisfactory";
+    var proof = approved();
+    var patch = cli(0, "run", proof).get("patch").asText();
+    cli(1, "test", patch);
+    var previous = host;
+    revision = 2;
+    registerRepository(Files.createDirectory(root.resolve("second")), "new base\n");
+    String spec2 = spec().replace("Update text", "Correct previous failure");
+    cli(0, "request", spec2);
+    var key = Evidence.hash("synthetic-repo/v1", previous.repo());
+    var prior = root.resolve("proof/implementation-" + key + ".1");
+    Files.move(prior, prior.resolveSibling("missing-owner"));
+    cli(6, "plan");
+    assertThat(prior).doesNotExist();
+    assertThat(calls.get()).isOne();
+    git.refs(base, base);
   }
 }

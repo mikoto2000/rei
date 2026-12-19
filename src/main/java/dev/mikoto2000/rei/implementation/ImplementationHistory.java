@@ -78,6 +78,11 @@ final class ImplementationHistory {
       return events.size();
     }
 
+    History through(int revision) {
+      same(revision > 0 && revision <= rev());
+      return new History(id, events.stream().takeWhile(e -> e.rev() <= revision).toList());
+    }
+
     String previous() {
       return seq() == 0 ? id : last().image();
     }
