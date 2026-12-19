@@ -68,6 +68,11 @@ public interface ParentOrigin {
 
   java.util.Map<String, String> commands(String root);
 
+  /** Exact, unconfirmed stop intent. Absence cannot authorize completion of a partial stop. */
+  default boolean pendingStop(Key key, String request) {
+    return false;
+  }
+
   boolean closed(String root, String request);
 
   long confirmedRevision(String root, String request);

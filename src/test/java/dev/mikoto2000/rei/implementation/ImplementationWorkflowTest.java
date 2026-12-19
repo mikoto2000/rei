@@ -923,29 +923,35 @@ public class ImplementationWorkflowTest {
   @Test
   void stopWithMissingEvidenceClosesAdmissionAndPreservesGap() throws Exception {
     var approval = approved();
-    var missing = root.resolve("proof/implementation-"+request+".2");
-    var backup = Files.move(missing,missing.resolveSibling("old"));
-    var stop = cli(0,"cancel");
+    var missing = root.resolve("proof/implementation-" + request + ".2");
+    var backup = Files.move(missing, missing.resolveSibling("old"));
+    var stop = cli(0, "cancel");
     assertThat(stop.path("stopped").asBoolean()).isTrue();
     assertThat(stop.path("stop").asText()).isEqualTo("CONFIRMED");
     assertThat(stop.has("spec")).isFalse();
     assertThat(missing).doesNotExist();
-    Files.move(backup,missing);
-    cli(3,"run",approval);
-    assertThat(cli(0,"cancel").path("stop").asText()).isEqualTo("CONFIRMED");
+    Files.move(backup, missing);
+    cli(3, "run", approval);
+    assertThat(cli(0, "cancel").path("stop").asText()).isEqualTo("CONFIRMED");
     assertThat(calls.get()).isZero();
   }
 
   @Test
   void cancelledWithLostReceiptCanBePresentedAgain() throws Exception {
     var approval = approved();
-    c.sql("CREATE TRIGGER block_stop BEFORE INSERT ON implementation_events WHEN NEW.state='STOPPED' BEGIN SELECT RAISE(ABORT,'lost'); END").update();
-    assertThat(cli(0,"cancel").path("stop").asText()).isEqualTo("CONFIRMED");
+    c.sql(
+            "CREATE TRIGGER block_stop BEFORE INSERT ON implementation_events WHEN NEW.state='STOPPED' BEGIN SELECT RAISE(ABORT,'lost'); END")
+        .update();
+    assertThat(cli(0, "cancel").path("stop").asText()).isEqualTo("CONFIRMED");
     c.sql("DROP TRIGGER block_stop").update();
-    cli(3,"run",approval);
-    cli(0,"cancel");
-    cli(0,"cancel");
-    assertThat(c.sql("SELECT count(*) FROM implementation_events WHERE state='STOPPED'").query(Integer.class).single()).isOne();
+    cli(3, "run", approval);
+    cli(0, "cancel");
+    cli(0, "cancel");
+    assertThat(
+            c.sql("SELECT count(*) FROM implementation_events WHERE state='STOPPED'")
+                .query(Integer.class)
+                .single())
+        .isOne();
     assertThat(calls.get()).isZero();
   }
 
@@ -954,35 +960,108 @@ public class ImplementationWorkflowTest {
     var approval = approved();
     var previous = clock;
     clock = Clock.fixed(java.time.Instant.ofEpochMilli(host.expires()), java.time.ZoneOffset.UTC);
-    assertThat(cli(0,"status").path("current").asText()).isEqualTo("HELD");
+    assertThat(cli(0, "status").path("current").asText()).isEqualTo("HELD");
     clock = previous;
     boot.close();
-    boot = new ParentBoot(db,new PersistentCheckpointRepository(data,new CheckpointProperties()).parentOrigin(),root.resolve("proof"));
-    cli(3,"run",approval);
-    cli(0,"cancel");
+    boot =
+        new ParentBoot(
+            db,
+            new PersistentCheckpointRepository(data, new CheckpointProperties()).parentOrigin(),
+            root.resolve("proof"));
+    cli(3, "run", approval);
+    cli(0, "cancel");
     assertThat(calls.get()).isZero();
   }
 
   boolean omitBasis;
+
   @Test
   void unsupportedEvaluationNeedsAnAnchor() throws Exception {
     tested();
-    omitBasis=true;
-    var result = cli(0,"evaluate",artifact);
+    omitBasis = true;
+    var result = cli(0, "evaluate", artifact);
     assertThat(result.path("assessment").path("passed").asBoolean()).isFalse();
-    cli(3,"accept",artifact,result.get("evaluation").asText());
-    cli(0,"reject",artifact,result.get("evaluation").asText());
-    git.refs(base,base);
+    cli(3, "accept", artifact, result.get("evaluation").asText());
+    cli(0, "reject", artifact, result.get("evaluation").asText());
+    git.refs(base, base);
   }
 
   @Test
   void nextRevisionCannotClaimRejectedRepository() throws Exception {
-    verdict="FAILED";
+    verdict = "FAILED";
     tested();
-    var evaluation=cli(0,"evaluate",artifact).get("evaluation").asText();
-    cli(0,"reject",artifact,evaluation);
-    revision=2;
-    cli(6,"request",spec());
+    var evaluation = cli(0, "evaluate", artifact).get("evaluation").asText();
+    cli(0, "reject", artifact, evaluation);
+    revision = 2;
+    cli(6, "request", spec());
     assertThat(calls.get()).isEqualTo(2);
+  }
+
+  @Test
+  void authorStopReconcilesPendingParentWithoutRestoringBusinessProof() throws Exception {
+    var approval = approved();
+    var inModel = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.CountDownLatch(1);
+    modelGate =
+        model -> {
+          inModel.countDown();
+          try {
+            assertThat(release.await(45, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+          } catch (InterruptedException interrupt) {
+            Thread.currentThread().interrupt();
+          }
+        };
+    var author = service();
+    try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var outcome =
+          pool.submit(() -> {
+            try {
+              author.execute(owner, "run", request, 1, List.of(approval));
+              return true;
+            } catch (RuntimeException stopped) {
+              return false;
+            }
+          });
+      try {
+        assertThat(inModel.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        var missing = root.resolve("proof/implementation-" + request + ".3");
+        Files.move(missing, missing.resolveSibling("offline-approval"));
+        c.sql(
+                "CREATE TRIGGER delay_confirm BEFORE UPDATE OF confirmed ON checkpoint_parent_origins BEGIN SELECT RAISE(ABORT,'hold'); END")
+            .update();
+        assertThat(cli(0, "cancel").path("stop").asText()).isEqualTo("REQUESTED");
+        c.sql("DROP TRIGGER delay_confirm").update();
+        var result = cli(0, "cancel");
+        assertThat(result.path("stop").asText()).isEqualTo("CONFIRMED");
+        assertThat(result.path("business").asText()).isEqualTo("HELD");
+        assertThat(missing).doesNotExist();
+        assertThat(
+                c.sql("SELECT count(*) FROM checkpoint_parent_origins WHERE confirmed=intent")
+                    .query(Integer.class)
+                    .single())
+            .isOne();
+      } finally {
+        release.countDown();
+      }
+      assertThat(outcome.get(45, java.util.concurrent.TimeUnit.SECONDS)).isFalse();
+    }
+    assertThat(calls.get()).isOne();
+    git.refs(base, base);
+  }
+
+  @Test
+  void onlyOwnerMayStopAndUnverifiableIdentityIsHeld() throws Exception {
+    var approval = approved();
+    var saved = owner;
+    owner = SubAgentRunner.shellDelegationOwner("stranger", "other", root, "project");
+    cli(3, "cancel");
+    owner = saved;
+    for (int j = 1; j <= 3; j++) {
+      var path = root.resolve("proof/implementation-" + request + "." + j);
+      Files.move(path, path.resolveSibling("lost-" + j));
+    }
+    cli(6, "cancel");
+    cli(6, "run", approval);
+    assertThat(calls.get()).isZero();
   }
 }

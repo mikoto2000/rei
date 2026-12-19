@@ -210,6 +210,17 @@ public final class ImplementationService {
         same(h.event("REQUESTED").body().equals(json(r)));
         return summary();
       }
+      if (h.rev() > 0)
+        allowed(
+            !boot.implementationCancelled(
+                hash(
+                    "implementation-generation/v1",
+                    owner.projectId(),
+                    owner.conversationId(),
+                    "local-shell",
+                    id,
+                    h.rev()),
+                false));
       same(
           revision == h.rev() + 1
               && (h.rev() == 0
@@ -219,9 +230,24 @@ public final class ImplementationService {
       return summary();
     }
 
+    String generation() {
+      return hash(
+          "implementation-generation/v1",
+          owner.projectId(),
+          owner.conversationId(),
+          "local-shell",
+          id,
+          revision);
+    }
+
+    boolean stopped() {
+      return h.has("STOPPED") || boot.implementationCancelled(generation(), false);
+    }
+
     void live() {
       var r = request().host();
       history.live(id, h.seq());
+      allowed(!stopped());
       allowed(
           host.permits(owner, op)
               && host.permits(owner, "request")
@@ -238,7 +264,7 @@ public final class ImplementationService {
     }
 
     void current() {
-      allowed(!h.has("STOPPED"));
+      allowed(!stopped());
       live();
       var r = request();
       same(admin.safetyRevision(true).equals(r.host().author().binding().revision()));
@@ -422,7 +448,15 @@ public final class ImplementationService {
       data.put("legacyParity", "PARTIAL");
       data.put("retirement", "HOLD");
       data.put("legacy", List.of("requestCodexImplementation", "Codex", "Claude Code"));
-      data.put("stopped", h.has("STOPPED"));
+      data.put("stopped", stopped());
+      if (stopped()) {
+        data.put(
+            "stop",
+            boot.implementationCancelled(hash(generation(), "confirmed"), false)
+                ? "CONFIRMED"
+                : "REQUESTED");
+        data.put("executionStop", "UNCONFIRMED");
+      }
       data.put("accepted", h.has("ACCEPTED"));
       data.put("rejected", h.has("REJECTED"));
       data.put(
@@ -657,21 +691,38 @@ public final class ImplementationService {
 
     Object cancel(List<String> args) {
       check(args.isEmpty(), 2);
-      var turn =
-          fenced(() -> {
-            var last = h.last();
-            if (last.state().equals("STOPPED")) return null;
-            append("STOPPED", decision(last.image()));
-            return last.turn().root() != null ? last.turn() : null;
-          });
-      if (turn != null)
-        boot.stopBeforeOpen(
-            owner.projectId(),
-            owner.conversationId(),
-            turn.parent(),
-            turn.slot(),
-            turn.authority());
-      return summary();
+      var result = new LinkedHashMap<String, Object>();
+      boot.reviewFence(() -> {
+        allowed(host.permits(owner, "cancel"));
+        history.stopOwner(owner, id, revision);
+        boot.implementationCancelled(generation(), true);
+        result.put("id", id);
+        result.put("revision", revision);
+        result.put("stopped", true);
+        result.put("stop", "REQUESTED");
+        result.put("executionStop", "UNCONFIRMED");
+        try {
+          h = history.load(owner, id);
+          if (!h.has("STOPPED")) append("STOPPED", decision(h.previous()));
+          result.put("business", "RECORDED");
+        } catch (RuntimeException incomplete) {
+          result.put("business", "HELD");
+        }
+        return null;
+      });
+      // Never hold the installation mutex over child cancellation or model callbacks.
+      try {
+        for (String purpose : List.of("EVALUATING", "RUNNING")) {
+          boot.closeImplementation(
+              owner.projectId(), owner.conversationId(), Turn.slot(id, revision, purpose));
+        }
+        probe.accept("STOP_DELIVERED");
+        boot.reviewFence(() -> boot.implementationCancelled(hash(generation(), "confirmed"), true));
+        result.put("stop", "CONFIRMED");
+      } catch (RuntimeException unconfirmed) {
+        result.put("current", "HELD");
+      }
+      return result;
     }
 
     ManagedGit.Intent intent(String kind) {

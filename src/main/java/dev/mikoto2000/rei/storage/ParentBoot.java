@@ -316,6 +316,65 @@ public final class ParentBoot
     }
   }
 
+  /** Independent, generation-specific stop fence. Never reconstruct a missing business event. */
+  public boolean implementationCancelled(String generation, boolean request) {
+    require(generation.matches("[a-f0-9]{64}"));
+    var file = "implementation-stop-" + generation;
+    if (request) {
+      require(inside() && installed());
+      record(file, generation);
+    }
+    if (Files.notExists(directory.resolve(file), LinkOption.NOFOLLOW_LINKS)) return false;
+    checkFile(file, generation);
+    return true;
+  }
+
+  /** Only close existing roots for this owner. Delayed open is denied by the business fence. */
+  public void closeImplementation(String project, String session, String slot) {
+    var roots =
+        installationFence(() -> {
+          var keys =
+              db.read(c -> {
+                var found = new ArrayList<Key>();
+                try (var q =
+                        statement(
+                            c,
+                            "SELECT root,parent,authority FROM delegation_parent_roots WHERE project=? AND session=? AND principal='local-shell' AND owner=?",
+                            project,
+                            session,
+                            slot);
+                    var row = q.executeQuery()) {
+                  while (row.next()) {
+                    var k =
+                        new Key(
+                            row.getString(1),
+                            project,
+                            session,
+                            "local-shell",
+                            row.getString(2),
+                            slot,
+                            row.getString(3));
+                    require(
+                        ParentAdmissionProof.implementation(k)
+                            && k.root()
+                                .equals(
+                                    ParentActivation.digest(
+                                        java.util.List.of(
+                                            "parent/v1", project, session, slot, k.parent()))));
+                    found.add(k);
+                  }
+                }
+                return found;
+              });
+          require(keys.size() <= 1);
+          for (var key : live.keySet()) if (key.task().equals(slot)) require(keys.contains(key));
+          for (var key : keys)
+            if (!live.containsKey(key)) checkFile(name(key), ParentActivation.digest(key));
+          return keys;
+        });
+    for (var key : roots) stop(key);
+  }
+
   public boolean reviewActive(Key key) {
     require(inside() && installed() && key.authority().startsWith("review/v1/"));
     checkFile(name(key), ParentActivation.digest(key));
@@ -801,6 +860,15 @@ public final class ParentBoot
             return row.next() ? row.getString(1) : "ABSENT";
           }
         });
+    if (ParentAdmissionProof.implementation(k)
+        && state.equals("CLOSED")
+        && origin.pendingStop(k, request)
+        && Files.notExists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS)) {
+      checkFile(name(k), ParentActivation.digest(k));
+      checkFile(name(k) + ".pending", request);
+      // The S stop row and original revision are matched again in stop before C confirmation.
+      return true;
+    }
     if (state.equals("CLOSED")
         || origin.closed(k.root(), request)
         || !Files.notExists(directory.resolve(name(k) + ".done"), LinkOption.NOFOLLOW_LINKS)) {
@@ -877,7 +945,10 @@ public final class ParentBoot
         record(name(k) + ".done", request);
         live.remove(k);
       } catch (RuntimeException | Error error) {
-        failed = true;
+        // A durable pending fence already denies active() and a second open. Let the same
+        // implementation owner present that stop again after a transient persistence error.
+        if (!ParentAdmissionProof.implementation(k) || !"REQUESTED".equals(acceptance(k.root())))
+          failed = true;
         throw error;
       }
     }

@@ -26,9 +26,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** C metadata, protected S payloads, independent, one-way receipt before C commit. */
 final class ImplementationHistory {
   record Turn(String parent, String slot, String authority, String root) {
+    static String slot(String id, int rev, String purpose) {
+      return hash("implementation-slot/v1", id, rev, purpose);
+    }
+
     static Turn issue(ReadingRun owner, String id, int rev, String purpose, String decision) {
       String parent = java.util.UUID.randomUUID().toString();
-      String slot = hash("implementation-slot/v1", id, rev, purpose);
+      String slot = slot(id, rev, purpose);
       return new Turn(
           parent,
           slot,
@@ -120,32 +124,55 @@ final class ImplementationHistory {
         run.projectId(), run.conversationId(), "implementation/local-shell");
   }
 
-  History load(ReadingRun owner, String id) {
+  private List<Row> rows(String id) {
     check(id != null && id.matches("[0-9a-f]{64}"), 2);
-    var rows =
-        db.sql("SELECT * FROM implementation_events WHERE id=? ORDER BY seq LIMIT 513")
-            .param(id)
-            .query((r, n) -> {
-              var t =
-                  new Turn(
-                      r.getString("parent"),
-                      r.getString("slot"),
-                      r.getString("authority"),
-                      r.getString("root"));
-              return new Row(
-                  id,
-                  r.getInt("seq"),
-                  r.getInt("rev"),
-                  r.getString("project"),
-                  r.getString("session"),
-                  r.getString("principal"),
-                  r.getString("state"),
-                  t,
-                  r.getString("evidence"),
-                  r.getString("previous"),
-                  r.getLong("created"));
-            })
-            .list();
+    return db.sql("SELECT * FROM implementation_events WHERE id=? ORDER BY seq LIMIT 513")
+        .param(id)
+        .query((r, n) -> {
+          var t =
+              new Turn(
+                  r.getString("parent"),
+                  r.getString("slot"),
+                  r.getString("authority"),
+                  r.getString("root"));
+          return new Row(
+              id,
+              r.getInt("seq"),
+              r.getInt("rev"),
+              r.getString("project"),
+              r.getString("session"),
+              r.getString("principal"),
+              r.getString("state"),
+              t,
+              r.getString("evidence"),
+              r.getString("previous"),
+              r.getLong("created"));
+        })
+        .list();
+  }
+
+  // Stop authenticates the generation, not the proposal, protected bodies or adoption receipts.
+  void stopOwner(ReadingRun owner, String id, int rev) {
+    var events = rows(id);
+    same(!events.isEmpty() && events.size() <= 512 && events.getLast().rev() == rev);
+    for (var row : events.reversed()) {
+      if (row.rev() != rev) break;
+      allowed(
+          owner.projectId().equals(row.project())
+              && owner.conversationId().equals(row.session())
+              && row.principal().equals("local-shell"));
+      try {
+        boot.implementationWitness(id, row.seq(), hash(row), false);
+        return;
+      } catch (IllegalStateException missing) {
+        // An earlier independently witnessed event of this same revision also proves ownership.
+      }
+    }
+    throw new Failure(6);
+  }
+
+  History load(ReadingRun owner, String id) {
+    var rows = rows(id);
     same(rows.size() <= 512);
     var events = new ArrayList<Event>();
     String previous = id;

@@ -576,6 +576,28 @@ final class CheckpointParentOrigin implements ParentOrigin {
   }
 
   @Override
+  public boolean pendingStop(Key k, String request) {
+    return db.sql(
+                """
+                SELECT count(*) FROM checkpoint_parent_origins
+                WHERE root=? AND project=? AND session=? AND principal=? AND task=? AND parent=? AND authority=?
+                  AND intent=? AND confirmed IS NULL
+                """)
+            .params(
+                k.root(),
+                k.project(),
+                k.session(),
+                k.principal(),
+                k.task(),
+                k.parent(),
+                k.authority(),
+                request)
+            .query(Integer.class)
+            .single()
+        == 1;
+  }
+
+  @Override
   public boolean closed(String root, String request) {
     return db.sql(
                 "SELECT count(*) FROM checkpoint_parent_origins WHERE root=? AND intent=? AND confirmed=?")
