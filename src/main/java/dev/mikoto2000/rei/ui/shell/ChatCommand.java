@@ -15,6 +15,8 @@ import dev.mikoto2000.rei.memory.service.MemoryConsolidatorService;
 import dev.mikoto2000.rei.ui.shell.sound.ChatResponseNarrator;
 import java.io.PrintWriter;
 import java.util.Optional;
+import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.springframework.ai.chat.client.ChatClient;
@@ -35,9 +37,11 @@ public class ChatCommand implements Runnable {
   private final ChatResponseNarrator chatResponseNarrator;
 
   /** 会話一覧。 */
-  private dev.mikoto2000.rei.application.session.ShellConversationService conversations;
+  private BiFunction<String, Mode, Optional<String>> submitConversation;
 
-  private Consumer<String> output = line -> System.out.println(line);
+  private BiPredicate<String, String> intervene;
+
+  private Consumer<String> output = ignored -> {};
 
   /** Use the Shell terminal's writer for guidance receipts. */
   public void setShellOutput(PrintWriter writer) {
@@ -48,12 +52,20 @@ public class ChatCommand implements Runnable {
   @Autowired
   public void setShellConversations(
       dev.mikoto2000.rei.application.session.ShellConversationService conversations) {
-    this.conversations = conversations;
+    this.submitConversation =
+        conversations == null
+            ? null
+            : (message, requestedMode) -> {
+              if (requestedMode == null) return conversations.send(message);
+              conversations.submit(message, requestedMode);
+              return Optional.empty();
+            };
+    this.intervene = conversations == null ? null : conversations::intervene;
   }
 
   /** ターミナルでの対話で判断に用いるacceptsAsynchronouslyの条件を確認する。 */
   public boolean acceptsAsynchronously() {
-    return conversations != null;
+    return submitConversation != null;
   }
 
   /** プロンプト一覧。 */
@@ -136,18 +148,16 @@ public class ChatCommand implements Runnable {
   /** AI と会話しますを行う。 */
   @Override
   public void run() {
-    if (conversations != null) {
+    if (acceptsAsynchronously()) {
       String message = String.join(" ", prompts);
       if (targetRun != null) {
-        if (mode != null && mode != Mode.EXCLUSIVE || !conversations.intervene(targetRun, message))
+        if (mode != null && mode != Mode.EXCLUSIVE || !intervene.test(targetRun, message))
           throw new IllegalArgumentException("Run " + targetRun + " is unavailable for guidance");
         output.accept("Guidance accepted by Run " + targetRun);
-      } else if (mode == null) {
-        conversations
-            .send(message)
-            .ifPresent(run -> output.accept("Guidance accepted by Run " + run));
       } else {
-        conversations.submit(message, mode);
+        submitConversation
+            .apply(message, mode)
+            .ifPresent(run -> output.accept("Guidance accepted by Run " + run));
       }
       return;
     }

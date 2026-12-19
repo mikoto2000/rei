@@ -2,7 +2,10 @@ package dev.mikoto2000.rei.web;
 
 import dev.mikoto2000.rei.application.run.RunService;
 import dev.mikoto2000.rei.core.chat.ConversationInputRouter;
+import dev.mikoto2000.rei.runadmission.GuidanceResult;
 import java.util.List;
+import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -22,7 +25,10 @@ public class RunController {
   private final RunService runs;
 
   /** 入力一覧。 */
-  private final ConversationInputRouter inputs;
+  private final BiFunction<String, String, List<String>> findInputTargets;
+
+  private final BiPredicate<String, InputRequest> offerInput;
+  private final BiFunction<String, InputRequest, GuidanceResult> offerAutomaticInput;
 
   /** 並行有効状態。 */
   private final boolean concurrentEnabled;
@@ -41,7 +47,15 @@ public class RunController {
               "${rei.conversation.concurrent-enabled:false}")
           boolean concurrentEnabled) {
     this.runs = runs;
-    this.inputs = inputs;
+    this.findInputTargets = (project, session) -> inputs.interventionTargets(project, session);
+    this.offerInput =
+        (run, request) ->
+            inputs.offerIntervention(
+                request.projectId(), request.sessionId(), run, request.message());
+    this.offerAutomaticInput =
+        (run, request) ->
+            inputs.offerRunningIntervention(
+                request.projectId(), request.sessionId(), run, request.message());
     this.concurrentEnabled = concurrentEnabled;
   }
 
@@ -58,7 +72,7 @@ public class RunController {
   /** Return live guidance targets for the authenticated client's selection. */
   @GetMapping("/api/v1/runs/input-targets")
   public List<String> inputTargets(@RequestParam String projectId, @RequestParam String sessionId) {
-    return concurrentEnabled ? inputs.interventionTargets(projectId, sessionId) : List.of();
+    return concurrentEnabled ? findInputTargets.apply(projectId, sessionId) : List.of();
   }
 
   /** Web APIによる操作で用いる入力を返す。 */
@@ -97,14 +111,12 @@ public class RunController {
       throw new org.springframework.web.server.ResponseStatusException(
           org.springframework.http.HttpStatus.CONFLICT);
     if (!automatic) {
-      if (!inputs.offerIntervention(
-          request.projectId(), request.sessionId(), runId, request.message()))
+      if (!offerInput.test(runId, request))
         throw new org.springframework.web.server.ResponseStatusException(
             org.springframework.http.HttpStatus.CONFLICT);
       return org.springframework.http.ResponseEntity.accepted().build();
     }
-    return switch (inputs.offerRunningIntervention(
-        request.projectId(), request.sessionId(), runId, request.message())) {
+    return switch (offerAutomaticInput.apply(runId, request)) {
       case ACCEPTED -> org.springframework.http.ResponseEntity.accepted().build();
       case UNAVAILABLE ->
           throw new org.springframework.web.server.ResponseStatusException(

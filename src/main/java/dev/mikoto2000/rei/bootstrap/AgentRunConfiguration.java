@@ -19,6 +19,18 @@ public class AgentRunConfiguration {
           dev.mikoto2000.rei.voice.VoicePlaybackService>
       voicePlayback;
 
+  private java.util.function.Supplier<dev.mikoto2000.rei.application.run.RunRegistry> runRegistry =
+      () -> null;
+
+  /** Supply the registry when a Run lifecycle is configured. */
+  @org.springframework.beans.factory.annotation.Autowired
+  public void setRunRegistry(
+      org.springframework.beans.factory.ObjectProvider<
+              dev.mikoto2000.rei.application.run.RunRegistry>
+          registry) {
+    this.runRegistry = registry::getIfAvailable;
+  }
+
   /** 会話の実行で使用する音声再生を設定する。 */
   @org.springframework.beans.factory.annotation.Autowired
   public void setVoicePlayback(
@@ -134,6 +146,10 @@ public class AgentRunConfiguration {
                     events
                         .intervention(context.runId(), entry.id(), entry.text(), false)
                         .withOwnership(context)));
+    router.setRunningGuidanceCheck(runId -> {
+      var registry = runRegistry.get();
+      return registry == null || registry.isRunning(runId);
+    });
     router.setGuidancePromptCheck(execution::acceptsGuidance);
     return router;
   }

@@ -68,41 +68,47 @@ class ConcurrentChatHttpTest {
         AgentEventFactory events,
         CommandCancellationService cancellation,
         ConversationTurnStore turns,
+        dev.mikoto2000.rei.application.run.RunRegistry registry,
         Control control) {
-      return new ConversationInputRouter(
-          executor,
-          (owner, prompt, input) -> {
-            var binding = AgentRunScope.open(owner);
-            try (binding) {
-              cancellation.begin(Thread.currentThread());
-              turns.start(owner, prompt);
-              bus.publish(events.runStarted(owner.runId(), "fixture", null).withOwnership(owner));
-              try {
-                if (prompt.equals("long task")) {
-                  control.started.countDown();
-                  control.release.await();
-                }
-                input.discardAndFinish();
-                if (prompt.equals("failure")) {
-                  turns.finish(owner, ConversationTurnStore.Status.FAILED);
+      var router =
+          new ConversationInputRouter(
+              executor,
+              (owner, prompt, input) -> {
+                var binding = AgentRunScope.open(owner);
+                try (binding) {
+                  cancellation.begin(Thread.currentThread());
+                  turns.start(owner, prompt);
                   bus.publish(
-                      events
-                          .runFailed(
-                              owner.runId(), new ErrorInformation("FixtureFailure", "failed", null))
-                          .withOwnership(owner));
-                } else {
-                  turns.finish(owner, ConversationTurnStore.Status.COMPLETED, "answer");
-                  bus.publish(events.runCompleted(owner.runId(), 1).withOwnership(owner));
+                      events.runStarted(owner.runId(), "fixture", null).withOwnership(owner));
+                  try {
+                    if (prompt.equals("long task")) {
+                      control.started.countDown();
+                      control.release.await();
+                    }
+                    input.discardAndFinish();
+                    if (prompt.equals("failure")) {
+                      turns.finish(owner, ConversationTurnStore.Status.FAILED);
+                      bus.publish(
+                          events
+                              .runFailed(
+                                  owner.runId(),
+                                  new ErrorInformation("FixtureFailure", "failed", null))
+                              .withOwnership(owner));
+                    } else {
+                      turns.finish(owner, ConversationTurnStore.Status.COMPLETED, "answer");
+                      bus.publish(events.runCompleted(owner.runId(), 1).withOwnership(owner));
+                    }
+                  } catch (InterruptedException stopped) {
+                    input.discardAndFinish();
+                    turns.finish(owner, ConversationTurnStore.Status.CANCELLED);
+                    bus.publish(events.runCancelled(owner.runId(), null).withOwnership(owner));
+                  } finally {
+                    cancellation.clear();
+                  }
                 }
-              } catch (InterruptedException stopped) {
-                input.discardAndFinish();
-                turns.finish(owner, ConversationTurnStore.Status.CANCELLED);
-                bus.publish(events.runCancelled(owner.runId(), null).withOwnership(owner));
-              } finally {
-                cancellation.clear();
-              }
-            }
-          });
+              });
+      router.setRunningGuidanceCheck(registry::isRunning);
+      return router;
     }
   }
 

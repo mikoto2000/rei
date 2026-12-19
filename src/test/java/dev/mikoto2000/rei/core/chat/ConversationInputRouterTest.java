@@ -3,6 +3,7 @@ package dev.mikoto2000.rei.core.chat;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.mikoto2000.rei.runadmission.GuidanceResult;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -58,15 +59,15 @@ class ConversationInputRouterTest {
               assertThat(running.interventionTargets("other", session)).isEmpty();
               for (int i = 0; i < 32; i++)
                 assertThat(running.offerRunningIntervention(project, session, "first", "guidance"))
-                    .isEqualTo(ConversationInputRouter.GuidanceResult.ACCEPTED);
+                    .isEqualTo(GuidanceResult.ACCEPTED);
               assertThat(running.interventionTargets(project, session)).containsExactly("first");
               assertThat(running.offerRunningIntervention(project, session, "first", "full"))
-                  .isEqualTo(ConversationInputRouter.GuidanceResult.FULL);
+                  .isEqualTo(GuidanceResult.FULL);
               assertThat(input.drain()).hasSize(32);
               assertThat(input.finishIfEmpty()).isTrue();
               assertThat(running.interventionTargets(project, session)).isEmpty();
               assertThat(running.offerRunningIntervention(project, session, "first", "late"))
-                  .isEqualTo(ConversationInputRouter.GuidanceResult.UNAVAILABLE);
+                  .isEqualTo(GuidanceResult.UNAVAILABLE);
             });
     holder[0] = router;
     router.submit(first, "task");
@@ -129,21 +130,21 @@ class ConversationInputRouterTest {
               assertThat(mailbox.isOpen()).isTrue();
               assertThat(running.interventionTargets("A", "session")).isEmpty();
               assertThat(running.offerRunningIntervention("A", "session", "run", "late"))
-                  .isEqualTo(ConversationInputRouter.GuidanceResult.UNAVAILABLE);
+                  .isEqualTo(GuidanceResult.UNAVAILABLE);
               registry.transition(
                   "run", dev.mikoto2000.rei.application.run.RunStatus.RUNNING, null);
               var stop = cancellation.requestRun("run");
               assertThat(stop.accepted()).isTrue();
               assertThat(running.interventionTargets("A", "session")).isEmpty();
               assertThat(running.offerRunningIntervention("A", "session", "run", "stopped"))
-                  .isEqualTo(ConversationInputRouter.GuidanceResult.UNAVAILABLE);
+                  .isEqualTo(GuidanceResult.UNAVAILABLE);
               assertThat(mailbox.drain()).isEmpty();
               stop.dispatch().run();
               Thread.interrupted();
             });
     holder[0] = router;
     router.setCancellation(cancellation);
-    router.setRunRegistry(registry);
+    router.setRunningGuidanceCheck(registry::isRunning);
     registry.register(run);
     router.submit(
         run,
@@ -167,7 +168,7 @@ class ConversationInputRouterTest {
               assertThat(
                       holder[0].offerRunningIntervention(
                           owner.projectId(), owner.conversationId(), owner.runId(), "guidance"))
-                  .isEqualTo(ConversationInputRouter.GuidanceResult.UNAVAILABLE);
+                  .isEqualTo(GuidanceResult.UNAVAILABLE);
             });
     holder[0] = router;
     router.setExternalSessionCheck((project, session) -> session.equals("external"));

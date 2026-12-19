@@ -4,6 +4,7 @@ import dev.mikoto2000.rei.core.execution.ActiveExecution;
 import dev.mikoto2000.rei.core.execution.ExecutionScope;
 import dev.mikoto2000.rei.core.execution.ExecutionType;
 import dev.mikoto2000.rei.core.project.ProjectContext;
+import dev.mikoto2000.rei.runadmission.GuidanceResult;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -146,12 +147,11 @@ public final class ConversationInputRouter {
       (project, session) -> false;
   private java.util.function.Predicate<String> guidancePrompt = prompt -> true;
 
-  private dev.mikoto2000.rei.application.run.RunRegistry runRegistry;
+  private java.util.function.Predicate<String> runningGuidance = run -> true;
 
-  /** The registry can mark a runner as waiting before its mailbox finishes draining. */
-  @org.springframework.beans.factory.annotation.Autowired(required = false)
-  public void setRunRegistry(dev.mikoto2000.rei.application.run.RunRegistry runRegistry) {
-    this.runRegistry = runRegistry;
+  /** Install the lifecycle check used to exclude Runs already waiting for approval. */
+  public void setRunningGuidanceCheck(java.util.function.Predicate<String> check) {
+    this.runningGuidance = Objects.requireNonNull(check);
   }
 
   /** Register the ownership check for Sessions served by an external channel. */
@@ -371,12 +371,6 @@ public final class ConversationInputRouter {
     return !targets.isEmpty() && externalSession.test(projectId, sessionId) ? List.of() : targets;
   }
 
-  public enum GuidanceResult {
-    ACCEPTED,
-    UNAVAILABLE,
-    FULL
-  }
-
   /** Recheck a fixed target immediately before offering interactive guidance. */
   public GuidanceResult offerRunningIntervention(
       String projectId, String sessionId, String runId, String message) {
@@ -402,17 +396,7 @@ public final class ConversationInputRouter {
         && sessionId.equals(context.conversationId())
         && slot.queue().isOpen()
         && cancellationDiagnostic(context.runId()).requestedAt() == null
-        && registryReportsRunning(context.runId());
-  }
-
-  private boolean registryReportsRunning(String runId) {
-    if (runRegistry == null) return true;
-    try {
-      return runRegistry.streamStatus(runId)
-          == dev.mikoto2000.rei.application.run.RunStatus.RUNNING;
-    } catch (dev.mikoto2000.rei.application.run.RunNotFoundException unavailable) {
-      return false;
-    }
+        && runningGuidance.test(context.runId());
   }
 
   private void executeWithInterventions(Slot slot) {

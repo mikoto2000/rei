@@ -2,9 +2,9 @@ package dev.mikoto2000.rei.application.session;
 
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.ConversationInputRouter;
-import dev.mikoto2000.rei.core.chat.ConversationInputRouter.GuidanceResult;
 import dev.mikoto2000.rei.core.chat.ResponseStyle;
 import dev.mikoto2000.rei.core.project.ProjectService;
+import dev.mikoto2000.rei.runadmission.GuidanceResult;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;

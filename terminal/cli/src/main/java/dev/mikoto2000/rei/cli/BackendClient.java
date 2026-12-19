@@ -12,6 +12,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -144,43 +145,54 @@ public final class BackendClient implements AutoCloseable {
     return response(request, false);
   }
 
+  private record ResponseBody(byte[] bytes, InputStream ignored) {}
+
+  static HttpResponse.BodySubscriber<ResponseBody> responseBodySubscriber(int status, int limit) {
+    if (status == 409 || (status >= 200 && status < 300))
+      return HttpResponse.BodySubscribers.mapping(
+          HttpResponse.BodySubscribers.limiting(
+              HttpResponse.BodySubscribers.ofByteArray(), status == 409 ? 16385 : limit),
+          body -> new ResponseBody(body, null));
+
+    // Publish the response before closing an unread error body. Closing from
+    // the body mapper can cancel the JDK subscription before sendAsync completes.
+    return HttpResponse.BodySubscribers.mapping(
+        HttpResponse.BodySubscribers.ofInputStream(), body -> new ResponseBody(null, body));
+  }
+
   private JsonNode response(HttpRequest request, boolean guidance)
       throws IOException, InterruptedException {
     int limit =
         request.uri().getPath().startsWith("/api/v1/llm/capture/attempts/") ? 8 * 1048576 : 1048576;
-    var conflictHeaders = new AtomicBoolean();
+    var rejectedStatus = new AtomicInteger();
     var pending =
         http.sendAsync(
             request,
             info -> {
               var status = info.statusCode();
-              if (status == 409) conflictHeaders.set(true);
-              if (status == 409 || (status >= 200 && status < 300))
-                return HttpResponse.BodySubscribers.limiting(
-                    HttpResponse.BodySubscribers.ofByteArray(), status == 409 ? 16385 : limit);
-              return HttpResponse.BodySubscribers.mapping(
-                  HttpResponse.BodySubscribers.ofInputStream(),
-                  input -> {
-                    closeStream(input);
-                    return new byte[0];
-                  });
+              if (status < 200 || status >= 300) rejectedStatus.set(status);
+              return responseBodySubscriber(status, limit);
             });
-    HttpResponse<byte[]> response;
+    HttpResponse<ResponseBody> response;
     try {
       response = pending.get(request.timeout().orElseThrow().toNanos(), TimeUnit.NANOSECONDS);
     } catch (TimeoutException timeout) {
       pending.cancel(true);
-      if (conflictHeaders.get()) throw new ApiException(409);
+      int status = rejectedStatus.get();
+      if (status != 0) throw new ApiException(status);
       throw new HttpTimeoutException("Backend response deadline exceeded");
     } catch (InterruptedException interrupted) {
       pending.cancel(true);
       throw interrupted;
     } catch (ExecutionException failure) {
-      if (conflictHeaders.get()) throw new ApiException(409);
+      int status = rejectedStatus.get();
+      if (status != 0) throw new ApiException(status);
       if (failure.getCause() instanceof IOException io) throw io;
       throw new IOException("Backend response failed", failure.getCause());
     }
-    byte[] bytes = response.body();
+    ResponseBody body = response.body();
+    if (body.ignored() != null) closeStream(body.ignored());
+    byte[] bytes = body.bytes();
     if (response.statusCode() == 409) {
       if (bytes.length > 0 && bytes.length <= 16384)
         try {
