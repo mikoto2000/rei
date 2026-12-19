@@ -91,24 +91,66 @@ class ReiApplicationCommandNotificationTest {
     var execution = mock(dev.mikoto2000.rei.core.chat.ChatExecutionService.class);
     when(execution.execute("fixture"))
         .thenReturn(dev.mikoto2000.rei.core.chat.ChatExecutionResult.failed("private detail"));
+    enableSilentNotifications();
     var cmd =
         new CommandLine(CommandLine.Model.CommandSpec.create().name("rei"))
-            .addSubcommand(new dev.mikoto2000.rei.ui.shell.ChatCommand(execution, chatResponseNarrator));
+            .addSubcommand(
+                new dev.mikoto2000.rei.ui.shell.ChatCommand(execution, chatResponseNarrator));
     when(escCancellationMonitor.await(Mockito.any(), Mockito.any(), Mockito.any()))
         .thenAnswer(invocation -> {
           var future = invocation.<java.util.concurrent.Future<Integer>>getArgument(0);
           return future.get();
         });
-    var properties = new dev.mikoto2000.rei.ui.shell.sound.SoundNotificationProperties();
-    properties.setEnabled(true);
-    soundNotificationService = Mockito.spy(new SoundNotificationService(properties));
-    Mockito.doNothing().when(soundNotificationService).notify(Mockito.anyString());
-
     var app = newApp();
     app.executeInterruptibly(cmd, terminal, commandExecutor, "chat", "fixture");
 
     verify(soundNotificationService).notify("タスクが失敗しました。詳細を確認してください");
     verify(soundNotificationService, never()).notify("コマンド実行が完了しました");
+  }
+
+  @Test
+  void deferredRunOutcomeDoesNotSuppressAnUnrelatedCommand() throws IOException {
+    enableSilentNotifications();
+    var failure = new java.util.concurrent.CompletableFuture<Boolean>();
+    @CommandLine.Command(name = "resume")
+    class ResumeFixture implements Runnable {
+      @CommandLine.Parameters String task;
+
+      @Override
+      public void run() {
+        ChatResponseNarrator.currentCommandOutcome().accept(failure);
+      }
+    }
+    @CommandLine.Command(name = "fixture")
+    class UnrelatedFixture implements Runnable {
+      @Override
+      public void run() {}
+    }
+    var cmd =
+        new CommandLine(CommandLine.Model.CommandSpec.create().name("rei"))
+            .addSubcommand(new ResumeFixture())
+            .addSubcommand(new UnrelatedFixture());
+    when(escCancellationMonitor.await(Mockito.any(), Mockito.any(), Mockito.any()))
+        .thenAnswer(invocation -> {
+          var future = invocation.<java.util.concurrent.Future<Integer>>getArgument(0);
+          return future.get();
+        });
+    var app = newApp();
+    app.executeInterruptibly(cmd, terminal, commandExecutor, "resume", "task");
+    verify(soundNotificationService, never()).notify(Mockito.anyString());
+
+    app.executeInterruptibly(cmd, terminal, commandExecutor, "fixture");
+    failure.complete(true);
+    verify(soundNotificationService, Mockito.timeout(3000)).notify("タスクが失敗しました。詳細を確認してください");
+    verify(soundNotificationService).notify("コマンド実行が完了しました");
+  }
+
+  private void enableSilentNotifications() {
+    var properties = new dev.mikoto2000.rei.ui.shell.sound.SoundNotificationProperties();
+    properties.setEnabled(true);
+    soundNotificationService = Mockito.spy(new SoundNotificationService(properties));
+    Mockito.doNothing().when(soundNotificationService).notify(Mockito.anyString());
+    chatResponseNarrator = new ChatResponseNarrator(soundNotificationService);
   }
 
   @Test

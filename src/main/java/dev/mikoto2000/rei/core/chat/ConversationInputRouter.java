@@ -47,6 +47,12 @@ public final class ConversationInputRouter {
     void execute(AgentRunContext context, String prompt, UserInterventionQueue queue);
   }
 
+  @FunctionalInterface
+  public interface ResultRunner {
+    ChatExecutionResult execute(
+        AgentRunContext context, String prompt, UserInterventionQueue queue);
+  }
+
   /** 会話の実行に必要な購読を扱う。 */
   @FunctionalInterface
   public interface Subscription extends AutoCloseable {
@@ -128,7 +134,7 @@ public final class ConversationInputRouter {
   private final Executor executor;
 
   /** 実行の担当。 */
-  private final Runner runner;
+  private final ResultRunner runner;
 
   /** プロジェクト実行待ち。 */
   private final ProjectRunQueue projectQueue;
@@ -189,6 +195,19 @@ public final class ConversationInputRouter {
       Executor executor,
       Runner runner,
       BiConsumer<AgentRunContext, UserInterventionQueue.Entry> received) {
+    this(
+        executor,
+        received,
+        (context, prompt, queue) -> {
+          runner.execute(context, prompt, queue);
+          return null;
+        });
+  }
+
+  public ConversationInputRouter(
+      Executor executor,
+      BiConsumer<AgentRunContext, UserInterventionQueue.Entry> received,
+      ResultRunner runner) {
     this.executor = executor;
     this.runner = runner;
     this.received = received;
@@ -303,6 +322,23 @@ public final class ConversationInputRouter {
    */
   public Disposition submit(AgentRunContext context, String prompt, Consumer<Runnable> lifecycle) {
     return enqueue(slot(context, prompt), lifecycle);
+  }
+
+  /** Expose an untracked chat result after releasing its active view, mailbox and cancellation. */
+  public Disposition submitWithResult(
+      AgentRunContext context, String prompt, Consumer<ChatExecutionResult> completed) {
+    var result = new java.util.concurrent.atomic.AtomicReference<ChatExecutionResult>();
+    var slot =
+        slot(
+            context,
+            prompt,
+            (owner, text, queue) -> result.set(runner.execute(owner, text, queue)));
+    return enqueue(
+        slot,
+        Runnable::run,
+        () -> {
+          if (result.get() != null) completed.accept(result.get());
+        });
   }
 
   /** 承認後の会話を、同じ実行の追加入力を受け付けるキューで続行する。 */
@@ -420,7 +456,7 @@ public final class ConversationInputRouter {
 
   /** 会話の実行で用いるslotを返す。 */
   private Slot slot(AgentRunContext context, String prompt) {
-    return slot(context, prompt, runner);
+    return slot(context, prompt, runner::execute);
   }
 
   /** 続行処理にも通常実行と同じ追加入力キューを用意する。 */
@@ -434,6 +470,10 @@ public final class ConversationInputRouter {
 
   /** 実行順序を管理するため、会話入力入力の振り分けを実行待ちに登録する。 */
   private Disposition enqueue(Slot slot, Consumer<Runnable> lifecycle) {
+    return enqueue(slot, lifecycle, () -> {});
+  }
+
+  private Disposition enqueue(Slot slot, Consumer<Runnable> lifecycle, Runnable afterCleanup) {
     var context = slot.context();
     if (admissions != null) admissions.reserveKnownSession(context);
     try {
@@ -460,6 +500,7 @@ public final class ConversationInputRouter {
                 } finally {
                   agentSlots.remove(context.runId());
                   forget(slot);
+                  afterCleanup.run();
                 }
               },
               () -> {

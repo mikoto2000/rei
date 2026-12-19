@@ -6,6 +6,10 @@ import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventBus;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.ErrorInformation;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Predicate;
 
 /** 実行のユースケースを実現する。 */
@@ -35,6 +39,8 @@ public class RunService implements AutoCloseable {
   private final java.util.Set<String> executing = new java.util.HashSet<>();
 
   private final java.util.Map<String, AgentEvent> terminalEvents = new java.util.HashMap<>();
+
+  private final Map<String, CompletableFuture<RunStatus>> observedOutcomes = new HashMap<>();
 
   /** 購読。 */
   private final AgentEventBus.Subscription subscription;
@@ -110,6 +116,42 @@ public class RunService implements AutoCloseable {
     });
   }
 
+  /**
+   * Observe a Run admitted by the caller. Use async continuations for work outside the lifecycle.
+   */
+  public CompletionStage<RunStatus> terminalOutcome(String runId) {
+    return atomically(() -> {
+      var status = registry.get(runId).status();
+      if (status.isTerminal() && !executing.contains(runId))
+        return CompletableFuture.completedStage(status);
+      return observedOutcomes
+          .computeIfAbsent(runId, ignored -> new CompletableFuture<>())
+          .minimalCompletionStage();
+    });
+  }
+
+  public CompletionStage<Boolean> failedOutcome(String runId) {
+    return terminalOutcome(runId).thenApply(status -> status == RunStatus.FAILED);
+  }
+
+  /** Drop an observation when the caller rolls back admission. */
+  public void forgetTerminalOutcome(String runId) {
+    runAtomically(() -> observedOutcomes.remove(runId));
+  }
+
+  private boolean transitionTerminal(String runId, RunStatus status, RunFailure failure) {
+    if (!registry.transition(runId, status, failure)) return false;
+    if (!executing.contains(runId)) completeOutcome(runId, status);
+    return true;
+  }
+
+  private void completeOutcome(String runId, RunStatus status) {
+    if (status.isTerminal()) {
+      var outcome = observedOutcomes.remove(runId);
+      if (outcome != null) outcome.complete(status);
+    }
+  }
+
   /** 実行の受付と状態管理において、復元済みに該当するか判定する。 */
   public boolean restored(String runId) {
     return atomically(() -> {
@@ -122,6 +164,7 @@ public class RunService implements AutoCloseable {
     runAtomically(() -> {
       var expired = registry.purgeExpired();
       expired.forEach(queuedCancellation::remove);
+      expired.forEach(observedOutcomes::remove);
       if (bus != null) {
         expired.forEach(bus::purgeRun);
         bus.purgeExpired(registry.runIds());
@@ -151,7 +194,7 @@ public class RunService implements AutoCloseable {
           var current = registry.get(runId);
           if (current.status() != RunStatus.QUEUED || !cancelQueued.test(runId))
             return new CancellationResult(false, current);
-          registry.transition(runId, RunStatus.CANCELLED, null);
+          transitionTerminal(runId, RunStatus.CANCELLED, null);
           forgetCancellation.accept(runId);
           notify.set(queuedCancellation.remove(runId));
           bus.publish(
@@ -189,7 +232,7 @@ public class RunService implements AutoCloseable {
             request.set(requestCancellation.apply(runId));
             outcome = new CancellationResult(request.get().accepted(), registry.get(runId));
           } else {
-            if (!registry.transition(runId, RunStatus.CANCELLED, null) && !queuedRemoved)
+            if (!transitionTerminal(runId, RunStatus.CANCELLED, null) && !queuedRemoved)
               return new CancellationResult(false, current);
             if (current.status() == RunStatus.QUEUED) {
               forgetCancellation.accept(runId);
@@ -236,7 +279,7 @@ public class RunService implements AutoCloseable {
         atomically(() -> {
           skipped.set(queuedCancellation.remove(context.runId()));
           boolean stopped = diagnoseCancellation.apply(context.runId()).requestedAt() != null;
-          if (stopped && registry.transition(context.runId(), RunStatus.CANCELLED, null))
+          if (stopped && transitionTerminal(context.runId(), RunStatus.CANCELLED, null))
             bus.publish(events.runCancelled(context.runId(), null).withOwnership(context));
           boolean admitted =
               !stopped && registry.transition(context.runId(), RunStatus.RUNNING, null);
@@ -264,11 +307,10 @@ public class RunService implements AutoCloseable {
         completeRunResources.accept(context.runId());
         String completedFailure = failure;
         runAtomically(() -> {
-          executing.remove(context.runId());
           var terminal = terminalEvents.remove(context.runId());
           var stop = diagnoseCancellation.apply(context.runId());
           if (stop.requestedAt() != null) {
-            if (registry.transition(context.runId(), RunStatus.CANCELLED, null))
+            if (transitionTerminal(context.runId(), RunStatus.CANCELLED, null))
               bus.publish(
                   events
                       .runCancelled(
@@ -281,14 +323,20 @@ public class RunService implements AutoCloseable {
           } else if (stop.failure() != null) {
             fail(context, "Run resource cleanup failed: " + stop.failure());
           } else {
-            if (terminal != null) onEvent(terminal);
+            if (terminal != null) applyTerminalEvent(terminal.runId(), terminalStatus(terminal));
             if (!registry.get(context.runId()).status().isWaiting())
               fail(context, completedFailure);
           }
           forgetCancellation.accept(context.runId());
         });
       } finally {
-        registry.endExecution(context.runId());
+        runAtomically(() -> {
+          registry.endExecution(context.runId());
+          executing.remove(context.runId());
+          terminalEvents.remove(context.runId());
+          if (observedOutcomes.containsKey(context.runId()))
+            completeOutcome(context.runId(), registry.get(context.runId()).status());
+        });
       }
     }
   }
@@ -302,7 +350,7 @@ public class RunService implements AutoCloseable {
   private void fail(AgentRunContext context, String message) {
     runAtomically(() -> {
       var failure = new RunFailure("ExecutionFailure", message);
-      if (registry.transition(context.runId(), RunStatus.FAILED, failure))
+      if (transitionTerminal(context.runId(), RunStatus.FAILED, failure))
         bus.publish(
             events
                 .runFailed(
@@ -334,7 +382,7 @@ public class RunService implements AutoCloseable {
               : effectiveTerminal == RunStatus.FAILED
                   ? new RunFailure("ExecutionFailure", "Application Run failed")
                   : null;
-      if (registry.transition(context.runId(), effectiveTerminal, failure)) {
+      if (transitionTerminal(context.runId(), effectiveTerminal, failure)) {
         var event =
             switch (effectiveTerminal) {
               case COMPLETED -> events.runCompleted(context.runId(), 0);
@@ -352,33 +400,38 @@ public class RunService implements AutoCloseable {
   /** 通知に応じて状態や表示を更新するため、イベントを受け付ける。 */
   private void onEvent(AgentEvent event) {
     if (event.runId() == null) return;
-    RunStatus status =
-        switch (event.type()) {
-          case AGENT_RUN_COMPLETED -> RunStatus.COMPLETED;
-          case AGENT_RUN_FAILED -> RunStatus.FAILED;
-          case AGENT_RUN_CANCELLED -> RunStatus.CANCELLED;
-          default -> null;
-        };
+    RunStatus status = terminalStatus(event);
     if (status == null) return;
     runAtomically(() -> {
       if (executing.contains(event.runId())) {
         terminalEvents.putIfAbsent(event.runId(), event);
         return;
       }
-      try {
-        // Do not expose arbitrary exception messages (which may contain credentials) through
-        // status
-        // polling.
-        registry.transition(
-            event.runId(),
-            status,
-            status == RunStatus.FAILED
-                ? new RunFailure("ExecutionFailure", "Agent run failed")
-                : null);
-      } catch (RunNotFoundException ignored) {
-        /* CLI and auxiliary runs need no Web registry entry. */
-      }
+      applyTerminalEvent(event.runId(), status);
     });
+  }
+
+  private RunStatus terminalStatus(AgentEvent event) {
+    return switch (event.type()) {
+      case AGENT_RUN_COMPLETED -> RunStatus.COMPLETED;
+      case AGENT_RUN_FAILED -> event.isRunCancellation() ? RunStatus.CANCELLED : RunStatus.FAILED;
+      case AGENT_RUN_CANCELLED -> RunStatus.CANCELLED;
+      default -> null;
+    };
+  }
+
+  private void applyTerminalEvent(String runId, RunStatus status) {
+    try {
+      // Status polling must not expose arbitrary exception messages.
+      transitionTerminal(
+          runId,
+          status,
+          status == RunStatus.FAILED
+              ? new RunFailure("ExecutionFailure", "Agent run failed")
+              : null);
+    } catch (RunNotFoundException ignored) {
+      /* CLI and auxiliary runs need no Web registry entry. */
+    }
   }
 
   /** 実行の受付と状態管理で利用した資源や登録を解放し、利用を終了する。 */
@@ -389,6 +442,7 @@ public class RunService implements AutoCloseable {
       queuedCancellation.clear();
       terminalEvents.clear();
       executing.clear();
+      observedOutcomes.clear();
     });
   }
 }

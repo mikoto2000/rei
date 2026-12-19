@@ -20,6 +20,8 @@ public class SoundNotificationService {
   /** メッセージPLACEHOLDER。 */
   private static final String MESSAGE_PLACEHOLDER = "{{MESSAGE}}";
 
+  private static final String RUN_FAILURE_MESSAGE = "タスクが失敗しました。詳細を確認してください";
+
   /** タイムアウトの秒数。 */
   private static final long TIMEOUT_SECONDS = 300L;
 
@@ -36,6 +38,18 @@ public class SoundNotificationService {
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   public void setVoiceAudioGate(dev.mikoto2000.rei.voice.VoiceAudioGate gate) {
     this.voiceAudioGate = gate;
+  }
+
+  /** Returns whether the failure announcement was selected, even if playback fails. */
+  public boolean notifyRunFailure() {
+    if (!properties.isEnabled()) return false;
+    try {
+      notify(RUN_FAILURE_MESSAGE);
+    } catch (RuntimeException failure) {
+      log.warn("Run failure notification unavailable: {}", failure.getClass().getSimpleName());
+      fallbackToConsole(RUN_FAILURE_MESSAGE);
+    }
+    return true;
   }
 
   /** 状態の変化を利用先へ伝えるため、音通知通知サービスを通知する。 */

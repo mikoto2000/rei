@@ -654,6 +654,12 @@ public class PersistentCheckpointService implements AutoCloseable {
         beforeSubmit);
   }
 
+  /** Observe the new Run returned to Shell by an explicit resume. */
+  public java.util.concurrent.CompletionStage<Boolean> resumedRunFailure(String runId) {
+    var service = lifecycle.getIfAvailable();
+    return service == null ? null : service.failedOutcome(runId);
+  }
+
   /**
    * 中断した作業を引き継ぐため、対象状態表示を再開する。
    *

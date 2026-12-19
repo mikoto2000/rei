@@ -121,6 +121,15 @@ public record AgentEvent(
     return ((CheckpointProtocolRepairedPayload) payload).omittedToolCalls();
   }
 
+  /** Chat also reports cancellation through its legacy Run failure event. */
+  public boolean isRunCancellation() {
+    return type == AgentEventType.AGENT_RUN_CANCELLED
+        || type == AgentEventType.AGENT_RUN_FAILED
+            && payload instanceof AgentRunFailedPayload failed
+            && failed.error() != null
+            && "cancelled".equals(failed.error().code());
+  }
+
   /** sessionId と turnId を設定した複製を返す。 */
   public AgentEvent withContext(String sessionId, String turnId) {
     return new AgentEvent(

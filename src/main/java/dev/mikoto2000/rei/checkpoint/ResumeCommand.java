@@ -3,6 +3,9 @@ package dev.mikoto2000.rei.checkpoint;
 import dev.mikoto2000.rei.core.project.ProjectService;
 import dev.mikoto2000.rei.output.CommandOutput;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
@@ -39,6 +42,13 @@ public class ResumeCommand implements Callable<Integer> {
   }
 
   private final ResumeFromShell resumeFromShell;
+
+  private final java.util.function.Function<String, CompletionStage<Boolean>> resumedRunFailure;
+  private Supplier<Consumer<CompletionStage<Boolean>>> shellRunOutcome = () -> null;
+
+  public void setShellRunOutcome(Supplier<Consumer<CompletionStage<Boolean>>> observer) {
+    shellRunOutcome = observer;
+  }
 
   /** プロジェクト一覧。 */
   private final java.util.function.Supplier<String> currentProjectId;
@@ -140,6 +150,7 @@ public class ResumeCommand implements Callable<Integer> {
     this.inspectCheckpoint = (project, task) -> service.inspect(project, task);
     this.abandonCheckpoint = (project, task) -> service.abandon(project, task);
     this.resumeFromShell = (project, task, before) -> service.resumeForShell(project, task, before);
+    this.resumedRunFailure = run -> service.resumedRunFailure(run);
     this.registeredProjects =
         () -> projects.registeredProjects().stream().map(p -> p.id()).toList();
     this.projectName =
@@ -256,22 +267,35 @@ public class ResumeCommand implements Callable<Integer> {
     String previousSession = currentSessionId.get();
     String previousProject = project();
     boolean[] selected = {false};
+    PersistentCheckpointService.ResumeResult result;
     try {
-      return resumeFromShell.resume(
-          targetProject,
-          selectedTask,
-          sessionId -> {
-            if (targetProject.equals(previousProject)) {
-              selected[0] = true;
-              selectSession.accept(sessionId);
-            }
-          });
+      result =
+          resumeFromShell.resume(
+              targetProject,
+              selectedTask,
+              sessionId -> {
+                if (targetProject.equals(previousProject)) {
+                  selected[0] = true;
+                  selectSession.accept(sessionId);
+                }
+              });
     } catch (RuntimeException | Error error) {
       if (selected[0]) {
         selectSession.accept(previousSession);
       }
       throw error;
     }
+    var observer = shellRunOutcome.get();
+    if (observer != null) {
+      try {
+        var outcome = resumedRunFailure.apply(result.runId());
+        if (outcome != null) observer.accept(outcome);
+      } catch (RuntimeException unavailable) {
+        org.slf4j.LoggerFactory.getLogger(ResumeCommand.class)
+            .debug("Resumed Run notification outcome unavailable", unavailable);
+      }
+    }
+    return result;
   }
 
   /** 作業の中断と再開に必要な一覧タスク一覧を扱う。 */

@@ -17,6 +17,34 @@ import org.junit.jupiter.api.Test;
 
 /** 待機中実行キャンセルの結果と状態の契約を検証するテスト。 */
 class QueuedRunCancellationTest {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = RunStatus.class,
+      names = {"FAILED", "UNKNOWN"})
+  void observesExplicitTerminalOutcomeOnlyAfterRunnerReleasesExecution(RunStatus status) {
+    var registry = new RunRegistry(Clock.systemUTC());
+    var bus = new InMemoryAgentEventBus();
+    var owner = new AgentRunContext("run", "session", Path.of("."), "p");
+    registry.register(owner);
+    try (var runs =
+        new RunService(
+            registry,
+            bus,
+            new AgentEventFactory(Clock.systemUTC()),
+            new CommandCancellationService(),
+            id -> false)) {
+      var outcome = runs.terminalOutcome("run").toCompletableFuture();
+      runs.execute(
+          owner,
+          () -> {
+            runs.finishMissingTerminal(owner, status);
+            assertEquals(status, runs.get("run").status());
+            assertFalse(outcome.isDone());
+          });
+      assertEquals(status, outcome.join());
+    }
+  }
+
   /** 実行の受付と状態管理で、秘密情報の保護と利用範囲が契約に従うことを確認する。 */
   @Test
   void runnerFailurePreservesRedactedUnderlyingCause() {

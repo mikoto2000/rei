@@ -2,6 +2,7 @@ package dev.mikoto2000.rei.bootstrap;
 
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.AgentRunScope;
+import dev.mikoto2000.rei.core.chat.ChatExecutionResult;
 import dev.mikoto2000.rei.core.chat.ChatExecutionService;
 import dev.mikoto2000.rei.core.chat.ConversationInputRouter;
 import dev.mikoto2000.rei.ui.shell.sound.ChatResponseNarrator;
@@ -46,7 +47,9 @@ public class AgentRunConfiguration {
           registry,
       org.springframework.beans.factory.ObjectProvider<
               dev.mikoto2000.rei.application.run.RunService>
-          service) {
+          service,
+      ExecutorService agentRunExecutor,
+      ChatResponseNarrator narrator) {
     var shell =
         new dev.mikoto2000.rei.application.session.ShellConversationService(
             projects,
@@ -54,14 +57,35 @@ public class AgentRunConfiguration {
             (context, prompt) -> {
               var runs = registry.getIfAvailable();
               var runner = service.getIfAvailable();
+              var playback =
+                  voicePlayback == null || !context.voiceInput()
+                      ? null
+                      : voicePlayback.getIfAvailable();
+              boolean announceFailure =
+                  context.requestSource() == AgentRunContext.RequestSource.SHELL
+                      && (playback == null || !playback.enabledFor(context));
               if (!(enabled || tasksEnabled || todayEnabled) || runs == null || runner == null) {
-                router.submit(context, prompt);
+                if (announceFailure)
+                  router.submitWithResult(
+                      context,
+                      prompt,
+                      result -> {
+                        if (result.failed()) enqueueFailureNotification(agentRunExecutor, narrator);
+                      });
+                else router.submit(context, prompt);
                 return;
               }
               runs.register(context);
               try {
+                if (announceFailure)
+                  runner
+                      .failedOutcome(context.runId())
+                      .thenAccept(failed -> {
+                        if (failed) enqueueFailureNotification(agentRunExecutor, narrator);
+                      });
                 router.submit(context, prompt, work -> runner.execute(context, work));
               } catch (RuntimeException | Error error) {
+                runner.forgetTerminalOutcome(context.runId());
                 runs.forget(context.runId());
                 throw error;
               }
@@ -76,6 +100,15 @@ public class AgentRunConfiguration {
       return router.cancelQueued(context.runId());
     });
     return shell;
+  }
+
+  private void enqueueFailureNotification(ExecutorService executor, ChatResponseNarrator narrator) {
+    try {
+      executor.execute(narrator::narrateFailedRun);
+    } catch (RejectedExecutionException closing) {
+      org.slf4j.LoggerFactory.getLogger(AgentRunConfiguration.class)
+          .debug("Failure announcement skipped during shutdown");
+    }
   }
 
   /** 会話の実行で用いるエージェント実行実行先を返す。 */
@@ -94,30 +127,15 @@ public class AgentRunConfiguration {
       dev.mikoto2000.rei.event.AgentEventPublisher publisher) {
     return new ConversationInputRouter(
         agentRunExecutor,
+        (context, entry) ->
+            publisher.publish(
+                events
+                    .intervention(context.runId(), entry.id(), entry.text(), false)
+                    .withOwnership(context)),
         (context, prompt, queue) -> {
+          ChatExecutionResult result;
           try {
-            var result = execution.execute(context, prompt, queue);
-            if (result.success()
-                && context.requestSource() == AgentRunContext.RequestSource.SHELL) {
-              var playback = voicePlayback == null ? null : voicePlayback.getIfAvailable();
-              if (playback != null && playback.enabledFor(context)) {
-                playback.offer(context, result.text());
-                return;
-              }
-              // Audio can block for minutes; it is not an active AgentRun and must not hold its
-              // mailbox open.
-              try {
-                agentRunExecutor.execute(() -> {
-                  var scope = AgentRunScope.open(context);
-                  try (scope) {
-                    narrator.narrateCompletedRun(result.text());
-                  }
-                });
-              } catch (RejectedExecutionException closing) {
-                org.slf4j.LoggerFactory.getLogger(AgentRunConfiguration.class)
-                    .debug("Narration skipped during shutdown");
-              }
-            }
+            result = execution.execute(context, prompt, queue);
           } catch (RuntimeException error) {
             org.slf4j.LoggerFactory.getLogger(AgentRunConfiguration.class)
                 .error("Agent run failed: {}", context.runId(), error);
@@ -126,12 +144,29 @@ public class AgentRunConfiguration {
                     .runFailed(
                         context.runId(), dev.mikoto2000.rei.event.ErrorInformation.from(error))
                     .withOwnership(context));
+            return ChatExecutionResult.failed("Agent run failed");
           }
-        },
-        (context, entry) ->
-            publisher.publish(
-                events
-                    .intervention(context.runId(), entry.id(), entry.text(), false)
-                    .withOwnership(context)));
+          if (result.success() && context.requestSource() == AgentRunContext.RequestSource.SHELL) {
+            try {
+              var playback = voicePlayback == null ? null : voicePlayback.getIfAvailable();
+              if (playback != null && playback.enabledFor(context)) {
+                playback.offer(context, result.text());
+                return result;
+              }
+              // Audio can block for minutes; it is not an active AgentRun and must not hold its
+              // mailbox open.
+              agentRunExecutor.execute(() -> {
+                var scope = AgentRunScope.open(context);
+                try (scope) {
+                  narrator.narrateCompletedRun(result.text());
+                }
+              });
+            } catch (RuntimeException unavailable) {
+              org.slf4j.LoggerFactory.getLogger(AgentRunConfiguration.class)
+                  .debug("Completed Run narration unavailable", unavailable);
+            }
+          }
+          return result;
+        });
   }
 }
