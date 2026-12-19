@@ -198,6 +198,83 @@ final class RunLlmConnectionFactory {
     return snapshot;
   }
 
+  /** Pure pre-send route choice. No discovery request, credential lookup or fallback retry. */
+  RunLlmConnection scoringConnection(RunLlmConnection accepted) {
+    verifyBinding(accepted);
+    if (!accepted.named() || accepted.endpoint().apiType() != LlmApiType.CHAT_COMPLETIONS)
+      return accepted;
+    var source = catalog.connection(accepted.profileId());
+    var model = accepted.endpoint().model();
+    var declarations = source.getModelCapabilitiesByName().get(model);
+    if (declarations == null && java.util.Objects.equals(model, source.getModel()))
+      declarations = source.getModelCapabilities();
+    if (!"supported".equalsIgnoreCase(source.getServerCapabilities().get("responses"))
+        || declarations == null
+        || !"supported".equalsIgnoreCase(declarations.get("responses"))) return accepted;
+    var endpoint = accepted.endpoint();
+    var replay = source.getReasoningReplay();
+    if (replay == null) return accepted;
+    var responseCapabilities =
+        LlmEndpointCapabilities.resolve(
+            source,
+            accepted.provider(),
+            LlmApiType.RESPONSES,
+            endpoint.capabilities().maxTools(),
+            "scoring route",
+            true);
+    if (!java.util.Objects.equals(model, source.getModel()))
+      responseCapabilities =
+          responseCapabilities
+              .forUnconfirmedModel()
+              .withModelDeclarations(declarations, "scoring model");
+    var caps = responseCapabilities.effective();
+    var generation = new java.util.LinkedHashMap<String, Object>();
+    accepted
+        .generation()
+        .forEach((name, value) ->
+            generation.put(
+                name.equals("max_tokens") || name.equals("max_completion_tokens")
+                    ? "max_output_tokens"
+                    : name,
+                value));
+    var routed =
+        new RunLlmConnection(
+            accepted.profileId(),
+            true,
+            accepted.provider(),
+            accepted.authentication(),
+            accepted.accountRef(),
+            accepted.accountRegistration(),
+            new ResolvedLlmEndpoint(
+                endpoint.endpointId(),
+                endpoint.generation(),
+                LlmApiType.RESPONSES,
+                endpoint.baseUrl(),
+                endpoint.credentialRef(),
+                model,
+                new LlmCapabilities(
+                    replay,
+                    endpoint.capabilities().maxTools(),
+                    endpoint.capabilities().supportedSettings()),
+                endpoint.maxOutputTokens(),
+                endpoint.temperature(),
+                endpoint.readTimeout()),
+            caps,
+            generation,
+            accepted.transport());
+    try {
+      ResponsesProfilePolicy.requireConnection(routed);
+      ResponsesProfilePolicy.requireRequest(
+          routed,
+          (org.springframework.ai.openai.responses.OpenAiResponsesChatOptions)
+              RunNativeOptions.options(routed));
+    } catch (IllegalArgumentException | IllegalStateException unsupported) {
+      // A configured route which Rei cannot encode is unavailable before the first send.
+      return accepted;
+    }
+    return routed;
+  }
+
   private record NamedConfiguration(
       ResolvedLlmEndpoint endpoint,
       java.util.Map<LlmEndpointCapabilities.Capability, LlmEndpointCapabilities.Support>

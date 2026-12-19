@@ -27,6 +27,13 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
   /** Null means the caller must retain its explicitly configured feature path. */
   public AuxiliaryChatRequest inheritedChatRequest(
       String feature, org.springframework.ai.model.tool.ToolCallingChatOptions parent) {
+    return inheritedChatRequest(feature, parent, false);
+  }
+
+  private AuxiliaryChatRequest inheritedChatRequest(
+      String feature,
+      org.springframework.ai.model.tool.ToolCallingChatOptions parent,
+      boolean scoring) {
     var server = resolvedServer(feature);
     if (!LlmFeature.CHAT.equals(feature)
         && server != null
@@ -34,7 +41,8 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
       return null;
     var connections = chatConnections.get();
     if (connections == null) return null;
-    var request = connections.auxiliaryRequest(parent);
+    var request =
+        scoring ? connections.scoringRequest(parent) : connections.auxiliaryRequest(parent);
     var options = request.options();
     if (LlmFeature.AGENT_SKILLS.equals(feature) && options instanceof OpenAiChatOptions chat)
       options = chat.mutate().streamUsage(true).build();
@@ -366,7 +374,7 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
    */
   public AuxiliaryChatRequest scoringRequest(
       String feature, org.springframework.ai.model.tool.ToolCallingChatOptions parent) {
-    var inherited = inheritedChatRequest(feature, parent);
+    var inherited = inheritedChatRequest(feature, parent, true);
     var model = inherited == null ? chatModel(feature) : inherited.model();
     var options =
         inherited == null

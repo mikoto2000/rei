@@ -13,6 +13,33 @@ import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 
 class RunLlmConnectionFactoryTest {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"supported", "unknown", "unsupported"})
+  void scoringChoosesOnlyConfirmedSameConnectionModelResponsesBeforeSending(String support) {
+    var settings = local();
+    String prefix = "rei.llm.features.chat.endpoints.local.";
+    settings.put(prefix + "reasoning-replay", "none");
+    settings.put(prefix + "server-capabilities.responses", support);
+    settings.put(prefix + "model-capabilities.responses", "supported");
+    var factory = factory(properties(settings));
+    var accepted = factory.capture("local", null);
+    var normal = RunNativeOptions.generation(RunNativeOptions.options(accepted));
+    var route = factory.scoringConnection(accepted);
+    assertThat(route.endpoint().apiType())
+        .isEqualTo(
+            support.equals("supported") ? LlmApiType.RESPONSES : LlmApiType.CHAT_COMPLETIONS);
+    assertThat(route.endpoint().model()).isEqualTo(accepted.endpoint().model());
+    assertThat(route.endpoint().baseUrl()).isEqualTo(accepted.endpoint().baseUrl());
+    assertThat(route.endpoint().credentialRef()).isEqualTo(accepted.endpoint().credentialRef());
+    assertThat(route.endpoint().endpointId()).isEqualTo(accepted.endpoint().endpointId());
+    assertThat(RunNativeOptions.generation(RunNativeOptions.options(accepted))).isEqualTo(normal);
+    settings.remove(prefix + "temperature");
+    settings.remove(prefix + "max-output-tokens");
+    var changedFactory = factory(properties(settings));
+    var different = changedFactory.capture("local", "unconfirmed-model");
+    assertThat(changedFactory.scoringConnection(different)).isEqualTo(different);
+  }
+
   @Test
   void explicitOpenAiApiUsesTheCurrentCompletionTokenFieldWithoutGuessingFromTheUrl() {
     var settings = local();
