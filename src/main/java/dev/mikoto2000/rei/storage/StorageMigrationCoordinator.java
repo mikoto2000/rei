@@ -23,7 +23,7 @@ import java.util.UUID;
  */
 public final class StorageMigrationCoordinator implements AutoCloseable {
   /** データ形式形式のバージョン。 */
-  public static final int SCHEMA_VERSION = 42;
+  public static final int SCHEMA_VERSION = 43;
 
   /** データ保存の共通処理における段階の選択肢。 */
   public enum Stage {
@@ -505,7 +505,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
         if (sourceVersion < 38) GrantWriter.migrate(db);
         if (sourceVersion < 39) DotWriter.migrate(db);
         if (sourceVersion < 40) HostSchema.migrate(db);
-        if (sourceVersion < 42) ContextSelectionMigration.apply(db, root);
+        if (sourceVersion < 43) ContextSelectionMigration.apply(db, root);
         checkpoint.reached(Stage.ROWS_IMPORTED, backup);
         if (backup != null) {
           StorageBackup.verify(backup);

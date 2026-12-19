@@ -15,9 +15,42 @@ public record ContextBlock(
     long order,
     List<OriginalMessage> messages,
     String sha256,
-    java.util.Map<String, String> references) {
+    java.util.Map<String, String> references,
+    List<SourceSpan> origins,
+    boolean unified,
+    String originHash) {
   private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
       new com.fasterxml.jackson.databind.ObjectMapper();
+
+  public record SourceSpan(String scope, long firstSequence, long throughSequence) {
+    public SourceSpan {
+      if (scope == null || scope.isBlank() || firstSequence < 1 || throughSequence < firstSequence)
+        throw new IllegalArgumentException("Invalid source span");
+    }
+  }
+
+  public ContextBlock(
+      String id,
+      String scope,
+      long firstSequence,
+      long throughSequence,
+      long order,
+      List<OriginalMessage> messages,
+      String sha256,
+      java.util.Map<String, String> references) {
+    this(
+        id,
+        scope,
+        firstSequence,
+        throughSequence,
+        order,
+        messages,
+        sha256,
+        references,
+        null,
+        false,
+        null);
+  }
 
   public record Call(String id, String type, String name, String arguments) {}
 
@@ -33,6 +66,18 @@ public record ContextBlock(
 
   public ContextBlock {
     messages = List.copyOf(messages);
+    origins =
+        origins == null || origins.isEmpty()
+            ? List.of(new SourceSpan(scope, firstSequence, throughSequence))
+            : List.copyOf(origins);
+    if (origins.stream().anyMatch(origin -> !lineage(scope).equals(lineage(origin.scope())))
+        || origins.stream().distinct().count() != origins.size())
+      throw new IllegalArgumentException("Invalid source origins");
+    String expectedOriginHash =
+        digest(encode(origins) + "\0" + scope + "\0" + firstSequence + ".." + throughSequence);
+    if (originHash != null && !originHash.equals(expectedOriginHash))
+      throw new IllegalArgumentException("Source origin identity mismatch");
+    originHash = expectedOriginHash;
     references = references == null ? java.util.Map.of() : java.util.Map.copyOf(references);
     for (var reference : references.entrySet()) {
       java.util.UUID.fromString(reference.getValue());
@@ -54,8 +99,10 @@ public record ContextBlock(
     String body = encode(messages);
     String expected = digest(body);
     if (!expected.equals(sha256)
-        || !identity(scope, firstSequence, throughSequence, expected, messages).equals(id))
-      throw new IllegalArgumentException("Source block identity mismatch");
+        || !(unified
+                ? unifiedIdentity(scope, expected)
+                : identity(scope, firstSequence, throughSequence, expected, messages))
+            .equals(id)) throw new IllegalArgumentException("Source block identity mismatch");
   }
 
   static ContextBlock create(
@@ -74,12 +121,75 @@ public record ContextBlock(
 
   ContextBlock at(long position) {
     return new ContextBlock(
-        id, scope, firstSequence, throughSequence, position, messages, sha256, references);
+        id,
+        scope,
+        firstSequence,
+        throughSequence,
+        position,
+        messages,
+        sha256,
+        references,
+        origins,
+        unified,
+        originHash);
   }
 
   ContextBlock withReferences(java.util.Map<String, String> values) {
     return new ContextBlock(
-        id, scope, firstSequence, throughSequence, order, messages, sha256, values);
+        id,
+        scope,
+        firstSequence,
+        throughSequence,
+        order,
+        messages,
+        sha256,
+        values,
+        origins,
+        unified,
+        originHash);
+  }
+
+  ContextBlock canonicalMessages(List<OriginalMessage> originals) {
+    String hash = digest(encode(originals));
+    return new ContextBlock(
+        unified
+            ? unifiedIdentity(scope, hash)
+            : identity(scope, firstSequence, throughSequence, hash, originals),
+        scope,
+        firstSequence,
+        throughSequence,
+        order,
+        originals,
+        hash,
+        references,
+        origins,
+        unified,
+        originHash);
+  }
+
+  static ContextBlock union(
+      ContextBlock primary,
+      long order,
+      List<OriginalMessage> originals,
+      List<SourceSpan> origins,
+      java.util.Map<String, String> references) {
+    String hash = digest(encode(originals));
+    return new ContextBlock(
+        unifiedIdentity(primary.scope(), hash),
+        primary.scope(),
+        primary.firstSequence(),
+        primary.throughSequence(),
+        order,
+        originals,
+        hash,
+        references,
+        origins,
+        true,
+        null);
+  }
+
+  private static String unifiedIdentity(String scope, String hash) {
+    return digest("rei-original-union-v2\0" + lineage(scope) + "\0" + hash);
   }
 
   public String render() {
@@ -129,6 +239,14 @@ public record ContextBlock(
         .replaceFirst("/log$", "");
   }
 
+  static String lineage(String sourceScope) {
+    String archive =
+        sourceScope.contains("/after-archive-v2/")
+            ? sourceScope.substring(sourceScope.indexOf("/after-archive-v2/"))
+            : "";
+    return conversation(sourceScope) + archive;
+  }
+
   private String header() {
     return "[source "
         + id
@@ -140,6 +258,7 @@ public record ContextBlock(
         + throughSequence
         + " sha256="
         + sha256
+        + (origins.size() > 1 ? " origins=" + encode(origins) : "")
         + "]\n";
   }
 

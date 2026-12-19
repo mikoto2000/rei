@@ -165,8 +165,7 @@ class PlanImportanceBudgetTest {
         assertThat(repo.snapshot("chat").revision())
             .withFailMessage(events.toString())
             .isPositive();
-      org.mockito.Mockito.verify(execution, org.mockito.Mockito.atLeastOnce())
-          .recordTotalTokens(5L);
+      org.mockito.Mockito.verify(execution, org.mockito.Mockito.atLeastOnce()).recordTotalTokens(5);
       assertThat(fixture.requests).isNotEmpty();
       assertThat(fixture.requests)
           .allSatisfy(request -> assertThat(request.has("max_output_tokens")).isFalse());

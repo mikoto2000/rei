@@ -55,7 +55,11 @@ public final class OriginalHistorySelector {
           if (existing != null && !existing.sha256().equals(b.sha256()))
             throw new IllegalStateException("Source changed");
         });
-    var all = SourceBlockUnion.merge(List.copyOf(candidates.values()));
+    var all =
+        SourceBlockUnion.merge(
+            candidates.values().stream()
+                .map(block -> SourceAliases.canonical(block, owner))
+                .toList());
     var prepared = scorer.prepare(owner);
     var pages = pages(all, inputTokens, prepared, owner);
     var scores = new HashMap<String, Integer>();

@@ -237,6 +237,14 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
       protocolHistory = previousHistory;
       throw failed;
     }
+    exchange
+        .store()
+        .recordContextResponse(
+            exchange.scope(),
+            exchange.run(),
+            iterationKey,
+            accepted.message().getMessageType().name(),
+            accepted.reference());
   }
 
   /** Whether the accepted options carry the existing durable protocol boundary. */
@@ -302,6 +310,20 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
         || !origin.owner().equals(exchange.ownerKey())
         || prompt.getInstructions().isEmpty())
       throw new IllegalStateException("Protocol input snapshot ownership mismatch");
+    var offset = context.get("rei.contextSequenceOffset");
+    if (offset instanceof Number position
+        && position.longValue() > 0
+        && position.longValue() % 1_000_000_000L == 0)
+      exchange
+          .store()
+          .recordContextRequest(
+              exchange.scope(),
+              exchange.run(),
+              exchange.key(),
+              position.longValue() / 1_000_000_000L,
+              context.get("rei.contextSequenceThrough") instanceof Number through
+                  ? through.longValue()
+                  : position.longValue());
     var input =
         new ArrayList<dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History.Entry>();
     String batch = "input:" + UUID.randomUUID();
@@ -2083,7 +2105,24 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
 
   /** 実行の停滞への対処で用いる次文脈区間を返す。 */
   public synchronized long nextContextSegment() {
-    return ++contextSegment * 1_000_000_000L;
+    var context = modelOptions == null ? null : modelOptions.getToolContext();
+    var boundary =
+        context == null
+            ? null
+            : context.get(
+                dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY);
+    if (boundary
+            instanceof dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Exchange exchange
+        && runContext != null
+        && runContext.runId().equals(exchange.run())
+        && exchange
+            .scope()
+            .equals(
+                dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Scope.forOwner(
+                    runContext)))
+      contextSegment = exchange.store().beginContextSegment(exchange.scope(), exchange.run());
+    else contextSegment++;
+    return Math.multiplyExact(contextSegment, 1_000_000_000L);
   }
 
   /** 利用者要求。 */

@@ -66,6 +66,24 @@ public final class CandidateBuilder {
     return List.copyOf(blocks);
   }
 
+  static Message source(Message message, String locator) {
+    var metadata = new java.util.HashMap<>(message.getMetadata());
+    metadata.put(SOURCE_RECORD, locator);
+    if (message instanceof AssistantMessage assistant)
+      return assistant.mutate().properties(metadata).build();
+    if (message instanceof UserMessage user) return user.mutate().metadata(metadata).build();
+    if (message instanceof ToolResponseMessage tool)
+      return ToolResponseMessage.builder()
+          .responses(tool.getResponses())
+          .metadata(metadata)
+          .build();
+    return message;
+  }
+
+  static ContextBlock.OriginalMessage original(Message message) {
+    return copy(message);
+  }
+
   private static ContextBlock.OriginalMessage copy(Message message) {
     if (Boolean.TRUE.equals(message.getMetadata().get(SOURCE_UNAVAILABLE))
         || message instanceof UserMessage user && !user.getMedia().isEmpty())

@@ -275,7 +275,7 @@ class ContextSelectionReconciliationTest {
         var q = db.createStatement()) {
       q.execute("DROP TABLE context_selection_rebuild");
       q.execute("DROP TABLE context_selection_turn_sources");
-      q.execute("DELETE FROM storage_migrations WHERE version=42");
+      q.execute("DELETE FROM storage_migrations WHERE version>=42");
       q.execute("DELETE FROM turns WHERE ordinal=" + ordinal);
       q.execute("PRAGMA user_version=41");
     }

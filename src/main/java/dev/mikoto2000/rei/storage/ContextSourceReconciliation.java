@@ -68,9 +68,18 @@ final class ContextSourceReconciliation {
         if ("BLOCKED".equals(oldStatus)) gaps.add(new Gap(0, "legacy", "MALFORMED_LEGACY_CURSOR"));
         if (!scope.generation().isEmpty() && !scope.generation().equals(visibility.generation()))
           gaps.add(new Gap(0, "archive", "SUPERSEDED_ARCHIVE_GENERATION"));
+        long runVerified = Long.MAX_VALUE;
         if (scope.domain().equals("run")) {
-          // A log position cannot prove a Run's separate segment/message position.
-          if (required > 0) gaps.add(new Gap(1, scope.run(), "RUN_SOURCE_MAPPING_UNAVAILABLE"));
+          var prefix =
+              ModelMessagePayloadStore.inspectContextPrefix(
+                  payloads,
+                  project(scope.conversation()),
+                  scope.conversation(),
+                  scope.run(),
+                  required);
+          runVerified = prefix.verifiedThrough();
+          if (prefix.reason() != null)
+            gaps.add(new Gap(prefix.missingPosition(), scope.run(), prefix.reason()));
         } else if (scope.domain().equals("log")) {
           inspectLogs(root, scope, turns, visibility, payloads, required, gaps);
         } else {
@@ -78,10 +87,22 @@ final class ContextSourceReconciliation {
         }
         long verified =
             gaps.stream().mapToLong(g -> Math.max(0, g.position() - 1)).min().orElse(required);
-        String state = gaps.isEmpty() ? "PENDING" : verified > 0 ? "PARTIAL" : "BLOCKED";
+        verified = Math.min(verified, runVerified);
+        long processed = 0;
+        try (var query =
+            db.prepareStatement("SELECT through_sequence FROM context_selections WHERE scope=?")) {
+          query.setString(1, entry.getKey());
+          try (var row = query.executeQuery()) {
+            if (row.next()) processed = row.getLong(1);
+          }
+        }
+        String state =
+            gaps.isEmpty()
+                ? processed >= required ? "COMPLETE" : processed > 0 ? "PARTIAL" : "PENDING"
+                : verified > 0 ? "PARTIAL" : "BLOCKED";
         try (var write =
             db.prepareStatement(
-                "INSERT OR IGNORE INTO context_selection_rebuild VALUES(?,?,?,?,?)")) {
+                "INSERT INTO context_selection_rebuild VALUES(?,?,?,?,?) ON CONFLICT(scope) DO UPDATE SET state=excluded.state,verified_through=excluded.verified_through,required_through=excluded.required_through,gaps=excluded.gaps")) {
           write.setString(1, entry.getKey());
           write.setString(2, state);
           write.setLong(3, verified);
@@ -133,6 +154,16 @@ final class ContextSourceReconciliation {
         gaps.add(new Gap(expected * 3 + 1, "turn:" + expected, "MISSING_TURN_ORDINAL"));
       expected = turn.ordinal() + 1;
       String run = turn.value().path("runId").asText();
+      try (var query =
+          db.prepareStatement(
+              "SELECT record FROM context_selection_turn_sources WHERE conversation=? AND ordinal=?")) {
+        query.setString(1, scope.conversation());
+        query.setLong(2, turn.ordinal());
+        try (var rows = query.executeQuery()) {
+          if (rows.next() && !StorageDatabase.JSON.readTree(rows.getString(1)).equals(turn.value()))
+            gaps.add(new Gap(position, "turn:" + run, "CHANGED_TURN_SOURCE"));
+        }
+      }
       if ("COMPLETED".equals(turn.value().path("status").asText())) {
         try (var write =
             db.prepareStatement(

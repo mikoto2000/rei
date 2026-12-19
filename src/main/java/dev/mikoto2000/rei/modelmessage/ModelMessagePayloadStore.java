@@ -450,6 +450,157 @@ public final class ModelMessagePayloadStore {
     }
   }
 
+  public record ContextSource(long sequence, Ref reference, Message message) {}
+
+  public record ContextPrefix(
+      java.util.List<ContextSource> sources,
+      long verifiedThrough,
+      String reason,
+      long missingPosition) {
+    public ContextPrefix {
+      sources = java.util.List.copyOf(sources);
+    }
+  }
+
+  public long beginContextSegment(Scope scope, String run) {
+    validate(scope);
+    identifier(run);
+    return transaction(db -> ModelMessageContextSources.begin(db, scope, run));
+  }
+
+  public long ensureContextSegmentAfter(Scope scope, String run, long current, long floor) {
+    validate(scope);
+    identifier(run);
+    if (current > floor) return current;
+    return transaction(db -> {
+      long count =
+          scalar(
+              db,
+              "SELECT count(*) FROM model_message_context_sources WHERE project=? AND root_path=? AND conversation=? AND run=? AND segment=?",
+              scope.project(),
+              scope.root(),
+              scope.conversation(),
+              run,
+              current);
+      count +=
+          scalar(
+              db,
+              "SELECT count(*) FROM model_message_context_requests WHERE project=? AND root_path=? AND conversation=? AND run=? AND segment=?",
+              scope.project(),
+              scope.root(),
+              scope.conversation(),
+              run,
+              current);
+      if (count != 0 || floor > (Long.MAX_VALUE - 1_000_000_000L) / 1_000_000_000L)
+        throw rejected();
+      try (var remove =
+          db.prepareStatement(
+              "DELETE FROM model_message_context_segments WHERE project=? AND root_path=? AND conversation=? AND run=? AND segment=? AND closed=0")) {
+        bind(remove, scope.project(), scope.root(), scope.conversation(), run, current);
+        if (remove.executeUpdate() != 1) throw rejected();
+      }
+      long next =
+          Math.max(
+              floor + 1,
+              scalar(
+                  db,
+                  "SELECT COALESCE(MAX(segment),0)+1 FROM model_message_context_segments WHERE project=? AND root_path=? AND conversation=? AND run=?",
+                  scope.project(),
+                  scope.root(),
+                  scope.conversation(),
+                  run));
+      try (var insert =
+          db.prepareStatement("INSERT INTO model_message_context_segments VALUES(?,?,?,?,?,0)")) {
+        bind(insert, scope.project(), scope.root(), scope.conversation(), run, next);
+        insert.executeUpdate();
+      }
+      return next;
+    });
+  }
+
+  public void recordContextRequest(Scope scope, String run, String key, long segment) {
+    recordContextRequest(scope, run, key, segment, Math.multiplyExact(segment, 1_000_000_000L));
+  }
+
+  public void recordContextRequest(
+      Scope scope, String run, String key, long segment, long through) {
+    validate(scope);
+    identifier(run);
+    identifier(key);
+    transaction(db -> {
+      ModelMessageContextSources.request(db, scope, run, key, segment, through);
+      return null;
+    });
+  }
+
+  public void recordContextResponse(Scope scope, String run, String key, String role, Ref ref) {
+    validate(scope);
+    identifier(run);
+    identifier(key);
+    transaction(db -> {
+      ModelMessageContextSources.response(db, scope, run, key, role, ref);
+      return null;
+    });
+  }
+
+  public static ContextPrefix inspectContextPrefix(
+      Connection db, String project, String conversation, String run, long required)
+      throws SQLException {
+    return ModelMessageContextSources.prefix(db, project, conversation, run, required, null);
+  }
+
+  public ContextPrefix contextPrefix(Scope scope, String run, long required) {
+    validate(scope);
+    identifier(run);
+    return transaction(db ->
+        ModelMessageContextSources.prefix(
+            db, scope.project(), scope.conversation(), run, required, scope.root()));
+  }
+
+  public java.util.Optional<Ref> findContextSource(
+      Scope scope, String run, long sequence, Message message) {
+    validate(scope);
+    identifier(run);
+    return transaction(db -> {
+      try (var query =
+          db.prepareStatement(
+              "SELECT payload_id,sha256 FROM model_message_context_sources WHERE project=? AND root_path=? AND conversation=? AND run=? AND sequence=?")) {
+        bind(query, scope.project(), scope.root(), scope.conversation(), run, sequence);
+        try (var rows = query.executeQuery()) {
+          if (!rows.next()) return java.util.Optional.<Ref>empty();
+          var ref = new Ref(rows.getString(1), rows.getString(2));
+          if (!java.util.Arrays.equals(
+              codec.encode(message),
+              codec.encode(ModelMessageContextSources.read(db, scope, run, ref)))) throw rejected();
+          return java.util.Optional.of(ref);
+        }
+      }
+    });
+  }
+
+  public java.util.Optional<ContextSource> terminalContextSource(
+      Scope scope, String run, String text) {
+    validate(scope);
+    identifier(run);
+    return transaction(db -> {
+      try (var query =
+          db.prepareStatement(
+              "SELECT payload_id,sha256 FROM model_message_context_terminals WHERE project=? AND root_path=? AND conversation=? AND run=?")) {
+        bind(query, scope.project(), scope.root(), scope.conversation(), run);
+        try (var rows = query.executeQuery()) {
+          if (!rows.next()) return java.util.Optional.<ContextSource>empty();
+          var ref = new Ref(rows.getString(1), rows.getString(2));
+          var message = ModelMessageContextSources.read(db, scope, run, ref);
+          return message instanceof org.springframework.ai.chat.messages.AssistantMessage assistant
+                  && assistant.getToolCalls().isEmpty()
+                  && java.util.Objects.equals(text, message.getText())
+              ? java.util.Optional.of(new ContextSource(0, ref, message))
+              : java.util.Optional.<ContextSource>empty();
+        }
+      }
+    });
+  }
+
   public record Ref(String id, String sha256) {}
 
   public record Limits(long runBytes, long totalBytes, java.time.Duration stagingLifetime) {}
@@ -612,6 +763,10 @@ public final class ModelMessagePayloadStore {
   public java.util.List<java.util.Map<String, String>> historyReferences(
       Scope scope, History history, String owner) {
     var roles = protectReferences(scope, history, ReferenceKind.HISTORY, owner);
+    transaction(db -> {
+      ModelMessageContextSources.terminal(db, scope, history);
+      return null;
+    });
     var result = new java.util.ArrayList<java.util.Map<String, String>>();
     for (int i = 0; i < history.entries().size(); i++) {
       var ref = history.entries().get(i).reference();
@@ -787,7 +942,7 @@ public final class ModelMessagePayloadStore {
     transaction(db -> {
       execute(db, "CREATE TABLE IF NOT EXISTS model_message_schema(version INTEGER NOT NULL)");
       long version = scalar(db, "SELECT COALESCE(MAX(version),0) FROM model_message_schema");
-      if (version < 0 || version > 3) throw rejected();
+      if (version < 0 || version > 4) throw rejected();
       if (version == 0) {
         execute(
             db,
@@ -820,6 +975,10 @@ public final class ModelMessagePayloadStore {
             db,
             "INSERT INTO model_message_receipts SELECT project,root_path,conversation,run,message_key,id,sha256 FROM model_message_payloads");
         execute(db, "UPDATE model_message_schema SET version=3");
+      }
+      if (version <= 3) {
+        ModelMessageContextSources.create(db);
+        execute(db, "UPDATE model_message_schema SET version=4");
       }
       if (scalar(db, "SELECT COUNT(*) FROM model_message_schema") != 1) throw rejected();
       // Verify even existing schemas before accepting a write; do not reinterpret future versions.
@@ -1051,7 +1210,7 @@ public final class ModelMessagePayloadStore {
     throw rejected();
   }
 
-  private static byte[] read(Connection db, Scope scope, Ref ref) throws SQLException {
+  static byte[] read(Connection db, Scope scope, Ref ref) throws SQLException {
     if (ref == null) throw rejected();
     identifier(ref.id());
     if (ref.sha256() == null || !ref.sha256().matches("[0-9a-f]{64}")) throw rejected();
