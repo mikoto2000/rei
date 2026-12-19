@@ -188,21 +188,17 @@ public class ImplementationWorkflowTest {
       assertThat(input)
           .contains(artifact, "+after", "C1")
           .doesNotContain("synthetic.git", "generation");
-      body =
-          Map.of(
-              "artifact",
-              artifact,
-              "criteria",
-              List.of(
-                  Map.of(
-                      "criterion",
-                      "C1",
-                      "verdict",
-                      verdict,
-                      "reason",
-                      "the patch includes the expected literal",
-                      "missing",
-                      List.of())));
+      var answer = new java.util.LinkedHashMap<String, Object>();
+      answer.put("criterion", "C1");
+      answer.put("verdict", verdict);
+      answer.put("reason", "the patch includes the expected literal");
+      answer.put("missing", gaps);
+      if (!omitBasis) {
+        assertThat(input).contains(sha(description), "literal-v1");
+        answer.put("criterionDigest", wrongCriterion ? sha("other") : sha(description));
+        answer.put("quote", quote);
+      }
+      body = Map.of("artifact", artifact, "criteria", List.of(answer));
     }
     return json(
         Map.of(
@@ -255,7 +251,7 @@ public class ImplementationWorkflowTest {
             List.of(),
             List.of(
                 new dev.mikoto2000.rei.externalagent.ImplementationSpecification
-                    .AcceptanceCriterion("C1", "contains after")),
+                    .AcceptanceCriterion("C1", description)),
             List.of(),
             "REPLACE_EXISTING_TEXT"));
   }
@@ -976,6 +972,10 @@ public class ImplementationWorkflowTest {
   }
 
   boolean omitBasis;
+  String description = "contains after";
+  boolean wrongCriterion;
+  List<String> gaps = List.of();
+  String quote = "+after";
 
   @Test
   void unsupportedEvaluationNeedsAnAnchor() throws Exception {
@@ -1111,6 +1111,32 @@ public class ImplementationWorkflowTest {
     cli(3, "merge", commit, ManagedGit.SOURCE, ManagedGit.TARGET, base);
     cli(0, "cancel");
     git.refs(commit, base);
+    assertThat(calls.get()).isEqualTo(2);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"description", "removed", "outside", "gap", "ambiguous", "header"})
+  void aModelVerdictAloneDoesNotProveTheCriterion(String problem) throws Exception {
+    switch (problem) {
+      case "description" -> wrongCriterion = true;
+      case "removed" -> quote = "-before";
+      case "outside" -> description = "the build works offline";
+      case "gap" -> gaps = List.of("unknown");
+      case "ambiguous" -> replacement = "after\nafter\n";
+      case "header" -> quote = "+++ b/note.txt";
+      default -> throw new AssertionError();
+    }
+    tested();
+    var result = cli(0, "evaluate", artifact);
+    var answer = result.path("assessment").path("answers").get(0);
+    assertThat(answer.path("modelVerdict").asText()).isEqualTo("VERIFIED");
+    assertThat(answer.path("evaluation").path("status").asText()).isEqualTo("NOT_VERIFIED");
+    assertThat(answer.path("basis").path("criterionDigest").asText()).isEqualTo(sha(description));
+    assertThat(answer.path("basis").path("version").asText()).isEqualTo(sha(replacement));
+    assertThat(answer.path("missing").isEmpty()).isFalse();
+    cli(3, "accept", artifact, result.get("evaluation").asText());
+    git.refs(base, base);
     assertThat(calls.get()).isEqualTo(2);
   }
 }

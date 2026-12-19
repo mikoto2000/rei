@@ -460,7 +460,11 @@ public final class ImplementationService {
                 && assessment()
                     .equals(
                         Assessment.assess(
-                            request().spec(), artifactId(), result, plan().selection())));
+                            request().spec(),
+                            a,
+                            request().host().requiredText(),
+                            result,
+                            plan().selection())));
       }
     }
 
@@ -684,9 +688,23 @@ public final class ImplementationService {
                           "diff",
                           patch().diff(),
                           "test",
-                          artifact().tests().status(),
+                          Map.of(
+                              "status",
+                              artifact().tests().status(),
+                              "digest",
+                              artifact().tests().digest(),
+                              "recipe",
+                              artifact().tests().recipe(),
+                              "requiredText",
+                              request().host().requiredText()),
+                          "criterionDigests",
+                          request().spec().acceptanceCriteria().stream()
+                              .map(c -> List.of(c.id(), Evidence.sha(c.description())))
+                              .toList(),
+                          "version",
+                          patch().post(),
                           "output",
-                          "result: {artifact,criteria:[{criterion,verdict: VERIFIED|FAILED|NOT_VERIFIED,reason,missing:[]}]}"));
+                          "result: {artifact,criteria:[{criterion,criterionDigest,quote,verdict: VERIFIED|FAILED|NOT_VERIFIED,reason,missing:[]}]}. Quote one exact unique added diff line including +. Report missing evidence; literal-v1 only checks contains <requiredText>."));
               check(input.length() <= 3900, 2);
               live();
               append("EVALUATION_APPROVED", decision(hash(artifactId(), input, choice)));
@@ -707,7 +725,13 @@ public final class ImplementationService {
         return g.locked(() -> {
           checkArtifact(g);
           same(!artifact().author().sample().child().equals(result.sample().child()));
-          var report = Assessment.assess(request().spec(), artifactId(), result, e.selection());
+          var report =
+              Assessment.assess(
+                  request().spec(),
+                  artifact(),
+                  request().host().requiredText(),
+                  result,
+                  e.selection());
           live();
           append("EVALUATED", report);
           return summary();
