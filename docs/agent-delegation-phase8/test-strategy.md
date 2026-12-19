@@ -131,3 +131,7 @@ R61b では evaluation 節を丸ごと省略した旧設定でも preferred と�
 ## 8-E の実測
 
 E1・E2・A3・CX の製品試験、障害注入、台帳の件数照合と残る制限は [8-E の記録](implementation-progress/phase-08-e-verification.md) を参照。
+
+## 8-F の受け入れ実績
+
+[検証記録](implementation-progress/phase-08-f-verification.md)で F1〜F3、A2、関連 CX、R61・R62 と片側復元を追跡する。合成 repo、制御モデル、実 Git、実 DB の確認範囲と OS 強制隔離・旧環境切替の未検証範囲を分ける。

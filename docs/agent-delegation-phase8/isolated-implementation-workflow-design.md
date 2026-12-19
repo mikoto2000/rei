@@ -43,9 +43,9 @@ F1 は既存の [ImplementationRequestService](../../src/main/java/dev/mikoto200
 
 ## R61 選定と実効モデルの再照合
 
-### 設定案
+### v1 の評価設定
 
-[DelegationConfigLoader](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java) の v1 は policies の許可キーを列挙しており以下は未対応。評価用 Agent が参照する Policy にだけ追加する案。Role は評価の職務と必要能力、Profile は選択モデルと接続、Policy は制約を持つ。候補ごとに弱い Policy を探せないよう、依頼側で評価に使う共通の最低条件を**候補比較前**に固定する。
+[DelegationConfigLoader](../../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java) の v1 で以下を受け付ける。評価用 Agent が参照する Policy の制約として使用する。Role は評価の職務と必要能力、Profile は選択モデルと接続、Policy は制約を持つ。候補ごとに弱い Policy を探せないよう、依頼側で評価に使う共通の最低条件を**候補比較前**に固定する。
 
 ```yaml
 # policies の一要素に加える部分
@@ -81,7 +81,7 @@ evaluation:
 
 ## R62 既存契約との比較
 
-比較対象は旧実装依頼・直接実装とそれぞれの提案者。レビュー固有機能を実装の既得能力に含めない。右列は計画であり、同等性は入口・利用者・配備ごとに確認する。
+比較対象は旧実装依頼・直接実装とそれぞれの提案者。レビュー固有機能を実装の既得能力に含めない。右列は設計時の計画。[実装後の経路別比較](implementation-progress/phase-08-f.md#r62-の経路別比較)を優先し、同等性は入口・利用者・配備ごとに確認する。
 
 | 能力 | 現行の到達点・根拠 | 8-F 限定経路と残差 |
 |---|---|---|

@@ -72,3 +72,7 @@ Goal 行は [R74 の限定能力](implementation-progress/review-r73-r77.md#r74)
 ## 8-E の対象
 
 Grant のない Plan HTTP の固定一組と、旧 CLI・購読を維持する範囲は [8-E の記録](implementation-progress/phase-08-e.md) を参照。
+
+## 8-F の配備範囲
+
+[独立性とモデル証拠](implementation-progress/phase-08-f.md#p8-u1c-と-r61)を満たす試験 Host の Rei Local だけを提案者・評価者とする。いずれも固定入力と構造化応答に限定し、既存六 Backend のレビュー能力から直接編集、テスト起動、Git 権限を導出しない。実主体・OS 隔離は実配備前に別途実証する。

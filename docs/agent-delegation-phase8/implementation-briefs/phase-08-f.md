@@ -43,3 +43,7 @@ A と Local の対象経路が承認済みであること。E はレビュー起
 ## 固定資料レビューからの引き継ぎ
 
 [8-E の実装境界と旧経路の比較表](../implementation-progress/phase-08-e.md) を確認する。レビュー受領・Change Set の参照から実装、書込み、ビルド、Git 権限を引き継がない。
+
+## 限定実装後の参照先
+
+[操作と保証範囲](../implementation-progress/phase-08-f.md)と[検証対象・比較・残課題](../implementation-progress/phase-08-f-verification.md)を参照。8-E 統合を確認済み。独立レビューと統合判断は別に行う。
