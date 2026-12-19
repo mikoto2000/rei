@@ -2,8 +2,11 @@ package dev.mikoto2000.rei.storage;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.mikoto2000.rei.testsupport.JavaFixtureCommand;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -84,31 +87,24 @@ class ContextSelectionCrashTest {
   }
 
   private void crash(String phase) throws Exception {
-    String executable = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-    String classpath =
-        System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
     Path output = root.resolve("child-" + phase + ".log");
+    var command =
+        new ArrayList<>(
+            JavaFixtureCommand.command(
+                root, ContextSelectionCrashWorker.class, root.toString(), phase));
+    // The launcher uses the Windows code page for redirected streams by default.
+    command.addAll(1, List.of("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"));
     var child =
-        new ProcessBuilder(
-                executable,
-                "-cp",
-                classpath,
-                ContextSelectionCrashWorker.class.getName(),
-                root.toString(),
-                phase)
+        new ProcessBuilder(command)
             .redirectErrorStream(true)
             .redirectOutput(output.toFile())
             .start();
     try {
       assertThat(child.waitFor(30, TimeUnit.SECONDS)).isTrue();
-      assertThat(child.exitValue()).withFailMessage(Files.readString(output)).isEqualTo(23);
+      String childOutput = Files.readString(output);
+      assertThat(child.exitValue()).withFailMessage(childOutput).isEqualTo(23);
       System.out.println(
-          "selection-crash phase="
-              + phase
-              + " exit="
-              + child.exitValue()
-              + "\n"
-              + Files.readString(output));
+          "selection-crash phase=" + phase + " exit=" + child.exitValue() + "\n" + childOutput);
     } finally {
       if (child.isAlive()) child.destroyForcibly();
     }
