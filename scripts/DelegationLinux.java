@@ -13,6 +13,7 @@ public class DelegationLinux {
         "subagent.inventory.InventoryTest",
         "fixedreview.ReviewReportTest",
         "implementation.SelectionTest",
+        "implementation.AssessmentTest",
         "implementation.ImplementationWorkflowTest",
         "fixedreview.ReviewIdentityTest",
         "subagent.delegation.PlanShellExecutionTest#acceptedReviewProceedsToIndependentImplementationAndMerge",
