@@ -13,6 +13,8 @@ public interface ImplementationHost {
   // fence.
   Registration current(ReadingRun selected);
 
+  boolean permits(ReadingRun selected, String purpose);
+
   record Actor(
       ImplementationBinding binding,
       String subject,
