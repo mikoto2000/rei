@@ -765,8 +765,7 @@ public class ReiApplication {
     java.util.function.Consumer<java.util.Optional<Boolean>> announce =
         failed -> {
           if (failed.isEmpty()) return;
-          if (failed.get()
-              && (!outcome.announceFailure() || notifyRunFailure.getAsBoolean()))
+          if (failed.get() && (!outcome.announceFailure() || notifyRunFailure.getAsBoolean()))
             return;
           if (completion) notifyCommandCompletion.run();
         };
