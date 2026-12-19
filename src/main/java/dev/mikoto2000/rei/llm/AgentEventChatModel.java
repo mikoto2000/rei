@@ -104,7 +104,8 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
     var requestEventPublisher = publisher(resolvedOwner);
     String runId = resolvedOwner == null ? null : resolvedOwner.runId();
     String requestId = UUID.randomUUID().toString();
-    var measured = measurement(prompt, runId, requestId, null);
+    String observedFeature = observedFeature(prompt, resolvedOwner);
+    var measured = measurement(prompt, observedFeature, runId, requestId, null);
     long startedAtNanos = System.nanoTime();
     var metrics = new ResponseMetrics();
     ModelOutageGuard.Permit permit = null;
@@ -112,8 +113,7 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
       if (cancelled(prompt, runId)) throw new java.util.concurrent.CancellationException();
       permit = outageGuard.acquire();
       requestEventPublisher.publish(
-          eventFactory.llmRequestStarted(
-              runId, requestId, observedFeature(prompt), requestedModel(prompt)));
+          eventFactory.llmRequestStarted(runId, requestId, observedFeature, requestedModel(prompt)));
       ChatResponse response = delegate.call(prompt);
       outageGuard.completed(permit);
       metrics.observe(response);
@@ -153,7 +153,8 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
       String requestId = UUID.randomUUID().toString();
       dev.mikoto2000.rei.timing.TimingAttempt trace =
           context.getOrDefault(dev.mikoto2000.rei.timing.TimingAttempt.KEY, null);
-      var measured = measurement(prompt, runId, requestId, trace);
+      String observedFeature = observedFeature(prompt, resolvedOwner);
+      var measured = measurement(prompt, observedFeature, runId, requestId, trace);
       long startedAtNanos = System.nanoTime();
       var metrics = new ResponseMetrics();
       java.util.concurrent.atomic.AtomicBoolean firstTokenPublished =
@@ -175,7 +176,7 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
                 checkActive.run();
                 requestEventPublisher.publish(
                     eventFactory.llmRequestStarted(
-                        runId, requestId, observedFeature(prompt), requestedModel(prompt)));
+                        runId, requestId, observedFeature, requestedModel(prompt)));
                 return delegate.stream(prompt);
               },
               acquired ->
@@ -296,7 +297,11 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
 
   /** 用途に応じたモデル利用で用いる計測値を返す。 */
   private dev.mikoto2000.rei.timing.TimingExecution.SpanLease measurement(
-      Prompt prompt, String runId, String request, dev.mikoto2000.rei.timing.TimingAttempt trace) {
+      Prompt prompt,
+      String observedFeature,
+      String runId,
+      String request,
+      dev.mikoto2000.rei.timing.TimingAttempt trace) {
     if (timing == null || !timing.enabled() || runId == null) return null;
     if (trace != null) trace.setPhysicalSpan(request);
     var span =
@@ -307,17 +312,17 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
             trace == null ? request : trace.requestId(),
             trace == null ? request : Integer.toString(trace.number()),
             dev.mikoto2000.rei.timing.TimingRecorder.Category.LLM);
-    span.prompt(observedFeature(prompt), prompt);
+    span.prompt(observedFeature, prompt);
     return span;
   }
 
   /** 用途に応じたモデル利用で用いる観測機能を返す。 */
-  private String observedFeature(Prompt prompt) {
+  private String observedFeature(Prompt prompt, dev.mikoto2000.rei.core.chat.AgentRunContext owner) {
+    if (!LlmFeature.CHAT.equals(feature)) return feature;
     var purpose = toolContext(prompt).get("rei.modelCallPurpose");
-    if (LlmFeature.CHAT.equals(feature)
-        && ("context-summary".equals(purpose) || LlmFeature.AGENT_SKILLS.equals(purpose)))
+    if ("context-summary".equals(purpose) || LlmFeature.AGENT_SKILLS.equals(purpose))
       return (String) purpose;
-    return feature;
+    return owner != null && owner.isAutonomousDraft() ? LlmFeature.AUTONOMOUS_BLUESKY : feature;
   }
 
   /** 状況を判断する根拠を得るため、文書の分割単位を観測する。 */

@@ -135,6 +135,10 @@ public record AgentRunContext(
         toolScope);
   }
 
+  public boolean isAutonomousDraft() {
+    return toolScope == ToolScope.DRAFT_CONTEXT_ONLY;
+  }
+
   public AgentRunContext withToolScope(ToolScope scope) {
     return new AgentRunContext(
         runId,

@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import dev.mikoto2000.rei.application.run.RunRegistry;
 import dev.mikoto2000.rei.application.run.RunService;
 import dev.mikoto2000.rei.chatmemory.ConversationMemory;
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.AgentRunScope;
 import dev.mikoto2000.rei.core.project.ProjectRegistry;
@@ -33,8 +34,10 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.publisher.Flux;
 
@@ -128,6 +131,39 @@ class AgentEventClientRoutingTest {
         }
         verify(shellOutput).println(contains("接続先へ接続できませんでした"));
         assertThat(otherSink.events).isEmpty();
+
+        var draft =
+            new AgentRunContext("draft-run", project, "chat:main")
+                .asReadOnly()
+                .withToolScope(ToolScope.DRAFT_CONTEXT_ONLY);
+        registry.register(draft);
+        var draftSink = new Sink();
+        bridge.connect(draft.runId(), draftSink);
+        clearInvocations(shellOutput);
+        String reply = "{\"decision\":\"SKIP\",\"reason\":\"話題なし\"}";
+        when(delegate.stream(prompt))
+            .thenReturn(
+                Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage(reply))))));
+        var draftScope = AgentRunScope.open(draft);
+        try (draftScope) {
+          model.stream(prompt).blockLast(Duration.ofSeconds(5));
+          bus.publish(factory.messageDelta("draft-message", reply));
+          bus.publish(factory.runCompleted(draft.runId(), 10));
+        }
+
+        verifyNoInteractions(shellOutput);
+        assertThat(draftSink.ended.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(draftSink.events)
+            .extracting(WebApiEventDto::type)
+            .containsExactly(
+                "llm.request.started",
+                "llm.response.first_token",
+                "llm.response.completed",
+                "message.delta",
+                "agent.run.completed");
+        assertThat(draftSink.events).allMatch(WebApiEventDto::autonomousDraft);
+        assertThat(draftSink.events.getFirst().payload())
+            .containsEntry("feature", LlmFeature.AUTONOMOUS_BLUESKY);
       }
     }
   }
