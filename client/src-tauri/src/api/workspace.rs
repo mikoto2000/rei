@@ -324,7 +324,7 @@ impl HttpReiClient {
             }
             op @ (WorkspaceOperation::AutonomousDrafts { .. }
             | WorkspaceOperation::AutonomousDraft { .. }
-            | WorkspaceOperation::AutonomousGenerate
+            | WorkspaceOperation::AutonomousGenerate { .. }
             | WorkspaceOperation::AutonomousEdit { .. }
             | WorkspaceOperation::AutonomousRegenerate { .. }
             | WorkspaceOperation::AutonomousPublish { .. }

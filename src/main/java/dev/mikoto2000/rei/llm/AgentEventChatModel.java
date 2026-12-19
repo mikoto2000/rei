@@ -313,9 +313,10 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
 
   /** 用途に応じたモデル利用で用いる観測機能を返す。 */
   private String observedFeature(Prompt prompt) {
+    var purpose = toolContext(prompt).get("rei.modelCallPurpose");
     if (LlmFeature.CHAT.equals(feature)
-        && "context-summary".equals(toolContext(prompt).get("rei.modelCallPurpose")))
-      return "context-summary";
+        && ("context-summary".equals(purpose) || LlmFeature.AGENT_SKILLS.equals(purpose)))
+      return (String) purpose;
     return feature;
   }
 

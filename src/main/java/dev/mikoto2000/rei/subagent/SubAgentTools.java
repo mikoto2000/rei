@@ -38,6 +38,14 @@ public class SubAgentTools {
   private record ChildReconciliation(
       String id, long revision, String operation, String outcome, String evidence) {}
 
+  private dev.mikoto2000.rei.subagent.delegation.DelegationAdministration parentAdmin;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  public void parentAdministration(
+      dev.mikoto2000.rei.subagent.delegation.DelegationAdministration value) {
+    parentAdmin = value;
+  }
+
   private record LocalRequest(String agent, String task, String context) {}
 
   /** 登録台帳。 */
@@ -45,6 +53,18 @@ public class SubAgentTools {
 
   /** 並列。 */
   private ParallelSubAgentDelegator parallel;
+
+  private org.springframework.beans.factory.ObjectProvider<
+          dev.mikoto2000.rei.toolcontract.StandingPlanDispatch>
+      standingPlans;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public void standingPlanDispatch(
+      org.springframework.beans.factory.ObjectProvider<
+              dev.mikoto2000.rei.toolcontract.StandingPlanDispatch>
+          plans) {
+    this.standingPlans = plans;
+  }
 
   /** 自動。 */
   private dev.mikoto2000.rei.chatgpt.PlanDelegationProperties automatic;
@@ -127,7 +147,7 @@ public class SubAgentTools {
   /** 中断した作業を引き継ぐため、補助エージェント関連図を再開する。 */
   @Tool(
       description =
-          "Only for exact current human request: subagent graph resume GRAPH_ID REVISION. Resume remaining children with original budget and current revision; never replay unknown Tool side effects.")
+          "Only for exact current human request: subagent graph resume GRAPH_ID REVISION. Managed DAG v2 only checks history and integrity. For v1, resume remaining children with original budget and current revision; never replay unknown Tool side effects.")
   public SubAgentDagService.Outcome resumeSubAgentGraph(
       String graphId, long revision, ToolContext context) {
     return graph().resume(execution(context), graphId, revision);
@@ -292,6 +312,27 @@ public class SubAgentTools {
     modelId = DelegationArguments.optional(modelId);
     context = DelegationArguments.optional(context);
     expectedOutput = DelegationArguments.optional(expectedOutput);
+    if (toolContext != null
+        && toolContext.getContext().get(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY)
+            instanceof dev.mikoto2000.rei.core.stagnation.RunExecutionContext bound
+        && bound.parentCommands() != null) {
+      var child = bound.parentCommands().childCommand();
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner = bound.runContext();
+      child.verify(owner.runId(), owner.projectId(), owner.conversationId());
+      if ("rei-local".equals(backendId)
+          && parentAdmin != null
+          && context == null
+          && accountRef == null
+          && modelId == null
+          && sourceRefs == null
+          && constraints == null
+          && completionCriteria == null
+          && expectedOutput == null)
+        return parentAdmin.parentLocal(
+            agent, task, owner, bound.sharedLlmReservation(), bound::checkActive, child);
+      if (!"chatgpt-plan".equals(backendId))
+        throw new IllegalArgumentException("Unsupported durable delegation");
+    }
     if (backendId == null || backendId.equals("local")) {
       if (accountRef != null
           || modelId != null
@@ -306,6 +347,25 @@ public class SubAgentTools {
         || context != null)
       throw new IllegalArgumentException("Unsupported backend or implicit external context");
     var run = execution(toolContext);
+    var managed = standingPlans == null ? null : standingPlans.getIfAvailable();
+    if ("chatgpt-plan".equals(backendId) && managed != null && managed.owns(agent)) {
+      if (constraints != null && !constraints.isEmpty()
+          || completionCriteria != null && !completionCriteria.isEmpty())
+        throw new IllegalArgumentException("Standing disclosure requires the exact approved task");
+      return managed.dispatch(
+          run.runContext(),
+          run.sharedLlmReservation(),
+          run::checkActive,
+          new dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.Input(
+              agent,
+              task,
+              accountRef,
+              modelId,
+              sourceRefs == null ? List.of() : sourceRefs,
+              expectedOutput));
+    }
+    if (run.parentCommands() != null)
+      throw new IllegalStateException("No fallback for a durable request");
     var requirements =
         java.util.Map.of(
             "task",

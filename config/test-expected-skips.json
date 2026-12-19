@@ -58,5 +58,10 @@
     "Method": "validatesDownloadedOfficialCsv",
     "Suite": "dev.mikoto2000.rei.temporal.holiday.OfficialHolidayCsvTest",
     "Reason": "System property [holiday.csv] does not exist"
+  },
+  {
+    "Method": "provisionedRuntimeHandshakesWithoutCredentialsOrInference",
+    "Suite": "dev.mikoto2000.rei.copilot.CopilotManagementTest",
+    "Reason": "System property [rei.test.copilot.runtime] does not exist"
   }
 ]

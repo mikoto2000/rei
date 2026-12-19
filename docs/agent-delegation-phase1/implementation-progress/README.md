@@ -1,0 +1,44 @@
+# Phase 2〜4 実装記録
+
+| 工程 | 記録 |
+| --- | --- |
+| 設計準備 | [PR #686 と resume](resume-delta.md) · [R16〜R18](review-r16-r18.md) |
+| Phase 2 | [現行契約と保存境界](phase-02.md) |
+| Phase 3 | [Local の縦方向実装](phase-03.md) |
+| Phase 4 | [v1 設定・管理・CLI と検証](phase-04.md) |
+| 全体 | [統合検証と品質](verification.md) |
+| 利用者向け | [Local SubAgent の操作](../../local-delegation.md) · [同梱 Role の設定例](../../../config/delegation/local-review.yaml) |
+
+[レビュー R19〜R24](review-r19-r24.md)
+
+## Phase 5 の現行差分
+
+[Phase 5 の main 統合記録](phase-05-delta.md) と [外部実行の実装記録](phase-05.md) を参照。
+
+[Phase 5 の継続実装、再検証、製品有効化に残る条件](phase-05-continuation.md)。
+
+[Phase 5 の製品接続・検証結果](phase-05-product.md) · [独立レビュー R33〜R36](review-r33-r36.md)。R33 は Phase 9 の既存環境移行、R34 は Phase 8 の恒常許可設計レビューで扱う。R35・R36 は後続への引き継ぎ。
+
+## Phase 6
+
+固定 Snapshot の [実装](phase-06.md) と [当初の検証](phase-06-verification.md) に続く独立レビューを記録した。 [判断と検証条件](review-r37-r40.md#r37)。
+
+## Phase 7-A
+
+Codex CLI の手動固定資料レビューを追加した。 [製品経路と運用](phase-07-a-codex-cli.md)・[4 Backend の比較と 7-B への引き継ぎ](phase-07-a-backend-sharing.md)・[検証と判定](phase-07-a-verification.md)
+
+7-A レビュー後の stdin と停止・照合の契約、および実環境の未確認事項は [R46〜R50](review-r46-r50.md) を参照。 [今回の検証と個別判定](review-r46-r50-verification.md)
+
+## Phase 10-A〜C
+
+Windows x64 の公式 Runtime 起動と、公式 Java SDK を通す固定 Snapshot 委譲を実装した。運用例と対象別の判定を参照する。 [SDK と Runtime](phase-10-a-sdk-and-runtime.md) · [登録とモデル](phase-10-b-administration.md) · [固定 Snapshot](phase-10-c-fixed-snapshot.md) · [R38](phase-10-backend-sharing.md) · [検証記録](phase-10-a-c-verification.md)
+
+[A〜C 独立レビューの判断と後続工程](review-r41-r45.md)。 [最終検証と個別判定](review-r41-r45-verification.md)。
+
+## Phase 7-B
+
+[Claude Code の製品経路と運用](phase-07-b-claude-code.md)・[R50 の共通化と後続への引き継ぎ](phase-07-b-backend-sharing.md)・[統合・検証・自己レビュー](phase-07-b-verification.md)
+
+[Phase 7 の最終レビュー R51〜R55](review-r51-r55.md)・[回帰と品質ゲート](review-r51-r55-verification.md)
+
+[Phase 8-0 の調査・設計記録](../../agent-delegation-phase8/design-review.md)と[分割計画案](../../agent-delegation-phase8/implementation-roadmap.md)。8-A 以降の実装実績には含めない。

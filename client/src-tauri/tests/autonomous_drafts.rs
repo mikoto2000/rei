@@ -628,19 +628,26 @@ async fn lists_and_manual_generation_use_fixed_global_routes() {
             "/api/v1/autonomous/sources?limit=30",
         ),
         (
-            WorkspaceOperation::AutonomousGenerate,
+            WorkspaceOperation::AutonomousGenerate { web_search: false },
             json!({"status":"DRAFT_CREATED","reason":"generated","draftId":"draft-one","draft":draft("draft-one",1,"新しい本文")}),
             "/api/v1/autonomous/drafts/generate",
         ),
         (
-            WorkspaceOperation::AutonomousGenerate,
+            WorkspaceOperation::AutonomousGenerate { web_search: true },
             json!({"status":"SKIPPED","reason":"disabled","draftId":null,"draft":null}),
             "/api/v1/autonomous/drafts/generate",
         ),
     ] {
+        let web_search = matches!(
+            &op,
+            WorkspaceOperation::AutonomousGenerate { web_search: true }
+        );
         let (api, task, captured) = server(response).await;
         api.workspace(op).await.unwrap();
         assert_eq!(captured.lock().unwrap()[0].1, path);
+        if web_search {
+            assert_eq!(captured.lock().unwrap()[0].2, json!({"webSearch": true}));
+        }
         task.abort();
     }
 }

@@ -172,6 +172,16 @@ interface Commands {
   conversation_continue_new: [{ conversationId: string }, Conversation];
   conversation_delete: [{ conversationId: string }, void];
   conversation_select: [{ conversationId: string }, void];
+  chat_guidance_targets: [{ conversationId: string }, string[]];
+  chat_guidance: [
+    {
+      conversationId: string;
+      runId: string;
+      message: string;
+      automatic?: boolean;
+    },
+    void,
+  ];
   chat_submit: [
     { conversationId: string; message: string; mode?: RunMode },
     Run,

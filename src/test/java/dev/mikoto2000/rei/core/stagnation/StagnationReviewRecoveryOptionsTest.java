@@ -84,7 +84,8 @@ class StagnationReviewRecoveryOptionsTest {
             OpenAiChatOptions.class,
             actual -> {
               assertThat(actual.getToolCallbacks()).containsExactly(required);
-              assertThat(actual.getToolChoice()).isEqualTo(choice.equals("auto") ? "required" : choice);
+              assertThat(actual.getToolChoice())
+                  .isEqualTo(choice.equals("auto") ? "required" : choice);
               assertThat(actual.getModel()).isEqualTo("accepted-model");
               assertThat(actual.getTemperature()).isEqualTo(0.2);
               assertThat(actual.getExtraBody()).containsEntry("enable_thinking", false);
@@ -104,7 +105,9 @@ class StagnationReviewRecoveryOptionsTest {
     when(options.getToolCallbacks()).thenReturn(List.of(required, unrelated)).thenReturn(null);
     when(options.mutate())
         .thenAnswer(invocation ->
-            ToolCallingChatOptions.builder().model("accepted-model").toolContext(configuredContext));
+            ToolCallingChatOptions.builder()
+                .model("accepted-model")
+                .toolContext(configuredContext));
     var prompt = new Prompt("review", options);
 
     var recovered = recovery(model(), prompt, context());
@@ -147,7 +150,12 @@ class StagnationReviewRecoveryOptionsTest {
   private static ToolCallback tool(String name) {
     var callback = mock(ToolCallback.class);
     when(callback.getToolDefinition())
-        .thenReturn(ToolDefinition.builder().name(name).description("review tool").inputSchema("{}").build());
+        .thenReturn(
+            ToolDefinition.builder()
+                .name(name)
+                .description("review tool")
+                .inputSchema("{}")
+                .build());
     return callback;
   }
 }

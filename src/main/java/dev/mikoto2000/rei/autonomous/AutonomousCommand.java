@@ -100,6 +100,9 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
   @Option(names = "--public-use", description = "新規登録する本文を投稿案生成に利用してよいと明示する")
   boolean publicUse;
 
+  @Option(names = "--web-search", description = "generate で今回の投稿案生成に Web 検索を許可する")
+  boolean webSearch;
+
   @Option(names = "--limit", defaultValue = "20", description = "一覧の件数（1～200）")
   int limit;
 
@@ -210,6 +213,8 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
         throw new IllegalArgumentException("--reason is only valid for reject");
       if (text != null && ("publish".equals(action) || "reconcile".equals(action)))
         throw new IllegalArgumentException("Publication uses only the saved draft text");
+      if (webSearch && !"generate".equals(action))
+        throw new IllegalArgumentException("--web-search requires generate");
       if ("publish".equals(action) && id == null) return publishFromMenu(out);
       Object result =
           switch (action) {
@@ -229,7 +234,7 @@ public final class AutonomousCommand implements java.util.concurrent.Callable<In
               yield service == null
                   ? new AutonomousGenerationService.Result(
                       AutonomousGenerationService.Status.SKIPPED, "disabled", null)
-                  : service.manual();
+                  : webSearch ? service.manual(true) : service.manual();
             }
             case "sources" -> sources.list(limit);
             case "drafts" -> drafts.list(limit);

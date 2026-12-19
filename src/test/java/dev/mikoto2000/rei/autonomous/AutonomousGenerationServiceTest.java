@@ -67,6 +67,18 @@ class AutonomousGenerationServiceTest {
   }
 
   @Test
+  void scheduledOpportunityUsesScheduledGenerator() {
+    var generator = mock(AutonomousPostGenerator.class);
+    when(generator.generateScheduled(List.of()))
+        .thenReturn("{\"decision\":\"SKIP\",\"reason\":\"話題なし\"}");
+
+    var result = service(generator).consider("scheduled-one", AutonomousDraft.Trigger.SCHEDULED);
+
+    assertThat(result.status()).isEqualTo(AutonomousGenerationService.Status.SKIPPED);
+    assertThat(result.reason()).isEqualTo("話題なし");
+  }
+
+  @Test
   void manualOpportunityPersistsOnlyAnUnapprovedDraftAndUsesOnlyPermittedSources() {
     sources.register("PRIVATE_TOPIC", false, "private-actor");
     var permitted = sources.register("PUBLIC_TOPIC", true, "private-actor");

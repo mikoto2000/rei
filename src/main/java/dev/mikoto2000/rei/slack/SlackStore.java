@@ -251,6 +251,20 @@ public final class SlackStore {
     });
   }
 
+  /** Check whether guidance for this Session belongs to a Slack thread. */
+  public boolean ownsSession(String project, String session) {
+    return tx(c -> {
+      try (var s =
+          c.prepareStatement("SELECT 1 FROM slack_threads WHERE project=? AND session=? LIMIT 1")) {
+        s.setString(1, project);
+        s.setString(2, session);
+        try (var r = s.executeQuery()) {
+          return r.next();
+        }
+      }
+    });
+  }
+
   /** Slackとの連携で用いる対象会話を返す。 */
   public Optional<SlackMessage> forSession(String project, String session) {
     return tx(c -> {

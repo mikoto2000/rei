@@ -200,6 +200,7 @@ public final class PlanAppServerClient implements PlanInference {
       if (stop.getAsBoolean()) throw ChatGptException.of(CANCELLED);
       var remaining = Duration.ofNanos(Math.max(1, deadline - System.nanoTime()));
       if (System.nanoTime() >= deadline) throw ChatGptException.of(TIMEOUT);
+      accounts.requireAppOwner(lease, false);
       var started = launcher.start(lease.tokens(), remaining, stop);
       var result =
           new PlanAppServerRpc(launcher.version(), launcher.platform())
@@ -244,19 +245,27 @@ public final class PlanAppServerClient implements PlanInference {
       var trace = result.trace();
       for (String value :
           List.of(Objects.toString(trace.threadId(), ""), Objects.toString(trace.turnId(), "")))
-        if (value.contains(lease.tokens().accessToken())
-            || !CredentialRedactor.redact(value).equals(value)) throw ChatGptException.of(PROTOCOL);
+        requireSafeId(value, lease.tokens());
       traces.set(trace);
-      if (result.result().text().contains(lease.tokens().accessToken())
-          || dev.mikoto2000.rei.subagent.ExternalDelegationContentGuard.hasUnmaskedCredentials(
-              result.result().text()))
-        return new PlanSseAssembler.Result(
-            PlanSseAssembler.State.FAILED,
-            "",
-            result.result().totalTokens(),
-            result.result().responseId(),
-            PERMISSION_DENIED);
-      return result.result();
+      return safeResult(result.result(), lease.tokens());
     }
+  }
+
+  static void requireSafeId(String value, TokenSet tokens) {
+    if (value.contains(tokens.accessToken()) || !CredentialRedactor.redact(value).equals(value))
+      throw ChatGptException.of(PROTOCOL);
+  }
+
+  static PlanSseAssembler.Result safeResult(PlanSseAssembler.Result result, TokenSet tokens) {
+    if (result.text().contains(tokens.accessToken())
+        || dev.mikoto2000.rei.subagent.ExternalDelegationContentGuard.hasUnmaskedCredentials(
+            result.text()))
+      return new PlanSseAssembler.Result(
+          PlanSseAssembler.State.FAILED,
+          "",
+          result.totalTokens(),
+          result.responseId(),
+          PERMISSION_DENIED);
+    return result;
   }
 }

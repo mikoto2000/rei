@@ -320,6 +320,33 @@ public final class PlanOAuth {
     });
   }
 
+  PlanClient.AccountBinding delegationBinding(String account) {
+    if (loggingOut(account)) throw ChatGptException.of(AUTH_REQUIRED);
+    return store.locked(s -> {
+      var saved = s.load(account);
+      if (saved == null
+          || saved.accessToken() == null
+          || saved.registrationId() == null
+          || !saved.scopes().contains("chatgpt.tokens.use.direct")
+          || loggingOut(account)) throw ChatGptException.of(AUTH_REQUIRED);
+      return new PlanClient.AccountBinding(saved.registrationId(), delegationScope(saved));
+    });
+  }
+
+  static String delegationScope(TokenSet saved) {
+    if (saved.subject() == null || saved.subject().isBlank())
+      throw ChatGptException.of(AUTH_INVALID);
+    try {
+      var sha = java.security.MessageDigest.getInstance("SHA-256");
+      return "plan-"
+          + java.util.HexFormat.of()
+              .formatHex(
+                  sha.digest(saved.subject().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (java.security.NoSuchAlgorithmException unavailable) {
+      throw new IllegalStateException("SHA-256 unavailable", unavailable);
+    }
+  }
+
   /** ChatGPTとの連携で用いるアクセスを返す。 */
   public TokenSet access(String account) {
     return access(account, null);

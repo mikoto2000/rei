@@ -7,6 +7,7 @@ import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.durable.DurableTaskStore;
 import dev.mikoto2000.rei.review.ReviewCoverageLedger;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -40,6 +41,42 @@ class ToolDiscoveryStoreTest {
         s,
         b.getBeanProvider(ReviewCoverageLedger.class),
         b.getBeanProvider(DurableTaskStore.class));
+  }
+
+  @Test
+  @org.junit.jupiter.api.Tag("integration")
+  void reviewRetentionDropsStaleReferencesButKeepsAnOwnedActiveTask() throws Exception {
+    var data = dir.resolve("data");
+    try (var gate = new dev.mikoto2000.rei.storage.StorageMigrationCoordinator(data)) {
+      gate.prepare();
+    }
+    var database = new dev.mikoto2000.rei.storage.StorageDatabase(data);
+    var tasks =
+        new DurableTaskStore(
+            new DurableTaskStore.Access() {
+              @Override
+              public <T> T run(boolean write, DurableTaskStore.Work<T> work) {
+                return write ? database.transaction(work::run) : database.read(work::run);
+              }
+            });
+    var beans = new DefaultListableBeanFactory();
+    beans.registerSingleton("durableTasks", tasks);
+    var discovery =
+        new ToolDiscoveryStore(
+            source(),
+            beans.getBeanProvider(ReviewCoverageLedger.class),
+            beans.getBeanProvider(DurableTaskStore.class));
+    var owner = owner("resumed");
+    var scope = new DurableTaskStore.Scope("project", "session", dir.toString());
+    var foreign = new DurableTaskStore.Scope("project", "other-session", dir.toString());
+    var active = tasks.begin(scope, null, "WORKTREE", "", List.of(), 100, 1024);
+    var inaccessible = tasks.begin(foreign, null, "WORKTREE", "", List.of(), 100, 1024);
+
+    assertThat(discovery.required(owner, "review-durable", "stale-checkpoint-id")).isFalse();
+    assertThat(discovery.required(owner, "review-durable", inaccessible.id())).isFalse();
+    assertThat(discovery.required(owner, "review-durable", active.id())).isTrue();
+    assertThatThrownBy(() -> tasks.status(scope, inaccessible.id()))
+        .hasMessage("TASK_ACCESS_DENIED");
   }
 
   @Test

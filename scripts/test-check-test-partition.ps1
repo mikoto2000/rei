@@ -14,7 +14,11 @@ function Check {
     & "$PSScriptRoot/check-test-partition.ps1" -Fast "$probe/fast" -Integration "$probe/integration" -Full "$probe/full" -Before "$probe/before" -ExpectedSkips "$probe/skips.json" -Output "$probe/result.json"
 }
 function Check-Shards {
-    & "$PSScriptRoot/check-test-partition.ps1" -ShardA "$probe/fast" -ShardB "$probe/integration" -ShardList "$probe/shard-a.txt" -ExpectedSkips "$probe/skips.json"
+    $split = @{}
+    if (Test-Path -LiteralPath "$probe/shard-c.txt") {
+        $split = @{ShardC="$probe/full"; ShardCList="$probe/shard-c.txt"}
+    }
+    & "$PSScriptRoot/check-test-partition.ps1" @split -ShardA "$probe/fast" -ShardB "$probe/integration" -ShardList "$probe/shard-a.txt" -ExpectedSkips "$probe/skips.json"
 }
 function Reject($description) {
     $failed=$false
@@ -75,8 +79,32 @@ try {
     Reject-Shards 'Duplicate shard A class:'
     'Fixture.java' | Set-Content "$probe/shard-a.txt"
     Suite fast @($a,$skip.Replace('unavailable','changed')); Reject-Shards 'Unexpected skip:'
-    Suite fast @($a); Reject-Shards 'Expected skip is missing from both shards:'
+    Suite fast @($a); Reject-Shards 'Expected skip is missing from all shards:'
     Suite fast @($a,'<testcase name="optional"/>'); Reject-Shards 'Expected skip ran:'
+    # Run one of the original A classes separately. Its expected skip must still count.
+    Reset
+    Suite integration @($b) -name OtherFixture
+    Suite fast @($a) -name SmallFixture
+    Suite full @($b,$skip)
+    'SmallFixture.java','Fixture.java' | Set-Content "$probe/shard-a.txt"
+    'Fixture.java' | Set-Content "$probe/shard-c.txt"
+    $verified = Check-Shards
+    Assert ($verified -match 'shard A=1, shard B=1, shard C=2, total=4') 'All physical jobs must contribute'
+    Suite full @($b) -name SmallFixture
+    Reject-Shards 'Shard C class coverage differs.'
+    Suite full @($b,$skip)
+    Suite fast @($a)
+    Reject-Shards 'Shard A ran a class assigned to shard C:'
+    Suite fast @($a) -name SmallFixture
+    Suite integration @($a)
+    Reject-Shards 'Shard B ran a class assigned to shard A:'
+    Suite integration @($b) -name OtherFixture
+    Suite full @($b,$skip.Replace('unavailable','changed'))
+    Reject-Shards 'Unexpected skip:'
+    Suite full @($b)
+    Reject-Shards 'Expected skip is missing'
+    'SmallFixture.java' | Set-Content "$probe/shard-a.txt"
+    Reject-Shards 'Shard C must be a subset'
     Write-Output 'PASS: partition union/disjointness, parameters/dynamic IDs, baseline retention, expected/unexpected skips, failures/errors, duplicates'
 } finally {
     $resolved = [IO.Path]::GetFullPath($probe)

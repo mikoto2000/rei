@@ -17,6 +17,30 @@ class DotMigrationTest {
   /** 保存や復元を既存データから独立して検証するための一時ディレクトリ。 */
   @TempDir Path root;
 
+  @Test
+  void oldConnectionCannotModifyRequestsOrForgeAHostSubmission() throws Exception {
+    try (var gate = new StorageMigrationCoordinator(root)) {
+      gate.prepare();
+    }
+    try (var c = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("storage.db"));
+        var s = c.createStatement()) {
+      for (String table :
+          java.util.List.of(
+              "dot_requests",
+              "dot_receipts",
+              "dot_resume_intents",
+              "dot_audit",
+              "dot_members",
+              "delegation_parent_admissions")) {
+        assertThrows(java.sql.SQLException.class, () -> s.execute("DELETE FROM " + table), table);
+      }
+      s.execute("DROP TRIGGER dot_writer_dot_requests_UPDATE");
+    }
+    try (var gate = new StorageMigrationCoordinator(root)) {
+      assertThrows(Exception.class, gate::prepare);
+    }
+  }
+
   /** {@code versionSeven} の条件を再現するため、検証用の操作や状態を扱う。 */
   void versionSeven() throws Exception {
     try (var gate = new StorageMigrationCoordinator(root)) {
