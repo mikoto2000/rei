@@ -1,0 +1,125 @@
+package dev.mikoto2000.rei.storage;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
+
+/** Local-only inventory. Old files remain immutable; their cursors never become new cursors. */
+final class ContextSelectionMigration {
+  private ContextSelectionMigration() {}
+
+  static void apply(Connection db, Path root) throws IOException, SQLException, java.security.NoSuchAlgorithmException {
+    try (var sql = db.createStatement()) {
+      sql.execute("CREATE TABLE IF NOT EXISTS context_selections(scope TEXT PRIMARY KEY,revision INTEGER NOT NULL,through_sequence INTEGER NOT NULL,record TEXT NOT NULL)");
+      sql.execute("CREATE TABLE IF NOT EXISTS context_selection_legacy(path TEXT PRIMARY KEY,sha256 TEXT NOT NULL,legacy_through INTEGER NOT NULL,scope TEXT,status TEXT NOT NULL)");
+    }
+    var known = new HashSet<String>();
+    try (var sql = db.createStatement(); var rows = sql.executeQuery("SELECT session_id FROM sessions")) {
+      while (rows.next()) known.add(rows.getString(1));
+    }
+    discoverLogs(root.resolve("conversations"), known);
+    Path projects = root.resolve("projects");
+    if (Files.isDirectory(projects, LinkOption.NOFOLLOW_LINKS)) {
+      try (var dirs = Files.newDirectoryStream(projects)) {
+        for (Path dir : dirs) {
+          StorageBackup.requireSafePath(dir);
+          UUID.fromString(dir.getFileName().toString());
+          discoverLogs(dir.resolve("conversations"), known);
+        }
+      }
+    }
+    var keys = new HashSet<>(known);
+    for (String conversation : known) {
+      keys.add(conversation + "/log");
+      String project = dev.mikoto2000.rei.conversation.SqliteConversationTurnStore.scope(conversation);
+      String key = dev.mikoto2000.rei.conversation.SqliteConversationTurnStore.key(conversation);
+      try (var query = db.prepareStatement("SELECT run_id,status FROM turns WHERE project_id=? AND conversation_key=? ORDER BY ordinal")) {
+        query.setString(1, project); query.setString(2, key);
+        try (var rows = query.executeQuery()) {
+          while (rows.next()) {
+            String run = rows.getString(1);
+            keys.add(conversation + "/run/" + run);
+            if (Set.of("FAILED", "CANCELLED").contains(rows.getString(2))) {
+              keys.add(dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(conversation, run));
+              keys.add(dev.mikoto2000.rei.context.CancelledTaskHistory.summaryKey(conversation + "/log", run));
+            }
+          }
+        }
+      }
+    }
+    inventory(db, root, root.resolve("state/context/summaries"), keys);
+    if (Files.isDirectory(projects, LinkOption.NOFOLLOW_LINKS)) {
+      try (var dirs = Files.newDirectoryStream(projects)) {
+        for (Path dir : dirs) inventory(db, root, dir.resolve("state/context/summaries"), keys);
+      }
+    }
+    verify(db);
+  }
+
+  private static void discoverLogs(Path directory, Set<String> known) throws IOException {
+    StorageBackup.requireSafePath(directory);
+    if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return;
+    try (var files = Files.newDirectoryStream(directory, "*.jsonl")) {
+      for (Path file : files) {
+        StorageBackup.requireSafePath(file);
+        try (var lines = Files.newBufferedReader(file)) {
+          String line;
+          while ((line = lines.readLine()) != null) {
+            if (line.isBlank()) continue;
+            // Parse only the identity; never interpret displayed text as a protocol payload.
+            var row = StorageDatabase.JSON.readTree(line);
+            if (row.path("conversationId").isTextual()) known.add(row.path("conversationId").textValue());
+          }
+        }
+      }
+    }
+  }
+
+  private static void inventory(Connection db, Path root, Path directory, Set<String> keys)
+      throws IOException, SQLException, java.security.NoSuchAlgorithmException {
+    StorageBackup.requireSafePath(directory);
+    if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return;
+    try (var files = Files.newDirectoryStream(directory, "*.json")) {
+      for (Path file : files) {
+        StorageBackup.requireSafePath(file);
+        String relative = root.relativize(file).toString().replace('\\', '/');
+        String matched = null;
+        for (String key : keys) {
+          String project = dev.mikoto2000.rei.core.project.ProjectStorage.projectId(key);
+          Path parent = (project == null ? root : root.resolve("projects").resolve(project)).resolve("state/context/summaries");
+          String hash = UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+          if (directory.equals(parent) && file.getFileName().toString().equals(hash + ".json")) {
+            if (matched != null && !matched.equals(key)) throw new IOException("Ambiguous legacy context identity");
+            matched = key;
+          }
+        }
+        long through = 0;
+        String status = matched == null ? "UNRESOLVED" : "PENDING";
+        try {
+          var row = StorageDatabase.JSON.readTree(Files.readString(file));
+          var cursor = row.get("throughSequence");
+          if (cursor == null || !cursor.isIntegralNumber() || !cursor.canConvertToLong() || cursor.longValue() < 0) status = "BLOCKED";
+          else through = cursor.longValue();
+        } catch (IOException malformed) { status = "BLOCKED"; }
+        try (var insert = db.prepareStatement("INSERT OR IGNORE INTO context_selection_legacy VALUES(?,?,?,?,?)")) {
+          insert.setString(1, relative); insert.setString(2, StorageBackup.hash(file));
+          insert.setLong(3, through); insert.setString(4, matched); insert.setString(5, status);
+          insert.executeUpdate();
+        }
+      }
+    }
+  }
+
+  static void verify(Connection db) throws SQLException {
+    try (var sql = db.createStatement()) {
+      sql.executeQuery("SELECT scope,revision,through_sequence,record FROM context_selections LIMIT 0").close();
+      sql.executeQuery("SELECT path,sha256,legacy_through,scope,status FROM context_selection_legacy LIMIT 0").close();
+    }
+  }
+}
