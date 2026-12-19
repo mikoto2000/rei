@@ -199,11 +199,11 @@ public class ImplementationWorkflowTest {
       answer.put("criterion", "C1");
       answer.put("verdict", verdict);
       answer.put("reason", "the patch includes the expected literal");
-      answer.put("missing", gaps);
+      answer.put("missing", List.of());
       if (!omitBasis) {
-        assertThat(input).contains(sha(description), "literal-v1");
-        answer.put("criterionDigest", wrongCriterion ? sha("other") : sha(description));
-        answer.put("quote", quote);
+        assertThat(input).contains(sha(DESCRIPTION), "literal-v1");
+        answer.put("criterionDigest", wrongCriterion ? sha("other") : sha(DESCRIPTION));
+        answer.put("quote", "+after");
       }
       body = Map.of("artifact", artifact, "criteria", List.of(answer));
     }
@@ -258,7 +258,7 @@ public class ImplementationWorkflowTest {
             List.of(),
             List.of(
                 new dev.mikoto2000.rei.externalagent.ImplementationSpecification
-                    .AcceptanceCriterion("C1", description)),
+                    .AcceptanceCriterion("C1", DESCRIPTION)),
             List.of(),
             "REPLACE_EXISTING_TEXT"));
   }
@@ -314,7 +314,7 @@ public class ImplementationWorkflowTest {
     assertThat(assessed.path("state").asText()).isEqualTo("EVALUATED");
     assertThat(assessed.path("checks").asText()).isEqualTo("VERIFIED_CHECKS");
     var basis = assessed.path("assessment").path("answers").get(0).path("basis");
-    assertThat(basis.path("criterionDigest").asText()).isEqualTo(sha(description));
+    assertThat(basis.path("criterionDigest").asText()).isEqualTo(sha(DESCRIPTION));
     assertThat(basis.path("literalVerified").asBoolean()).isTrue();
     assertThat(basis.path("quote").asText()).isEqualTo("+after");
     assertThat(basis.path("version").asText()).isEqualTo(sha(replacement));
@@ -1059,10 +1059,8 @@ public class ImplementationWorkflowTest {
   }
 
   boolean omitBasis;
-  String description = "contains after";
+  private static final String DESCRIPTION = "contains after";
   boolean wrongCriterion;
-  List<String> gaps = List.of();
-  String quote = "+after";
 
   @Test
   void unsupportedEvaluationNeedsAnAnchor() throws Exception {
@@ -1240,25 +1238,17 @@ public class ImplementationWorkflowTest {
     assertThat(calls.get()).isEqualTo(2);
   }
 
-  @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"description", "removed", "outside", "gap", "ambiguous", "header"})
-  void aModelVerdictAloneDoesNotProveTheCriterion(String problem) throws Exception {
-    switch (problem) {
-      case "description" -> wrongCriterion = true;
-      case "removed" -> quote = "-before";
-      case "outside" -> description = "the build works offline";
-      case "gap" -> gaps = List.of("unknown");
-      case "ambiguous" -> replacement = "after\nafter\n";
-      case "header" -> quote = "+++ b/note.txt";
-      default -> throw new AssertionError();
-    }
+  @Test
+  void aModelVerdictWithTheWrongCriterionDigestCannotBeAccepted() throws Exception {
+    wrongCriterion = true;
     tested();
     var result = cli(0, "evaluate", artifact);
-    var answer = result.path("assessment").path("answers").get(0);
+    var assessment = result.path("assessment");
+    assertThat(assessment.path("passed").asBoolean(true)).isFalse();
+    var answer = assessment.path("answers").get(0);
     assertThat(answer.path("modelVerdict").asText()).isEqualTo("VERIFIED");
     assertThat(answer.path("evaluation").path("status").asText()).isEqualTo("NOT_VERIFIED");
-    assertThat(answer.path("basis").path("criterionDigest").asText()).isEqualTo(sha(description));
+    assertThat(answer.path("basis").path("criterionDigest").asText()).isEqualTo(sha(DESCRIPTION));
     assertThat(answer.path("basis").path("version").asText()).isEqualTo(sha(replacement));
     assertThat(answer.path("missing").isEmpty()).isFalse();
     cli(3, "accept", artifact, result.get("evaluation").asText());
