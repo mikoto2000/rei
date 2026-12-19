@@ -4,6 +4,7 @@ import dev.mikoto2000.rei.context.RunCancellationStatus;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventPublisher;
 import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
+import dev.mikoto2000.rei.modeloptions.ResponsesConfigurationException;
 import io.micrometer.observation.ObservationRegistry;
 import java.util.Map;
 import java.util.Optional;
@@ -378,16 +379,21 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
    */
   public AuxiliaryChatRequest scoringRequest(
       String feature, org.springframework.ai.model.tool.ToolCallingChatOptions parent) {
-    var inherited = inheritedChatRequest(feature, parent, true);
-    if (inherited == null && !LlmFeature.CHAT.equals(feature)) {
+    var server = resolvedServer(feature);
+    boolean dedicatedFeature = !LlmFeature.CHAT.equals(feature);
+    boolean explicitDedicatedResponses =
+        dedicatedFeature && server != null && server.getApi() == LlmApiType.RESPONSES;
+    var inherited = explicitDedicatedResponses ? null : inheritedChatRequest(feature, parent, true);
+    if (inherited == null && dedicatedFeature) {
       var dedicated =
           dedicatedScoringRoutes.computeIfAbsent(
-              feature, name -> Optional.ofNullable(dedicatedScoringRoute(name)));
+              feature, name -> Optional.ofNullable(dedicatedScoringRoute(name, server)));
       if (dedicated.isPresent()) {
         var route = dedicated.get();
         return scoringRequest(
             route.model(), route.model().getOptions(), route.endpoint(), route.none());
       }
+      if (explicitDedicatedResponses) throw ResponsesConfigurationException.forImportanceScoring();
     }
     var model = inherited == null ? chatModel(feature) : inherited.model();
     var options =
@@ -410,21 +416,18 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
           connection.endpoint().equals(endpoint)
               && connection.capabilities().get(LlmEndpointCapabilities.Capability.REASONING_NONE)
                   == LlmEndpointCapabilities.Support.SUPPORTED;
-    } else {
-      var server = resolvedServer(feature);
-      if (server != null && java.util.Objects.equals(server.getModel(), options.getModel())) {
-        none =
-            LlmEndpointCapabilities.resolve(
-                        server,
-                        LlmProvider.OPENAI_API,
-                        endpoint.apiType(),
-                        defaultMaxTools,
-                        feature,
-                        false)
-                    .effective()
-                    .get(LlmEndpointCapabilities.Capability.REASONING_NONE)
-                == LlmEndpointCapabilities.Support.SUPPORTED;
-      }
+    } else if (server != null && java.util.Objects.equals(server.getModel(), options.getModel())) {
+      none =
+          LlmEndpointCapabilities.resolve(
+                      server,
+                      LlmProvider.OPENAI_API,
+                      endpoint.apiType(),
+                      defaultMaxTools,
+                      feature,
+                      false)
+                  .effective()
+                  .get(LlmEndpointCapabilities.Capability.REASONING_NONE)
+              == LlmEndpointCapabilities.Support.SUPPORTED;
     }
     return scoringRequest(model, options, endpoint, none);
   }
@@ -451,12 +454,13 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
   private record DedicatedScoringRoute(
       ResponsesAdapter model, ResolvedLlmEndpoint endpoint, boolean none) {}
 
-  private DedicatedScoringRoute dedicatedScoringRoute(String feature) {
-    var source = resolvedServer(feature);
+  private DedicatedScoringRoute dedicatedScoringRoute(String feature, LlmProperties.Server source) {
     if (source == null
-        || source.getApi() == LlmApiType.RESPONSES
         || source.getReasoningReplay() == null
         || !RunLlmConnectionFactory.declaresResponses(source.getServerCapabilities())) return null;
+    boolean explicitModel = source.getModel() != null && !source.getModel().isBlank();
+    if (source.getApi() == LlmApiType.RESPONSES && (!source.hasCustomServer() || !explicitModel))
+      return null;
     String model = model(source, null);
     var declarations = model == null ? null : source.getModelCapabilitiesByName().get(model);
     if (declarations == null && java.util.Objects.equals(model, source.getModel()))
@@ -466,8 +470,7 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
 
     var route = source.copy();
     if (!route.hasCustomServer()) {
-      if (source.getModel() == null
-          || source.getModel().isBlank()
+      if (!explicitModel
           || LlmFeature.VOICE_CORRECTION.equals(feature)
           || !(defaultChatModel instanceof OpenAiChatModel openAi)
           || !canUseDefaultScoringConnection(openAi.getOptions())) return null;
@@ -487,8 +490,7 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
           || route.getAccountRef() != null
           || auth != LlmAuthentication.API_KEY && auth != LlmAuthentication.LEGACY) return null;
       ResponsesProductionPolicy.requireScoringConfiguration(route, endpoint, feature);
-    } catch (dev.mikoto2000.rei.modeloptions.ResponsesConfigurationException
-        | IllegalArgumentException unsupported) {
+    } catch (ResponsesConfigurationException | IllegalArgumentException unsupported) {
       return null;
     }
     boolean none =

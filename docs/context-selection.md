@@ -82,9 +82,12 @@ limits plus conservative token estimates, not a discovered provider tokenizer/wi
 A dedicated feature keeps its effective connection, credential and model. It can
 select Responses for scoring when both declarations support it and the connection
 satisfies the strict production OpenAI endpoint policy. For a model-only feature,
-the effective default connection must be verifiable under that policy. Otherwise
-the existing API is used. A failure never triggers route exploration or another
-send. Ordinary chat options and binding checks are unchanged.
+the effective default connection must be verifiable under that policy before
+switching from Chat Completions. A dedicated feature that explicitly requests
+Responses must supply its own endpoint and model and pass the same scoring checks.
+An ineligible Chat Completions feature keeps its configured API. An ineligible
+explicit Responses feature fails before sending. A failed request never triggers
+route exploration or another send. Ordinary chat options and binding checks are unchanged.
 
 For accepted ChatGPT Plan connections, `max_output_tokens` remains absent because that
 API does not support it. Logical generation reservation still bounds page input against

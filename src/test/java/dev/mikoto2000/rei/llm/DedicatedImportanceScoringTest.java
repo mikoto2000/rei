@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import dev.mikoto2000.rei.modeloptions.ModelOptions;
+import dev.mikoto2000.rei.modeloptions.ResponsesConfigurationException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -57,19 +58,76 @@ class DedicatedImportanceScoringTest {
 
   @ParameterizedTest
   @CsvSource({
-    "supported,200,false",
-    "unsupported,200,false",
-    "unknown,200,false",
-    "supported,503,false",
-    "supported,200,true"
+    "server-capabilities.responses,unsupported",
+    "model-capabilities.responses,unknown",
+    "base-url,https://responses.invalid/v1",
+    "base-url,''",
+    "model,''",
+    "api-key,dummy-key",
+    "authentication,none",
+    "fallback-to-default,true"
+  })
+  void explicitlyConfiguredResponsesMustPassTheScoringGate(String field, String value) {
+    var changes =
+        new java.util.HashMap<>(
+            Map.of(
+                "api", "RESPONSES",
+                "api-key", KEY,
+                "model", MODEL,
+                "server-capabilities.responses", "supported",
+                "model-capabilities.responses", "supported"));
+    changes.put(field, value);
+    var settings = ResponsesProductionGateTest.properties(FEATURE, changes);
+    var provider =
+        LlmModelProvider.forResponsesProductionTransport(
+            mock(ChatModel.class),
+            settings,
+            List.of(http ->
+                http.interceptor(chain -> {
+                  throw new AssertionError("An ineligible scoring route must not send a request");
+                })));
+    assertThatThrownBy(() -> provider.scoringRequest(FEATURE, null))
+        .isInstanceOf(ResponsesConfigurationException.class)
+        .hasMessageContaining("summary-model-feature")
+        .hasMessageContaining("responses（supported）")
+        .hasMessageNotContaining(KEY);
+  }
+
+  @org.junit.jupiter.api.Test
+  void ordinaryPlannerPermissionCannotBypassTheDedicatedScoringGate() {
+    var feature = LlmFeature.OUTPUT_LIMIT_PLANNER;
+    var settings =
+        ResponsesProductionGateTest.properties(
+            feature,
+            Map.of(
+                "server-capabilities.responses", "supported",
+                "model-capabilities.responses", "unknown"));
+    var provider = new LlmModelProvider(mock(ChatModel.class), settings);
+    assertThat(provider.requestOptions(feature, null, false))
+        .isInstanceOf(OpenAiResponsesChatOptions.class);
+    assertThatThrownBy(() -> provider.scoringRequest(feature, null))
+        .isInstanceOf(ResponsesConfigurationException.class);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "CHAT_COMPLETIONS,supported,200,false",
+    "CHAT_COMPLETIONS,unsupported,200,false",
+    "CHAT_COMPLETIONS,unknown,200,false",
+    "CHAT_COMPLETIONS,supported,503,false",
+    "CHAT_COMPLETIONS,supported,200,true",
+    "RESPONSES,supported,200,false",
+    "RESPONSES,unsupported,200,false",
+    "RESPONSES,unknown,200,false",
+    "RESPONSES,supported,503,false"
   })
   void selectsResponsesForTheDedicatedConfigurationBeforeSending(
-      String reasoning, int status, boolean modelOnly) throws Exception {
+      LlmApiType api, String reasoning, int status, boolean modelOnly) throws Exception {
     var changes =
         new java.util.HashMap<>(
             Map.of(
                 "api",
-                "CHAT_COMPLETIONS",
+                api.name(),
                 "api-key",
                 KEY,
                 "model",
@@ -146,7 +204,12 @@ class DedicatedImportanceScoringTest {
     var scoring = provider.scoringRequest(FEATURE, parent);
     // Check the route before dispatch so a regression cannot reach the external fixture hostname.
     assertThat(scoring.options()).isInstanceOf(OpenAiResponsesChatOptions.class);
-    assertThat(provider.requestOptions(FEATURE, null, false)).isInstanceOf(OpenAiChatOptions.class);
+    if (api == LlmApiType.RESPONSES)
+      assertThatThrownBy(() -> provider.chatModel(FEATURE))
+          .isInstanceOf(ResponsesConfigurationException.class);
+    else
+      assertThat(provider.requestOptions(FEATURE, null, false))
+          .isInstanceOf(OpenAiChatOptions.class);
     assertThat(wire).isEmpty();
     assertThatThrownBy(() -> scoring.model().call(new Prompt("without scoring authority")))
         .isInstanceOf(IllegalArgumentException.class);
@@ -182,8 +245,8 @@ class DedicatedImportanceScoringTest {
     verify(fallback, never()).call(any(Prompt.class));
     verify(fallback, never()).stream(any(Prompt.class));
     System.out.printf(
-        "dedicated scoring status=%d modelOnly=%b sends=%d url=%s body=%s%n",
-        status, modelOnly, wire.size(), request.url(), body);
+        "dedicated scoring configuredApi=%s status=%d modelOnly=%b sends=%d url=%s body=%s%n",
+        api, status, modelOnly, wire.size(), request.url(), body);
     if (status == 200) {
       provider
           .chatModel(LlmFeature.CHAT)
