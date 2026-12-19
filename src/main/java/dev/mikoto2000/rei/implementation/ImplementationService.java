@@ -18,6 +18,7 @@ import dev.mikoto2000.rei.fixedreview.ReviewService;
 import dev.mikoto2000.rei.implementation.ImplementationHistory.History;
 import dev.mikoto2000.rei.implementation.ImplementationHistory.Turn;
 import dev.mikoto2000.rei.implementation.ImplementationHost.Registration;
+import dev.mikoto2000.rei.storage.ImplementationLifetime.State;
 import dev.mikoto2000.rei.storage.ImplementationLifetime.StopStage;
 import dev.mikoto2000.rei.storage.ParentBoot;
 import dev.mikoto2000.rei.storage.StorageDatabase;
@@ -143,7 +144,7 @@ public final class ImplementationService {
                 && (h == null || saved.previous().equals(h.previous())));
         h = latest == revision ? saved : saved.through(revision);
         if (!host.permits(owner, op)) {
-          if (!Set.of("status", "reconcile").contains(op)) observe(false);
+          if (!Set.of("status", "reconcile").contains(op)) throw revoke();
           throw new Failure(3);
         }
         return operation.get();
@@ -288,19 +289,26 @@ public final class ImplementationService {
           || boot.implementationStopStage(key, StopStage.OPEN) != StopStage.OPEN;
     }
 
+    private State lifetime(boolean authorized) {
+      return boot.implementationLifetime()
+          .observe(
+              generation(),
+              h.event("REQUESTED").image(),
+              request().host().expires(),
+              history.clock,
+              ticks,
+              authorized);
+    }
+
+    private Failure revoke() {
+      lifetime(false);
+      return new Failure(3);
+    }
+
     void observe(boolean authorized) {
-      var state =
-          boot.implementationLifetime()
-              .observe(
-                  generation(),
-                  h.event("REQUESTED").image(),
-                  request().host().expires(),
-                  history.clock,
-                  ticks,
-                  authorized);
-      allowed(
-          authorized && state != dev.mikoto2000.rei.storage.ImplementationLifetime.State.EXPIRED);
-      same(state == dev.mikoto2000.rei.storage.ImplementationLifetime.State.CURRENT);
+      var state = lifetime(authorized);
+      allowed(authorized && state != State.EXPIRED);
+      same(state == State.CURRENT);
     }
 
     void live() {
@@ -329,8 +337,7 @@ public final class ImplementationService {
       try {
         local.checkActor(actor);
       } catch (RuntimeException lost) {
-        observe(false);
-        throw lost;
+        throw revoke();
       }
     }
 
@@ -368,8 +375,7 @@ public final class ImplementationService {
       try {
         config = admin.safetyRevision(true);
       } catch (RuntimeException invalid) {
-        observe(false);
-        throw invalid;
+        throw revoke();
       }
       observe(config.equals(r.host().author().binding().revision()));
       if (r.from() != null) {
