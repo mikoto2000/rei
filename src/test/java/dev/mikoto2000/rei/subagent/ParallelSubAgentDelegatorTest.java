@@ -433,4 +433,82 @@ class ParallelSubAgentDelegatorTest {
       }
     }
   }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"failure", "timeout", "reject"})
+  void managedWorkerIgnoringInterruptMustObserveFenceBeforeAnyCancellation(String reason)
+      throws Exception {
+    var started = new CountDownLatch(1);
+    var finished = new CountDownLatch(1);
+    var closed = new java.util.concurrent.atomic.AtomicBoolean();
+    var late = new AtomicInteger();
+    var worker = mock(DagDelegation.class);
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              closed.set(true);
+              return null;
+            })
+        .when(worker)
+        .stop();
+    when(worker.dispatch(any(), any()))
+        .thenAnswer(invocation -> {
+          ParallelSubAgentDelegator.Request request = invocation.getArgument(0);
+          if (!request.id().equals("item-0")) {
+            assertTrue(started.await(4, TimeUnit.SECONDS));
+            throw new IllegalStateException("sibling failed");
+          }
+          started.countDown();
+          try {
+            if (new CountDownLatch(1).await(10, TimeUnit.SECONDS)) throw new AssertionError();
+          } catch (InterruptedException ignored) {
+            // Simulate an SDK returning normally despite interruption.
+            if (!closed.get()) late.incrementAndGet();
+          } finally {
+            finished.countDown();
+          }
+          return completed();
+        });
+    var pool =
+        new java.util.concurrent.ThreadPoolExecutor(
+            2, 2, 0, TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(2)) {
+          private int sent;
+
+          public void execute(Runnable task) {
+            if (reason.equals("reject") && ++sent == 2) {
+              try {
+                assertTrue(started.await(4, TimeUnit.SECONDS));
+              } catch (InterruptedException e) {
+                throw new AssertionError(e);
+              }
+              throw new java.util.concurrent.RejectedExecutionException();
+            }
+            super.execute(task);
+          }
+        };
+    try (var parallel =
+        new ParallelSubAgentDelegator(
+            mock(SubAgentRunner.class),
+            registry(),
+            new CommandCancellationService(),
+            Duration.ofSeconds(6),
+            pool)) {
+      var batch =
+          parallel.managed(
+              requests(reason.equals("timeout") ? 1 : 2),
+              null,
+              worker,
+              Duration.ofMillis(reason.equals("timeout") ? 800 : 5000),
+              true);
+      assertTrue(finished.await(5, TimeUnit.SECONDS));
+      assertEquals(0, late.get());
+      assertTrue(closed.get());
+      assertEquals(
+          switch (reason) {
+            case "reject" -> "REJECTED";
+            case "timeout" -> "TIMEOUT";
+            default -> "FAILED";
+          },
+          batch.status().name());
+    }
+  }
 }

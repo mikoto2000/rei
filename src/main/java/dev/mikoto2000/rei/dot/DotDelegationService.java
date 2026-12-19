@@ -22,6 +22,67 @@ public class DotDelegationService {
   /** リポジトリ。 */
   final DotRequestRepository repo;
 
+  private volatile DotHost host;
+  private final Supplier<String> shellProject;
+  private final Supplier<String> shellSession;
+
+  synchronized void install(DotHost selected) {
+    if (host != null && host.installed()) throw new DotException("HOST_ALREADY_INSTALLED");
+    host = selected;
+  }
+
+  DotHost selected(String project, String id) {
+    if (DotRequestRepository.managed(id) || !repo.hostRequest(project, id)) return null;
+    var selected = host;
+    if (selected == null) throw new DotException("HOST_NOT_SELECTED");
+    return selected;
+  }
+
+  boolean sameRoot(String project, String root) {
+    return project(project).root().toString().equals(root);
+  }
+
+  void human(String project, String session) {
+    if (AgentRunContext.inExecutionScope()
+        || !project.equals(shellProject.get())
+        || !session.equals(shellSession.get())) throw new DotException("NOT_FOUND");
+    project(project);
+    sessions
+        .findById(session)
+        .filter(s -> project.equals(s.projectId()))
+        .orElseThrow(() -> new DotException("NOT_FOUND"));
+  }
+
+  void cancelTimer(String id, String timer) {
+    var selected = host;
+    if (selected != null) selected.cancelTimer(id, timer);
+  }
+
+  void dispatched(DotRequestRepository.Owner owner, String timer, String run) {
+    java.util.Objects.requireNonNull(host).dispatched(owner, timer, run);
+  }
+
+  Runnable queueGate(DotRequestRepository.Owner owner, String run) {
+    DotHost selected = java.util.Objects.requireNonNull(host);
+    return () -> selected.queued(owner, run);
+  }
+
+  void admitted(DotRequestRepository.Owner owner, String run) {
+    java.util.Objects.requireNonNull(host).admitted(owner, run);
+  }
+
+  Runnable startGate(DotRequestRepository.Owner owner, String run) {
+    DotHost selected = java.util.Objects.requireNonNull(host);
+    return () -> selected.enter(owner, run);
+  }
+
+  String policy() {
+    if (authorization == null
+        || !authorization.enforced().getAsBoolean()
+        || !properties.parentLlmEnabled()) throw new DotException("OWNER_CHANGED");
+    return authorization.fingerprint().get();
+  }
+
   /** この機能の動作設定。 */
   final DotProperties properties;
 
@@ -38,6 +99,8 @@ public class DotDelegationService {
       ProjectService projects,
       SessionRepository sessions) {
     this.repo = repo;
+    shellProject = () -> projects.currentContext().id();
+    shellSession = () -> projects.currentSessionId();
     this.properties = properties;
     this.registeredProjects = () -> projects.registeredProjects();
     this.sessions = sessions;
@@ -170,8 +233,36 @@ public class DotDelegationService {
   }
 
   /** 利用者の状態表示で用いる要求親を返す。 */
+  public Map<String, Object> requestHosted(
+      dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution,
+      Map<String, Object> input,
+      String id,
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Member member) {
+    var selected = host;
+    var run = execution.runContext();
+    DotJob.require(
+        selected != null
+            && run != null
+            && run.equals(member.review().owner())
+            && run.requestSource() == AgentRunContext.RequestSource.SHELL);
+    return java.util.Objects.requireNonNull(selected)
+        .request(input, id, member, fixed -> requestParent(execution, input, id, fixed));
+  }
+
+  static boolean standalone() {
+    return !AgentRunContext.inExecutionScope();
+  }
+
   public Map<String, Object> requestParent(
       dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution, Map<String, Object> input) {
+    return requestParent(execution, input, null, null);
+  }
+
+  Map<String, Object> requestParent(
+      dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution,
+      Map<String, Object> input,
+      String request,
+      DotRequestRepository.Delivery delivery) {
     if (!properties.parentLlmEnabled()
         || execution == null
         || ownsActiveRun == null
@@ -232,9 +323,13 @@ public class DotDelegationService {
             owner.runId(),
             owner.projectRoot().toString(),
             snapshot,
-            Duration.ofSeconds(timeout));
+            Duration.ofSeconds(timeout),
+            request,
+            delivery,
+            delivery == null ? null : host);
     String id = (String) accepted.get("request_id");
     try {
+      if (delivery != null) host.boundary("openCreated");
       var dependency =
           dependencies.create(
               owner,
@@ -242,6 +337,7 @@ public class DotDelegationService {
                   dev.mikoto2000.rei.core.dependency.DependencySpec.Kind.DOT_REQUEST, id, null),
               Duration.ofDays(properties.resultRetentionDays()),
               List.of());
+      if (delivery != null) host.boundary("openDependency");
       repo.bind(
           id,
           owner.projectId(),
@@ -254,7 +350,11 @@ public class DotDelegationService {
               authorization.fingerprint().get(),
               "human_input_hash",
               permit.inputHash()));
-      execution.setDotWait(history -> suspend(execution, history));
+      if (delivery != null) host.boundary("openBind");
+      execution.setDotWait(history ->
+          delivery == null
+              ? suspend(execution, history)
+              : host.publish(owner.projectId(), id, () -> suspend(execution, history)));
       return repo.get(owner.projectId(), id);
     } catch (RuntimeException | Error failure) {
       repo.abandonAdmission(owner.projectId(), id);
@@ -279,6 +379,7 @@ public class DotDelegationService {
       return false;
     if (!ownsActiveRun.test(owner)) throw new DotException("OWNER_CHANGED");
     if (!transitionToWaiting.test(owner.runId())) throw new DotException("WAIT_FAILED");
+    if (DotRequestRepository.managed(request.id())) host.boundary("openWait");
     repo.publish(owner.projectId(), request.id());
     return true;
   }
@@ -325,20 +426,31 @@ public class DotDelegationService {
   }
 
   /** 指定された対象の情報を、呼び出し元が参照できる形で返す。 */
+  public void requirePolling(String project, String id) {
+    project(project);
+    if (repo.project(id).filter(project::equals).isEmpty()) throw new DotException("NOT_FOUND");
+  }
+
   public Map<String, Object> get(String project, String id) {
     project(project);
+    var selected = selected(project, id);
+    if (selected != null) return selected.status(project, id);
     return repo.status(project, id);
   }
 
   /** 利用者の状態表示で用いる結果を返す。 */
   public Map<String, Object> result(String project, String id) {
     project(project);
+    var selected = selected(project, id);
+    if (selected != null) return selected.result(project, id);
     return repo.result(project, id);
   }
 
   /** 対象の実行をキャンセルする。 */
   public Map<String, Object> cancel(String project, String id) {
     project(project);
+    var selected = selected(project, id);
+    if (selected != null) return selected.stop(project, id);
     return repo.cancel(project, id);
   }
 }

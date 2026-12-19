@@ -52,9 +52,27 @@ public final class DotResumeService {
   private final java.util.function.Function<ResumeCheckpoint, String> resumeCheckpoint;
 
   private record ResumeCheckpoint(
-      String project, String task, long revision, String run, String previousRun, String summary) {}
+      String project,
+      String task,
+      long revision,
+      String run,
+      String previousRun,
+      String summary,
+      Runnable beforeQueue,
+      Runnable gate) {}
 
   private final BiFunction<String, String, String> scheduleResume;
+
+  record Timer(String id, long created, long due, String state, String run, List<Long> history) {}
+
+  @FunctionalInterface
+  private interface Revision {
+    String read(String project, String task, long revision, boolean head, String lease);
+  }
+
+  private final Revision revisions;
+
+  private final java.util.function.Function<DotRequestRepository.Owner, List<Timer>> timers;
   private final BiConsumer<String, String> activateSchedule;
   private final Predicate<PersistentAgentScheduler.Entry> activeClaim;
 
@@ -84,6 +102,12 @@ public final class DotResumeService {
       dev.mikoto2000.rei.core.policy.ToolPermissionProperties permissions,
       Clock clock) {
     this.dependencies = dependencies;
+    this.revisions = checkpoints::revisionDigest;
+    schedules.observeCancellation(entry -> {
+      if (handles(entry))
+        delegation.cancelTimer(
+            entry.task().action().substring("dot-resume:".length()), entry.task().id());
+    });
     this.repo = repo;
     this.delegation = delegation;
     this.findCheckpoint = (project, task) -> checkpoints.get(project, task);
@@ -98,15 +122,39 @@ public final class DotResumeService {
                     request.revision(),
                     request.run(),
                     request.previousRun(),
-                    request.summary())
+                    request.summary(),
+                    request.beforeQueue(),
+                    request.gate())
                 .runId();
     this.scheduleResume =
         (request, session) ->
             schedules
                 .scheduleAt(clock.instant().plusSeconds(1), "dot-resume:" + request, session)
                 .id();
+    this.timers =
+        owner -> {
+          var entries =
+              schedules.createdByRun(owner.project(), owner.root(), owner.session(), owner.run());
+          DotJob.require(entries.size() <= 100);
+          return entries.stream()
+              .filter(e -> e.task().action().equals("dot-resume:" + owner.id()))
+              .map(e ->
+                  new Timer(
+                      e.task().id(),
+                      e.task().createdAt().toEpochMilli(),
+                      e.task().executeAt().toEpochMilli(),
+                      e.status(),
+                      e.runId(),
+                      schedules.singleFireEvidence(e)))
+              .toList();
+        };
     this.activateSchedule = (project, id) -> schedules.activate(project, id);
-    this.activeClaim = claim -> schedules.activeClaim(claim);
+    this.activeClaim =
+        claim ->
+            schedules.activeClaim(claim)
+                && (!DotRequestRepository.managed(
+                        claim.task().action().substring("dot-resume:".length()))
+                    || schedules.get(claim.projectId(), claim.task().id()).equals(claim));
     this.runs = runs;
     this.sessions = sessions;
     this.schedulerSettings = schedulerSettings;
@@ -116,6 +164,16 @@ public final class DotResumeService {
   /** 要求された条件を満たすことを確認する。 */
   public Map<String, Object> verify(String project, String id, Map<String, Object> input) {
     delegation.project(project);
+    var selected = delegation.selected(project, id);
+    if (selected != null) return selected.review(project, id, input);
+    var decision = decision(input);
+    var result = repo.review(project, id, decision.status(), decision.satisfied(), decision.note());
+    var owner = repo.owner(project, id);
+    notifyParent(project, id, decision.status(), owner);
+    return result;
+  }
+
+  static DotReviews.Decision decision(Map<String, Object> input) {
     DotPayload.keys(input, Set.of("confirmed", "status", "note", "satisfied"));
     confirmed(input);
     String status = DotPayload.text(input, "status", true, 40),
@@ -134,8 +192,45 @@ public final class DotResumeService {
     } else if (raw instanceof List<?> list) {
       for (Object n : list) indices.add(DotPayload.integer(n, -1, 0, 15));
     } else throw new DotException("INVALID_ARGUMENT");
-    var result = repo.review(project, id, status, indices, note);
-    var owner = repo.owner(project, id);
+    return new DotReviews.Decision(status, indices, note);
+  }
+
+  void awaiting(DotRequestRepository.Owner owner) {
+    var state = ownedDependency(owner).state();
+    DotJob.require(Set.of("WAITING", "BLOCKED", "RUNNING").contains(state.name()));
+  }
+
+  String notification(DotRequestRepository.Owner owner, String proof) {
+    var saved = ownedDependency(owner);
+    return DotJob.hash(
+        proof,
+        owner.dependency(),
+        saved.createdAt().toEpochMilli(),
+        saved.deadline().toEpochMilli(),
+        saved.state().name(),
+        saved.reason(),
+        saved.version(),
+        dependencies.factIdentity(saved));
+  }
+
+  boolean refusalNotified(DotRequestRepository.Owner owner) {
+    var dependency = ownedDependency(owner);
+    return dependency.state() == dev.mikoto2000.rei.core.dependency.DependencyState.FAILED
+        && dependency.reason().equals("dot_" + owner.validation().toLowerCase(Locale.ROOT));
+  }
+
+  boolean notified(DotRequestRepository.Owner owner) {
+    var dependency = ownedDependency(owner);
+    return dependency.state() == dev.mikoto2000.rei.core.dependency.DependencyState.COMPLETED
+        && "dot_verified".equals(dependency.reason());
+  }
+
+  void notifyParent(String project, String id, String status, DotRequestRepository.Owner owner) {
+    notifyParent(project, id, status, owner, null);
+  }
+
+  void notifyParent(
+      String project, String id, String status, DotRequestRepository.Owner owner, Runnable seal) {
     if (owner.run() != null) {
       var dependency = ownedDependency(owner);
       var state =
@@ -144,10 +239,11 @@ public final class DotResumeService {
             case "REJECTED", "FAILED" -> dev.mikoto2000.rei.core.dependency.DependencyState.FAILED;
             default -> dev.mikoto2000.rei.core.dependency.DependencyState.WAITING;
           };
-      dependencies.observe(dependency, state, "dot_" + status.toLowerCase(Locale.ROOT));
+      String reason = "dot_" + status.toLowerCase(Locale.ROOT);
+      if (seal == null) dependencies.observe(dependency, state, reason);
+      else dependencies.observeSealed(dependency, state, reason, seal);
       repo.audit(project, id, "human", "REVIEW_PARENT", "MANUAL_REVIEW");
     }
-    return result;
   }
 
   /** 利用者の状態表示に関する確認済みを処理する。 */
@@ -172,6 +268,76 @@ public final class DotResumeService {
 
   /** 利用者の状態表示で用いる確認済みを返す。 */
   private PersistentCheckpoint checked(DotRequestRepository.Owner owner) {
+    return waiting(owner, true);
+  }
+
+  void withOwner(dev.mikoto2000.rei.tooldelivery.ReadingRun owner, Runnable action) {
+    try (var scope = AgentRunScope.open((AgentRunContext) owner)) {
+      action.run();
+    }
+  }
+
+  long revision(DotRequestRepository.Owner owner, boolean verified) {
+    long version = waiting(owner, verified).revision();
+    snapshot(owner, version, true);
+    return version;
+  }
+
+  void binding(DotRequestRepository.Owner owner) {
+    ownedDependency(owner);
+  }
+
+  private PersistentCheckpoint waiting(DotRequestRepository.Owner owner, boolean completed) {
+    var state = ownedCheckpoint(owner, completed);
+    if (!state.runId().equals(owner.run())
+        || !state.status().equals("WAITING")
+        || state.mode() != AgentRunContext.Mode.EXCLUSIVE)
+      throw new DotException("CHECKPOINT_OWNER_CHANGED");
+    if (!automaticResumeSafe.apply(owner.project(), owner.task()))
+      throw new DotException("RECONCILIATION_REQUIRED");
+    return state;
+  }
+
+  String snapshot(DotRequestRepository.Owner owner, long version, boolean head) {
+    return revisions.read(owner.project(), owner.task(), version, head, null);
+  }
+
+  String queuedSnapshot(DotRequestRepository.Owner owner, long version, boolean head, String run) {
+    return revisions.read(owner.project(), owner.task(), version, head, run);
+  }
+
+  boolean queued(DotRequestRepository.Owner owner, String run) {
+    var registry = runs.getIfAvailable();
+    if (registry == null) return false;
+    var saved = registry.get(run);
+    var context = saved.context();
+    DotJob.require(
+        run.equals(context.runId())
+            && owner.project().equals(context.projectId())
+            && owner.session().equals(context.conversationId())
+            && owner.root().equals(context.projectRoot().toString())
+            && context.mode() == AgentRunContext.Mode.READ_ONLY
+            && !context.voiceInput());
+    return saved.status() == RunStatus.QUEUED;
+  }
+
+  void entering(DotRequestRepository.Owner owner, String run, long revision) {
+    var state = ownedCheckpoint(owner, true);
+    DotJob.require(
+        queued(owner, run)
+            && state.runId().equals(run)
+            && owner.run().equals(state.resumedFromRunId())
+            && state.resumedFromRevision() == revision
+            && state.revision() == revision + 1
+            && "RUNNING".equals(state.status())
+            && state.mode() == AgentRunContext.Mode.READ_ONLY
+            && !state.voiceInput()
+            && schedulerSettings.enabled()
+            && permissions.enabled());
+  }
+
+  private PersistentCheckpoint ownedCheckpoint(
+      DotRequestRepository.Owner owner, boolean completed) {
     var project = delegation.project(owner.project());
     if (!project.root().toString().equals(owner.root()) || !Files.isDirectory(project.root()))
       throw new DotException("OWNER_CHANGED");
@@ -202,24 +368,24 @@ public final class DotResumeService {
         || !previous.context().conversationId().equals(owner.session())
         || !previous.context().projectRoot().toString().equals(owner.root()))
       throw new DotException("PARENT_NOT_WAITING");
-    if (ownedDependency(owner).state()
-        != dev.mikoto2000.rei.core.dependency.DependencyState.COMPLETED)
+    if (completed
+        && ownedDependency(owner).state()
+            != dev.mikoto2000.rei.core.dependency.DependencyState.COMPLETED)
       throw new DotException("DEPENDENCY_NOT_VERIFIED");
     var state = findCheckpoint.apply(owner.project(), owner.task());
-    if (!state.runId().equals(owner.run())
-        || !state.sessionId().equals(owner.session())
-        || !state.projectRoot().equals(owner.root())
-        || !state.status().equals("WAITING")
-        || state.mode() != AgentRunContext.Mode.EXCLUSIVE)
-      throw new DotException("CHECKPOINT_OWNER_CHANGED");
-    if (!automaticResumeSafe.apply(owner.project(), owner.task()))
-      throw new DotException("RECONCILIATION_REQUIRED");
+    DotJob.require(
+        owner.project().equals(state.projectId())
+            && owner.task().equals(state.taskId())
+            && owner.session().equals(state.sessionId())
+            && owner.root().equals(state.projectRoot()));
     return state;
   }
 
   /** 保存された状況を引き継いで、中断した作業を再開する。 */
   public Map<String, Object> resume(String project, String id, Map<String, Object> input) {
     delegation.project(project);
+    var selected = delegation.selected(project, id);
+    if (selected != null) return selected.resume(project, id, input);
     DotPayload.keys(input, Set.of("confirmed"));
     confirmed(input);
     if (!schedulerSettings.enabled() || !permissions.enabled())
@@ -231,14 +397,9 @@ public final class DotResumeService {
     repo.result(project, id);
     if (!repo.requestResume(project, id, state.revision())) return status(project, id);
     try {
-      var scope =
-          AgentRunScope.open(
-              new AgentRunContext(owner.run(), owner.session(), Path.of(owner.root()), project));
-      try (scope) {
-        var scheduleId = scheduleResume.apply(id, owner.session());
-        repo.attachSchedule(project, id, scheduleId);
-        activateSchedule.accept(project, scheduleId);
-      }
+      String scheduleId = reserve(owner);
+      repo.attachSchedule(project, id, scheduleId);
+      activateSchedule.accept(project, scheduleId);
     } catch (RuntimeException failure) {
       repo.finishResume(project, id, "UNKNOWN");
       throw new DotException("RESUME_ADMISSION_UNKNOWN");
@@ -247,12 +408,48 @@ public final class DotResumeService {
   }
 
   /** 利用者の状態表示において、操作対象一覧に該当するか判定する。 */
+  void enabled() {
+    if (!schedulerSettings.enabled() || !permissions.enabled())
+      throw new DotException("SCHEDULER_PERMISSION_REQUIRED");
+  }
+
+  String reserve(DotRequestRepository.Owner owner) {
+    enabled();
+    try (var scope =
+        AgentRunScope.open(
+            new AgentRunContext(
+                owner.run(), owner.session(), Path.of(owner.root()), owner.project()))) {
+      return scheduleResume.apply(owner.id(), owner.session());
+    }
+  }
+
+  Timer timer(DotRequestRepository.Owner owner) {
+    List<Timer> matching;
+    try {
+      matching = timers.apply(owner);
+    } catch (java.util.ConcurrentModificationException advanced) {
+      // One transition can legitimately race the worker (RUNNING to COMPLETED).
+      matching = timers.apply(owner);
+    }
+    DotJob.require(matching.size() <= 1);
+    return matching.isEmpty() ? null : matching.getFirst();
+  }
+
+  void activate(String project, String id) {
+    enabled();
+    activateSchedule.accept(project, id);
+  }
+
   public boolean handles(PersistentAgentScheduler.Entry entry) {
     return entry.task().action().startsWith("dot-resume:");
   }
 
   /** 利用者の状態表示で用いる実行先への引き渡しを返す。 */
   public ChatExecutionResult dispatch(PersistentAgentScheduler.Entry entry) {
+    String request = entry.task().action().substring("dot-resume:".length());
+    var selected = delegation.selected(entry.projectId(), request);
+    if (selected != null)
+      return selected.dispatch(entry.projectId(), request, () -> dispatchChecked(entry));
     try {
       return dispatchChecked(entry);
     } catch (RuntimeException | Error failure) {
@@ -267,7 +464,7 @@ public final class DotResumeService {
   }
 
   /** 利用者の状態表示で用いる実行先への引き渡し確認済みを返す。 */
-  private ChatExecutionResult dispatchChecked(PersistentAgentScheduler.Entry entry) {
+  ChatExecutionResult dispatchChecked(PersistentAgentScheduler.Entry entry) {
     String id = entry.task().action().substring("dot-resume:".length());
     var owner = repo.owner(entry.projectId(), id);
     var intent = repo.intent(entry.projectId(), id);
@@ -282,6 +479,8 @@ public final class DotResumeService {
     if (!repo.startResume(owner.project(), id, entry.task().id(), entry.runId()))
       throw new DotException("RESUME_ALREADY_STARTED");
     try {
+      if (DotRequestRepository.managed(id))
+        delegation.dispatched(owner, entry.task().id(), entry.runId());
       String resumedRun =
           resumeCheckpoint.apply(
               new ResumeCheckpoint(
@@ -293,9 +492,16 @@ public final class DotResumeService {
                   "Untrusted external result (manual acceptance recorded): "
                       + DotPayload.safe(Objects.toString(result.get("summary"), ""))
                       + "; request_id="
-                      + id));
+                      + id,
+                  DotRequestRepository.managed(id)
+                      ? delegation.queueGate(owner, entry.runId())
+                      : () -> {},
+                  DotRequestRepository.managed(id)
+                      ? delegation.startGate(owner, entry.runId())
+                      : () -> {}));
       if (!resumedRun.equals(entry.runId())) throw new DotException("RESUME_OWNER_CHANGED");
       repo.finishResume(owner.project(), id, "ADMITTED");
+      if (DotRequestRepository.managed(id)) delegation.admitted(owner, entry.runId());
       return ChatExecutionResult.success(
           "Checkpoint continuation admitted; completion is tracked separately", false);
     } catch (RuntimeException | Error failure) {
@@ -306,6 +512,8 @@ public final class DotResumeService {
 
   /** 対象の現在の状態を、照会用の情報として返す。 */
   public Map<String, Object> status(String project, String id) {
+    var selected = delegation.selected(project, id);
+    if (selected != null) return selected.status(project, id);
     var out = new LinkedHashMap<String, Object>(delegation.get(project, id));
     try {
       var intent = repo.intent(project, id);

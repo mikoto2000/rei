@@ -235,11 +235,32 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
     var writer = output == null ? CommandOutput.from(spec.commandLine().getOut()) : output;
     try {
       var project = selectedProject.get();
+      boolean managed =
+          value != null && !action.equals("create") && goals.delegations().selected(value);
+      if (managed) {
+        var goal = goals.get(project.id(), value);
+        if (!goal.sessionId().equals(currentSessionId.get())
+            || !project.root().toString().equals(goal.projectRoot())) {
+          writer.println("[error] EXECUTION_OWNER_DENIED");
+          return 3;
+        }
+        if (goal.attempts() > 0 && ("run".equals(action) || "wait-resume".equals(action))) {
+          writer.println("[error] RECONCILE_ONLY Use /goal progress for the original activation");
+          return 6;
+        }
+      }
       Object result =
           switch (action) {
-            case "list" -> goals.list(project.id());
+            case "list" ->
+                goals.visibleToShell(
+                    project.id(), project.root().toString(), currentSessionId.get());
             case "show" -> goals.get(project.id(), requiredValue());
-            case "progress" -> readProgress.apply(project.id(), requiredValue());
+            case "progress" -> {
+              var status = readProgress.apply(project.id(), requiredValue());
+              yield managed
+                  ? status + "\nDelegation: " + goals.delegations().progress(value)
+                  : status;
+            }
             case "stages" -> {
               if (stagesJson == null) yield readStages.apply(project.id(), requiredValue());
               if (planVersion == null || planVersion < 0)

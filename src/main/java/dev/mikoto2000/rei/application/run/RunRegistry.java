@@ -459,6 +459,15 @@ public final class RunRegistry implements AutoCloseable {
     return snapshot.status();
   }
 
+  /** Check live status without exposing a missing registry entry to input routing. */
+  public boolean isRunning(String runId) {
+    try {
+      return streamStatus(runId) == RunStatus.RUNNING;
+    } catch (RunNotFoundException unavailable) {
+      return false;
+    }
+  }
+
   /** 実行の受付と状態管理において、状態の遷移に該当するか判定する。 */
   public synchronized boolean transition(String runId, RunStatus next, RunFailure failure) {
     var current = get(runId);

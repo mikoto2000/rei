@@ -181,7 +181,8 @@ Web 検索の順位には適用しません。
 ## 機能別 LLM 設定
 
 LLM を利用する機能ごとに、既定の `spring.ai.openai` とは別の OpenAI 互換 API サーバーとモデルを指定できます。
-`base-url` を空にした機能は、従来どおり既定の LLM 設定を使います。
+`base-url` を空にした機能は、原則として既定の LLM 設定を使います。
+例外として、`agent-skills`の`base-url`・`model`を両方省略すると、通常チャットで選択中の接続先・モデルを使います。文脈要約も既定の`summary-model-feature: chat`では同じ接続を使い、専用featureを選んでも接続先・モデルが両方空なら通常チャットへ追従します。受付済みRunでは受付時の接続を維持し、専用featureの接続先またはモデルの明示指定は優先します。
 機能別に指定した接続先でエラーが発生すると、その機能の処理が失敗します。既定接続先へ同じ入力を再送してよい場合は、`rei.llm.features.<feature>.fallback-to-default: true` を設定してください。画像生成の機能名は `image-generation` です。再送先も入力を受信し、利用料が発生する場合があります。
 Computer Use、Activity、非公開の証拠を扱う専用モデルは再送しません。Computer Use の解析失敗時はタスクを `MODEL_ERROR` で終了します。
 機能別 `model` を指定している場合、フォールバック時はそのモデル名を既定 LLM へ引き継がず、既定 LLM 側のデフォルトモデルを使います。

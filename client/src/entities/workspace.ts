@@ -14,7 +14,7 @@ export type WorkspaceOperation =
   | { operation: "autonomousNoticeAck"; id: string }
   | { operation: "autonomousDrafts"; limit: number }
   | { operation: "autonomousDraft"; id: string }
-  | { operation: "autonomousGenerate" }
+  | { operation: "autonomousGenerate"; webSearch?: boolean }
   | {
       operation: "autonomousEdit";
       id: string;

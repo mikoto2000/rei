@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.mikoto2000.rei.richtext.BlueskyRichText;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -16,7 +17,10 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.regex.Pattern;
 
-/** Immutable text-only record, independent of authentication and transport. */
+/**
+ * Immutable record with deterministic link and tag facets, independent of authentication and
+ * transport.
+ */
 public record AutonomousPostRecord(
     String did, String recordKey, String recordJson, String recordHash) {
   public static final String COLLECTION = "app.bsky.feed.post";
@@ -29,7 +33,7 @@ public record AutonomousPostRecord(
                   .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                   .streamReadConstraints(
                       StreamReadConstraints.builder()
-                          .maxNestingDepth(4)
+                          .maxNestingDepth(8)
                           .maxStringLength(8192)
                           .build())
                   .build())
@@ -52,6 +56,8 @@ public record AutonomousPostRecord(
     node.put("$type", COLLECTION);
     node.put("text", draft.content().text());
     node.put("createdAt", createdAt.toString());
+    var facets = facets(draft.content().text());
+    if (facets != null) node.set("facets", facets);
     var raw = node.toString();
     return new AutonomousPostRecord(draft.target().did(), recordKey, raw, hash(raw));
   }
@@ -108,20 +114,32 @@ public record AutonomousPostRecord(
   }
 
   private static JsonNode value(String raw) {
-    if (raw == null || raw.getBytes(StandardCharsets.UTF_8).length > 8192) throw invalid();
+    if (raw == null || raw.getBytes(StandardCharsets.UTF_8).length > 65536) throw invalid();
     try {
       var node = JSON.readTree(raw);
       if (node == null
           || !node.isObject()
-          || node.size() != 3
+          || node.size() != (node.has("facets") ? 4 : 3)
           || !COLLECTION.equals(node.path("$type").textValue())
           || !node.path("text").isTextual()
           || !node.path("createdAt").isTextual()) throw invalid();
       AutonomousDraft.Content.create(1, node.path("text").textValue(), "", List.of());
       Instant.parse(node.path("createdAt").textValue());
+      if (node.has("facets") && !node.get("facets").equals(facets(node.path("text").textValue())))
+        throw invalid();
       return node;
     } catch (IOException | IllegalArgumentException | java.time.DateTimeException malformed) {
       // Parser and date exceptions can contain record fragments; keep errors generic.
+      throw invalid();
+    }
+  }
+
+  private static JsonNode facets(String text) {
+    String raw = BlueskyRichText.buildFacetsJson(text);
+    if (raw.isEmpty()) return null;
+    try {
+      return JSON.readTree(raw);
+    } catch (IOException malformed) {
       throw invalid();
     }
   }

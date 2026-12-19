@@ -345,6 +345,7 @@ dev/mikoto2000/rei/image/ImageGenerationServiceCancellationTest.java
 dev/mikoto2000/rei/image/ImageOutputPathResolverTest.java
 dev/mikoto2000/rei/image/LlmImagePromptEnhancerTest.java
 dev/mikoto2000/rei/image/command/ImageCommandCancellationTest.java
+dev/mikoto2000/rei/implementation/ImplementationWorkflowTest.java
 dev/mikoto2000/rei/interest/ConversationHistoryServiceTest.java
 dev/mikoto2000/rei/interest/ConversationInterestServiceTest.java
 dev/mikoto2000/rei/interest/InterestDiscoveryJobTest.java
@@ -482,6 +483,8 @@ dev/mikoto2000/rei/subagent/SubAgentSemanticValidationTest.java
 dev/mikoto2000/rei/subagent/SubAgentSharedRunBudgetTest.java
 dev/mikoto2000/rei/subagent/SubAgentToolOutcomeTest.java
 dev/mikoto2000/rei/subagent/SubAgentToolsTest.java
+dev/mikoto2000/rei/subagent/delegation/DelegationShellIntegrationTest.java
+dev/mikoto2000/rei/subagent/delegation/PlanShellExecutionTest.java
 dev/mikoto2000/rei/summarize/SummarizeDependencyTest.java
 dev/mikoto2000/rei/summarize/SummaryToolsTest.java
 dev/mikoto2000/rei/summarize/WebPageContentExtractorTest.java

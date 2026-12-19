@@ -23,7 +23,7 @@ import java.util.UUID;
  */
 public final class StorageMigrationCoordinator implements AutoCloseable {
   /** データ形式形式のバージョン。 */
-  public static final int SCHEMA_VERSION = 27;
+  public static final int SCHEMA_VERSION = 40;
 
   /** データ保存の共通処理における段階の選択肢。 */
   public enum Stage {
@@ -133,6 +133,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
       throw new IOException("Storage schema is newer than this application: " + version);
     if (version == SCHEMA_VERSION) {
       verifyReady();
+      StorageDatabase.grantOwner(root, lease, true);
       return prepared = new Result(version, null);
     }
     if (version > 0) verifyReady(version);
@@ -171,6 +172,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
       journal(stage, backup);
       checkpoint.reached(stage, backup);
       progress.step("保存データの更新が完了しました");
+      StorageDatabase.grantOwner(root, lease, true);
       return prepared = new Result(SCHEMA_VERSION, backup);
     } catch (IOException
         | InterruptedException
@@ -362,6 +364,19 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
       if (version >= 25) AutonomousRegenerationMigration.verify(db);
       if (version >= 26) AutonomousPublicationMigration.verify(db);
       if (version >= 27) AutonomousNotificationMigration.verify(db);
+      if (version >= 28) DelegationExecutionMigration.verify(db);
+      if (version >= 29) DelegationSnapshotMigration.verify(db);
+      if (version >= 30) PlanDispatchOwnershipMigration.verify(db);
+      if (version >= 31) PlanShellMigration.verify(db);
+      if (version >= 32) AppServerMigration.verify(db);
+      if (version >= 33) CopilotMigration.verify(db);
+      if (version >= 34) CodexCliJournal.verify(db);
+      if (version >= 35) ClaudeCodeJournal.verify(db);
+      if (version >= 36) ParentSchema.verify(db);
+      if (version >= 37) GrantSchema.verify(db);
+      if (version >= 38) GrantWriter.verify(db);
+      if (version >= 39) DotWriter.verify(db);
+      if (version >= 40) HostSchema.verify(db);
       if (version >= 17) {
         boolean briefingExists;
         try (var sql = db.createStatement();
@@ -474,6 +489,20 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
         if (sourceVersion < 25) AutonomousRegenerationMigration.apply(db);
         if (sourceVersion < 26) AutonomousPublicationMigration.apply(db);
         if (sourceVersion < 27) AutonomousNotificationMigration.apply(db);
+        if (sourceVersion < 28) DelegationExecutionMigration.apply(db);
+        if (sourceVersion < 29) DelegationSnapshotMigration.apply(db);
+        if (sourceVersion < 30) PlanDispatchOwnershipMigration.apply(db);
+        if (sourceVersion < 31) PlanShellMigration.apply(db, sourceVersion == 0 && backup == null);
+        if (sourceVersion < 32) AppServerMigration.apply(db);
+        if (sourceVersion < 33) CopilotMigration.apply(db);
+        if (sourceVersion < 34) CodexCliJournal.migrate(db);
+        if (sourceVersion < 35) ClaudeCodeJournal.migrate(db);
+        if (sourceVersion < 36) ParentSchema.migrate(db);
+        GrantWriter.connect(db);
+        if (sourceVersion < 37) GrantSchema.migrate(db);
+        if (sourceVersion < 38) GrantWriter.migrate(db);
+        if (sourceVersion < 39) DotWriter.migrate(db);
+        if (sourceVersion < 40) HostSchema.migrate(db);
         checkpoint.reached(Stage.ROWS_IMPORTED, backup);
         if (backup != null) {
           StorageBackup.verify(backup);
@@ -528,6 +557,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
     if (!closed) {
       closed = true;
       try {
+        StorageDatabase.grantOwner(root, lease, false);
         lease.release();
       } finally {
         channel.close();

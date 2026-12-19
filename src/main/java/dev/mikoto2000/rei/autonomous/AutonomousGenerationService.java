@@ -42,7 +42,11 @@ public final class AutonomousGenerationService {
   }
 
   public Result manual() {
-    return consider("manual:" + UUID.randomUUID(), AutonomousDraft.Trigger.MANUAL);
+    return manual(false);
+  }
+
+  public Result manual(boolean webSearch) {
+    return consider("manual:" + UUID.randomUUID(), AutonomousDraft.Trigger.MANUAL, webSearch);
   }
 
   public Result regenerate(String draftId, int expectedRevision) {
@@ -69,10 +73,15 @@ public final class AutonomousGenerationService {
             target == null ? "" : target.handle());
     if (!consideration.decision().shouldConsider())
       return skipped(consideration.decision().reason());
-    return generate(consideration.claim(), true);
+    return generate(consideration.claim(), true, generator::generate);
   }
 
   public Result consider(String opportunityId, AutonomousDraft.Trigger trigger) {
+    return consider(opportunityId, trigger, false);
+  }
+
+  private Result consider(
+      String opportunityId, AutonomousDraft.Trigger trigger, boolean webSearch) {
     if (drafts.isStopping()) return skipped("stopping");
     AutonomousDraft.Target target;
     try {
@@ -88,17 +97,26 @@ public final class AutonomousGenerationService {
             target == null ? "" : target.handle());
     if (!consideration.decision().shouldConsider())
       return skipped(consideration.decision().reason());
-    return generate(consideration.claim(), false);
+    if (trigger == AutonomousDraft.Trigger.SCHEDULED)
+      return generate(consideration.claim(), false, generator::generateScheduled);
+    return generate(
+        consideration.claim(),
+        false,
+        webSearch ? generator::generateWithWebSearch : generator::generate);
   }
 
-  private Result generate(AutonomousDraftStore.Claim claim, boolean regeneration) {
+  private Result generate(
+      AutonomousDraftStore.Claim claim,
+      boolean regeneration,
+      java.util.function.Function<java.util.List<AutonomousPublicSources.PublicSource>, String>
+          generate) {
     try {
       var snapshot = sources.publicSnapshot();
       if (drafts.isStopping()) {
         drafts.skip(claim, "stopping");
         return skipped("stopping");
       }
-      var raw = generator.generate(snapshot);
+      var raw = generate.apply(snapshot);
       if (drafts.isStopping()) {
         drafts.skip(claim, "stopping");
         return skipped("stopping");

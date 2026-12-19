@@ -1,6 +1,11 @@
 package dev.mikoto2000.rei.ui.shell.sound;
 
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+import java.util.function.IntSupplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -13,6 +18,9 @@ import org.springframework.stereotype.Component;
 public class ChatResponseNarrator
     implements dev.mikoto2000.rei.core.execution.CompletedRunNarrator {
 
+  private static final ScopedValue<BiConsumer<CompletionStage<Optional<Boolean>>, Boolean>>
+      COMMAND_OUTCOME = ScopedValue.newInstance();
+
   /** 音通知通知サービス。 */
   private final SoundNotificationService soundNotificationService;
 
@@ -22,6 +30,26 @@ public class ChatResponseNarrator
   /** 読み上げスキップフラグをリセットする。 ChatCommand の実行開始時に呼び出す。 */
   public void reset() {
     narratedFlag.set(false);
+  }
+
+  /** Give this interactive command its own channel for the final failure decision. */
+  public static int executeShellCommand(
+      IntSupplier command, BiConsumer<CompletionStage<Optional<Boolean>>, Boolean> outcome) {
+    return ScopedValue.where(COMMAND_OUTCOME, outcome).call(command::getAsInt);
+  }
+
+  public static BiConsumer<CompletionStage<Optional<Boolean>>, Boolean> currentCommandOutcome() {
+    return COMMAND_OUTCOME.isBound() ? COMMAND_OUTCOME.get() : null;
+  }
+
+  /** Let the interactive Shell select the announcement after releasing command output. */
+  public void recordFailedCommand() {
+    var outcome = currentCommandOutcome();
+    if (outcome != null) outcome.accept(CompletableFuture.completedStage(Optional.of(true)), true);
+  }
+
+  public void narrateFailedRun() {
+    soundNotificationService.notifyRunFailure();
   }
 
   /**

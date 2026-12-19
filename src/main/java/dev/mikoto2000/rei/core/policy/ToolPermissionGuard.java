@@ -14,7 +14,19 @@ import org.springframework.stereotype.Component;
  * <p>Reports a refusal through existing durable Tool events before invoking the callback.
  */
 @Component
-public class ToolPermissionGuard {
+public class ToolPermissionGuard implements dev.mikoto2000.rei.toolcontract.FixedPlanPermissions {
+  @Override
+  public void authorizeSource(
+      String tool, String input, dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {
+    check(tool, input, AgentRunContext.class.cast(owner));
+  }
+
+  @Override
+  public void recheckPlan(
+      String tool, String input, dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {
+    checkAuthorizedPlanPolicy(tool, input, AgentRunContext.class.cast(owner));
+  }
+
   // MCP has project-scoped snapshot reads only, not personal memory, raw process logs or arbitrary
   // PDF paths.
   /** MCP読み取りツール一覧。 */
@@ -168,7 +180,8 @@ public class ToolPermissionGuard {
   private boolean restricted(String tool, String input, AgentRunContext owner) {
     boolean restricted =
         owner != null
-            && (owner.mode() == AgentRunContext.Mode.CONVERSATION
+            && (!owner.toolScope().permits(tool)
+                || owner.mode() == AgentRunContext.Mode.CONVERSATION
                 || owner.mode() == AgentRunContext.Mode.READ_ONLY && !readOnly.test(tool, input));
     restricted |=
         owner != null

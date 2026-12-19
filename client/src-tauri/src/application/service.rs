@@ -276,32 +276,42 @@ impl Application {
         api: Arc<dyn ReiClient>,
     ) -> Result<RunView> {
         let run = snapshot.run_id.clone();
-        if let Ok(existing) = self.runs.get(server, &run) {
-            if existing.project_id != snapshot.project_id
-                || existing.session_id != snapshot.session_id
-                || existing.turn_id != snapshot.turn_id
-            {
-                return Err(AppError::InvalidResponse);
+        let (existing, identity_error) = match self.runs.get(server, &run) {
+            Ok(existing) => (existing, AppError::InvalidResponse),
+            Err(AppError::RunNotFound) => {
+                let mut projection = Projection::new(
+                    server,
+                    "",
+                    project,
+                    ChatReceipt {
+                        run_id: run.clone(),
+                        session_id: snapshot.session_id.clone(),
+                        turn_id: snapshot.turn_id.clone(),
+                    },
+                    prompt,
+                );
+                projection.recover(snapshot.clone())?;
+                match self.runs.register(projection) {
+                    Ok(()) => {
+                        self.runs.subscribe(server, &run, api)?;
+                        return self.runs.get(server, &run);
+                    }
+                    // A chat receipt or another tracking action registered it during inspection.
+                    Err(AppError::Busy) => (self.runs.get(server, &run)?, AppError::Busy),
+                    Err(error) => return Err(error),
+                }
             }
-            let updated = self.runs.refresh(server, &run, api.clone()).await?;
-            self.runs.subscribe(server, &run, api)?;
-            return Ok(updated);
+            Err(error) => return Err(error),
+        };
+        if existing.project_id != snapshot.project_id
+            || existing.session_id != snapshot.session_id
+            || existing.turn_id != snapshot.turn_id
+        {
+            return Err(identity_error);
         }
-        let mut projection = Projection::new(
-            server,
-            "",
-            project,
-            ChatReceipt {
-                run_id: run.clone(),
-                session_id: snapshot.session_id.clone(),
-                turn_id: snapshot.turn_id.clone(),
-            },
-            prompt,
-        );
-        projection.recover(snapshot)?;
-        self.runs.register(projection)?;
+        let updated = self.runs.refresh(server, &run, api.clone()).await?;
         self.runs.subscribe(server, &run, api)?;
-        self.runs.get(server, &run)
+        Ok(updated)
     }
     pub async fn background(
         &self,
@@ -554,6 +564,51 @@ impl Application {
     pub async fn submit(&self, id: &str, message: &str) -> Result<RunView> {
         self.submit_mode(id, message, RunMode::Exclusive).await
     }
+    pub async fn intervention_targets(&self, id: &str) -> Result<Vec<String>> {
+        // The next ordinary send must resolve the original admission key first.
+        if self.pending_chats.lock().unwrap().contains_key(id) {
+            return Ok(vec![]);
+        }
+        let conversation = self.conversations.get(id)?;
+        let Some(session) = conversation.session_id else {
+            return Ok(vec![]);
+        };
+        match self
+            .api(&conversation.server_profile_id, true)?
+            .intervention_targets(&conversation.project_id, &session)
+            .await
+        {
+            Err(AppError::RunNotFound) => Ok(vec![]), // Backend predates guidance lookup.
+            result => result,
+        }
+    }
+    pub async fn intervene_selected(
+        &self,
+        id: &str,
+        run: &str,
+        message: &str,
+        automatic: bool,
+    ) -> Result<()> {
+        if message.trim().is_empty() || message.encode_utf16().count() > 16384 {
+            return Err(AppError::InvalidInput);
+        }
+        let _reservation = self.reserve_submission(id)?;
+        if automatic && self.pending_chats.lock().unwrap().contains_key(id) {
+            return Err(AppError::ChatAcceptanceUnconfirmed);
+        }
+        let conversation = self.conversations.get(id)?;
+        let session = conversation
+            .session_id
+            .ok_or(AppError::GuidanceUnavailable)?;
+        let api = self.api(&conversation.server_profile_id, true)?;
+        if automatic {
+            api.automatic_input(run, &conversation.project_id, &session, message)
+                .await
+        } else {
+            api.input(run, &conversation.project_id, &session, message)
+                .await
+        }
+    }
     pub async fn intervene(&self, server: &str, run: &str, message: &str) -> Result<()> {
         if message.trim().is_empty() || message.chars().count() > 16384 {
             return Err(AppError::InvalidInput);
@@ -566,77 +621,97 @@ impl Application {
             .input(run, &owner.project_id, &owner.session_id, message)
             .await
     }
+    fn reserve_submission(&self, id: &str) -> Result<Submission<'_>> {
+        if !self.submitting.lock().unwrap().insert(id.into()) {
+            return Err(AppError::Busy);
+        }
+        Ok(Submission {
+            ids: &self.submitting,
+            id: id.into(),
+        })
+    }
     pub async fn submit_mode(&self, id: &str, message: &str, mode: RunMode) -> Result<RunView> {
         if message.trim().is_empty() {
             return Err(AppError::InvalidInput);
         }
-        {
-            let mut submitting = self.submitting.lock().unwrap();
-            if submitting.contains(id) {
-                return Err(AppError::Busy);
+        let _reservation = self.reserve_submission(id)?;
+        let pending = self.pending_chats.lock().unwrap().get(id).cloned();
+        if pending.is_none() {
+            // Repair a previously accepted Session before permitting a new POST.
+            if let Some(run) = self.runs.all().iter().find(|r| r.conversation_id == id) {
+                self.conversations
+                    .record_turn(id, &run.session_id, &run.prompt)?;
             }
-            submitting.insert(id.into());
-        }
-        // RAII releases the reservation even if the invoking future is cancelled.
-        let _reservation = Submission {
-            ids: &self.submitting,
-            id: id.into(),
-        };
-        // Repair a previously accepted session whose metadata write failed before
-        // permitting another POST. Never silently create a replacement session.
-        if let Some(run) = self.runs.all().iter().find(|r| r.conversation_id == id) {
-            self.conversations
-                .record_turn(id, &run.session_id, &run.prompt)?;
         }
         let c = self.conversations.get(id)?;
         let api = self.api(&c.server_profile_id, true)?;
-        let target = match &c.session_id {
-            Some(session) => {
-                let summary = SessionHistoryService::new(api.clone())
-                    .get_session(session)
-                    .await?;
-                self.conversations
-                    .open_session(&c.server_profile_id, &summary)?;
-                ConversationTarget::Existing(summary)
+        let retrying = pending.is_some();
+        let entry = if let Some(entry) = pending {
+            if entry.project != c.project_id || entry.message != message || entry.mode != mode {
+                return Err(AppError::ChatAcceptanceUnconfirmed);
             }
-            None => ConversationTarget::New {
-                project_id: c.project_id.clone(),
-            },
-        };
-        let (key, retrying) = {
-            let mut pending = self.pending_chats.lock().unwrap();
-            let retrying = pending.contains_key(id);
-            let entry = pending.entry(id.into()).or_insert_with(|| PendingChat {
+            // The original payload can predate the local binding to a Session.
+            // Replaying its key must also replay its original Project, Session and mode.
+            entry
+        } else {
+            let target = match &c.session_id {
+                Some(session) => {
+                    let summary = SessionHistoryService::new(api.clone())
+                        .get_session(session)
+                        .await?;
+                    self.conversations
+                        .open_session(&c.server_profile_id, &summary)?;
+                    ConversationTarget::Existing(summary)
+                }
+                None => ConversationTarget::New {
+                    project_id: c.project_id.clone(),
+                },
+            };
+            let entry = PendingChat {
                 project: target.project_id().into(),
                 session: target.session_id().map(str::to_owned),
                 message: message.into(),
                 mode,
                 key: uuid::Uuid::new_v4(),
-            });
-            if entry.project != target.project_id()
-                || entry.session.as_deref() != target.session_id()
-                || entry.message != message
-                || entry.mode != mode
-            {
-                return Err(AppError::ChatAcceptanceUnconfirmed);
-            }
-            (entry.key, retrying)
+            };
+            self.pending_chats
+                .lock()
+                .unwrap()
+                .insert(id.into(), entry.clone());
+            entry
         };
-        let result = api
-            .chat_with_key(target.project_id(), target.session_id(), message, mode, key)
-            .await;
-        if result.is_ok()
-            || (!retrying
-                && !matches!(
-                    result,
-                    Err(AppError::ChatAcceptanceUnconfirmed | AppError::ChatReceiptExpired)
-                ))
+        let recovered = if retrying {
+            api.chat_receipt(&entry.project, entry.session.as_deref(), entry.key)
+                .await
+        } else {
+            Ok(None)
+        };
+        let result = match recovered {
+            Ok(Some(receipt)) => Ok(receipt),
+            Ok(None) => {
+                api.chat_with_key(
+                    &entry.project,
+                    entry.session.as_deref(),
+                    &entry.message,
+                    entry.mode,
+                    entry.key,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if !retrying
+            && result.is_err()
+            && !matches!(
+                result,
+                Err(AppError::ChatAcceptanceUnconfirmed | AppError::ChatReceiptExpired)
+            )
         {
             self.pending_chats.lock().unwrap().remove(id);
         }
         let receipt = match result {
             Err(AppError::SessionProjectConflict) => {
-                if let Some(session) = target.session_id() {
+                if let Some(session) = entry.session.as_deref() {
                     if let Ok(summary) = api.get_session(session).await {
                         let _ = self
                             .conversations
@@ -651,27 +726,34 @@ impl Application {
         {
             return Err(AppError::InvalidResponse);
         }
-        if target
-            .session_id()
+        if entry
+            .session
+            .as_deref()
             .is_some_and(|id| id != receipt.session_id)
+            || c.session_id
+                .as_deref()
+                .is_some_and(|id| id != receipt.session_id)
         {
-            return Err(AppError::InvalidResponse);
+            return Err(AppError::ChatAcceptanceUnconfirmed);
         }
         let run_id = receipt.run_id.clone();
         let session = receipt.session_id.clone();
-        let mut projection = Projection::new(
-            &c.server_profile_id,
-            id,
-            target.project_id(),
-            receipt,
-            message,
-        );
+        let mut projection =
+            Projection::new(&c.server_profile_id, id, &entry.project, receipt, message);
         projection.mode = mode;
-        self.runs.register(projection)?;
-        // An accepted run must remain trackable even if metadata persistence fails.
+        let registered = if retrying {
+            self.runs.register_recovered_chat(projection)?
+        } else {
+            self.runs.register(projection)?;
+            true
+        };
+        // An accepted Run must remain trackable even if metadata persistence fails.
         let persisted = self.conversations.record_turn(id, &session, message);
-        self.runs.subscribe(&c.server_profile_id, &run_id, api)?;
+        if registered {
+            self.runs.subscribe(&c.server_profile_id, &run_id, api)?;
+        }
         persisted?;
+        self.pending_chats.lock().unwrap().remove(id);
         // Refresh once after acceptance; failure must not make an accepted POST look retryable.
         if let Ok(summary) = self.session_get(&c.server_profile_id, &session).await {
             let _ = self
@@ -697,6 +779,7 @@ impl Application {
         })
     }
 }
+#[derive(Clone)]
 struct PendingChat {
     project: String,
     session: Option<String>,
