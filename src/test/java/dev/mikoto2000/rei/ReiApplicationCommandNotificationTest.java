@@ -87,6 +87,31 @@ class ReiApplicationCommandNotificationTest {
   }
 
   @Test
+  void failedChatSelectsOnlyTheFailureNotificationForItsCommand() throws IOException {
+    var execution = mock(dev.mikoto2000.rei.core.chat.ChatExecutionService.class);
+    when(execution.execute("fixture"))
+        .thenReturn(dev.mikoto2000.rei.core.chat.ChatExecutionResult.failed("private detail"));
+    var cmd =
+        new CommandLine(CommandLine.Model.CommandSpec.create().name("rei"))
+            .addSubcommand(new dev.mikoto2000.rei.ui.shell.ChatCommand(execution, chatResponseNarrator));
+    when(escCancellationMonitor.await(Mockito.any(), Mockito.any(), Mockito.any()))
+        .thenAnswer(invocation -> {
+          var future = invocation.<java.util.concurrent.Future<Integer>>getArgument(0);
+          return future.get();
+        });
+    var properties = new dev.mikoto2000.rei.ui.shell.sound.SoundNotificationProperties();
+    properties.setEnabled(true);
+    soundNotificationService = Mockito.spy(new SoundNotificationService(properties));
+    Mockito.doNothing().when(soundNotificationService).notify(Mockito.anyString());
+
+    var app = newApp();
+    app.executeInterruptibly(cmd, terminal, commandExecutor, "chat", "fixture");
+
+    verify(soundNotificationService).notify("タスクが失敗しました。詳細を確認してください");
+    verify(soundNotificationService, never()).notify("コマンド実行が完了しました");
+  }
+
+  @Test
   void meetingOwnsInputWithoutCompetingWithEscapeCancellationMonitor() throws IOException {
     var invoked = new java.util.concurrent.atomic.AtomicReference<Thread>();
     @CommandLine.Command(name = "secretary")
