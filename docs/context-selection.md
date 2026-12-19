@@ -79,10 +79,12 @@ smaller than the required score JSON force fewer candidates per page; if even on
 cannot fit, selection fails before sending. Input also stays within the existing configured
 model/summary context limit, safety margin and summary-input cap. These are configured
 limits plus conservative token estimates, not a discovered provider tokenizer/window.
-A dedicated feature retains its existing configured route. The inherited accepted
-connection can use the confirmed same-model Responses route described above; any
-unavailable alternative is discarded before sending. A failure never triggers route
-exploration or another send. Ordinary chat options and binding checks are unchanged.
+A dedicated feature keeps its effective connection, credential and model. It can
+select Responses for scoring when both declarations support it and the connection
+satisfies the strict production OpenAI endpoint policy. For a model-only feature,
+the effective default connection must be verifiable under that policy. Otherwise
+the existing API is used. A failure never triggers route exploration or another
+send. Ordinary chat options and binding checks are unchanged.
 
 For accepted ChatGPT Plan connections, `max_output_tokens` remains absent because that
 API does not support it. Logical generation reservation still bounds page input against
@@ -137,8 +139,11 @@ Each successful snapshot contains its version, exact scope, revision, new cursor
 legacy target, retained blocks and `PENDING`/`PARTIAL`/`COMPLETE` rebuild state.
 The new cursor starts at zero and never copies the legacy target. Reads never
 project legacy summary text. Revision comparison, snapshot, cursor, rebuild state
-and raw-result protection commit in one SQLite transaction, after scoring and a
-final cancellation check. Storage failure rolls back all of them.
+and raw-result protection commit in one SQLite transaction. A monotonic deadline
+covers scoring and persistence for conversation and Run compression. The same
+deadline and cancellation check run after acquiring the writer lock, after rereading
+the source, and immediately before SQLite commit. Expiry or storage failure rolls
+back the transaction; the completion event follows a successful commit.
 
 All registered raw results in the selected source conversations are conservatively
 pinned while their blocks are retained. Existing native `HISTORY` pins are kept

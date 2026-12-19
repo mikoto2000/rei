@@ -24,16 +24,28 @@ final class ImportanceScoringPermit {
   }
 
   static boolean permitsNone(OpenAiResponsesChatOptions options, ResolvedLlmEndpoint endpoint) {
+    var permit = matchingPermit(options, endpoint);
+    return permit != null && permit.none;
+  }
+
+  static boolean permitsScoring(OpenAiResponsesChatOptions options, ResolvedLlmEndpoint endpoint) {
+    return matchingPermit(options, endpoint) != null;
+  }
+
+  private static ImportanceScoringPermit matchingPermit(
+      OpenAiResponsesChatOptions options, ResolvedLlmEndpoint endpoint) {
     var context = options.getToolContext();
     var callbacks = options.getToolCallbacks();
     return context != null
-        && context.get(KEY) instanceof ImportanceScoringPermit permit
-        && permit.none
-        && permit.endpoint.equals(endpoint)
-        && endpoint.model() != null
-        && java.util.Objects.equals(endpoint.model(), options.getModel())
-        && Boolean.TRUE.equals(
-            context.get(dev.mikoto2000.rei.modeloptions.ModelOptions.SINGLE_REQUEST_CONTEXT_KEY))
-        && (callbacks == null || callbacks.isEmpty());
+            && context.get(KEY) instanceof ImportanceScoringPermit permit
+            && permit.endpoint.equals(endpoint)
+            && endpoint.model() != null
+            && java.util.Objects.equals(endpoint.model(), options.getModel())
+            && Boolean.TRUE.equals(
+                context.get(
+                    dev.mikoto2000.rei.modeloptions.ModelOptions.SINGLE_REQUEST_CONTEXT_KEY))
+            && (callbacks == null || callbacks.isEmpty())
+        ? permit
+        : null;
   }
 }

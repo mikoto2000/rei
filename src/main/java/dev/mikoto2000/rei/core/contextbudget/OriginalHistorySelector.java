@@ -41,6 +41,26 @@ public final class OriginalHistorySelector {
       Runnable budget,
       Runnable active) {
     long started = System.nanoTime();
+    return select(
+        prior,
+        input,
+        inputTokens,
+        projectionTokens,
+        () -> timeout.minusNanos(System.nanoTime() - started),
+        owner,
+        budget,
+        active);
+  }
+
+  List<ContextBlock> select(
+      ContextSelectionSnapshot prior,
+      List<CandidateBuilder.Positioned> input,
+      long inputTokens,
+      int projectionTokens,
+      java.util.function.Supplier<Duration> timeRemaining,
+      Prompt owner,
+      Runnable budget,
+      Runnable active) {
     var candidates = new LinkedHashMap<String, ContextBlock>();
     prior
         .blocks()
@@ -65,7 +85,7 @@ public final class OriginalHistorySelector {
     var scores = new HashMap<String, Integer>();
     for (var page : pages) {
       active.run();
-      Duration remaining = timeout.minusNanos(System.nanoTime() - started);
+      Duration remaining = timeRemaining.get();
       if (remaining.isNegative() || remaining.isZero())
         throw new ContextCompressionException(ContextCompressionException.Reason.TIMEOUT);
       int output = Math.addExact(32, Math.multiplyExact(page.candidates().size(), 128));

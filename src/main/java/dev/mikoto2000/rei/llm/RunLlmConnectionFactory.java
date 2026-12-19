@@ -283,7 +283,7 @@ final class RunLlmConnectionFactory {
     return routed;
   }
 
-  private static boolean declaresResponses(java.util.Map<String, String> declarations) {
+  static boolean declaresResponses(java.util.Map<String, String> declarations) {
     return declarations.entrySet().stream()
         .anyMatch(entry ->
             entry.getKey().strip().equalsIgnoreCase("responses")

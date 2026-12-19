@@ -17,6 +17,18 @@ final class ResponsesProductionPolicy {
 
   static void requireConfigured(
       LlmProperties.Server server, ResolvedLlmEndpoint endpoint, String feature) {
+    requireBinding(server, endpoint, feature);
+    requireEndpoint(endpoint);
+  }
+
+  static void requireScoringConfiguration(
+      LlmProperties.Server server, ResolvedLlmEndpoint endpoint, String feature) {
+    requireBinding(server, endpoint, feature);
+    requireEndpointShape(endpoint);
+  }
+
+  private static void requireBinding(
+      LlmProperties.Server server, ResolvedLlmEndpoint endpoint, String feature) {
     if (server.getModel() == null
         || server.getModel().isBlank()
         || server.isFallbackToDefault()
@@ -24,14 +36,17 @@ final class ResponsesProductionPolicy {
         || server.getApiKey().isBlank()
         || "dummy-key".equals(server.getApiKey())) throw unavailable();
     if (!feature.equals(endpoint.endpointId())) throw unavailable();
-    requireEndpoint(endpoint);
   }
 
   static void requireEndpoint(ResolvedLlmEndpoint endpoint) {
+    if (!Set.of(LlmFeature.CHAT, LlmFeature.OUTPUT_LIMIT_PLANNER).contains(endpoint.endpointId()))
+      throw unavailable();
+    requireEndpointShape(endpoint);
+  }
+
+  static void requireEndpointShape(ResolvedLlmEndpoint endpoint) {
     String feature = endpoint.endpointId();
-    if (!Set.of(LlmFeature.CHAT, LlmFeature.OUTPUT_LIMIT_PLANNER).contains(feature)
-        || endpoint.model() == null
-        || endpoint.model().isBlank()) throw unavailable();
+    if (endpoint.model() == null || endpoint.model().isBlank()) throw unavailable();
     var accepted =
         new ResolvedLlmEndpoint(
             feature,

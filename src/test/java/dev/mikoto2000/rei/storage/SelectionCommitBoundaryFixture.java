@@ -24,8 +24,20 @@ public final class SelectionCommitBoundaryFixture {
       Runnable reread,
       AtomicReference<String> before,
       AtomicReference<String> after) {
+    return repository(root, now, phase, "chat/run/old", reread, before, after);
+  }
+
+  public static SelectionHistoryRepository repository(
+      Path root,
+      AtomicLong now,
+      String phase,
+      String targetScope,
+      Runnable reread,
+      AtomicReference<String> before,
+      AtomicReference<String> after) {
     var db = new StorageDatabase(root);
     var sqlBoundary = spy(db);
+    var attemptedThrough = new AtomicLong();
     doAnswer(
             invocation -> {
               StorageDatabase.Work<Object> work = invocation.getArgument(0);
@@ -33,13 +45,15 @@ public final class SelectionCommitBoundaryFixture {
               return db.transactionGuarded(
                   connection -> {
                     Object result = work.run(connection);
-                    try (var query = connection.createStatement();
-                        var rows =
-                            query.executeQuery(
-                                "SELECT revision,through_sequence FROM context_selections WHERE scope='chat/run/old'")) {
-                      assertThat(rows.next()).isTrue();
-                      assertThat(rows.getLong(1)).isEqualTo(2);
-                      assertThat(rows.getLong(2)).isEqualTo(1_000_000_002L);
+                    try (var query =
+                        connection.prepareStatement(
+                            "SELECT revision,through_sequence FROM context_selections WHERE scope=?")) {
+                      query.setString(1, targetScope);
+                      try (var rows = query.executeQuery()) {
+                        assertThat(rows.next()).isTrue();
+                        assertThat(rows.getLong(1)).isEqualTo(2);
+                        assertThat(rows.getLong(2)).isEqualTo(attemptedThrough.get());
+                      }
                     }
                     now.addAndGet(2_000_000_000L);
                     Files.writeString(
@@ -62,7 +76,7 @@ public final class SelectionCommitBoundaryFixture {
             conversations,
             verify,
             guard) -> {
-          boolean targeted = scope.equals("chat/run/old") && expected == 1;
+          boolean targeted = scope.equals(targetScope) && expected == 1;
           if (!targeted) {
             db.commitContextSelection(
                 scope,
@@ -77,6 +91,7 @@ public final class SelectionCommitBoundaryFixture {
                 guard);
             return;
           }
+          attemptedThrough.set(through);
           before.set(state(db, scope));
           try {
             Runnable verification =

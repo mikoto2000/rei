@@ -71,7 +71,7 @@ public class ContextAssembler {
 
   private java.util.function.LongSupplier compressionNanoTime = System::nanoTime;
 
-  /** 同じ復元に用いる単調時計の取得元を設定する。 */
+  /** 原文選択の期限に用いる単調時計の取得元を設定する。 */
   void setCompressionNanoTime(java.util.function.LongSupplier nanoTime) {
     compressionNanoTime = java.util.Objects.requireNonNull(nanoTime);
   }
@@ -482,7 +482,7 @@ public class ContextAssembler {
         for (var past : completedRuns.runs()) {
           var pastOptions = raw.getOptions();
           var deadline =
-              new RestorationDeadline(
+              new CompressionDeadline(
                   compressionNanoTime.getAsLong(),
                   java.time.Duration.ofSeconds(
                       compressionSettings
@@ -606,8 +606,8 @@ public class ContextAssembler {
     compress(segment, raw, check, budget, completedHistory, null);
   }
 
-  /** One monotonic timeout shared by every bounded chunk of one completed Run restoration. */
-  private record RestorationDeadline(
+  /** One monotonic deadline from scoring through commit, shared across a completed Run's chunks. */
+  private record CompressionDeadline(
       long started, java.time.Duration timeout, java.util.function.LongSupplier nanoTime) {
     java.time.Duration remaining() {
       return timeout.minusNanos(nanoTime.getAsLong() - started);
@@ -630,7 +630,7 @@ public class ContextAssembler {
       Runnable check,
       dev.mikoto2000.rei.llm.ModelCallBudget budget,
       boolean completedHistory,
-      RestorationDeadline deadline) {
+      CompressionDeadline restorationDeadline) {
     var options = raw.getOptions();
     String model = options == null ? null : options.getModel();
     var settings = compressionSettings.apply(model);
@@ -773,24 +773,30 @@ public class ContextAssembler {
       var messages = prefix.stream().map(Entry::message).toList();
       ContextSelectionSnapshot previousSelection = null;
       List<ContextBlock> selectedBlocks = null;
-      ConversationCompressor.Summary result;
-      if (summaries instanceof SelectionHistoryRepository selections) {
-        if (originalSelector == null)
-          throw new IllegalStateException("Original history selector is not configured");
-        selections.requireSourceRange(segment.key, through);
-        previousSelection = selections.snapshot(segment.key);
-        Runnable active = check;
-        var timeout = java.time.Duration.ofSeconds(settings.summaryTimeoutSeconds());
-        if (deadline != null) {
-          active =
-              () -> {
+      var selections =
+          summaries instanceof SelectionHistoryRepository repository ? repository : null;
+      var deadline =
+          restorationDeadline != null || selections == null
+              ? restorationDeadline
+              : new CompressionDeadline(
+                  compressionNanoTime.getAsLong(),
+                  java.time.Duration.ofSeconds(settings.summaryTimeoutSeconds()),
+                  compressionNanoTime);
+      Runnable active =
+          deadline == null
+              ? check
+              : () -> {
                 check.run();
                 deadline.check();
               };
-          active.run();
-          var remaining = deadline.remaining();
-          if (remaining.compareTo(timeout) < 0) timeout = remaining;
-        }
+      ConversationCompressor.Summary result;
+      if (selections != null) {
+        if (originalSelector == null)
+          throw new IllegalStateException("Original history selector is not configured");
+        active.run();
+        selections.requireSourceRange(segment.key, through);
+        previousSelection = selections.snapshot(segment.key);
+        active.run();
         selectedBlocks =
             originalSelector.select(
                 previousSelection,
@@ -799,7 +805,7 @@ public class ContextAssembler {
                     .toList(),
                 max,
                 settings.summaryTokens(),
-                timeout,
+                deadline::remaining,
                 raw,
                 budget,
                 active);
@@ -823,7 +829,7 @@ public class ContextAssembler {
                         segment.summary.summary(), messages, settings.summaryTokens(), raw)
                     : compressor.summarizeResult(
                         segment.summary.summary(), messages, settings.summaryTokens(), raw, budget);
-      check.run();
+      active.run();
       if (result == null)
         throw new ContextCompressionException(ContextCompressionException.Reason.EMPTY_SUMMARY);
       String text = result.text();
@@ -852,10 +858,9 @@ public class ContextAssembler {
       // Cancellation and commit share the run monitor, preventing a late write after cancel().
       var execution = execution(raw);
       synchronized (execution == null ? this : execution) {
-        check.run();
-        if (deadline != null) deadline.check();
+        active.run();
         try {
-          if (summaries instanceof SelectionHistoryRepository selections) {
+          if (selections != null) {
             var committing = List.copyOf(selectedBlocks);
             selections.commit(
                 segment.key,
@@ -863,7 +868,7 @@ public class ContextAssembler {
                 committing,
                 through,
                 () -> committing.forEach(verifySelectedSources),
-                deadline == null ? null : deadline::check);
+                active);
           } else summaries.save(segment.key, summary);
         } catch (RuntimeException storage) {
           RunCancellation.propagate(storage);
