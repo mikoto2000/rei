@@ -1,0 +1,58 @@
+package dev.mikoto2000.rei.core.contextbudget;
+
+import java.util.ArrayList;
+import java.util.List;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.UserMessage;
+
+/** Reuses the protocol's complete transaction boundaries; never repairs an incomplete exchange. */
+public final class CandidateBuilder {
+  public static final String INHERITED_BLOCKS = "rei.context.originalBlocks";
+  public record Positioned(long sequence, Message message) {}
+  private CandidateBuilder() {}
+
+  public static List<ContextBlock> build(String scope, List<Positioned> input) {
+    if (input.isEmpty()) return List.of();
+    var boundaries = CompressionPolicy.completePrefixes(input.stream().map(Positioned::message).toList());
+    if (boundaries.isEmpty() || boundaries.getLast() != input.size()) throw invalid();
+    var blocks = new ArrayList<ContextBlock>();
+    int from = 0;
+    long previous = 0;
+    for (int end : boundaries) {
+      var fields = new ArrayList<ContextBlock.OriginalMessage>();
+      for (int i = from; i < end; i++) {
+        var entry = input.get(i);
+        if (entry.sequence() <= previous) throw invalid();
+        previous = entry.sequence();
+        var inherited = entry.message().getMetadata().get(INHERITED_BLOCKS);
+        if (inherited instanceof List<?> values) {
+          if (!fields.isEmpty() || end != from + 1) throw invalid();
+          for (Object value : values) {
+            if (!(value instanceof ContextBlock block)) throw invalid();
+            blocks.add(block.at(entry.sequence()));
+          }
+        } else fields.add(copy(entry.message()));
+      }
+      if (!fields.isEmpty()) blocks.add(ContextBlock.create(scope, input.get(from).sequence(), input.get(end - 1).sequence(), fields));
+      from = end;
+    }
+    return List.copyOf(blocks);
+  }
+
+  private static ContextBlock.OriginalMessage copy(Message message) {
+    if (message instanceof UserMessage user && !user.getMedia().isEmpty()) throw invalid();
+    var calls = message instanceof AssistantMessage assistant
+        ? assistant.getToolCalls().stream().map(c -> new ContextBlock.Call(c.id(), c.type(), c.name(), c.arguments())).toList()
+        : List.<ContextBlock.Call>of();
+    var results = message instanceof ToolResponseMessage tool
+        ? tool.getResponses().stream().map(r -> new ContextBlock.Result(r.id(), r.name(), r.responseData())).toList()
+        : List.<ContextBlock.Result>of();
+    return new ContextBlock.OriginalMessage(message.getMessageType().name(), message.getText(), calls, results);
+  }
+
+  private static ContextCompressionException invalid() {
+    return new ContextCompressionException(ContextCompressionException.Reason.INVALID_RESPONSE);
+  }
+}
