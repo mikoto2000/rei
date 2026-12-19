@@ -236,7 +236,8 @@ class CompletedRunNextTurnTest {
                         exchange,
                         ModelMessagePayloadStore.ORIGIN_CONTEXT_KEY,
                         new ModelMessagePayloadStore.Origin(
-                            exchange.ownerKey(), "fixture-endpoint")))
+                            exchange.ownerKey(),
+                            foreign ? "different-endpoint" : "fixture-endpoint")))
                 .build();
         var advisor =
             new ContextHistoryAdvisor(
