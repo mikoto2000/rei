@@ -57,7 +57,8 @@ public final class StoragePeer {
     var reviews = new ExternalReviewRepository(source, CLOCK);
     reviews.start(owner, "old-review", workspace, "document", null);
     reviews.finish("project", "old-review", new ExternalAgentResult(ExternalAgentResult.Status.SUCCESS,
-        "synthetic", java.util.List.of(), java.util.List.of(), 5, 0, "fixed"));
+        "synthetic", java.util.List.of(new ExternalAgentFinding(ExternalAgentFinding.Severity.medium,
+        "prior", "old reason", "old advice", "fixed.txt:1")), java.util.List.of(), 5, 0, "fixed"));
     var approvals = new dev.mikoto2000.rei.core.policy.ToolApprovalRepository(source, CLOCK);
     approvals.requestSecretaryAction("project", "DRAFT", "fixed");
     var children = new dev.mikoto2000.rei.subagent.DurableSubAgentRepository(source(root, "memory.db"), CLOCK);

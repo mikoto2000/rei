@@ -51,6 +51,19 @@ final class CurrentChecks {
       }
       var payer = "plan-" + "a".repeat(64);
       var w = root.resolve("delegation-witnesses");
+      if (attempts.containsKey("pending")) {
+        assertThat(((Number) GrantBook.shared(conn, payer).get("reserved")).intValue()).isOne();
+      }
+      if (Files.exists(w.resolve("copilot-" + "1".repeat(64)))) {
+        String renamed = "copilot-" + "2".repeat(64);
+        assertThat(w.resolve("verified-copilot-payer")).doesNotExist();
+        assertThatThrownBy(() -> new PlanRouteWitness(w, renamed).activate(conn, renamed, "later", false))
+            .isInstanceOf(DelegationProblem.class);
+        assertThat(w.resolve("verified-copilot-payer")).doesNotExist();
+        var api = new PlanRouteWitness(w, "anthropic-api-shared");
+        assertThatThrownBy(() -> api.activate(conn, "anthropic-api-shared", "other", false))
+            .isInstanceOf(DelegationProblem.class);
+      }
       if (Files.isRegularFile(w.resolve(payer).resolve("legacy"))) {
         var barrier = new PlanRouteWitness(w, payer);
         assertThatThrownBy(() -> barrier.activate(conn, payer, "x2", false))
@@ -109,6 +122,8 @@ final class CurrentChecks {
       assertThat(old.runId()).isEqualTo("run");
       assertThat(old.sessionId()).isEqualTo("session");
       assertThat(old.agent()).isEqualTo("codex");
+      assertThat(old.result().findings()).singleElement()
+          .satisfies(f -> assertThat(f.reason()).isEqualTo("old reason"));
       assertThat(reviews.list("other")).isEmpty();
     }
   }

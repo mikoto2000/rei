@@ -135,10 +135,26 @@ def legacy_grant(root, version, mode):
                          f"INSERT INTO delegation_shell_activations VALUES('{key}','boot','run{n}','agent','profile','approval{n}',NULL,2,1)",
                          f"INSERT INTO delegation_operations VALUES('{op}','{key}',1,1,'d',1,'POSSIBLE',NULL,NULL,NULL)",
                          f"INSERT INTO delegation_operations VALUES('ended-{n}','{key}',2,1,'d',2,'TERMINAL','raw',17,NULL)"]
+    if mode == 'known':
+        commands += [attempt('pending','plan', X, True).replace("'UNKNOWN'", "'READY'")
+                     .replace("'act'", "'unspent'").replace(",1,'READY'",",0,'READY'"),
+                     "INSERT INTO delegation_protected_attempts VALUES('pending','doc')",
+                     "INSERT INTO delegation_shell_activations VALUES('pending','boot','reserved','agent','profile','approval-pending',NULL,1,1)"]
     sql(root, version, *commands)
 
 
+def earlier_payer(root):
+    # Pre-binding installations already carried a managed scope in W.
+    prior = root / 'delegation-witnesses' / ('copilot-' + '1' * 64)
+    prior.mkdir()
+    (prior / 'managed').write_text('old-installation')
+    subscription = root / 'delegation-witnesses' / 'anthropic-api-shared'
+    subscription.mkdir()
+    (subscription / 'legacy').write_text('legacy')
+
+
 def identities(root, version):
+    earlier_payer(root)
     (root / '.local-owners').write_bytes(b'rei.local-owners/v1\n' + digest(b'reviewer').encode() + b'\nreviewer\n')
     (root / 'definitions.yml').write_text('id: reviewer\nlegacy: reviewer\n')
     (root / 'independent/payers').write_text('copilot=org-before,org-after\nclaude=subscription,api:unverified')
@@ -164,6 +180,8 @@ def protected(root, version):
 
 def witness(root, version):
     dispatch(root, version)
+    if version == 33:
+        earlier_payer(root)
     mark(root, 'legacy', 'legacy', 'site/.storage/plan-route-witnesses')
     mark(root, 'op-' + OTHER, 'issued')
 
@@ -172,6 +190,13 @@ def grants_restored(root, mode):
     expected = X if mode == 'known' else '*'
     require(read(root, S, 'SELECT lineage,state,scope,principal FROM delegation_grant_authorities')
             == [('L', 'LEGACY_UNRESOLVED', expected, '' if mode == 'decision' else 'A')], 'legacy owner')
+    for table in ('versions','history','uses','applications','reviews'):
+        require(not read(root,S,'SELECT * FROM delegation_grant_' + table), 'invented grant')
+    if mode == 'known':
+        require(read(root, S, """SELECT a.id,s.reserved FROM delegation_attempts a
+            JOIN delegation_shell_activations s ON a.id=s.attempt WHERE a.state='READY'
+            AND NOT EXISTS (SELECT 1 FROM delegation_operations o WHERE o.attempt_id=a.id)""")
+            == [('pending',1)], 'lost reservation')
     if mode != 'decision':
         require(read(root, S, 'SELECT name,lineage FROM delegation_grant_aliases') == [('alias','L')], 'alias')
         require(read(root, S, 'SELECT revoked FROM delegation_grants') == [(1,)], 'revocation')
