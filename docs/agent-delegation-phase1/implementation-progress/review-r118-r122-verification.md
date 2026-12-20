@@ -4,16 +4,20 @@
 
 ## 対象と履歴
 
-開始・再検証前の origin/main は `638a542d0d5c1754071398ac3d85adc7be250ef7`。初回検証 `30a5508c8e705e90a926ce176051f84edafb1ee0`、初回独立確認 `64fcc2365e3495a3ecfdf95dc11f7789e7e10bbb`、提出 `7cca384deb017ff50b3d47092fe29ac9d4184e59` を含む14コミットをそのまま継承した。専用ブランチ `codex/agent-delegation-review-r118-r122`、専用 checkout `r118/rei`。再検証対象は **`62ca597f50ad5eb8ba0afc67e72fd87b529e4de5`**。以後の差分は検証記録と文書に限定し、提出時に実装差分が空であることを照合する。S43 のまま。実際の統合コミットとマージ後の結果は PR と最終報告で識別する。
+開始時・最初の再検証前の origin/main は `638a542d0d5c1754071398ac3d85adc7be250ef7`。初回検証 `30a5508c8e705e90a926ce176051f84edafb1ee0`、初回独立確認 `64fcc2365e3495a3ecfdf95dc11f7789e7e10bbb`、提出 `7cca384deb017ff50b3d47092fe29ac9d4184e59` を含む14コミットをそのまま継承した。専用ブランチ `codex/agent-delegation-review-r118-r122`、専用 checkout `r118/rei`。初回再検証後に [#727](https://github.com/mikoto2000/rei/pull/727)（Windows CI 診断、DAG の期限再開と取消試験）が main に入った。更新後の `3f3770ae4a19850f4c8003be113b6e3f5ae7f21e` を通常マージし、追加7ファイルをそのまま保全した。最終再検証対象は **`b778f1a1ddc722a2e990fb3f43e788ac4c14f158`**。以後の差分は検証記録と文書に限定し、提出時に実装差分が空であることを照合する。S43 のまま。実際の統合コミットとマージ後の結果は PR と最終報告で識別する。
+
+### 上流変更を取り込む前の履歴
+
+`62ca597f50ad5eb8ba0afc67e72fd87b529e4de5` の Windows 11,123件（Skip 10）、WSL2 1,224件、CLI 230件、両 OS 各85件、全品質ゲートは成功。DAG 再開1.809秒。これらの[旧記録](https://github.com/mikoto2000/rei/blob/e5250a6415d82b91c837e50237a8fc789711781c/docs/agent-delegation-phase1/implementation-progress/review-r118-r122-verification.md)は統合前の結果として保全した。更新後に現行 classes と test-classes を新規コンパイルし、全16旧世代の固定出力を再検査した。資材の差分は test-classes のみ。旧記録を新 pin で照合すると終了1で拒否された。以下の結果は新しい batch に限定する。
 
 ## 資材と機械照合
 
 | 対象 | SHA-256 |
 |---|---|
-| [実行前に固定した manifest](review-r118-r122/rehearsal-lock.json) | `91bfb0ac4b3455eda8267d8b88e3b67b47521ac7da07de3bb75848abbf92c856` |
-| WSL2 へ転送した一時 ZIP | `c128a644b739dd8f33e46eacc21115ad2a27eb401daf7042dbc5bcd514c2a32c` |
-| [Windows の試験別結果](review-r118-r122/proof-Windows.json) | `7faa95bb06355ced7e68dcd6bae3c08f4c81e52c88abdc7ce19ad98a7ee97787` |
-| [WSL2 の試験別結果](review-r118-r122/proof-Linux.json) | `28e45a3436a91e2ada06de0d4955bcceffb97b2b2788ea71551fe33d1e1b5512` |
+| [実行前に固定した manifest](review-r118-r122/rehearsal-lock.json) | `2191720bb74656f06bbe073c990a86a084d74de23cf5d4167e6a24c6f0e8bb56` |
+| WSL2 へ転送した一時 ZIP | `7bc24b3108613f9e735aae4e5af7dd3c4c9d752c1ffe0970a4f15d29738060d1` |
+| [Windows の試験別結果](review-r118-r122/proof-Windows.json) | `194c738f33ac477ea975b65abeb6d8c7ba0f2b99a592d5077133ce349114eefb` |
+| [WSL2 の試験別結果](review-r118-r122/proof-Linux.json) | `f5ae98e687f518ef470d950588e9fb4d36a6cb49a098a849a15b8579ea418694` |
 
 [旧16構成](../../../scripts/rehearsal-versions.txt)は S28〜37、同じ S38 でも C2 と C3、S39〜42。[ビルド](../../../scripts/rehearsal-build.ps1)は空の target から各コミットの pom.xml、src/main、.mvn を git archive して行った。旧版の実装と現行の外部依存物、現行 test-classes と演習用クラスの組合せである。旧配布バイナリ全体、旧 JDK や旧ライブラリ一式の再現は保証しない。
 
@@ -30,8 +34,8 @@
 
 ```powershell
 $env:JAVA_HOME='C:\Java\jdk-25'
-$sha='62ca597f50ad5eb8ba0afc67e72fd87b529e4de5'
-$pin='91bfb0ac4b3455eda8267d8b88e3b67b47521ac7da07de3bb75848abbf92c856'
+$sha='b778f1a1ddc722a2e990fb3f43e788ac4c14f158'
+$pin='2191720bb74656f06bbe073c990a86a084d74de23cf5d4167e6a24c6f0e8bb56'
 $proof='docs/agent-delegation-phase1/implementation-progress/review-r118-r122'
 Get-FileHash "$proof/*.json" -Algorithm SHA256
 python -B scripts/rehearsal/compare.py $pin $sha $proof
@@ -68,7 +72,7 @@ python -B scripts/rehearsal/compare.py $pin $sha
 | 投影・意味 | 0 | 2 | 余分な履歴・欠損と保護成果・提案・旧受領の矛盾を拒否 |
 | 集計 | 0 | 6 | 欠落・重複・同数置換・混在・未完・資材変更を検出 |
 
-実測は各1回、単位は ms。全47構成の最小〜最大を示す。旧取得・旧切り戻し、移行、最新取得・複製・検査・切り戻しの順で Windows は 578〜1844、563〜1968、1000〜11625、640〜2375、610〜2015、62〜593、578〜1812。WSL2 は 390〜942、363〜909、965〜5373、431〜931、364〜852、24〜97、369〜1022。複製と切り戻しはコピーまで、検査は復元直後の検証である。17 の S41/S42/S43 と18 の S40 で、作業コピー消失後に封印点の照合から隔離コピーの再検査までに要した時間は Windows 93/110/140/172、WSL2 34/46/39/50。停止・退避、診断や再配備は含めない。構成別の容量・時間は上記 JSON の各 REHEARSAL 行に記録した。
+実測は各1回、単位は ms。全47構成の最小〜最大を示す。旧取得・旧切り戻し、移行、最新取得・複製・検査・切り戻しの順で Windows は 562〜1297、562〜1172、765〜6047、594〜1110、578〜1016、47〜296、562〜1094。WSL2 は 366〜651、352〜551、595〜3557、402〜682、378〜573、21〜70、354〜580。複製と切り戻しはコピーまで、検査は復元直後の検証である。17 の S41/S42/S43 と18 の S40 で、作業コピー消失後に封印点の照合から隔離コピーの再検査までに要した時間は Windows 78/110/63/109、WSL2 32/33/29/31。停止・退避、診断や再配備は含めない。構成別の容量・時間は上記 JSON の各 REHEARSAL 行に記録した。
 
 ## 初回失敗と修正
 
@@ -86,7 +90,99 @@ python -B scripts/rehearsal/compare.py $pin $sha
 | 9-A InventoryTest（Windows 内数） | 29 | 29 | 0 | 0 | 0 |
 
 - Windows の全1,568 XML を3分割定義に割り当てて check-test-partition.ps1 で A 4,156、B 6,556、C 411、計11,123、重複・漏れなしを確認。ローカルで起動可能な App Server / Copilot 用の3件は実行し、既定 Skip の残り10件を照合した。GitHub の実シャード実行は PR とマージ後に別確認する。CLI は224+6。WSL2 は127コンテナ、aborted 0。Windows と WSL2 の監査行は review 121、implementation 2、revision 1、handoff 1 の多重集合が一致。
-- 既存6 Backend、Goal・DAG・予定・Dot、旧・固定レビュー、旧・隔離実装、追加開示、SQLite 移行・復元を含む。Windows の内数は DelegationShellIntegrationTest 242、PlanShellExecutionTest 353、GrantBookTest 67、StorageMigrationCoordinatorTest 27、ImplementationWorkflowTest 47、SubAgentDagServiceTest 10。前回 CI の timeoutCanResumeRemainingChildrenWithoutResettingOriginalBudget は今回 Windows で1.809秒、成功。以前の UNKNOWN の原因は未確定で [#699](https://github.com/mikoto2000/rei/issues/699)・[#703](https://github.com/mikoto2000/rei/issues/703) に引き継ぐ。
+- 既存6 Backend、Goal・DAG・予定・Dot、旧・固定レビュー、旧・隔離実装、追加開示、SQLite 移行・復元を含む。Windows の内数は DelegationShellIntegrationTest 242、PlanShellExecutionTest 353、GrantBookTest 67、StorageMigrationCoordinatorTest 27、ImplementationWorkflowTest 47、SubAgentDagServiceTest 10。前回 CI の timeoutCanResumeRemainingChildrenWithoutResettingOriginalBudget は今回 Windows で1.429秒、成功。以前の UNKNOWN の原因は未確定で [#699](https://github.com/mikoto2000/rei/issues/699)・[#703](https://github.com/mikoto2000/rei/issues/703) に引き継ぐ。
 - 別実行の inventory-generations、grant-writers 43 --adjacent、schedule-writers と dot-writers（通常・--adjacent）で旧起点と現行、隣接遷移、維持接続と再起動、未登録 DML の拒否を確認した。定期実行の gateway は0。回帰件数には加算しない。
-- Backend 全体 Maven package / verify 成功（1時間35分）。ArchUnit 1、Architecture Guard 5、Spotless 3,668ファイル変更不要。Checkstyle 0、SpotBugs 0、CI 静的解析ゲートと各 gate・partition・性能報告の異常系対照が成功。Native は DelegationNative の静的照合のみ（main 292、test 16、commands 39、fields 86、records 15）。実バイナリと強制隔離の確認は含まない。
+- Backend 全体 Maven package / verify 成功（1時間36分）。ArchUnit 1、Architecture Guard 5、Spotless 3,668ファイル変更不要（統合後は変更1件を再検査、既検査3,667件をキャッシュ照合）。Checkstyle 0、SpotBugs 0、CI 静的解析ゲートと各 gate・partition・性能報告の異常系対照が成功。Native は DelegationNative の静的照合のみ（main 292、test 16、commands 39、fields 86、records 15）。実バイナリと強制隔離の確認は含まない。#727 の .github/ci/test-full-test.ps1 も実行し、異常終了・診断失敗・並行動作など16件成功。DAG のモデル購読後の割り込みと再開、実時間の期限検査を維持した。
 - 事前点検で無効時 CLI の検査、合成予定の再 claim と提案・先行版 digest の限界を確認し、[証拠の読み方](review-r118-r122.md)に反映した。製品側への修正、試験の削減、新規 Skip、閾値の変更はない。実環境の経路有効化、外部推論、本番移行は実施していない。関連 Issue の close は行わない。
+
+## コミットと変更ファイル
+
+着手時 main から最終記録の確定前までを示す。#727 の2コミットとマージは上流の変更に当たり、PR 差分からは除かれる。記録そのものの確定コミットとその後の文書追記を含む全履歴は、専用ブランチで `git log --reverse --oneline 638a542d..HEAD`、提出時の実装一致は `git diff --exit-code b778f1a1ddc722a2e990fb3f43e788ac4c14f158 HEAD -- . ':(exclude)docs/**'` で確認できる。明細は提出報告にも添える。
+
+```text
+3205233b8 Phase 9-B: pin historical writers and characterize isolated S/C/M startup
+a6b7b14a8 Back up quiescent synthetic installations and verify independent restoration points
+7b3ff5f49 Exercise adjacent grant, schedule and Dot writer transitions
+86237508c Require a pinned source image and reject lost authority before restore
+a8b29a226 Seed historical ledgers and exercise restored owners, grants and receipt fences
+e67065f88 Rehearse cross-store faults, protected disclosure and interrupted Git publication
+00aa356fa Compare eighteen scenarios and crash boundaries on Windows and Linux
+db8c9b0d9 Reacquire coordinator and database exclusion at restore time
+1b3c68dd8 Test absent payer evidence, reserved capacity and unresolved grant ownership
+9cfd002e3 Verify individual business commits, historical evaluation and publication chains across rollback
+30a5508c8 Check completeness and cross-platform ledger evidence for every rehearsal
+7005bbc86 Preserve bounded Windows regression diagnostics for issue 703
+b88b45041 Record generation-specific rehearsal results, boundaries and prerequisites for later routing
+64fcc2365 Document final Windows, WSL2, CLI and static checks with reproduction steps
+7cca384de Record independent Phase 9-B GO and remaining deployment holds
+c4f2e455c Isolate Windows regression diagnostics from process supervision
+7fc575d8c R119: 合成作業コピー喪失時は停止証明と独立した最新点を必須にする
+65c0bac20 R118: 復元像で再配送を拒否し元設置の受領・公開証跡を再照合する
+27194fb71 R120: 移行時の追加投影を限定し、業務証拠と保存・復元・実行可否を分離する
+62ca597f5 R121: 両 OS のクラス・依存物を固定し、全試験の個別結果と終了状態を突合する
+e7bdd8d21 R118〜R122 の判定境界、復元条件、両 OS の照合用資材を記録する
+3f3770ae4 Merge pull request #727 from mikoto2000/codex/issue-703-windows-regression-diagnostics
+e5250a641 全体回帰・監査・品質ゲートと前回 DAG 失敗の引き継ぎを記録する
+b778f1a1d Merge origin/main #727 Windows CI diagnostics and DAG tests into Phase 9-B
+```
+
+上流の7ファイルを含む変更は以下の全56ファイル。確認用 JSON 3点を含む。試験用 DB、生ログ、実行体、旧クラスは含まない。
+
+```text
+.github/ci/WindowsRegressionDiagnostics.cs
+.github/ci/WindowsRegressionJob.cs
+.github/ci/full-test.ps1
+.github/ci/test-full-test.ps1
+.github/workflows/java.yml
+docs/agent-delegation-phase1/implementation-progress/README.md
+docs/agent-delegation-phase1/implementation-progress/phase-09-b-scenarios.md
+docs/agent-delegation-phase1/implementation-progress/phase-09-b-verification.md
+docs/agent-delegation-phase1/implementation-progress/phase-09-b.md
+docs/agent-delegation-phase1/implementation-progress/review-r118-r122-verification.md
+docs/agent-delegation-phase1/implementation-progress/review-r118-r122.md
+docs/agent-delegation-phase1/implementation-progress/review-r118-r122/proof-Linux.json
+docs/agent-delegation-phase1/implementation-progress/review-r118-r122/proof-Windows.json
+docs/agent-delegation-phase1/implementation-progress/review-r118-r122/rehearsal-lock.json
+docs/agent-delegation-phase1/phase1-f/implementation-briefs/phase-09-b.md
+docs/agent-delegation-phase1/phase1-f/implementation-briefs/phase-09-c.md
+docs/agent-delegation-phase1/phase1-f/implementation-briefs/phase-09.md
+docs/agent-delegation-phase1/phase1-f/implementation-roadmap.md
+docs/agent-delegation-phase1/phase1-f/phase-09-roadmap.md
+docs/windows-regression-timeouts.md
+scripts/dot-writers.py
+scripts/grant-writers.py
+scripts/rehearsal-build.ps1
+scripts/rehearsal-versions.txt
+scripts/rehearsal/CurrentChecks.java
+scripts/rehearsal/DisclosurePeer.java
+scripts/rehearsal/DotCheck.java
+scripts/rehearsal/DueSeed.java
+scripts/rehearsal/HistoryProbe.java
+scripts/rehearsal/InventoryPeer.java
+scripts/rehearsal/OwnerCheck.java
+scripts/rehearsal/RestoredChecks.java
+scripts/rehearsal/ReviewSeed.java
+scripts/rehearsal/StoragePeer.java
+scripts/rehearsal/boundaries.py
+scripts/rehearsal/business.py
+scripts/rehearsal/collect.py
+scripts/rehearsal/compare.py
+scripts/rehearsal/contract.py
+scripts/rehearsal/custody.py
+scripts/rehearsal/disclosure.py
+scripts/rehearsal/evidence.py
+scripts/rehearsal/fixtures.py
+scripts/rehearsal/linux.py
+scripts/rehearsal/manifest.py
+scripts/rehearsal/peer.py
+scripts/rehearsal/projections.py
+scripts/rehearsal/publication.py
+scripts/rehearsal/run.py
+scripts/rehearsal/test_custody.py
+scripts/rehearsal/test_evidence.py
+scripts/rehearsal/test_history.py
+scripts/rehearsal/test_loss.py
+scripts/rehearsal/test_manifest.py
+scripts/schedule-writers.py
+src/test/java/dev/mikoto2000/rei/subagent/SubAgentDagServiceTest.java
+```
