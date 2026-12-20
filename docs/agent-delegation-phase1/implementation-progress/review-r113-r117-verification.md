@@ -85,7 +85,7 @@ Windows 3分割は Surefire XML の外側クラスを java-shard-c、java-shard-
 - 全体に含む Windows の試験例は ReiApplicationCommandNotificationTest 22、ChatCommandAsyncTest 3、StorageMigrationCoordinatorTest 27、GrantBookTest 67、DelegationShellIntegrationTest 242、PlanShellExecutionTest 353、ImplementationWorkflowTest 47、AssessmentTest 7。通常起動と診断、旧業務・既存6 Backend、Phase 8 の Goal・DAG・Scheduler・Dot・Host・Review・実装を含む。Windows と WSL2 の監査行の多重集合は一致（review 121、implementation 2、revision 1、handoff 1）。
 - 正式旧世代4件の生成・診断と媒体不変を確認。Grant は36・37から43への更新後に旧 JVM の保持済み操作・再起動・直接書込を拒否。36→37 の比較対照では直接書込が可能である既存差も確認。Scheduler は保持済み statement・新規接続・tool・web・dispatcher、Dot は c3・39 から43で旧 repository・MCP・直接書込を拒否、受領とレビューを維持した。
 - Windows で同一の全体試験の XML 1,568本を分割して割当を検査。A 4,156（Skip 2）、B 6,556（8）、C 411（0）。総数一致、重複・漏れ・予期しない Skip なし。検査スクリプトの自己試験も成功。GitHub 上での3分割実行は PR とマージ後に別途確認する。
-- Maven package・verify 成功。ArchUnit 1、Architecture Guard 5、Spotless 3,668ファイル、Checkstyle 0件、SpotBugs 0件・解析エラー0、CI 静的解析ゲート成功。Native 静的照合は main 292、test 16、commands 39、fields 86、records 15。実 Native バイナリと OS 強制隔離は未検証。関連17文書の相対リンク305件（見出し30件を含む）と git diff --check に問題なし。
+- Maven package・verify 成功。ArchUnit 1、Architecture Guard 5、Spotless 3,668ファイル、Checkstyle 0件、SpotBugs 0件・解析エラー0、CI 静的解析ゲート成功。Native 静的照合は main 292、test 16、commands 39、fields 86、records 15。実 Native バイナリと OS 強制隔離は未検証。関連17文書の相対リンク306件（見出し30件を含む）と git diff --check に問題なし。
 - R113〜R116 は要求範囲で PASS、R117 は課題登録済み。実環境は NOT READY、撤去 HOLD、9-B は未着手。旧機能全体の同等性は PARTIAL。最終統合は独立 GO と GitHub の検査を条件とする。
 
 ## 累積差分
