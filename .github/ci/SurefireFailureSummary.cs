@@ -12,17 +12,12 @@ internal static class SurefireFailureSummary
     private const int MaxReports = 1024;
     private const int MaxReportBytes = 512 * 1024;
     private const int MaxTotalReportBytes = 8 * 1024 * 1024;
-    private const int MaxSourceBytes = 128 * 1024;
+    private const int MaxAllowlistBytes = 128 * 1024;
     internal const int MaxEntries = 8;
     private const int ScanMilliseconds = 550;
     private const int WaitMilliseconds = 725;
     private static readonly Regex ClassName = new Regex(
         @"\A[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\z", RegexOptions.NonBacktracking);
-    private static readonly Regex MethodDeclaration = new Regex(
-        @"^[ \t]*(?:(?:public|protected|private|static|final|synchronized)[ \t]+)*void[ \t]+([A-Za-z_][A-Za-z0-9_]{0,95})[ \t]*\(",
-        RegexOptions.Multiline | RegexOptions.NonBacktracking);
-    private static readonly Regex MethodName = new Regex(@"\A[A-Za-z_][A-Za-z0-9_]{0,95}\z", RegexOptions.NonBacktracking);
-    private static readonly char[] InstanceSeparators = { '[', '(' };
 
     private static HashSet<string> ReadClassAllowlist(string repository)
     {
@@ -33,7 +28,7 @@ internal static class SurefireFailureSummary
             if (!file.Exists || IsReparsePoint(file))
                 return classes;
             using var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (stream.Length > MaxSourceBytes)
+            if (stream.Length > MaxAllowlistBytes)
                 return classes;
             using var reader = new StreamReader(stream);
             string path;
@@ -97,7 +92,7 @@ internal static class SurefireFailureSummary
                 {
                     var file = new FileInfo(Path.Combine(reports.FullName, name));
                     if (file.Exists)
-                        ReadReport(file, repository, startedUtc, allowlist, watch, result);
+                        ReadReport(file, startedUtc, allowlist, watch, result);
                 }
             }
             foreach (var file in reports.EnumerateFiles("TEST-*.xml"))
@@ -107,7 +102,7 @@ internal static class SurefireFailureSummary
                     continue;
                 if (result.SeenReports >= MaxReports || result.RemainingBytes < MaxReportBytes)
                     return result.Finish("input_limit", hints);
-                ReadReport(file, repository, startedUtc, allowlist, watch, result);
+                ReadReport(file, startedUtc, allowlist, watch, result);
             }
         }
         catch (DeadlineReached)
@@ -137,7 +132,7 @@ internal static class SurefireFailureSummary
             throw new DeadlineReached();
     }
 
-    private static void ReadReport(FileInfo file, string repository, DateTime startedUtc, HashSet<string> allowlist,
+    private static void ReadReport(FileInfo file, DateTime startedUtc, HashSet<string> allowlist,
         Stopwatch watch, ScanResult result)
     {
         CheckTime(watch);
@@ -178,23 +173,18 @@ internal static class SurefireFailureSummary
                     return;
                 }
 
-                // Passing reports need only their header. Failing reports must parse to EOF before
-                // their entries can be published.
-                if (!failures && !errors)
-                {
-                    result.ReadReports++;
-                    return;
-                }
+                // The header does not establish that the report is complete, even with zero failures.
+                bool reportsFailure = failures || errors;
                 string suite = KnownClass(allowlist, reader.GetAttribute("name"));
-                if (suite == null)
+                var entries = ReadDocument(reader, suite, allowlist, reportsFailure, watch, out bool limited);
+                if (reportsFailure && suite == null)
                 {
                     result.UnlistedReports++;
                     return;
                 }
-                var entries = ReadFailedCases(reader, repository, suite, allowlist, watch, out bool limited);
-                if (entries.Count == 0)
-                    entries.Add(new Entry(suite, null, failures ? "failure" : "error", null, "xml"));
                 result.ReadReports++;
+                if (reportsFailure && entries.Count == 0)
+                    entries.Add(new Entry(suite, failures ? "failure" : "error", null, "xml-suite"));
                 result.EntriesLimited |= limited;
                 foreach (var entry in entries)
                     result.Add(entry);
@@ -203,6 +193,11 @@ internal static class SurefireFailureSummary
             {
                 result.RemainingBytes -= (int)stream.Position;
             }
+        }
+        catch (DeadlineReached)
+        {
+            result.UnverifiedReports++;
+            throw;
         }
         catch (XmlException)
         {
@@ -236,72 +231,46 @@ internal static class SurefireFailureSummary
         return allowlist.Contains(name) ? name : null;
     }
 
-    private static List<Entry> ReadFailedCases(XmlReader reader, string repository, string suite,
-        HashSet<string> allowlist, Stopwatch watch, out bool limited)
+    private static List<Entry> ReadDocument(XmlReader reader, string suite, HashSet<string> allowlist,
+        bool reportsFailure, Stopwatch watch, out bool limited)
     {
         var entries = new List<Entry>();
-        HashSet<string> methods = null;
-        string testName = null;
+        bool inTestCase = false;
         bool knownCase = false;
         limited = false;
-        while (reader.Read())
+        while (true)
         {
+            CheckTime(watch);
+            if (!reader.Read())
+                break;
             CheckTime(watch);
             if (reader.Depth > 32)
                 throw new XmlException();
-            if (reader.NodeType != XmlNodeType.Element || reader.NamespaceURI.Length != 0)
+            bool element = reader.NodeType == XmlNodeType.Element && reader.NamespaceURI.Length == 0;
+            if (reader.Depth <= 1)
+            {
+                // Reset on every suite-level sibling and end element, including namespaced nodes.
+                inTestCase = reader.Depth == 1 && element && reader.Name == "testcase" && !reader.IsEmptyElement;
+                knownCase = inTestCase && suite != null && KnownClass(allowlist, reader.GetAttribute("classname")) == suite;
                 continue;
-            if (reader.Depth == 1)
-            {
-                knownCase = reader.Name == "testcase" && KnownClass(allowlist, reader.GetAttribute("classname")) == suite;
-                testName = knownCase ? reader.GetAttribute("name") : null;
             }
-            else if (reader.Depth == 2 && knownCase && (reader.Name == "failure" || reader.Name == "error"))
+            if (!inTestCase || reader.Depth != 2 || !element || (reader.Name != "failure" && reader.Name != "error"))
+                continue;
+            if (!reportsFailure)
+                throw new XmlException();
+
+            if (knownCase)
             {
-                if (entries.Count == MaxEntries)
-                {
-                    limited = true;
+                var entry = new Entry(suite, reader.Name, KnownExceptionType(reader.GetAttribute("type")), "xml");
+                if (entries.Contains(entry))
                     continue;
-                }
-                methods ??= ReadSourceMethods(repository, suite);
-                var entry = new Entry(suite, KnownMethod(methods, testName), reader.Name,
-                    KnownExceptionType(reader.GetAttribute("type")), "xml");
-                if (!entries.Contains(entry))
+                if (entries.Count == MaxEntries)
+                    limited = true;
+                else
                     entries.Add(entry);
             }
         }
         return entries;
-    }
-
-    private static HashSet<string> ReadSourceMethods(string repository, string suite)
-    {
-        var methods = new HashSet<string>(StringComparer.Ordinal);
-        string path = Path.Combine(repository, "src", "test", "java", suite.Replace('.', Path.DirectorySeparatorChar) + ".java");
-        try
-        {
-            var file = new FileInfo(path);
-            if (!file.Exists || IsReparsePoint(file))
-                return methods;
-            using var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (stream.Length <= MaxSourceBytes)
-            {
-                using var reader = new StreamReader(stream);
-                foreach (Match match in MethodDeclaration.Matches(reader.ReadToEnd()))
-                    methods.Add(match.Groups[1].Value);
-            }
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-        return methods;
-    }
-
-    private static string KnownMethod(HashSet<string> methods, string value)
-    {
-        if (value == null || value.Length > 256)
-            return null;
-        int suffix = value.IndexOfAny(InstanceSeparators);
-        string name = suffix < 0 ? value : value[..suffix];
-        return MethodName.IsMatch(name) && methods.Contains(name) ? name : null;
     }
 
     private static string KnownExceptionType(string type) => type switch
@@ -313,17 +282,17 @@ internal static class SurefireFailureSummary
         _ => null
     };
 
-    internal sealed record Entry(string TestClass, string Method, string Kind, string ExceptionType, string Source);
+    internal sealed record Entry(string TestClass, string Kind, string ExceptionType, string Source);
     internal sealed record Result(string Status, int SeenReports, int ReadReports, int InvalidReports,
         int OversizedReports, int StaleReports, int UnlistedReports, int UnreadableReports,
-        bool EntriesLimited, List<Entry> Entries);
+        int UnverifiedReports, bool EntriesLimited, List<Entry> Entries);
     private sealed class DeadlineReached : Exception { }
 
     private sealed class ScanResult
     {
         internal readonly List<Entry> XmlEntries = new List<Entry>();
         internal int RemainingBytes = MaxTotalReportBytes;
-        internal int SeenReports, ReadReports, InvalidReports, OversizedReports, StaleReports, UnlistedReports, UnreadableReports;
+        internal int SeenReports, ReadReports, InvalidReports, OversizedReports, StaleReports, UnlistedReports, UnreadableReports, UnverifiedReports;
         internal bool EntriesLimited;
 
         internal void Add(Entry entry)
@@ -341,10 +310,10 @@ internal static class SurefireFailureSummary
             foreach (var hint in hints)
             {
                 if (IsSafeClass(hint) && !XmlEntries.Exists(entry => entry.TestClass == hint))
-                    Add(new Entry(hint, null, "test_failure", null, "maven-progress"));
+                    Add(new Entry(hint, "test_failure", null, "maven-progress"));
             }
             return new Result(status, SeenReports, ReadReports, InvalidReports, OversizedReports, StaleReports,
-                UnlistedReports, UnreadableReports, EntriesLimited, XmlEntries);
+                UnlistedReports, UnreadableReports, UnverifiedReports, EntriesLimited, XmlEntries);
         }
     }
 }

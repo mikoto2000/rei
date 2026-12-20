@@ -53,12 +53,23 @@ if ($mode -like 'summary-*' -and $mode -ne 'summary-missing') {
         [IO.File]::SetLastWriteTimeUtc($stale, [DateTime]::UtcNow.AddDays(-1))
         Set-Content -LiteralPath (Join-Path $reports 'TEST-unlisted.xml') -Value ($xml.Replace('dev.fixture.ExampleTest', "dev.fixture.$secret")) -Encoding utf8
         Set-Content -LiteralPath (Join-Path $reports 'TEST-unselected.xml') -Value ($xml.Replace('dev.fixture.ExampleTest', 'dev.fixture.UnselectedTest')) -Encoding utf8
-    } elseif ($mode -eq 'summary-output') {
-        $cases = foreach ($i in 1..20) {
-            '<testcase classname="dev.fixture.ExampleTest" name="case' + $i + '"><failure type="java.lang.AssertionError"/></testcase>'
-        }
-        $xml = '<testsuite name="dev.fixture.ExampleTest" failures="20" errors="0">' + ($cases -join '') + '</testsuite>'
+    } elseif ($mode -eq 'summary-boundaries') {
+        $xml = '<testsuite name="dev.fixture.ExampleTest" failures="2" errors="0">' +
+            '<testcase classname="dev.fixture.ExampleTest" name="helperOnly"/>' +
+            '<foreign:sibling xmlns:foreign="urn:synthetic"><failure type="java.lang.IllegalStateException"/></foreign:sibling>' +
+            '<testcase classname="dev.fixture.ExampleTest" name="helperOnly"><failure type="java.lang.AssertionError"/></testcase>' +
+            '<testcase classname="dev.fixture.ExampleTest" name="commentOnly"><failure type="org.opentest4j.AssertionFailedError"/></testcase>' +
+            '</testsuite>'
         Set-Content -LiteralPath (Join-Path $reports 'TEST-dev.fixture.ExampleTest.xml') -Value $xml -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $reports 'TEST-truncated-passing.xml') -Value '<testsuite failures="0" errors="0"><testcase' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $reports 'TEST-wellformed-passing.xml') -Value '<testsuite failures="0" errors="0"><testcase/></testsuite>' -Encoding utf8
+    } elseif ($mode -eq 'summary-output') {
+        foreach ($i in 1..20) {
+            $class = "dev.fixture.ExampleCase$i"
+            $xml = '<testsuite name="' + $class + '" failures="1" errors="0">' +
+                '<testcase classname="' + $class + '"><failure type="java.lang.AssertionError"/></testcase></testsuite>'
+            Set-Content -LiteralPath (Join-Path $reports "TEST-$class.xml") -Value $xml -Encoding utf8
+        }
     }
 }
 if ($mode -eq 'failure' -or $mode -like 'summary-*') {
@@ -92,10 +103,17 @@ function New-Fixture([string]$Name, [string]$Mode) {
     $summarySource = Join-Path $PSScriptRoot 'SurefireFailureSummary.cs'
     Copy-Item -LiteralPath $summarySource -Destination $ci
     $package = New-Item -ItemType Directory -Path (Join-Path $root 'src/test/java/dev/fixture')
-    $methods = @('void expectedFailure() {}') + @(1..20 | ForEach-Object { "void case$_() {}" })
+    $methods = @('void expectedFailure() {}', 'void helperOnly() {}', '/*', 'void commentOnly() {}', '*/')
     Set-Content (Join-Path $package 'ExampleTest.java') (@('package dev.fixture;', 'class ExampleTest {') + $methods + '}')
     Set-Content (Join-Path $package 'UnselectedTest.java') 'package dev.fixture; class UnselectedTest {}'
-    Set-Content (Join-Path $ci 'java-shard-a.txt') 'dev/fixture/ExampleTest.java'
+    $allowed = @('dev/fixture/ExampleTest.java')
+    if ($Mode -eq 'summary-output') {
+        foreach ($i in 1..20) {
+            Set-Content (Join-Path $package "ExampleCase$i.java") "package dev.fixture; class ExampleCase$i {}"
+            $allowed += "dev/fixture/ExampleCase$i.java"
+        }
+    }
+    Set-Content (Join-Path $ci 'java-shard-a.txt') $allowed
     Set-Content (Join-Path $root 'mvnw.cmd') $wrapper -Encoding ascii
     Set-Content (Join-Path $root 'fixture.ps1') $fixture
     Set-Content (Join-Path $root 'child.ps1') $child
@@ -168,6 +186,7 @@ function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
 }
 
 foreach ($case in @(
+    @{ name = 'summary-boundaries'; mode = 'summary-boundaries'; code = 7; shard = 'A'; summary = 'failure_reports' }
     @{ name = 'summary-mixed'; mode = 'summary-mixed'; code = 7; shard = 'A'; summary = 'failure_reports' }
     @{ name = 'summary-missing'; mode = 'summary-missing'; code = 7; shard = 'A'; summary = 'reports_missing' }
     @{ name = 'summary-empty'; mode = 'summary-empty'; code = 7; shard = 'A'; summary = 'no_report_xml' }
@@ -245,15 +264,28 @@ foreach ($case in @(
             $published = Get-Artifacts $env:GITHUB_OUTPUT
             $publishedFinal = Get-Content -LiteralPath $published.Path -Tail 1 | ConvertFrom-Json
             Require ($publishedFinal.failureSummary.status -ceq $case.summary) "$name did not preserve the summary in the uploaded artifact"
-            if ($name -eq 'summary-mixed') {
+            if ($name -eq 'summary-boundaries') {
+                $defects = @()
+                if ($summary.entries | Where-Object { $_.PSObject.Properties.Name -contains 'method' }) {
+                    $defects += 'unverified helper/comment method exposed'
+                }
+                if ($summary.seenReports -ne 3 -or $summary.readReports -ne 2 -or $summary.invalidReports -ne 1) {
+                    $defects += 'truncated zero-failure document counted as read'
+                }
+                $types = @($summary.entries | ForEach-Object exceptionType | Sort-Object)
+                if (($types -join ',') -cne 'java.lang.AssertionError,org.opentest4j.AssertionFailedError') {
+                    $defects += 'foreign sibling failure attributed to previous testcase'
+                }
+                Require (!$defects.Count) ($defects -join ' | ')
+            } elseif ($name -eq 'summary-mixed') {
                 Require ($summary.invalidReports -eq 2 -and $summary.oversizedReports -eq 1 -and $summary.staleReports -eq 1 -and
                     $summary.unlistedReports -eq 2) "$name did not distinguish unsafe or stale XML reports"
                 Require ($summary.entries.Count -eq 2) "$name did not publish exactly the two safe XML failure entries"
                 $failure = $summary.entries | Where-Object kind -eq 'failure'
                 $error = $summary.entries | Where-Object kind -eq 'error'
-                Require ($failure.testClass -ceq 'dev.fixture.ExampleTest' -and $failure.method -ceq 'expectedFailure' -and
+                Require ($failure.testClass -ceq 'dev.fixture.ExampleTest' -and ($failure.PSObject.Properties.Name -notcontains 'method') -and
                     $failure.exceptionType -ceq 'org.opentest4j.AssertionFailedError' -and $failure.source -ceq 'xml') "$name did not identify the approved test and failure type"
-                Require ($error.testClass -ceq 'dev.fixture.ExampleTest' -and !$error.method -and !$error.exceptionType) "$name included unlisted XML fields"
+                Require ($error.testClass -ceq 'dev.fixture.ExampleTest' -and ($error.PSObject.Properties.Name -notcontains 'method') -and !$error.exceptionType) "$name included unlisted XML fields"
             } elseif ($name -eq 'summary-output') {
                 Require ($summary.entries.Count -eq 8 -and $summary.entriesLimited) "$name did not enforce the failure entry limit"
             } elseif ($name -eq 'summary-delay') {
