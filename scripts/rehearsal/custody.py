@@ -177,6 +177,7 @@ class Points:
         self.control.mkdir(exist_ok=True)
         self.tip = tip
         self.times = {}
+        self._closed_tip = None
         # Fixed once, before acquisition. Only a newly populated synthetic fixture or a
         # separately checked migration may establish this in-memory reference.
         self.expected = files(root) if tip is None else None
@@ -211,6 +212,7 @@ class Points:
     def dirty(self):
         # Before a new write, fence all older points even if every other medium is rolled back.
         self.check()
+        self._closed_tip = None
         self.advance({'pending': True})
         self.expected = None
 
@@ -268,3 +270,49 @@ class Points:
         self.times['rollback' if rollback else 'restore'] = (copied - start) / 1e6
         self.times['check'] = (time.monotonic_ns() - copied) / 1e6
         return destination
+
+
+    def withdraw(self, point):
+        """Sole lab writer retires its disposable working copy before simulated loss.
+
+        The independent latest checkpoint AND a live writer-fence witness are required.
+        Never issue a witness after loss, from a backup, or from disk records alone.
+        """
+        source = self.source
+        require(source.exists() and source.parent == self.lab and source != point
+                and (source.name == 'working-copy' or
+                     (len(source.name) == 32 and source.name.isalnum()))
+                and not source.is_symlink(), 'working copy unavailable')
+        record = self.check()
+        require(record and point.parent == self.lab and record.get('point') == point.name
+                and not record.get('closed'), 'no current point')
+        with exclusive(source):
+            image(source, record['version'])
+            require(files(source) == files(point) and digest(encode(files(source))) == record['inventory'],
+                    'intervening effect')
+            require(self.check() == record, 'control changed')
+        # Only the synthetic driver can write. No further peers may run against this copy.
+        quarantine = self.lab / ('withdrawn-' + uuid.uuid4().hex)
+        source.rename(quarantine)
+        require(digest(encode(files(quarantine))) == record['inventory']
+                and self.check() == record, 'unverified shutdown')
+        self.advance(dict(point=point.name, inventory=record['inventory'], version=record['version'],
+                          closed=True))
+        self._closed_tip = self.tip
+
+    def recover(self, point):
+        """Offline recovery to a new island. Do not read the withdrawn medium."""
+        start = time.monotonic_ns()
+        require(self._closed_tip and self.tip == self._closed_tip, 'no independent closure')
+        record = self.check()
+        require(record and record.get('closed') is True and point.parent == self.lab
+                and record.get('point') == point.name and not point.is_symlink(), 'no sealed point')
+        require(point.is_dir() and digest(encode(files(point))) == record['inventory'], 'damaged backup')
+        restored = self.lab / uuid.uuid4().hex
+        duplicate(point, restored)
+        image(restored, record['version'])
+        require(digest(encode(files(restored))) == record['inventory']
+                and files(restored) == files(point) and rows(restored) == rows(point), 'incomplete recovery')
+        require(self._closed_tip == self.tip and self.check() == record, 'stale recovery')
+        self.times['loss_recovery'] = (time.monotonic_ns() - start) / 1e6
+        return restored

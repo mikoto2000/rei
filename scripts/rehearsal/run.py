@@ -215,6 +215,22 @@ def run(number, gen, case):
         check(case, gen, checked, replayed)
         require(files(original) == before, 'source changed')
         require(files(store.clone(latest, rollback=True)) == files(work), 'latest rollback')
+        if case in ('context', 'rollback'):
+            # 'work' is the driver's disposable migration copy. Never withdraw 'original'.
+            require(store.source == work and work != original, 'wrong withdrawal target')
+            store.withdraw(latest)
+            require(not work.exists(), 'loss not exercised')
+            expect_hold(lambda: Points(work, store.tip).recover(latest))
+            expect_hold(lambda: store.recover(point))
+            if case == 'rollback':
+                expect_hold(lambda: store.recover(pre_effect))
+            recovered = store.recover(latest)
+            require(files(recovered) == migrated_files and rows(recovered) == after
+                    and counters(recovered) == first and report(recovered, 43) == projection,
+                    'lost constraints after loss')
+            check(case, gen, recovered, projection)
+            require(files(original) == before, 'source changed by loss exercise')
+            stats['loss'] = 'SEALED_COPY_ONLY'
         m = projection['metrics']
         stats.update({k: round(v) for k, v in {**store.times, **restored.times}.items()})
         delta = [n - prior for n, prior in zip(counters(checked),first)]
