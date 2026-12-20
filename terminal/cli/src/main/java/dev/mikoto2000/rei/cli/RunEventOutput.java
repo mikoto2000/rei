@@ -64,6 +64,7 @@ final class RunEventOutput {
   }
 
   void acceptEvent(String type, JsonNode event) {
+    if (event.path("autonomousDraft").asBoolean()) return;
     projectId = event.path("projectId").asText(null);
     accept(type, event.path("payload"), java.time.Instant.parse(event.path("timestamp").asText()));
   }

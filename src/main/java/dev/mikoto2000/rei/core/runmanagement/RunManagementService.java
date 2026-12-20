@@ -274,6 +274,7 @@ final class RunManagementService implements RunManagement {
         .filter(p -> projectId == null || p.id().equals(projectId))
         .flatMap(p ->
             checkpoints.list(p.id()).stream()
+                .filter(c -> projectId == null || !c.autonomousDraft())
                 .filter(c -> selected == null || c.status().equalsIgnoreCase(selected))
                 .map(c ->
                     new dev.mikoto2000.rei.runmanagement.CheckpointCandidate(
