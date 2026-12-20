@@ -293,7 +293,9 @@ export function GoalControls({
           if (fields.get("Saved Goal state"))
             fields.set("Status", fields.get("Saved Goal state")!);
           saved = { ...selected, fields: Array.from(fields) };
-          if (field(saved, "Stop acceptance") === "ACCEPTED")
+          if (
+            ["ACCEPTED", "REJECTED"].includes(field(saved, "Stop acceptance"))
+          )
             forgetStop(owner, selected, field(saved, "Stop request"));
         }
         if (!valid(saved, id, field(selected, "Session")))
@@ -305,9 +307,11 @@ export function GoalControls({
             items: visible.items.map((item) => (item.id === id ? saved : item)),
           });
           setMessage(
-            field(saved, "Stop request")
-              ? `停止要求 ${field(saved, "Stop acceptance")} / ${field(saved, "Stop result")}`
-              : "Goalの状態を更新しました。",
+            field(saved, "Stop acceptance") === "REJECTED"
+              ? "停止要求 REJECTED"
+              : field(saved, "Stop request")
+                ? `停止要求 ${field(saved, "Stop acceptance")} / ${field(saved, "Stop result")}`
+                : "Goalの状態を更新しました。",
           );
         }
       }
@@ -434,12 +438,14 @@ export function GoalControls({
               Goalの既存Runを追跡
             </button>
           )}
-          {field(selected, "Stop request") && (
-            <button disabled={pending} onClick={() => void act("stopStatus")}>
-              停止要求を照会
-            </button>
-          )}
           {field(selected, "Stop request") &&
+            field(selected, "Stop acceptance") !== "REJECTED" && (
+              <button disabled={pending} onClick={() => void act("stopStatus")}>
+                停止要求を照会
+              </button>
+            )}
+          {field(selected, "Stop request") &&
+            field(selected, "Stop acceptance") !== "REJECTED" &&
             field(selected, "Stop request generation") &&
             field(selected, "Stop result") === "PENDING" && (
               <button

@@ -156,6 +156,56 @@ it("recovers the exact stop target after an unconfirmed submission and desktop r
   window.localStorage.clear();
 });
 
+it("shows a rejected stop without restoring it as a pending request", async () => {
+  const call = vi.fn().mockImplementation((_name, { operation }) =>
+    Promise.resolve({
+      title: "Goal",
+      items: [
+        operation.operation === "goalCancelAt"
+          ? {
+              id: "g",
+              title: "Goal stop",
+              fields: [
+                ["Project", "p"],
+                ["Stop request", operation.requestId],
+                ["Stop request generation", String(operation.generation)],
+                ["Stop acceptance", "REJECTED"],
+                ["Stop result", "PENDING"],
+              ],
+            }
+          : goal,
+      ],
+    }),
+  );
+  const panel = (
+    <GoalControls
+      call={call as Command}
+      serverId="reject-fixture"
+      projectId="p"
+      onAccepted={vi.fn()}
+    />
+  );
+  const current = render(panel);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Goalを確認" }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Goalの取消内容を確認" }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "このGoal操作を実行" }),
+  );
+  await screen.findByText("停止要求 REJECTED", { exact: true });
+  expect(screen.queryByRole("button", { name: "停止要求を照会" })).toBeNull();
+  current.unmount();
+  render(panel);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Goalを確認" }),
+  );
+  await screen.findByRole("button", { name: "Goalの取消内容を確認" });
+  expect(screen.queryByRole("button", { name: "停止要求を照会" })).toBeNull();
+});
+
 it("attaches the accepted Run through the existing application callback", async () => {
   const accepted = vi.fn();
   const ready = {

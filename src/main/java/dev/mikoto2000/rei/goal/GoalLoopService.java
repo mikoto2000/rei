@@ -544,7 +544,7 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
     // Only the transaction that inserted the request may send notifications. A replay can observe
     // the receipt even if this process stops between insertion, closure and the final commit.
     try {
-      goals.delegations().close(before);
+      goals.delegations().requestClosure(before);
       if (saved.runId() != null && !gateway.requestRunStop(before, saved.runId())) {
         // The Run can publish its final callback while the receipt is being accepted.
         settleAcceptedStop(before, saved, false);
@@ -555,6 +555,8 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
     }
     try {
       return finishStop(project, id, requestId, saved);
+    } catch (IllegalStateException incomplete) {
+      return stopResult(project, saved, "stop_evidence_unconfirmed");
     } catch (RuntimeException failure) {
       GoalRepository.propagateUnlessStopBusy(failure);
       settleAcceptedStop(before, saved, true);
@@ -625,7 +627,8 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
         var pending = lookup.get();
         if (pending == null || pending.result() != null) return;
         if (stopProven
-            || (TERMINAL_RUN_STATES.contains(observedRun(goal.projectId(), pending))
+            || ((pending.runId() == null
+                    || TERMINAL_RUN_STATES.contains(observedRun(goal.projectId(), pending)))
                 && stopReady(goal, pending))) {
           finishStop(goal.projectId(), goal.id(), UUID.fromString(pending.id()), pending);
           return;
@@ -664,6 +667,7 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
               if (stages != null) stages.cancelled(goal);
             });
     if (cancelled == null) return stopStatus(project, id, requestId);
+    goals.delegations().releaseClosure(id);
     events.publish(cancelled);
     return stopResult(
         project,

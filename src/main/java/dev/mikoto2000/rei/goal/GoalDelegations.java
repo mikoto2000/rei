@@ -382,6 +382,19 @@ public final class GoalDelegations {
   }
 
   void close(GoalRepository.Goal goal) {
+    requestClosure(goal);
+    if (selected(goal.id())) {
+      goals.stopWrite(() -> {
+        recordClosure(goal.id());
+        return null;
+      });
+      releaseClosure(goal.id());
+    }
+  }
+
+  // The accepted request may fence this permit and notify its parent once. Database retries
+  // use recordClosure alone, including when the parent already persisted its stop proof.
+  void requestClosure(GoalRepository.Goal goal) {
     var permit = selections.get(goal.id());
     if (permit != null) {
       ParentCommands commands;
@@ -392,50 +405,52 @@ public final class GoalDelegations {
       }
       if (commands != null) commands.stop();
     }
-    if (selected(goal.id())) {
-      goals.stopWrite(() -> {
-        require(
-            goals
-                    .jdbc()
-                    .sql("UPDATE goal_delegation_origins SET frozen=frozen WHERE goal=?")
-                    .param(goal.id())
-                    .update()
-                == 1);
-        var bound =
-            goals
-                .jdbc()
-                .sql("SELECT coalesce(root,'') FROM goal_delegation_origins WHERE goal=?")
-                .param(goal.id())
-                .query(String.class)
-                .single();
-        if (!bound.isEmpty()) {
-          require(
-              goals
-                      .jdbc()
-                      .sql(
-                          """
-                          SELECT count(*) FROM checkpoint_parent_origins p JOIN goal_delegation_origins g USING(root)
-                          WHERE g.goal=? AND p.root=? AND p.parent=g.run
-                          AND (p.authority='goal/v1/'||g.revision OR p.authority='goal/v2/'||g.revision||'/'||g.generation||'/'||g.required||'/'||g.goal||'/'||g.definition)
-                          AND p.intent IS NOT NULL AND p.confirmed=p.intent
-                          """)
-                      .params(goal.id(), bound)
-                      .query(Integer.class)
-                      .single()
-                  == 1);
-        }
-        require(
-            goals
-                    .jdbc()
-                    .sql(
-                        "UPDATE goal_delegation_origins SET frozen=1 WHERE goal=? AND coalesce(root,'')=?")
-                    .params(goal.id(), bound)
-                    .update()
-                == 1);
-        return null;
-      });
-      if (permit != null) selections.remove(goal.id(), permit);
+  }
+
+  void releaseClosure(String id) {
+    var permit = selections.get(id);
+    if (permit != null && permit.closing) selections.remove(id, permit);
+  }
+
+  // Called only by the SQLite writer. An unbound origin has no Parent Root to confirm.
+  void recordClosure(String id) {
+    if (goals
+            .jdbc()
+            .sql("UPDATE goal_delegation_origins SET frozen=frozen WHERE goal=?")
+            .param(id)
+            .update()
+        == 0) return;
+    var bound =
+        goals
+            .jdbc()
+            .sql("SELECT coalesce(root,'') FROM goal_delegation_origins WHERE goal=?")
+            .param(id)
+            .query(String.class)
+            .single();
+    if (!bound.isEmpty()) {
+      require(
+          goals
+                  .jdbc()
+                  .sql(
+                      """
+                      SELECT count(*) FROM checkpoint_parent_origins p JOIN goal_delegation_origins g USING(root)
+                      WHERE g.goal=? AND p.root=? AND p.parent=g.run
+                      AND (p.authority='goal/v1/'||g.revision OR p.authority='goal/v2/'||g.revision||'/'||g.generation||'/'||g.required||'/'||g.goal||'/'||g.definition)
+                      AND p.intent IS NOT NULL AND p.confirmed=p.intent
+                      """)
+                  .params(id, bound)
+                  .query(Integer.class)
+                  .single()
+              == 1);
     }
+    require(
+        goals
+                .jdbc()
+                .sql(
+                    "UPDATE goal_delegation_origins SET frozen=1 WHERE goal=? AND coalesce(root,'')=?")
+                .params(id, bound)
+                .update()
+            == 1);
   }
 
   // A business writer cannot close a managed Goal ahead of its root stop receipt.
@@ -660,6 +675,8 @@ public final class GoalDelegations {
                       WHERE g.goal=? AND g.run=? AND g.revision=? AND g.frozen=0 AND c.root=? AND c.step=?
                         AND c.ordinal=0 AND c.state='ACK' AND c.admission=c.receipt AND c.version=1
                         AND a.run=g.run AND a.status='RUNNING' AND a.token=?
+                        AND NOT EXISTS(SELECT 1 FROM agent_goal_stops pending WHERE pending.goal=a.id
+                          AND pending.generation=a.execution_generation AND pending.result IS NULL)
                         AND (SELECT count(*) FROM goal_delegation_receipts WHERE root=g.root)=c.step-1
                       """)
                   .params(goalId(), run, revision(), root, step, claim.token())

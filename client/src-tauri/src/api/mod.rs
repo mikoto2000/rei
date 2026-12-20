@@ -74,8 +74,8 @@ impl HttpReiClient {
             .ok_or(AppError::AuthenticationFailed)?;
         Ok(request.bearer_auth(secret.expose()))
     }
-    async fn checked(request: reqwest::RequestBuilder, op: Operation) -> Result<Response> {
-        let response = request.send().await.map_err(|error| {
+    async fn send(request: reqwest::RequestBuilder) -> Result<Response> {
+        request.send().await.map_err(|error| {
             if error.is_timeout() {
                 AppError::RequestTimeout
             } else if error.is_builder() {
@@ -83,7 +83,10 @@ impl HttpReiClient {
             } else {
                 AppError::ServerUnreachable
             }
-        })?;
+        })
+    }
+    async fn checked(request: reqwest::RequestBuilder, op: Operation) -> Result<Response> {
+        let response = Self::send(request).await?;
         if !response.status().is_success() {
             return Err(http_error(response.status().as_u16(), op));
         }

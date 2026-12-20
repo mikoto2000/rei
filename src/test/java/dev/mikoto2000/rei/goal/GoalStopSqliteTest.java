@@ -33,6 +33,7 @@ class GoalStopSqliteTest {
   private GoalRepository goals;
   private final AtomicBoolean compete = new AtomicBoolean();
   private final AtomicBoolean loseCommit = new AtomicBoolean();
+  private Runnable afterAcceptance = () -> {};
   private final java.util.List<GoalLoopService> runningLoops = new java.util.ArrayList<>();
 
   @org.junit.jupiter.api.AfterEach
@@ -92,7 +93,15 @@ class GoalStopSqliteTest {
                         });
               }
             },
-            Clock.systemUTC());
+            Clock.systemUTC()) {
+          @Override
+          StopRequest acceptStop(
+              String project, String id, String request, GoalStop.Target target) {
+            var saved = super.acceptStop(project, id, request, target);
+            if (saved != null && saved.inserted()) afterAcceptance.run();
+            return saved;
+          }
+        };
   }
 
   private GoalRepository.Goal create() {
@@ -400,6 +409,121 @@ class GoalStopSqliteTest {
         goals.history("project", goal.id()).stream()
             .filter(entry -> entry.status().equals("CANCELLED"))
             .count());
+  }
+
+  @Test
+  void delegatedStopRecordsClosureAfterWriterReleaseWithoutAnotherDispatch() throws Exception {
+    var goal = create();
+    var gateway = new SyntheticGateway();
+    var loop = loop(goals, gateway);
+    loop.run("project", goal.id());
+    insertDelegation(goal.id(), null);
+    var target = goals.stopTarget("project", goal.id());
+    var request = UUID.randomUUID();
+    try (var peer = second.getConnection();
+        var writer = peer.createStatement()) {
+      afterAcceptance =
+          () -> {
+            try {
+              writer.execute("BEGIN IMMEDIATE");
+            } catch (SQLException failure) {
+              throw new IllegalStateException(failure);
+            }
+          };
+      var accepted = loop.requestStop("project", goal.id(), request, target);
+      assertEquals("ACCEPTED", accepted.acceptance());
+      assertNull(accepted.requestResult());
+      assertEquals(1, gateway.notifications.get());
+      gateway.ended.set(true);
+      gateway.callback.accept(
+          new GoalLoopService.Outcome(
+              dev.mikoto2000.rei.core.chat.ChatExecutionResult.cancelled()));
+      Thread.sleep(1250);
+      assertEquals(0, frozen(goal.id()));
+      assertNull(loop.stopStatus("project", goal.id(), request).requestResult());
+      writer.execute("COMMIT");
+    }
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+    while (System.nanoTime() < deadline
+        && loop.stopStatus("project", goal.id(), request).requestResult() == null) {
+      Thread.sleep(25);
+    }
+    var finished = loop.stopStatus("project", goal.id(), request);
+    assertEquals("CANCELLED", finished.requestResult());
+    assertEquals(target, finished.target());
+    assertEquals(1, frozen(goal.id()));
+    assertEquals(1, gateway.dispatches.get());
+    assertEquals(1, gateway.notifications.get());
+    assertEquals(
+        1L,
+        goals.history("project", goal.id()).stream()
+            .filter(entry -> entry.status().equals("CANCELLED"))
+            .count());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {0, 1})
+  void terminalRunWithBoundRootAndNoConfirmedStopRemainsPending(int previousFrozen) {
+    var goal = create();
+    var gateway = new SyntheticGateway();
+    var loop = loop(goals, gateway);
+    loop.run("project", goal.id());
+    var target = goals.stopTarget("project", goal.id());
+    insertDelegation(goal.id(), "root");
+    goals
+        .jdbc()
+        .sql("UPDATE goal_delegation_origins SET frozen=? WHERE goal=?")
+        .params(previousFrozen, goal.id())
+        .update();
+    goals
+        .jdbc()
+        .sql(
+            """
+            CREATE TABLE checkpoint_parent_origins(
+              root TEXT PRIMARY KEY, parent TEXT, authority TEXT, intent TEXT, confirmed TEXT)
+            """)
+        .update();
+    goals
+        .jdbc()
+        .sql(
+            "INSERT INTO checkpoint_parent_origins VALUES('root',?,'goal/v1/revision','intent',NULL)")
+        .param(target.runId())
+        .update();
+    gateway.ended.set(true);
+    var id = UUID.randomUUID();
+    var reply = loop.requestStop("project", goal.id(), id, target);
+    assertEquals("stop_evidence_unconfirmed", reply.diagnostic());
+    gateway.callback.accept(
+        new GoalLoopService.Outcome(dev.mikoto2000.rei.core.chat.ChatExecutionResult.cancelled()));
+    var saved = loop.stopStatus("project", goal.id(), id);
+    assertEquals("ACCEPTED", saved.acceptance());
+    assertEquals("CANCELLED", saved.runState());
+    assertEquals("RUNNING", saved.savedGoalState());
+    assertNull(saved.requestResult());
+    assertEquals(previousFrozen, frozen(goal.id()));
+    assertEquals(1, gateway.dispatches.get());
+    assertEquals(1, gateway.notifications.get());
+  }
+
+  private void insertDelegation(String goal, String root) {
+    goals
+        .jdbc()
+        .sql(
+            """
+            INSERT INTO goal_delegation_origins(goal,definition,revision,principal,deadline,required,generation,run,root)
+            VALUES (?, 'definition', 'revision', 'principal', '2099-01-01T00:00:00Z', 1, 'test-selection', ?, ?)
+            """)
+        .params(goal, goals.stopTarget("project", goal).runId(), root)
+        .update();
+  }
+
+  private int frozen(String goal) {
+    return goals
+        .jdbc()
+        .sql("SELECT frozen FROM goal_delegation_origins WHERE goal=?")
+        .param(goal)
+        .query(Integer.class)
+        .single();
   }
 
   @Test

@@ -1366,6 +1366,7 @@ public class GoalRepository {
                   project)
               .update()
           != 1) return null;
+      delegations.recordClosure(id);
       var goal = cancelRow(project, id, null, null);
       stageUpdate.accept(goal);
       return goal;
