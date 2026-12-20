@@ -4,19 +4,29 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
+import dev.mikoto2000.rei.core.chat.AgentRunScope;
 import dev.mikoto2000.rei.core.service.CommandCancellationService;
 import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.llm.OutputLimitRunBudget;
+import dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
-import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -51,6 +61,9 @@ class SubAgentDagServiceTest {
   /** 検証に使う並列。 */
   ParallelSubAgentDelegator parallel;
 
+  /** 親 Run の停止を実行中の子に伝える。 */
+  CommandCancellationService cancellation;
+
   /** 検証に使うサービス。 */
   SubAgentDagService service;
 
@@ -63,8 +76,8 @@ class SubAgentDagServiceTest {
   /** 検証に使うプロンプト一覧。 */
   final List<String> prompts = new CopyOnWriteArrayList<>();
 
-  /** 検証に使う保持の指定。 */
-  volatile boolean hold;
+  /** 保持中の子がモデルを購読したことを、検証側に通知する。 */
+  volatile CountDownLatch heldChildren;
 
   /** 検証に使うキャンセル通知時応答。 */
   volatile boolean cancelOnResponse;
@@ -100,7 +113,9 @@ class SubAgentDagServiceTest {
             String input = prompt.getUserMessage().getText();
             prompts.add(input);
             String status = failA && input.startsWith("inspect a") ? "FAILURE" : "SUCCESS";
-            if (hold) return Flux.never();
+            var subscriptions = heldChildren;
+            if (subscriptions != null)
+              return Flux.<ChatResponse>never().doOnSubscribe(ignored -> subscriptions.countDown());
             if (cancelOnResponse) run.cancel();
             String output =
                 "{\"status\":\""
@@ -110,7 +125,7 @@ class SubAgentDagServiceTest {
                 new ChatResponse(List.of(new Generation(new AssistantMessage(output)))));
           }
         };
-    var cancellation = new CommandCancellationService();
+    cancellation = new CommandCancellationService();
     var events = new AgentEventFactory(Clock.systemUTC());
     runner =
         new SubAgentRunner(
@@ -204,17 +219,21 @@ class SubAgentDagServiceTest {
   @Test
   void timeoutCanResumeRemainingChildrenWithoutResettingOriginalBudget() throws Exception {
     setup(false);
-    hold = true;
-    properties.setDagTimeout(Duration.ofSeconds(1));
+    var subscribed = new CountDownLatch(2);
+    heldChildren = subscribed;
+    service =
+        new SubAgentDagService(
+            properties,
+            repository,
+            runner,
+            registry,
+            expireFirstWaveAfterSubscription(subscribed),
+            Clock.systemUTC());
     var outcome = service.submit(run, spec(SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT));
     assertTrue(Set.of("TIMEOUT", "UNKNOWN").contains(outcome.status()));
-    long until = System.nanoTime() + Duration.ofSeconds(3).toNanos();
-    while (service.get(parent, outcome.graphId()).nodes().stream()
-            .anyMatch(n -> n.status().equals("RUNNING"))
-        && System.nanoTime() < until) Thread.sleep(10);
     int consumed = repository.get(parent, outcome.graphId()).consumedCalls();
     assertEquals(2, consumed);
-    hold = false;
+    heldChildren = null;
     var saved = repository.get(parent, outcome.graphId());
     repository = new DurableSubAgentRepository(source, Clock.systemUTC());
     runner.configureDurable(properties, repository);
@@ -228,6 +247,40 @@ class SubAgentDagServiceTest {
     assertEquals(3, run.sharedLlmReservation().remaining());
     assertThrows(
         IllegalArgumentException.class, () -> service.resume(run, saved.id(), saved.revision()));
+  }
+
+  private ParallelSubAgentDelegator expireFirstWaveAfterSubscription(CountDownLatch subscribed) {
+    var firstWave = mock(ParallelSubAgentDelegator.class);
+    when(firstWave.delegate(anyList(), any(), any(), any(), anyBoolean()))
+        .thenAnswer(invocation -> {
+          List<ParallelSubAgentDelegator.Request> requests = invocation.getArgument(0);
+          LlmCallReservation budget = invocation.getArgument(1);
+          BiFunction<ParallelSubAgentDelegator.Request, LlmCallReservation, SubAgentResult>
+              dispatch = invocation.getArgument(2);
+          assertEquals(
+              Set.of("a", "b"),
+              Set.copyOf(requests.stream().map(ParallelSubAgentDelegator.Request::id).toList()));
+          var workers = Executors.newVirtualThreadPerTaskExecutor();
+          try {
+            for (var request : requests) {
+              workers.submit(() -> {
+                try (var scope = AgentRunScope.open(parent)) {
+                  return dispatch.apply(request, budget);
+                }
+              });
+            }
+            assertTrue(subscribed.await(15, TimeUnit.SECONDS), "Both children must subscribe");
+          } finally {
+            // Deliver the same interruption as a real wave timeout, after both calls are charged.
+            workers.shutdownNow();
+            assertTrue(
+                workers.awaitTermination(15, TimeUnit.SECONDS),
+                "Children must persist their terminal state");
+          }
+          return new ParallelSubAgentDelegator.Batch(
+              ParallelSubAgentDelegator.Status.TIMEOUT, List.of());
+        });
+    return firstWave;
   }
 
   /** 補助エージェントへの委譲で、指定した条件に対する結果と状態の変化を確認する。 */
@@ -264,17 +317,19 @@ class SubAgentDagServiceTest {
   @Test
   void cancelledParentLeavesInspectableGraphWithoutDispatchingRemainingWaves() throws Exception {
     setup(false);
-    hold = true;
-    properties.setDagTimeout(Duration.ofSeconds(1));
-    var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    var subscribed = new CountDownLatch(1);
+    heldChildren = subscribed;
+    cancellation.prepare(parent);
+    var worker = Executors.newSingleThreadExecutor();
     try {
       var future =
           worker.submit(
               () -> service.submit(run, spec(SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT)));
-      long until = System.nanoTime() + Duration.ofSeconds(2).toNanos();
-      while (prompts.isEmpty() && System.nanoTime() < until) Thread.sleep(10);
+      assertTrue(
+          subscribed.await(15, TimeUnit.SECONDS), "A child must subscribe before cancellation");
       run.cancel();
-      var outcome = future.get(3, java.util.concurrent.TimeUnit.SECONDS);
+      assertTrue(cancellation.cancelRegisteredRun(parent.runId()));
+      var outcome = future.get(15, TimeUnit.SECONDS);
       assertTrue(Set.of("CANCELLED", "UNKNOWN", "TIMEOUT").contains(outcome.status()));
       assertTrue(prompts.size() <= 2);
       assertNotNull(service.get(parent, outcome.graphId()));

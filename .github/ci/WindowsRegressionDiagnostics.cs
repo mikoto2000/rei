@@ -1,0 +1,253 @@
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
+using System.Threading;
+
+public sealed class WindowsRegressionDiagnostics
+{
+    private const int ChunkSize = 64 * 1024;
+    private readonly BlockingCollection<Chunk> chunks = new BlockingCollection<Chunk>(256);
+    private readonly ConcurrentQueue<Snapshot> snapshots = new ConcurrentQueue<Snapshot>();
+    private readonly AutoResetEvent pending = new AutoResetEvent(false);
+    private readonly ManualResetEventSlim finished = new ManualResetEventSlim(false);
+    private readonly string repository, runId, shard, artifact, stepOutput;
+    private readonly int deadlineSeconds;
+    private int readers = 2;
+    private long droppedStdout, droppedStderr;
+    private bool publishedArtifact;
+
+    public WindowsRegressionDiagnostics(string repository, string runId, string shard, int deadlineSeconds, string stepOutput)
+    {
+        this.repository = repository;
+        this.runId = runId;
+        this.shard = shard;
+        this.deadlineSeconds = deadlineSeconds;
+        this.stepOutput = stepOutput;
+        artifact = $"target/ci-full-diagnostics/{runId}/ci-full-diagnostics.jsonl";
+    }
+
+    public void Start(Process process)
+    {
+        var stdout = process.StandardOutput.BaseStream;
+        var stderr = process.StandardError.BaseStream;
+        StartBackground(() => ReadPipe(stdout, false));
+        StartBackground(() => ReadPipe(stderr, true));
+        StartBackground(Collect);
+    }
+
+    public void Post(string phase, long elapsedMs, long mavenMs, WindowsRegressionJob.Accounting? stats,
+        uint? finalActiveProcesses, int? mavenExitCode, string cleanup, int? exitCode)
+    {
+        snapshots.Enqueue(new Snapshot(DateTimeOffset.UtcNow, phase, elapsedMs, mavenMs, stats,
+            finalActiveProcesses, mavenExitCode, cleanup, exitCode));
+        pending.Set();
+    }
+
+    public bool WaitForFinalRecord(int milliseconds) => finished.Wait(milliseconds);
+
+    private static void StartBackground(ThreadStart action) => new Thread(action) { IsBackground = true }.Start();
+
+    private void ReadPipe(Stream pipe, bool stderr)
+    {
+        try
+        {
+            var buffer = new byte[ChunkSize];
+            bool dropping = false;
+            int length;
+            while ((length = pipe.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                // Keep a contiguous prefix if the sink falls behind. The pipe stays drained.
+                if (!dropping && chunks.TryAdd(new Chunk(stderr, buffer.AsSpan(0, length).ToArray())))
+                {
+                    pending.Set();
+                    continue;
+                }
+                dropping = true;
+                CountDropped(stderr, length);
+            }
+        }
+        catch (Exception)
+        {
+            // Read failures never escape a background thread.
+        }
+        finally
+        {
+            Interlocked.Decrement(ref readers);
+            pending.Set();
+        }
+    }
+
+    private void Collect()
+    {
+        try
+        {
+            var rawDirectory = Optional(PrepareRawDirectory);
+            using var stdout = Optional(() => OpenLog(rawDirectory, "stdout.log"));
+            using var stderr = Optional(() => OpenLog(rawDirectory, "stderr.log"));
+            var progress = stdout == null ? null : Optional(() =>
+                new SurefireProgress(Path.Combine(rawDirectory, "stdout.log"), Path.Combine(repository, "src/test/java")));
+            var artifactPath = Path.Combine(repository, artifact);
+            Optional(() => Directory.CreateDirectory(Path.GetDirectoryName(artifactPath)));
+            bool stdoutWritable = stdout != null;
+            bool stderrWritable = stderr != null;
+            Snapshot final = null;
+            while (true)
+            {
+                while (snapshots.TryDequeue(out var sample))
+                {
+                    if (sample.Phase == "finished")
+                        final = sample;
+                    else
+                        Report(artifactPath, sample, progress);
+                }
+
+                // Bound the work between progress samples even with continuous output.
+                int written = 0;
+                while (written < 64 && chunks.TryTake(out var chunk))
+                {
+                    if (chunk.Stderr)
+                        stderrWritable = WriteChunk(stderr, stderrWritable, chunk);
+                    else
+                        stdoutWritable = WriteChunk(stdout, stdoutWritable, chunk);
+                    written++;
+                }
+                if (final != null && Volatile.Read(ref readers) == 0 && chunks.Count == 0)
+                {
+                    Report(artifactPath, final, progress);
+                    return;
+                }
+                if (written == 0)
+                    pending.WaitOne();
+            }
+        }
+        catch (Exception)
+        {
+            // The supervisor has no dependency on diagnostic storage or reporting.
+        }
+        finally
+        {
+            finished.Set();
+        }
+    }
+
+    private string PrepareRawDirectory()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User;
+        var acl = new DirectorySecurity();
+        acl.SetOwner(user);
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        var principals = new[]
+        {
+            user,
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)
+        };
+        foreach (var principal in principals)
+        {
+            acl.AddAccessRule(new FileSystemAccessRule(principal, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+        }
+        var directory = new DirectoryInfo(Path.Combine(Path.GetTempPath(), $"rei-ci-full-{runId}"));
+        if (directory.Exists)
+            throw new IOException("The raw log directory already exists.");
+        FileSystemAclExtensions.Create(directory, acl);
+        return directory.FullName;
+    }
+
+    private static FileStream OpenLog(string directory, string name) =>
+        directory == null ? null : new FileStream(Path.Combine(directory, name), FileMode.CreateNew,
+            FileAccess.Write, FileShare.Read, bufferSize: 1);
+
+    private bool WriteChunk(FileStream file, bool writable, Chunk chunk)
+    {
+        if (writable)
+        {
+            try
+            {
+                file.Write(chunk.Bytes);
+                return true;
+            }
+            catch (Exception) { }
+        }
+        CountDropped(chunk.Stderr, chunk.Bytes.Length);
+        return false;
+    }
+
+    private void CountDropped(bool stderr, int length)
+    {
+        if (stderr)
+            Interlocked.Add(ref droppedStderr, length);
+        else
+            Interlocked.Add(ref droppedStdout, length);
+    }
+
+    private void Report(string path, Snapshot sample, SurefireProgress progress)
+    {
+        bool? readable = null;
+        if (progress != null)
+        {
+            readable = false;
+            try
+            {
+                progress.Sample();
+                readable = progress.ReadAvailable;
+            }
+            catch (Exception) { }
+        }
+        var stats = sample.Stats;
+        string json = JsonSerializer.Serialize(new
+        {
+            timestampUtc = sample.TimestampUtc.ToString("o"),
+            shard,
+            phase = sample.Phase,
+            elapsedMs = sample.ElapsedMs,
+            mavenMs = sample.MavenMs,
+            deadlineSeconds,
+            completedSuites = progress?.CompletedSuites,
+            completedTests = progress?.CompletedTests,
+            lastStarted = progress?.LastStarted,
+            lastCompleted = progress?.LastCompleted,
+            skippedStdoutBytes = progress?.SkippedBytes,
+            skippedLongLines = progress?.SkippedLongLines,
+            stdoutReadable = readable,
+            droppedRawStdoutBytes = Interlocked.Read(ref droppedStdout),
+            droppedRawStderrBytes = Interlocked.Read(ref droppedStderr),
+            activeProcesses = sample.FinalActiveProcesses ?? stats?.ActiveProcesses,
+            cpuMs = stats.HasValue ? (stats.Value.UserTime + stats.Value.KernelTime) / 10000 : (long?)null,
+            readBytes = stats?.Io.ReadBytes,
+            writeBytes = stats?.Io.WriteBytes,
+            mavenExitCode = sample.MavenExitCode,
+            cleanup = sample.Cleanup,
+            exitCode = sample.ExitCode
+        });
+        try
+        {
+            File.AppendAllText(path, json + Environment.NewLine);
+            if (!publishedArtifact && !string.IsNullOrEmpty(stepOutput))
+            {
+                File.AppendAllText(stepOutput, $"diagnostics-path={artifact}{Environment.NewLine}");
+                publishedArtifact = true;
+            }
+        }
+        catch (Exception) { }
+        try { Console.WriteLine(json); }
+        catch (Exception) { }
+    }
+
+    private static T Optional<T>(Func<T> action) where T : class
+    {
+        try { return action(); }
+        catch (Exception) { return null; }
+    }
+
+    private sealed record Chunk(bool Stderr, byte[] Bytes);
+    private sealed record Snapshot(DateTimeOffset TimestampUtc, string Phase, long ElapsedMs, long MavenMs,
+        WindowsRegressionJob.Accounting? Stats, uint? FinalActiveProcesses, int? MavenExitCode,
+        string Cleanup, int? ExitCode);
+}

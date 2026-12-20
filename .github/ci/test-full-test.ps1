@@ -1,0 +1,292 @@
+param([string]$Output = ('target/ci-full-fixture-' + [Guid]::NewGuid().ToString('N')))
+
+$ErrorActionPreference = 'Stop'
+$pwsh = (Get-Process -Id $PID).Path
+$secret = 'SYNTHETIC_AUTH_703_DO_NOT_PUBLISH'
+$wrapper = @'
+@echo off
+set REI_FIXTURE_SECRET=SYNTHETIC_AUTH_703_DO_NOT_PUBLISH
+pwsh -NoProfile -File fixture.ps1 %*
+exit /b %errorlevel%
+'@
+$fixture = @'
+$ErrorActionPreference = 'Stop'
+$mode = Get-Content mode.txt
+$secret = $env:REI_FIXTURE_SECRET
+[Console]::WriteLine("Authorization: Bearer $secret")
+[Console]::Error.WriteLine("Credentials are synthetic: $secret")
+[Console]::WriteLine("[INFO] Running dev.fixture.$secret")
+if ($mode -eq 'parallel') {
+    [Console]::WriteLine("fixture-origin=$env:REI_FIXTURE_RUN")
+} else {
+    [Environment]::GetCommandLineArgs() | Select-Object -Skip 4 | Set-Content arguments.txt
+}
+if ($mode -in 'failure', 'orphan', 'timeout', 'volume', 'volume-flood') {
+    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile -File child.ps1' -WindowStyle Hidden
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    while (!(Test-Path child.pid) -and $wait.ElapsedMilliseconds -lt 3000) { Start-Sleep -Milliseconds 50 }
+}
+if ($mode -in 'volume', 'volume-flood') {
+    $line = ('x' * 8192) + $secret + [Environment]::NewLine
+    $repeat = if ($mode -eq 'volume-flood') { 2048 } else { 512 }
+    $payload = [Text.Encoding]::UTF8.GetBytes($line * $repeat)
+    [Console]::OpenStandardOutput().Write($payload, 0, $payload.Length)
+    [Console]::OpenStandardError().Write($payload, 0, $payload.Length)
+    Start-Sleep -Milliseconds 750
+}
+[Console]::WriteLine("[INFO] Running dev.fixture.ExampleTest$('$' + $secret)")
+[Console]::WriteLine('[INFO] Running dev.fixture.eXaMpLeTest')
+if ($mode -eq 'failure') {
+    [Console]::WriteLine('[ERROR] Tests run: 4, Failures: 1, Errors: 0, Skipped: 1, Time elapsed: 0.12 s <<< FAILURE! -- in dev.fixture.ExampleTest')
+    exit 7
+}
+[Console]::WriteLine('[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.12 s -- in dev.fixture.ExampleTest')
+if ($mode -eq 'timeout') { Start-Sleep -Seconds 30 }
+'@
+$child = @'
+$PID | Set-Content child.pid
+$watch = [Diagnostics.Stopwatch]::StartNew()
+while ($watch.Elapsed.TotalSeconds -lt 30) {
+    $files = Get-ChildItem -Path target/ci-full-diagnostics/*/ci-full-diagnostics.jsonl -ErrorAction SilentlyContinue
+    if ($files -and ($files | Select-String -Pattern '"phase":"before-deadline"' -Quiet)) {
+        New-Item -ItemType File -Path checkpoint-seen.txt -Force | Out-Null
+    }
+    Start-Sleep -Milliseconds 50
+}
+'@
+
+function Require([bool]$Condition, [string]$Failure) {
+    if (!$Condition) { throw $Failure }
+}
+
+function New-Fixture([string]$Name, [string]$Mode) {
+    $root = (New-Item -ItemType Directory -Path (Join-Path $Output "$Name checkout")).FullName
+    $ci = New-Item -ItemType Directory -Path (Join-Path $root '.github/ci')
+    Copy-Item (Join-Path $PSScriptRoot 'full-test.ps1'), (Join-Path $PSScriptRoot 'WindowsRegressionJob.cs'),
+        (Join-Path $PSScriptRoot 'WindowsRegressionDiagnostics.cs') $ci
+    $package = New-Item -ItemType Directory -Path (Join-Path $root 'src/test/java/dev/fixture')
+    Set-Content (Join-Path $package 'ExampleTest.java') 'package dev.fixture; class ExampleTest {}'
+    Set-Content (Join-Path $root 'mvnw.cmd') $wrapper -Encoding ascii
+    Set-Content (Join-Path $root 'fixture.ps1') $fixture
+    Set-Content (Join-Path $root 'child.ps1') $child
+    Set-Content (Join-Path $root 'mode.txt') $Mode
+    return $root
+}
+
+function Add-FixtureFault($Case, [string]$Root) {
+    $path = Join-Path $Root '.github/ci/WindowsRegressionDiagnostics.cs'
+    $source = Get-Content -LiteralPath $path -Raw
+    $anchor = switch ($Case.stage) {
+        'init' { 'using var identity = WindowsIdentity.GetCurrent();' }
+        { $_ -in 'read', 'final-read' } { 'progress.Sample();' }
+        'log-write' { 'file.Write(chunk.Bytes);' }
+        default { 'File.AppendAllText(path, json + Environment.NewLine);' }
+    }
+    $condition = switch ($Case.stage) {
+        'checkpoint' { 'sample.Phase == "before-deadline"' }
+        { $_ -in 'final', 'final-read' } { 'sample.Phase == "finished"' }
+        default { 'File.Exists("fault-trigger.txt") && !File.Exists("fault-hit.txt")' }
+    }
+    $fault = if ($Case.slow) { 'Thread.Sleep(15000);' } else { 'throw new IOException("synthetic diagnostic failure");' }
+    Require ($source.IndexOf($anchor) -ge 0 -and $source.IndexOf($anchor) -eq $source.LastIndexOf($anchor)) 'Expected exactly one fault injection point'
+    $injection = "if ($condition) { File.WriteAllText(" + '"fault-hit.txt", "hit"); ' + "$fault } "
+    Set-Content -LiteralPath $path ($source.Replace($anchor, $injection + $anchor))
+    New-Item -ItemType File -Path (Join-Path $Root 'fault-trigger.txt') | Out-Null
+}
+
+function Get-Artifacts([string]$OutputFile) {
+    $entry = Get-Content -LiteralPath $OutputFile -Raw
+    Require ($entry.TrimEnd() -cmatch '^diagnostics-path=target/ci-full-diagnostics/([0-9a-f]{32})/ci-full-diagnostics.jsonl$') 'Expected a single scoped artifact path'
+    return @{ RunId = $Matches[1]; Path = $entry.TrimEnd().Substring('diagnostics-path='.Length) }
+}
+
+function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $allowed = @($user.Value, $system.Value, $admins.Value | Sort-Object -Unique)
+    foreach ($entry in @($Directory) + @(Get-ChildItem -LiteralPath $Directory.FullName -File)) {
+        $acl = Get-Acl -LiteralPath $entry.FullName
+        $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+        $actual = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+        $onlyAllowed = !(Compare-Object -ReferenceObject $allowed -DifferenceObject $actual)
+        $allFullControl = @($rules | Where-Object {
+            $_.AccessControlType -ne 'Allow' -or $_.FileSystemRights -ne 'FullControl'
+        }).Count -eq 0
+        $ownerIsUser = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Equals($user)
+        $inheritedCount = @($rules | Where-Object IsInherited).Count
+        [ordered]@{
+            item = if ($entry.PSIsContainer) { 'private-directory' } else { $entry.Name }
+            ownerIsRunner = $ownerIsUser
+            inheritanceProtected = $acl.AreAccessRulesProtected
+            inheritedRules = $inheritedCount
+            runner = $user.Value -in $actual
+            administrators = $admins.Value -in $actual
+            system = $system.Value -in $actual
+            onlyAllowed = $onlyAllowed
+            fullControl = $allFullControl
+        } | ConvertTo-Json -Compress | Add-Content -LiteralPath $Evidence
+        Require ($onlyAllowed -and $allFullControl -and $ownerIsUser) 'Unexpected raw-log permissions'
+        if ($entry.PSIsContainer) {
+            Require ($acl.AreAccessRulesProtected -and $inheritedCount -eq 0) 'Raw directory inherited permissions'
+        } else {
+            Require ($inheritedCount -eq $rules.Count) 'Raw log has permissions other than its directory rules'
+        }
+    }
+}
+
+foreach ($case in @(
+    @{ name = 'success'; mode = 'success'; code = 0; shard = 'A' }
+    @{ name = 'failure'; mode = 'failure'; code = 7; shard = 'B' }
+    @{ name = 'volume'; mode = 'volume'; code = 0; shard = 'C' }
+    @{ name = 'orphan'; mode = 'orphan'; code = 0; shard = 'B' }
+    @{ name = 'timeout'; mode = 'timeout'; code = 124; shard = 'B' }
+    @{ name = 'init-error'; mode = 'orphan'; code = 0; shard = 'B'; stage = 'init' }
+    @{ name = 'artifact-init-error'; mode = 'failure'; code = 7; shard = 'B'; stage = 'artifact-init' }
+    @{ name = 'read-error'; mode = 'failure'; code = 7; shard = 'B'; stage = 'read' }
+    @{ name = 'final-error'; mode = 'timeout'; code = 124; shard = 'B'; stage = 'final' }
+    @{ name = 'final-read-error'; mode = 'orphan'; code = 0; shard = 'B'; stage = 'final-read' }
+    @{ name = 'init-delay'; mode = 'orphan'; code = 0; shard = 'B'; stage = 'init'; slow = $true }
+    @{ name = 'read-delay'; mode = 'failure'; code = 7; shard = 'B'; stage = 'read'; slow = $true }
+    @{ name = 'checkpoint-delay'; mode = 'timeout'; code = 124; shard = 'B'; stage = 'checkpoint'; slow = $true }
+    @{ name = 'final-delay'; mode = 'timeout'; code = 124; shard = 'B'; stage = 'final'; slow = $true }
+    @{ name = 'log-write-delay'; mode = 'volume-flood'; code = 0; shard = 'C'; stage = 'log-write'; slow = $true }
+)) {
+    $name = $case.name
+    $mode = $case.mode
+    $root = New-Fixture $name $mode
+    if ($case.stage -eq 'artifact-init') {
+        New-Item -ItemType Directory -Path (Join-Path $root 'target') | Out-Null
+        Set-Content (Join-Path $root 'target/ci-full-diagnostics') 'synthetic non-directory'
+    } elseif ($case.stage) {
+        Add-FixtureFault $case $root
+    }
+    $fixtureTemp = (New-Item -ItemType Directory -Path (Join-Path $root "tmp $secret")).FullName
+    Push-Location $root
+    $originalTemp = $env:TEMP
+    $originalTmp = $env:TMP
+    $originalOutput = $env:GITHUB_OUTPUT
+    try {
+        $env:TEMP = $env:TMP = $fixtureTemp
+        $env:GITHUB_OUTPUT = Join-Path $root 'step-output.txt'
+        [IO.File]::WriteAllText($env:GITHUB_OUTPUT, '')
+        $timeout = if ($mode -eq 'timeout') { 5 } else { 12 }
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        & $pwsh -NoProfile -File .github/ci/full-test.ps1 -TimeoutSeconds $timeout -Shard $case.shard *> console.log
+        $observedExit = $LASTEXITCODE
+        $watch.Stop()
+        Require ($observedExit -eq $case.code) "$name returned $observedExit, expected $($case.code)"
+        Require ($watch.Elapsed.TotalSeconds -lt ($timeout + 12)) "$name exceeded its deadline and cleanup allowance"
+        if ($case.stage -eq 'artifact-init') {
+            Require (!(Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw)) "$name published an unavailable artifact"
+        } elseif ($case.stage) {
+            Require (Test-Path fault-hit.txt) "$name did not exercise its diagnostic fault"
+        }
+        if ($case.slow) { Require ($watch.Elapsed.TotalSeconds -lt 13) "$name waited for the 15 second I/O stall" }
+        if ($mode -in 'failure', 'orphan', 'timeout', 'volume', 'volume-flood') {
+            $childId = [int](Get-Content child.pid)
+            Require (!(Get-Process -Id $childId -ErrorAction SilentlyContinue)) "$name left its child running"
+        }
+        $console = [IO.File]::ReadAllText((Resolve-Path console.log).Path)
+        Require (!$console.Contains($secret) -and !$console.Contains('mvnw.cmd') -and
+            !$console.Contains('-Djava.io.tmpdir=') -and !$console.Contains('REI_FIXTURE_SECRET')) "$name leaked credentials, arguments or the command"
+        $records = @(Get-Content console.log | ConvertFrom-Json)
+        if (!$case.slow) {
+            $final = $records[-1]
+            Require ($final.phase -eq 'finished' -and $final.exitCode -eq $case.code) "$name has an incorrect final record"
+            Require ($final.cleanup -eq 'verified' -and $final.activeProcesses -eq 0) "$name left work in its job"
+        }
+        if (!$case.stage) {
+            $artifact = Get-Artifacts $env:GITHUB_OUTPUT
+            $diagnostics = Get-Content -LiteralPath $artifact.Path -Raw
+            Require ($console.TrimEnd() -ceq $diagnostics.TrimEnd()) "$name console contains unexpected output"
+            Require ($final.completedTests -eq 4 -and $final.completedSuites -eq 1) "$name has incorrect progress counts"
+            Require ($final.lastStarted -eq 'dev.fixture.ExampleTest' -and $final.lastCompleted -eq 'dev.fixture.ExampleTest') "$name did not report the allowlisted class"
+            Require ($final.cpuMs -gt 0 -and $final.writeBytes -gt 0) "$name did not record process accounting"
+            $private = Get-Item -LiteralPath (Join-Path $fixtureTemp ("rei-ci-full-" + $artifact.RunId))
+            Assert-PrivateLogs $private (Join-Path $root 'acl-verification.jsonl')
+            $rawErr = Join-Path $private 'stderr.log'
+            Require ((Get-Content -LiteralPath $rawErr -Raw).Contains($secret)) "$name did not exercise stderr"
+            if ($mode -eq 'volume') {
+                Require ((Get-Item -LiteralPath (Join-Path $private 'stdout.log')).Length -gt 4MB -and
+                    (Get-Item -LiteralPath $rawErr).Length -gt 4MB -and $final.skippedStdoutBytes -gt 0 -and
+                    $final.droppedRawStdoutBytes -eq 0 -and $final.droppedRawStderrBytes -eq 0) 'Large output did not exercise bounded sampling'
+            }
+        }
+        $arguments = Get-Content arguments.txt
+        Require ('-B' -in $arguments -and '-Pfull' -in $arguments -and 'test' -in $arguments -and
+            "-Djava.io.tmpdir=$fixtureTemp" -in $arguments) "$name changed Maven arguments or temporary path quoting"
+        switch ($case.shard) {
+            'A' {
+                Require ('-Dsurefire.includesFile=.github/ci/java-shard-a.txt' -in $arguments -and
+                    '-Dsurefire.excludesFile=.github/ci/java-shard-c.txt' -in $arguments -and
+                    '-Dsurefire.excludes=**/*$*' -in $arguments -and
+                    '-Darchitecture.report=true' -in $arguments) 'Shard A arguments changed'
+            }
+            'B' {
+                Require ('-Dsurefire.excludesFile=.github/ci/java-shard-a.txt' -in $arguments -and
+                    '-Dsurefire.excludes=**/*$*' -in $arguments) 'Shard B arguments changed'
+            }
+            'C' { Require ('-Dsurefire.includesFile=.github/ci/java-shard-c.txt' -in $arguments) 'Shard C arguments changed' }
+        }
+        if ($mode -eq 'orphan' -and !$case.stage) {
+            Require (($records | Where-Object phase -eq 'wrapper-exited').activeProcesses -gt 0) 'Wrapper exit did not leave a child to recover'
+        }
+        if ($mode -eq 'timeout' -and !$case.stage) {
+            $checkpoint = $records | Where-Object phase -eq 'before-deadline'
+            $deadline = $records | Where-Object phase -eq 'deadline-reached'
+            Require ($checkpoint.mavenMs -lt ($timeout * 1000) -and (Test-Path checkpoint-seen.txt)) 'Checkpoint was not visible to the live child before its deadline'
+            Require ($deadline.activeProcesses -gt 1 -and $null -eq $final.mavenExitCode) 'Deadline did not record the running tree'
+        }
+    } finally {
+        $env:TEMP = $originalTemp
+        $env:TMP = $originalTmp
+        $env:GITHUB_OUTPUT = $originalOutput
+        Pop-Location
+    }
+    Write-Output ("{0} PASS, exit {1}, {2:N2}s" -f $name, $observedExit, $watch.Elapsed.TotalSeconds)
+}
+
+$parallelRoot = New-Fixture 'parallel' 'parallel'
+$parallelTemp = (New-Item -ItemType Directory -Path (Join-Path $parallelRoot 'tmp')).FullName
+$children = @{}
+try {
+    foreach ($id in 'first', 'second') {
+        $start = [Diagnostics.ProcessStartInfo]::new($pwsh)
+        $start.UseShellExecute = $false
+        $start.WorkingDirectory = $parallelRoot
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        foreach ($arg in '-NoProfile', '-File', '.github/ci/full-test.ps1', '-TimeoutSeconds', '12', '-Shard', 'B') {
+            $start.ArgumentList.Add($arg)
+        }
+        $start.Environment['TEMP'] = $parallelTemp
+        $start.Environment['TMP'] = $parallelTemp
+        $start.Environment['GITHUB_OUTPUT'] = Join-Path $parallelRoot "$id.output"
+        $start.Environment['REI_FIXTURE_RUN'] = $id
+        $children[$id] = [Diagnostics.Process]::Start($start)
+    }
+    $artifactPaths = @()
+    foreach ($id in 'first', 'second') {
+        $process = $children[$id]
+        Require ($process.WaitForExit(20 * 1000) -and $process.ExitCode -eq 0) "$id parallel run did not succeed"
+        $stdout = $process.StandardOutput.ReadToEnd()
+        $stderr = $process.StandardError.ReadToEnd()
+        Set-Content -LiteralPath (Join-Path $parallelRoot "$id.console.jsonl") $stdout.TrimEnd()
+        Require (!$stderr -and !$stdout.Contains($secret) -and !$stdout.Contains('fixture-origin')) "$id parallel run leaked raw output"
+        $artifact = Get-Artifacts (Join-Path $parallelRoot "$id.output")
+        $artifactPaths += $artifact.Path
+        $private = Get-Item -LiteralPath (Join-Path $parallelTemp ("rei-ci-full-" + $artifact.RunId))
+        Assert-PrivateLogs $private (Join-Path $parallelRoot "$id.acl-verification.jsonl")
+        $raw = Get-Content -LiteralPath (Join-Path $private 'stdout.log') -Raw
+        Require ($raw.Contains("fixture-origin=$id") -and ([regex]::Matches($raw, 'fixture-origin=').Count -eq 1)) "$id raw log collided with the other run"
+    }
+    Require (($artifactPaths | Sort-Object -Unique).Count -eq 2) 'Concurrent runs published the same artifact path'
+    Write-Output 'parallel PASS, same checkout, distinct private logs and artifacts'
+} finally {
+    foreach ($process in $children.Values) {
+        if (!$process.HasExited) { $process.Kill() }
+        $process.Dispose()
+    }
+}
