@@ -44,6 +44,15 @@ import picocli.CommandLine.Spec;
       DelegationCommands.Plan.class
     })
 public class SubAgentCommand implements Callable<Integer> {
+  /** Spring や実行用サービスを初期化せず、明示された管理用コピーだけを診断する。 */
+  public static java.util.OptionalInt offlineInventory(String[] args, java.io.PrintStream output)
+      throws java.io.IOException {
+    if (!dev.mikoto2000.rei.subagent.inventory.InventoryCommand.requested(args))
+      return java.util.OptionalInt.empty();
+    return java.util.OptionalInt.of(
+        dev.mikoto2000.rei.subagent.inventory.InventoryCommand.run(args, output));
+  }
+
   /** 登録台帳。 */
   private final SubAgentRegistry registry;
 

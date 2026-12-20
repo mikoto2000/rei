@@ -1,6 +1,6 @@
 # Phase 9-A 正式実装依頼書　既存環境の棚卸しと同等性評価
 
-[Phase 9 上位依頼書](phase-09.md)と[共通手順・段階ゲート](../phase-09-roadmap.md)を全て適用する。今回の分割時点では未着手。後続の個別依頼で次を実施する。
+[Phase 9 上位依頼書](phase-09.md)と[共通手順・段階ゲート](../phase-09-roadmap.md)を全て適用する。分割時点の要求を維持し、[実装記録](../../implementation-progress/phase-09-a-inventory.md)と[検証](../../implementation-progress/phase-09-a-verification.md)を対応付ける。
 
 ## 着手条件
 

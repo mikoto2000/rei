@@ -1,20 +1,22 @@
 # Phase 9 の実装順と Release 判定
 
-[上位依頼書](implementation-briefs/phase-09.md)と[運用上の条件](workflow-and-rollout.md)を全工程に適用する。R111 は作業を五つに分けた。現在は全て未着手。[Phase 8 の限定合格範囲](../../agent-delegation-phase8/phase-08-final-assessment.md)ごとに比較し、証明と承認の揃った対象だけを次へ進める。上位依頼の同等性と復元実証は切替の前提。9-A と B でその根拠を作る。
+[上位依頼書](implementation-briefs/phase-09.md)と[運用上の条件](workflow-and-rollout.md)を全工程に適用する。R111 は作業を五つに分けた。9-A は[隔離コピーの診断と比較](../implementation-progress/phase-09-a-inventory.md)を実装。[検証と独立判定](../implementation-progress/phase-09-a-verification.md)を参照。9-B〜E は未着手。[Phase 8 の限定合格範囲](../../agent-delegation-phase8/phase-08-final-assessment.md)ごとに比較し、証明と承認の揃った対象だけを次へ進める。上位依頼の同等性と復元実証は切替の前提。9-A と B でその根拠を作る。
+
+9-A の [R113〜R117](../implementation-progress/review-r113-r117.md) で会計・未受領の判定を更新。隔離演習候補と移行許可を分ける。9-B 開始前に独立再レビュー・main 統合・統合後 CI の結果を確認する。
 
 ## 工程と受け渡し
 
 | 正式依頼 | 着手に必要な入力 | 受け渡す成果 |
 |---|---|---|
 | [9-A 棚卸し](implementation-briefs/phase-09-a.md) | Phase 8 限定完了、対象・読取権限の確定 | 入口別の所有表・機能差・保留理由 |
-| [9-B 復元演習](implementation-briefs/phase-09-b.md) | A の対応表と再現可能な旧世代 | 世代別バックアップ、復元・切り戻しの実測、解消手順 |
+| [9-B 復元演習](implementation-briefs/phase-09-b.md) | A の独立 GO・main 統合、承認済みの対応表と[旧世代の隔離再現](../implementation-progress/phase-09-a-scenarios.md) | 世代別バックアップ、復元・切り戻しの実測、解消手順 |
 | [9-C 切替機構](implementation-briefs/phase-09-c.md) | 対象の同等性、B の復元証明、旧 writer 排除 | 限定切替試験と二重受付ゼロの証拠 |
 | [9-D 統合と撤去判定](implementation-briefs/phase-09-d.md) | C の証拠、対象の残件一覧 | 所有者別の drain 結果、入口別の可否と復帰点 |
 | [9-E 処分準備](implementation-briefs/phase-09-e.md) | D の判定、保持義務と所有境界 | 読取専用の候補差分、復元証明、個別決裁案 |
 
 ## Release 判定
 
-[利用者の方針 U1=B・U2=B・U3=B・U4=C](../confirmed-decisions.md)は全期間不変。下表の U は配備の段階で、工程の完了によって自動昇格しない。GO は準備に進める範囲を示し、今回の実行許可は設計まで。
+[利用者の方針 U1=B・U2=B・U3=B・U4=C](../confirmed-decisions.md)は全期間不変。下表の U は配備の段階で、工程の完了によって自動昇格しない。GO は準備に進める範囲を示し、9-A での確認は合成データと隔離環境に限定する。
 
 | Release | 現在 | 移行に必要な証拠と決裁 | 停止・復帰 |
 |---|---|---|---|

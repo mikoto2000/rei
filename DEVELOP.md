@@ -372,3 +372,7 @@ Goal / Stage の責務、永続化、再開と操作は [Goal Stage実装](docs/
 依存脆弱性スキャンはルートの Maven 依存（推移的依存を含む）と npm・Cargo の lockfile を検査します。
 軽量 CLI は reactor 内の依存が公開されていないため、各 POM の直接依存を検査し、
 結果を別の Actions artifact に残します。
+
+## エージェント委譲のオフライン診断
+
+設置全体の読み取り権限を持つ管理者は、専用の静止コピーで JVM Backend の第一引数に `--delegation-inventory` を指定できる。[対象・世代・権限と利用手順](docs/agent-delegation-phase1/implementation-progress/phase-09-a-inventory.md)を確認する。稼働媒体を渡さない。終了 0 でも移行や既存受付の停止は許可されない。

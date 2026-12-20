@@ -223,6 +223,11 @@ public class ReiApplication {
 
   /** れいの起動の起動要求を受け付け、実行を開始する。 */
   public static void main(String[] args) throws IOException {
+    var inventory = dev.mikoto2000.rei.subagent.SubAgentCommand.offlineInventory(args, System.out);
+    if (inventory.isPresent()) {
+      System.exit(inventory.getAsInt());
+      return;
+    }
     dev.mikoto2000.rei.launcher.BackendMode mode;
     try {
       mode = dev.mikoto2000.rei.launcher.BackendMode.parse(args);
@@ -760,8 +765,7 @@ public class ReiApplication {
     java.util.function.Consumer<java.util.Optional<Boolean>> announce =
         failed -> {
           if (failed.isEmpty()) return;
-          if (failed.get()
-              && (!outcome.announceFailure() || notifyRunFailure.getAsBoolean()))
+          if (failed.get() && (!outcome.announceFailure() || notifyRunFailure.getAsBoolean()))
             return;
           if (completion) notifyCommandCompletion.run();
         };

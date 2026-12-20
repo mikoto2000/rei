@@ -29,6 +29,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 public final class ReviewFixture {
+  public static void prepareReviewSchema(javax.sql.DataSource source, ParentBoot boot) {
+    new ReviewHistory(source, boot);
+  }
+
   private final String mode;
 
   private boolean auditing() {

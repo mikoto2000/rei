@@ -42,7 +42,7 @@ public final class RegisteredCredentialFile {
     }
   }
 
-  private static boolean privateAccess(Path path) throws IOException {
+  public static boolean privateAccess(Path path) throws IOException {
     var posix =
         Files.getFileAttributeView(path, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
     if (posix != null)
