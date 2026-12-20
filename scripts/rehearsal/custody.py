@@ -1,0 +1,248 @@
+"""Offline exercises only. No path, authority or installation is accepted from an operator."""
+from collections import Counter
+from contextlib import ExitStack, closing, contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import stat
+import time
+import uuid
+
+from peer import CURRENT, launch
+
+S = 'site/storage.db'
+C = 'memory-consolidation.db'
+M = 'memory.db'
+DBS = (S, C, M)
+
+
+class Hold(Exception):
+    """Never repair a source or infer that an unobserved operation did not happen."""
+
+
+def require(ok, reason):
+    if not ok:
+        raise Hold(reason)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+OWNER = 'site/.parent-owner'
+IDENTITY = OWNER + '.identity'
+
+
+def files(root):
+    """Retain empty directories too. This lab has no linked or shared files."""
+    result = {}
+    def visit(p):
+        info = p.lstat()
+        require(not stat.S_ISLNK(info.st_mode) and
+                not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                'linked entry')
+        key = p.relative_to(root).as_posix()
+        if stat.S_ISDIR(info.st_mode):
+            result[key] = None
+            for child in p.iterdir():
+                visit(child)
+        else:
+            require(stat.S_ISREG(info.st_mode), 'not regular')
+            if key in (OWNER, IDENTITY):
+                require(info.st_nlink == 2 and (root / OWNER).is_file() and (root / IDENTITY).is_file()
+                        and (root / OWNER).samefile(root / IDENTITY), 'owner identity')
+            else:
+                require(info.st_nlink == 1, 'shared entry')
+            require(not key.endswith(('-journal', '-shm', '-wal', '.lock.tmp')), 'sidecar')
+            result[key] = [info.st_size, digest(p.read_bytes() if info.st_size else b"")]
+    visit(root)
+    if 'independent/ownership-v1' in result or OWNER in result or IDENTITY in result:
+        require(all(k in result for k in (OWNER, IDENTITY, 'independent/ownership-v1',
+                                           'independent/installation')), 'owner history')
+    return result
+
+
+def duplicate(root, path):
+    # Never link a restore to the original. Recreate just the private, internal owner pair.
+    def copy(src, dst):
+        if Path(src) == root / IDENTITY:
+            return dst
+        if Path(src) == root / 'site/.storage/instance.lock':
+            # Windows forbids a read past EOF while the coordinator holds this file.
+            require(Path(src).stat().st_size == 0, 'nonempty lock')
+            Path(dst).touch(exist_ok=False)
+            return dst
+        return shutil.copy2(src, dst)
+    shutil.copytree(root, path, copy_function=copy, symlinks=True)
+    if (root / IDENTITY).is_file():
+        os.link(path / OWNER, path / IDENTITY)
+        require(not (path / OWNER).samefile(root / OWNER), 'shared owner')
+
+
+def dbfile(root, medium, mutable=False):
+    require(medium in DBS, 'medium')
+    mode = '?mode=rw' if mutable else '?mode=ro&immutable=1'
+    return closing(sqlite3.connect((root / medium).as_uri() + mode, uri=True, timeout=0))
+
+
+def offline(root):
+    """Close/checkpoint the lab writers *before* establishing the comparison baseline."""
+    for name in DBS:
+        with dbfile(root, name, True) as db:
+            require(db.execute('PRAGMA journal_mode=DELETE').fetchone() == ('delete',), 'live WAL')
+
+
+def image(root, version):
+    with dbfile(root, S) as db:
+        require(db.execute('pragma user_version').fetchone() == (version,), 'wrong version')
+        actual = list(db.execute('SELECT version,status FROM storage_migrations ORDER BY version'))
+        require(actual == [(i, 'COMPLETE') for i in range(1, version + 1)], 'migration gap')
+    for name in DBS:
+        with dbfile(root, name) as db:
+            require(list(db.execute('pragma integrity_check')) == [('ok',)], 'integrity')
+            require(not list(db.execute('pragma foreign_key_check')), 'broken key')
+
+
+def rows(root):
+    """A typed multiset over every column, including NULL, blob and duplicate rows."""
+    result = {}
+    for name in DBS:
+        with dbfile(root, name) as db:
+            for table, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'"):
+                quoted = '"' + table.replace('"', '""') + '"'
+                data = db.execute('SELECT * FROM ' + quoted)
+                result[name, table] = (tuple(col[0] for col in data.description), Counter(data))
+    return result
+
+
+def preserved(old, new):
+    # DDL may add columns and tables. No existing column/value or row multiplicity may disappear.
+    for key, (columns, records) in old.items():
+        require(key in new, 'lost table ' + key[1])
+        now, values = new[key]
+        require(set(columns) <= set(now), 'lost columns ' + key[1])
+        keep = [now.index(c) for c in columns]
+        projection = Counter()
+        for row, count in values.items():
+            projection[tuple(row[k] for k in keep)] += count
+        require(not records - projection, 'lost evidence ' + key[1])
+        if key[1] not in ('storage_migrations', 'sqlite_sequence'):
+            require(records == projection, 'added history ' + key[1])
+
+
+@contextmanager
+def exclusive(root):
+    # All peers are closed by the driver. Acquire the product lease and also refuse live SQLite readers.
+    with launch(root, CURRENT, 'lock') as writer:
+        try:
+            require(writer.stdout.readline().strip() == b'EXCLUSIVE', 'writer live')
+            with ExitStack() as stack:
+                for name in DBS:
+                    db = stack.enter_context(dbfile(root, name, True))
+                    require(db.execute('pragma journal_mode').fetchone() == ('delete',), 'journal')
+                    db.execute('BEGIN EXCLUSIVE')
+                yield
+        except sqlite3.OperationalError as e:
+            raise Hold('active connection') from e
+        finally:
+            if writer.poll() is None:
+                writer.communicate(b'1', timeout=20)
+        require(writer.returncode == 0, 'lease release')
+
+
+def encode(data):
+    return json.dumps(data, sort_keys=True, separators=(',', ':')).encode()
+
+
+def publish(path, data):
+    with path.open('xb') as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+class Points:
+    """Private test supervisor. Its append-only records are outside all restored trees.
+
+    In a fresh supervisor the trusted latest tip must be supplied independently.
+    No restoration in place, no activation, no adopting a restored branch as the original.
+    """
+    def __init__(self, root, tip=None):
+        self.source = root
+        self.lab = root.parent
+        self.control = self.lab / 'control'
+        self.control.mkdir(exist_ok=True)
+        self.tip = tip
+        self.times = {}
+
+    def check(self):
+        events = sorted(self.control.iterdir())
+        if not events:
+            require(self.tip is None, 'no independent proof')
+            return None
+        previous = None
+        for index, event in enumerate(events, 1):
+            require(event.name == '%06d' % index, 'order')
+            body = event.read_bytes()
+            data = json.loads(body)
+            require(data['previous'] == previous, 'lineage')
+            previous = digest(body)
+        require(self.tip == previous, 'lost latest proof')
+        return data
+
+    def advance(self, changes):
+        data = dict(changes, previous=self.tip)
+        path = self.control / ('%06d' % (len(list(self.control.iterdir())) + 1))
+        publish(path, encode(data))
+        self.tip = digest(encode(data))
+
+    def dirty(self):
+        # Before a new write, fence all older points even if every other medium is rolled back.
+        self.check()
+        self.advance({'pending': True})
+
+    def capture(self, version, fault=lambda _: None):
+        start = time.monotonic_ns()
+        root = self.source
+        prior = self.check()
+        require(prior is None or prior.get('pending'), 'missing write barrier')
+        path = self.lab / uuid.uuid4().hex
+        before = files(root)
+        require(all(k in before for k in (*DBS, 'installation', 'delegation-witnesses',
+                                          'control.json', 'independent', 'protected')), 'incomplete set')
+        require((root / 'installation').read_text() == 'synthetic-A', 'wrong owner')
+        with exclusive(root):
+            image(root, version)
+            duplicate(root, path)
+            fault(path)
+            require(files(root) == before == files(path), 'unstable point')
+            image(path, version)
+            require(rows(path) == rows(root), 'copy content')
+        require(files(root) == before, 'changed on release')
+        self.advance({'point': path.name, 'version': version, 'inventory': digest(encode(before))})
+        self.times['backup'] = (time.monotonic_ns() - start) / 1e6
+        return path
+
+    def clone(self, point, rollback=False):
+        start = time.monotonic_ns()
+        record = self.check()
+        require(record and point.parent == self.lab and record.get('point') == point.name,
+                'stale or pending')
+        expected = record['inventory']
+        if rollback:
+            require(digest(encode(files(self.source))) == expected, 'newer local evidence')
+        require(digest(encode(files(point))) == expected, 'restore mismatch')
+        destination = self.lab / uuid.uuid4().hex
+        duplicate(point, destination)
+        copied = time.monotonic_ns()
+        require(files(point) == files(destination) and digest(encode(files(destination))) == expected,
+                'changed during restore')
+        image(destination, record['version'])
+        require(rows(point) == rows(destination), 'content')
+        require(self.check() == record, 'concurrent advance')
+        self.times['rollback' if rollback else 'restore'] = (copied - start) / 1e6
+        self.times['check'] = (time.monotonic_ns() - copied) / 1e6
+        return destination
