@@ -103,6 +103,8 @@ def interrupted(root, expected):
     before = files(root)
     duplicate(root, isolated)
     require(files(isolated) == before and rows(isolated) == rows(root), 'lost publication evidence')
+    from peer import peer
+    require(peer(isolated, 43, 'publication-prefix') == 'READY 43 refused-publication', 'publication gate')
     for _ in range(2):
         require(observed(isolated) == 'HOLD' and refs(isolated) == expected, 'partial publication')
         require(files(isolated) == before, 'recovery wrote Git')

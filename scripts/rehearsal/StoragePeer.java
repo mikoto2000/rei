@@ -107,6 +107,11 @@ public final class StoragePeer {
       System.out.println("READY " + StorageMigrationCoordinator.class.getField("SCHEMA_VERSION").getInt(null) + " verified");
       return;
     }
+    if (mode.equals("publication-prefix")) {
+      RestoredChecks.replay(root, "git");
+      System.out.println("READY 43 refused-publication");
+      return;
+    }
     try (var gate = new StorageMigrationCoordinator(root.resolve("site"), (stage, backup) -> {
       if (mode.equals(stage.name())) {
         System.out.println("INTERRUPT " + stage);
@@ -124,6 +129,19 @@ public final class StoragePeer {
       int version = result.schemaVersion();
       if (result.backup() != null) StorageBackup.verify(result.backup());
       if (mode.equals("business")) business(root, version);
+      if (mode.equals("history-seed") || mode.equals("history-check")) {
+        var c = source(root, "memory-consolidation.db");
+        var origin = new PersistentCheckpointRepository(c, new CheckpointProperties()).parentOrigin();
+        var storage = new StorageDatabase(root.resolve("site"));
+        boolean seed = mode.equals("history-seed");
+        try (var boot = new ParentBoot(storage, origin, root.resolve("independent"))) {
+          if (seed) dev.mikoto2000.rei.fixedreview.ReviewSeed.create(c, boot);
+          else dev.mikoto2000.rei.fixedreview.ReviewSeed.checkHistory(c, boot);
+          dev.mikoto2000.rei.implementation.HistoryProbe.exercise(root, storage, boot, c, CLOCK, seed);
+        }
+        System.out.println("READY 43 " + mode);
+        return;
+      }
       if (mode.equals("review")) {
         var c = source(root, "memory-consolidation.db");
         var repo = new PersistentCheckpointRepository(c, new CheckpointProperties());
@@ -135,6 +153,12 @@ public final class StoragePeer {
       if (mode.equals("due")) dev.mikoto2000.rei.temporal.DueSeed.create(source(root, "memory-consolidation.db"));
       if (mode.equals("legacy")) legacy(root);
       if (mode.equals("claim")) claim(root, version);
+      if (mode.startsWith("replay-")) {
+        String scenario = mode.substring(7);
+        RestoredChecks.replay(root, scenario);
+        System.out.println("READY " + version + " refused-" + scenario);
+        return;
+      }
       if (mode.equals("verify")) CurrentChecks.verify(root);
       if (mode.equals("seed")) {
         var lines = new BufferedReader(new InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8))

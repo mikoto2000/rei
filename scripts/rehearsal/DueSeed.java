@@ -4,6 +4,17 @@ import javax.sql.DataSource;
 
 /** Model a crash after C stores the due receipt. No dispatcher or scheduling thread. */
 public final class DueSeed {
+  public static void redeliver(DataSource c) {
+    var clock = java.time.Clock.fixed(java.time.Instant.ofEpochMilli(63000), java.time.ZoneOffset.UTC);
+    var scheduler = new PersistentAgentScheduler(c, clock);
+    var saved = scheduler.receipts.entry("project", "timer-managed-one");
+    org.assertj.core.api.Assertions.assertThat(saved.status()).isEqualTo("RUNNING");
+    org.assertj.core.api.Assertions.assertThat(saved.runId()).isEqualTo("run");
+    org.assertj.core.api.Assertions.assertThat(saved.task().executeAt().toEpochMilli()).isEqualTo(60000);
+    org.assertj.core.api.Assertions.assertThat(scheduler.claimDue()).isEmpty();
+    org.assertj.core.api.Assertions.assertThat(scheduler.receipts.claim(saved)).isFalse();
+  }
+
   public static void replay(DataSource c) {
     org.assertj.core.api.Assertions.assertThatThrownBy(() ->
         ScheduleWriter.client(c).sql("INSERT INTO agent_schedule_firings SELECT * FROM agent_schedule_firings").update())

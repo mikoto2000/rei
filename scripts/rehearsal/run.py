@@ -207,6 +207,10 @@ def run(number, gen, case):
         evidence = lambda: {k: v for k,v in files(checked).items() if k not in DBS}
         previous_evidence = evidence()
         peer(checked, CURRENT, 'verify')
+        if case in ('split', 'due', 'findings', 'pending', 'git'):
+            route = peer(checked, CURRENT, 'replay-' + case)
+            require(route == 'READY 43 refused-' + case, 'missing restored product probe')
+            stats['replay'] = case
         offline(checked)
         require(evidence() == previous_evidence, 'replay changed evidence')
         require(after == rows(checked) and counters(checked) == first, 'replay changed ledger')

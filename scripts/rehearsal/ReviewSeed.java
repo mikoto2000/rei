@@ -8,6 +8,40 @@ import static dev.mikoto2000.rei.fixedreview.Review.json;
 
 /** Historical statuses via the real v2 append fence. No ticket, delivery or adoption authority. */
 public final class ReviewSeed {
+  public static String response() { return hash("fixed response"); }
+
+  public static void restored(DataSource c) {
+    var db = new org.springframework.jdbc.core.JdbcTemplate(c);
+    for (int rev : List.of(1, 2, 3)) {
+      String saved = db.queryForObject(
+          "SELECT event FROM review_revisions WHERE id=? AND rev=?", String.class, "old-review", rev);
+      var entry = Review.parse(saved, ReviewHistory.Entry.class);
+      var j = entry.job();
+      org.assertj.core.api.Assertions.assertThat(j.rev()).isEqualTo(rev);
+      org.assertj.core.api.Assertions.assertThat(j.owner().principal()).isEqualTo("A");
+      org.assertj.core.api.Assertions.assertThat(entry.result().digest()).isEqualTo(response());
+      org.assertj.core.api.Assertions.assertThat(entry.receipt()).isNull();
+      org.assertj.core.api.Assertions.assertThat(entry.confirmations()).isNullOrEmpty();
+    }
+  }
+
+  public static void checkHistory(DataSource source, ParentBoot boot) {
+    var history = new ReviewHistory(source, boot);
+    history.exclusive(() -> {
+      var saved = history.latest("old-review", 3);
+      org.assertj.core.api.Assertions.assertThat(saved.receipt()).isNull();
+      org.assertj.core.api.Assertions.assertThatThrownBy(() -> history.start(saved.job()))
+          .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+      org.assertj.core.api.Assertions.assertThatThrownBy(() -> history.latest("old-review", 2))
+          .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+      String receipt = hash(json(List.of(saved.job().root(), "review", "v1:1:0")));
+      org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+          dev.mikoto2000.rei.storage.ReviewEvidence.inspect(boot, saved.job().key(), receipt))
+          .isInstanceOf(IllegalStateException.class);
+      return true;
+    });
+  }
+
   public static void create(DataSource source, ParentBoot boot) {
     var history = new ReviewHistory(source, boot);
     var owner = new ReviewService.Selection("project", "session", "project", "A",
