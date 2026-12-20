@@ -23,13 +23,13 @@ def classpath(version):
 
 def command(version, root, mode):
     return [java / "java", classpath(version), "dev.mikoto2000.rei.storage.DotWriterProbe",
-            root, mode, {"39":"39","c3":"38","":"43"}[version]]
+            root, mode, {"40":"40","39":"39","c3":"38","":"43"}[version]]
 
 
 
 subprocess.run([java / "javac", classpath("c3"), "-proc:none", "-d", peer,
                 "scripts/DotWriterProbe.java"], check=True)
-for before in ("c3","39"):
+for before, after in ([("c3","39"),("39","40")] if "--adjacent" in sys.argv else [("c3",""),("39","")]):
  with tempfile.TemporaryDirectory(prefix="rei-dot-probe-") as root:
     with subprocess.Popen(command(before, root, "hold"), text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as old:
@@ -39,7 +39,7 @@ for before in ("c3","39"):
                     break
             else:
                 raise RuntimeError("legacy peer failed before migration")
-            subprocess.run(command("", root, "seed"), check=True, timeout=90)
+            subprocess.run(command(after, root, "seed"), check=True, timeout=90)
             if "DENIED" not in old.communicate("1", timeout=60)[0] or old.returncode:
                 raise RuntimeError("legacy peer failure")
         finally:
@@ -55,4 +55,4 @@ for before in ("c3","39"):
     with sqlite3.connect(Path(root,"timer.db").as_uri()+"?mode=ro", uri=True) as timers:
         assert timers.execute("SELECT status FROM agent_schedules").fetchall()==[("SCHEDULED",)]
     timers.close()
-    print(before, "-> 43: old repo/MCP, retained statement and raw DML denied, legacy receipt and review preserved")
+    print(before, "->", after or "43", "old repo/MCP, retained statement and raw DML denied, legacy receipt and review preserved")
