@@ -38,6 +38,11 @@ class Custody(unittest.TestCase):
                 with self.assertRaisesRegex(Hold, 'active connection'):
                     self.store.capture(28)
         self.assertIsNone(self.store.check())
+        point = self.store.capture(28)
+        with dbfile(self.root, M, True) as db:
+            db.execute('BEGIN IMMEDIATE')
+            with self.assertRaisesRegex(Hold, 'active connection'):
+                self.store.clone(point, rollback=True)
 
     def test_no_promotion_on_interrupted_copy(self):
         def fault(destination):

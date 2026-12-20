@@ -254,7 +254,10 @@ class Points:
         require(digest(encode(files(self.source))) == expected, 'newer local evidence')
         require(digest(encode(files(point))) == expected, 'restore mismatch')
         destination = self.lab / uuid.uuid4().hex
-        duplicate(point, destination)
+        # The source is still fully stopped. Re-establish control before accepting a restore.
+        with exclusive(self.source):
+            require(digest(encode(files(self.source))) == expected, 'source changed before lease')
+            duplicate(point, destination)
         copied = time.monotonic_ns()
         require(files(point) == files(destination) and digest(encode(files(destination))) == expected,
                 'changed during restore')
