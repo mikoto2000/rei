@@ -1,0 +1,47 @@
+name: Issue 676 one-time ARM64 distribution probe
+
+on:
+  push:
+    branches: ['codex/issue-676-arm64-context-fix-once']
+
+permissions:
+  contents: read
+
+jobs:
+  arm64-probe:
+    if: >-
+      github.repository == 'mikoto2000/rei' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/issue-676-arm64-context-fix-once' &&
+      github.event.created == true &&
+      github.event.deleted == false &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      CANDIDATE_SHA: 297e8cb04fd6fe34ea6d7a2714fc429d6de0842f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Build profile-off control and opt-in distribution
+        env:
+          TRIAL_ROOT: ${{ runner.temp }}/rei-676-arm64
+        timeout-minutes: 10
+        run: timeout --kill-after=5s 9m bash .github/ci/issue-676-arm64/probe.sh build
+      - name: Run ordinary Backend launch and verify SIGTERM
+        env:
+          TRIAL_ROOT: ${{ runner.temp }}/rei-676-arm64
+        timeout-minutes: 3
+        run: bash .github/ci/issue-676-arm64/probe.sh smoke
+      - name: Save probe evidence
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rei-676-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rei-676-arm64/evidence/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: warn
