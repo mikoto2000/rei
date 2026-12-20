@@ -148,7 +148,7 @@ public record AgentRunContext(
         scope);
   }
 
-  public boolean isAutonomousDraft() {
+  public boolean autonomousDraft() {
     return toolScope == ToolScope.DRAFT_CONTEXT_ONLY
         || toolScope == ToolScope.DRAFT_WITH_WEB_SEARCH;
   }

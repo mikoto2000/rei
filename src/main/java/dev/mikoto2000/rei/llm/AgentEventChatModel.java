@@ -324,7 +324,7 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
     var purpose = toolContext(prompt).get("rei.modelCallPurpose");
     if ("context-summary".equals(purpose) || LlmFeature.AGENT_SKILLS.equals(purpose))
       return (String) purpose;
-    return owner != null && owner.isAutonomousDraft() ? LlmFeature.AUTONOMOUS_BLUESKY : feature;
+    return owner != null && owner.autonomousDraft() ? LlmFeature.AUTONOMOUS_BLUESKY : feature;
   }
 
   /** 状況を判断する根拠を得るため、文書の分割単位を観測する。 */

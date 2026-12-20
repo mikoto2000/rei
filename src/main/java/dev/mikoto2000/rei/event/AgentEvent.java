@@ -111,7 +111,7 @@ public record AgentEvent(
         parentEventId,
         payload,
         context.projectId(),
-        autonomousDraft || context.isAutonomousDraft());
+        autonomousDraft || context.autonomousDraft());
   }
 
   /** 指定された実行所有権を反映した情報を作成する。 */

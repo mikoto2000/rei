@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.mikoto2000.rei.application.input.ConversationInput;
 import dev.mikoto2000.rei.application.input.InputSource;
+import dev.mikoto2000.rei.context.ToolScope;
 import dev.mikoto2000.rei.conversation.FileSessionRepository;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.ConversationInputRouter;
@@ -225,6 +226,7 @@ class ConversationStyleSessionTest {
         .isEqualTo(ResponseStyle.CONVERSATION);
     var run = new AgentRunContext("r", "s", root, "p");
     var json = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.valueToTree(run);
+    assertThat(json.has("autonomousDraft")).isFalse();
     json.remove("responseStyle");
     assertThat(mapper.treeToValue(json, AgentRunContext.class).responseStyle())
         .isEqualTo(ResponseStyle.NORMAL);
@@ -240,5 +242,12 @@ class ConversationStyleSessionTest {
             ResponseStyle.CONVERSATION);
     assertThat(mapper.readValue(mapper.writeValueAsString(styled), AgentRunContext.class))
         .isEqualTo(styled);
+
+    var draft = styled.withToolScope(ToolScope.DRAFT_CONTEXT_ONLY);
+    var draftJson = mapper.valueToTree(draft);
+    assertThat(draftJson.has("autonomousDraft")).isFalse();
+    var restoredDraft = mapper.treeToValue(draftJson, AgentRunContext.class);
+    assertThat(restoredDraft).isEqualTo(draft);
+    assertThat(restoredDraft.autonomousDraft()).isTrue();
   }
 }

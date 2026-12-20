@@ -1390,7 +1390,7 @@ public class ChatExecutionService implements ChatRunAdmission {
             : configured;
     var messages = new java.util.ArrayList<org.springframework.ai.chat.messages.Message>();
     if (mode == AgentRunContext.Mode.READ_ONLY
-        && execution.runContext().isAutonomousDraft()
+        && execution.runContext().autonomousDraft()
         && draftSystemPrompt != null) messages.add(new SystemMessage(draftSystemPrompt.get()));
     if (!execution.outputLimitHandoff().isBlank()) {
       messages.add(
