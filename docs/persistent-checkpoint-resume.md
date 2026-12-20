@@ -41,12 +41,15 @@
 | 全チェックポイントの強制削除候補を確認 | `/checkpoint cleanup --force` |
 | 最新状態を含む全チェックポイントを削除 | `/checkpoint cleanup --force --apply` |
 | 再開候補を確認 | `/resume list` |
+| 現在のプロジェクトの Bluesky 下書き生成も含めて確認 | `/resume list --all` |
 | 候補を上下キーとEnterで選んで再開 | `/resume` |
 | 保存状態と現在の照合結果を確認 | `/resume show <taskId>` |
 | 明示的に再開 | `/resume <taskId>` |
 | 候補から除外し、履歴を残す | `/resume abandon <taskId>` |
 
 保存と task ID を直接指定した再開は、選択中のプロジェクトを対象にします。保存先は Run 開始時のプロジェクトで固定されます。再開も保存されたプロジェクトディレクトリと Session を使用します。`/resume <taskId>` で別プロジェクトのタスクを操作することはできません。全プロジェクトの候補から選ぶ場合は `/resume --all` を使用します。`/checkpoint status` と `/checkpoint cleanup` は全プロジェクトの共通保存枠を対象にし、プロジェクト選択は不要です。簡易 CLI でも同じコマンドを使用できます。
+
+Bluesky 下書き生成のチェックポイントは通常の再開候補一覧と再開概要では省略します。`/resume list --all` は選択中のプロジェクト、`/resume --all` は全プロジェクトの下書き生成も候補に含めます。保存済みの下書き生成は task ID で確認・再開できます。
 
 `/resume --status failed --all` は、全登録プロジェクトの最新 checkpoint が `FAILED` のタスクを保存日時の新しい順に表示します。`--all` を省略すると選択中プロジェクトだけが対象です。`--status` の値は `running`、`waiting`、`waiting_approval`、`completed`、`failed`、`cancelled`、`interrupted` です。省略時は従来の再開候補を維持します。完了済みは結果不明の操作が残るものだけが候補になり、破棄済みは除外します。対話端末では候補の所属プロジェクト名を表示し、選択したタスクは保存元の Project / Session で再開します。別プロジェクトのタスクを選んでも端末の現在 Project / Session は切り替えません。同じプロジェクトの再開では後続の入力を再開した Session へ送ります。非対話環境では一覧表示のみで再開しません。task ID の直接指定と `--status` / `--all` の併用は受け付けません。
 

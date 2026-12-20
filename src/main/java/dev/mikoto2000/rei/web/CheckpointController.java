@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -52,8 +53,11 @@ public class CheckpointController {
 
   /** 条件に合う対象を一覧にして、呼び出し元が参照できるようにする。 */
   @GetMapping
-  public List<PersistentCheckpoint> list(@PathVariable String projectId) {
-    return listCheckpoints.apply(projectId);
+  public List<PersistentCheckpoint> list(
+      @PathVariable String projectId, @RequestParam(defaultValue = "false") boolean all) {
+    return listCheckpoints.apply(projectId).stream()
+        .filter(checkpoint -> all || !checkpoint.autonomousDraft())
+        .toList();
   }
 
   /**
@@ -71,15 +75,16 @@ public class CheckpointController {
   /** Web APIによる操作で用いるレポートを返す。 */
   @GetMapping("/report")
   public Text report(@PathVariable String projectId) {
-    return new Text(String.valueOf(listCheckpoints.apply(projectId)));
+    return new Text(String.valueOf(list(projectId, false)));
   }
 
   /** Web APIによる操作で用いるレポート一覧を返す。 */
   @GetMapping("/report/list")
-  public Text reportList(@PathVariable String projectId) {
+  public Text reportList(
+      @PathVariable String projectId, @RequestParam(defaultValue = "false") boolean all) {
     return new Text(
         String.valueOf(
-            listCheckpoints.apply(projectId).stream()
+            list(projectId, all).stream()
                 .map(state ->
                     state.taskId()
                         + " ["

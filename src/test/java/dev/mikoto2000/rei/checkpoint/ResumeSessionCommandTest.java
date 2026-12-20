@@ -27,6 +27,44 @@ class ResumeSessionCommandTest {
   @TempDir Path root;
 
   @Test
+  void listAndPickerOnlyIncludeDraftsWhenAllIsExplicit() {
+    var service = mock(PersistentCheckpointService.class);
+    var projects = mock(ProjectService.class);
+    var context =
+        new dev.mikoto2000.rei.core.project.ProjectContext(
+            java.util.UUID.randomUUID().toString(), "project", root);
+    when(projects.currentContext()).thenReturn(context);
+    when(projects.registeredProjects()).thenReturn(java.util.List.of(context));
+    var normal =
+        PersistentCheckpoint.initial("normal", context.id(), "session", "one", root, "ordinary");
+    var draft = mock(PersistentCheckpoint.class);
+    when(draft.autonomousDraft()).thenReturn(true);
+    when(draft.taskId()).thenReturn("draft");
+    when(draft.createdAt()).thenReturn(java.time.Instant.EPOCH);
+    when(service.list(context.id())).thenReturn(java.util.List.of(normal, draft));
+    var output = new StringWriter();
+    var resume = new ResumeCommand(service, projects);
+    var command = new picocli.CommandLine(resume).setOut(new PrintWriter(output));
+    assertEquals(0, command.execute("list"));
+    org.junit.jupiter.api.Assertions.assertFalse(output.toString().contains("draft"));
+    assertEquals(0, command.execute("list", "--all"));
+    org.junit.jupiter.api.Assertions.assertTrue(output.toString().contains("draft"));
+    output.getBuffer().setLength(0);
+    assertEquals(0, command.execute("list"));
+    org.junit.jupiter.api.Assertions.assertFalse(output.toString().contains("draft"));
+    resume.setTaskSelection(items -> {
+      assertEquals(java.util.List.of(normal), items);
+      return java.util.Optional.empty();
+    });
+    assertEquals(0, command.execute());
+    resume.setTaskSelection(items -> {
+      assertEquals(java.util.List.of(normal, draft), items);
+      return java.util.Optional.empty();
+    });
+    assertEquals(0, command.execute("--all"));
+  }
+
+  @Test
   void failedCandidatesAcrossProjectsRetainTheirOwner() {
     var service = mock(PersistentCheckpointService.class);
     var projects = mock(ProjectService.class);
