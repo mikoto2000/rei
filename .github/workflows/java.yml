@@ -35,7 +35,7 @@ jobs:
         id: full-regression
         run: ./.github/ci/full-test.ps1 -Shard ${{ matrix.shard }}
       - name: Preserve Windows regression diagnostics
-        if: always() && steps.full-regression.outcome != 'skipped'
+        if: always() && steps.full-regression.outputs.diagnostics-path != ''
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/upload-artifact@v7
@@ -43,7 +43,7 @@ jobs:
           name: windows-regression-diagnostics-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 7
           if-no-files-found: warn
-          path: target/ci-full-diagnostics.jsonl
+          path: ${{ steps.full-regression.outputs.diagnostics-path }}
       - name: Preserve architecture evidence
         if: always() && matrix.shard == 'A'
         uses: actions/upload-artifact@v7

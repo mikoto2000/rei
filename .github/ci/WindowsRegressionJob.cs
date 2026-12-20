@@ -10,6 +10,7 @@ using Microsoft.Win32.SafeHandles;
 
 public sealed class WindowsRegressionJob : IDisposable
 {
+    private const int BasicAccountingInformation = 1;
     private const int AccountingInformation = 8;
     private const int ExtendedLimitInformation = 9;
     private const uint KillOnJobClose = 0x2000;
@@ -38,9 +39,17 @@ public sealed class WindowsRegressionJob : IDisposable
 
     public Accounting Sample()
     {
-        if (!QueryInformationJobObject(job, AccountingInformation, out var stats, Marshal.SizeOf<Accounting>(), IntPtr.Zero))
+        if (!QueryInformationJobObject(job, AccountingInformation, out Accounting stats, Marshal.SizeOf<Accounting>(), IntPtr.Zero))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         return stats;
+    }
+
+    public uint ActiveProcesses()
+    {
+        if (!QueryInformationJobObject(job, BasicAccountingInformation, out BasicAccounting stats,
+            Marshal.SizeOf<BasicAccounting>(), IntPtr.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return stats.ActiveProcesses;
     }
 
     public void Terminate()
@@ -54,13 +63,22 @@ public sealed class WindowsRegressionJob : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     public struct Accounting
     {
+        private BasicAccounting basic;
+        public long UserTime => basic.UserTime;
+        public long KernelTime => basic.KernelTime;
+        public uint ActiveProcesses => basic.ActiveProcesses;
+        public IoCounters Io;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicAccounting
+    {
         public long UserTime;
         public long KernelTime;
         private long periodUserTime, periodKernelTime;
         private uint pageFaults, totalProcesses;
         public uint ActiveProcesses;
         private uint terminatedProcesses;
-        public IoCounters Io;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -100,6 +118,9 @@ public sealed class WindowsRegressionJob : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool QueryInformationJobObject(SafeFileHandle job, int type, out Accounting info, int size, IntPtr length);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool QueryInformationJobObject(SafeFileHandle job, int type, out BasicAccounting info, int size, IntPtr length);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool TerminateJobObject(SafeFileHandle job, uint exitCode);
