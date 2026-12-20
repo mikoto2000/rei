@@ -443,6 +443,61 @@
 		</plugins>
 	</build>
 	<profiles>
+		<!-- Issue #676 distribution probe. Keep probe sources and dependencies out of normal builds. -->
+		<profile>
+			<id>typescript-distribution-probe</id>
+			<properties>
+				<rei.build.directory>target/typescript-distribution-probe</rei.build.directory>
+			</properties>
+			<dependencies>
+				<dependency>
+					<groupId>io.github.bonede</groupId>
+					<artifactId>tree-sitter</artifactId>
+					<version>0.25.3</version>
+				</dependency>
+				<dependency>
+					<groupId>io.github.bonede</groupId>
+					<artifactId>tree-sitter-typescript</artifactId>
+					<version>0.23.2</version>
+				</dependency>
+			</dependencies>
+			<build>
+				<plugins>
+					<plugin>
+						<groupId>org.apache.maven.plugins</groupId>
+						<artifactId>maven-resources-plugin</artifactId>
+						<executions>
+							<execution>
+								<id>copy-typescript-probe-fixture</id>
+								<phase>process-resources</phase>
+								<goals><goal>copy-resources</goal></goals>
+								<configuration>
+									<outputDirectory>${project.build.outputDirectory}</outputDirectory>
+									<resources>
+										<resource><directory>poc/typescript-distribution/resources</directory></resource>
+									</resources>
+								</configuration>
+							</execution>
+						</executions>
+					</plugin>
+					<plugin>
+						<groupId>org.apache.maven.plugins</groupId>
+						<artifactId>maven-compiler-plugin</artifactId>
+						<executions>
+							<execution>
+								<id>default-compile</id>
+								<configuration>
+									<compileSourceRoots combine.self="override">
+										<compileSourceRoot>${project.build.directory}/delombok</compileSourceRoot>
+										<compileSourceRoot>${project.basedir}/poc/typescript-distribution/java</compileSourceRoot>
+									</compileSourceRoots>
+								</configuration>
+							</execution>
+						</executions>
+					</plugin>
+				</plugins>
+			</build>
+		</profile>
 		<!-- Opt-in strict gates; ordinary regression/build commands keep their scope. -->
 		<profile>
 			<id>quality</id>
