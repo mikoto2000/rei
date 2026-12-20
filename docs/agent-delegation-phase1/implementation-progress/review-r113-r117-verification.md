@@ -88,6 +88,21 @@ Windows 3分割は Surefire XML の外側クラスを java-shard-c、java-shard-
 - Maven package・verify 成功。ArchUnit 1、Architecture Guard 5、Spotless 3,668ファイル、Checkstyle 0件、SpotBugs 0件・解析エラー0、CI 静的解析ゲート成功。Native 静的照合は main 292、test 16、commands 39、fields 86、records 15。実 Native バイナリと OS 強制隔離は未検証。関連17文書の相対リンク306件（見出し30件を含む）と git diff --check に問題なし。
 - R113〜R116 は要求範囲で PASS、R117 は課題登録済み。実環境は NOT READY、撤去 HOLD、9-B は未着手。旧機能全体の同等性は PARTIAL。最終統合は独立 GO と GitHub の検査を条件とする。
 
+## 独立再レビュー
+
+実装を担当していない別担当による最終判断は **GO**。対象 `f7b0fcab7345e8961d197159fd20ef4793f35b88`、検証コード `93a47be8a18d69bbf32740d85ab7eedecbdd9b5c`、main `9fb1f257ef736047adf3aa8fc676ed3b92206068`。必須指摘はすべて解消した。
+
+| 依頼 §12 | 独立に確認した根拠 | 判断 |
+|---|---|---|
+| 1〜3 | PlanBudgetManagement・ParentDiagnostics・HostReceipts と診断を比較。旧受領・履歴・Git 未確定の区分、孤立発行や履歴混在による演習保留と三軸の独立性を確認 | GO |
+| 4〜6 | 旧版4世代の生成結果、現行 S/C/M と view・FTS、起動分岐、上流4 PR・初回11コミットの祖先関係、#722 の計測・保全条件を確認 | GO |
+| 7〜8 | OfflineCopy の私有権限とメモリ上の query_only、媒体照合、子 JVM・JFR、旧 writer、Phase 8・6 Backend・旧経路の回帰試験の結果を照合 | GO |
+| 9〜10 | 初回提出資料・レビュー記録・18シナリオ・9-B 依頼書の開始条件、制限と別承認を確認 | GO |
+| 11〜12 | Surefire XML 1,568本、分割、Skip 理由、両 OS の監査125行を独立集計。WSL2・軽量 CLI・各品質ゲートのログ、17文書の306リンク、差分と git diff --check を照合。検証後は文書2件だけ | GO |
+
+担当者は読取専用でコード・記録を確認し再集計した。全体試験の二重実行、実環境、OS 強制隔離、Native 実バイナリ、性能実証は行っていない。GO 後は本記録だけを加える。PR・マージ後の CI とツリー照合は GitHub の統合記録で確認する。
+
+
 ## 累積差分
 
 起点は 9fb1f257e。最終の記録コミット自身を含む一覧は PR の Commits と Files changed で照合する。
@@ -118,6 +133,8 @@ e355dfa5a R116: run the assessment cases extracted in #724 on WSL2 as well
 c696537db Integrate #725 context-selection schema and preserve Phase 9-A diagnostics
 2db3ca867 R116: diagnose #725 schema 43 offline and preserve the official S40 baseline
 93a47be8a R115: require a complete, generation-bounded migration history
+e236c902d Document R113 through R117 final regression and acceptance
+f7b0fcab7 Record the Linux test list link in the final documentation count
 
 M	DEVELOP.md
 M	docs/agent-delegation-phase1/implementation-progress/README.md
