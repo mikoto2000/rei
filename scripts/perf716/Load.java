@@ -172,7 +172,9 @@ public final class Load {
   }
 
   void goal() {
-    var owner = new AgentRunContext("run-" + seq.incrementAndGet(), "session", root, "project");
+    // A failed stop may legitimately leave this session fenced. Never recycle it in a later wave.
+    var owner = new AgentRunContext("run-" + seq.incrementAndGet(),
+        "session-" + group + "-" + workers + "-" + block, root, "project");
     String phase = "create";
     try {
       var item = goals.create(owner, "objective", "fixed.txt", HASH, 3, 9);
@@ -342,6 +344,13 @@ public final class Load {
       witness(true);
       step("list", () -> goals.list("project"));
     }
+    group = "control";
+    for (block = 0; block < 2; block++) {
+      boot.close();
+      long t = System.nanoTime();
+      boot = open();
+      sample("P13-common", t, "ok");
+    }
     group = "warm";
     if (n == 1000 || smoke || n >= 10000) {
       for (String r : "manual local goal dag timer dot review impl stop revoke read policy witness".split(" ")) {
@@ -384,6 +393,8 @@ public final class Load {
 
   public static void main(String[] args) throws Exception {
     var root = StoragePeer.installation(args[0]);
+    System.out.println("VM " + Runtime.getRuntime().maxMemory() + "," + Runtime.getRuntime().availableProcessors()
+        + "," + System.getProperty("java.version") + "," + org.sqlite.SQLiteJDBCLoader.getVersion());
     try (var lock = new StorageMigrationCoordinator(root.resolve("site"))) {
       check(lock.prepare().schemaVersion() == 43);
       if (args[1].equals("restore")) {
