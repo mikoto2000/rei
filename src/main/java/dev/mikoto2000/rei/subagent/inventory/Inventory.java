@@ -26,21 +26,28 @@ record Inventory(
     for (String name : List.of("C", "M")) if (!media.containsKey(name)) facts.missing.add(name);
     try (var q =
         db.prepareStatement(
-            "SELECT count(*) FROM S.storage_migrations WHERE version=? AND status='COMPLETE'")) {
+            """
+            SELECT count(CASE WHEN version=?1 AND status='COMPLETE' THEN 1 END),
+                   count(DISTINCT CASE WHEN typeof(version)='integer' AND version BETWEEN 1 AND ?1
+                                       AND status='COMPLETE' THEN version END),
+                   count(*)
+            FROM S.storage_migrations
+            """)) {
       q.setInt(1, version);
       try (var row = q.executeQuery()) {
-        if (row.next()) facts.values.put("migrations", row.getLong(1));
+        if (row.next()) {
+          facts.values.put("migrations", row.getLong(1));
+          facts.values.put("migrationHistory", row.getLong(2));
+          facts.values.put("migrationAnomalies", row.getLong(3) - row.getLong(2));
+        }
       }
     } catch (SQLException unavailable) {
       if (unavailable.getErrorCode() != 1) throw unavailable;
-      facts.missing.add("migrations");
+      facts.missing.addAll(List.of("migrations", "migrationHistory", "migrationAnomalies"));
     }
     facts.measure(
         "pristine",
         "SELECT pristine FROM S.delegation_rollout_origin WHERE singleton=1 AND pristine IN (0,1)");
-    facts.measure(
-        "migrationHistory",
-        "SELECT count(DISTINCT version) FROM S.storage_migrations WHERE status='COMPLETE' AND version BETWEEN 1 AND 43");
     facts.measure(
         "issuanceHistory",
         """
@@ -88,8 +95,10 @@ record Inventory(
     var reasons = new TreeSet<String>();
     reasons.add("INDEPENDENT_RESTORE_NOT_PROVEN");
     if (!facts.missing.isEmpty()) reasons.add("INCOMPLETE");
-    if (!"FRESH_AT_31".equals(label) || facts.values.getOrDefault("migrations", 0L) != 1)
-      reasons.add("ORIGIN");
+    if (!"FRESH_AT_31".equals(label)
+        || facts.values.getOrDefault("migrations", 0L) != 1
+        || facts.values.getOrDefault("migrationHistory", -1L) != version
+        || facts.values.getOrDefault("migrationAnomalies", -1L) != 0) reasons.add("ORIGIN");
     if (version < 37 || facts.missing.contains("legacyAllPlan")) reasons.add("ALL_PLAN");
     facts.flag(reasons, "ALL_PLAN", "legacyAllPlan");
     facts.flag(reasons, "REGISTRATION_REVIEW", "multiRegistrationScopes");

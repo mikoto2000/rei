@@ -340,6 +340,26 @@ class InventoryTest {
     assertThat(result.at("/comparison/changeBinding/migration").asText()).isEqualTo("HOLD");
     assertThat(result.path("missing").toString()).contains("M", "W");
     var s = copy.resolve("storage.db");
+    // Synthetic fault injection only. The separate generation probe uses the actual S40 writer.
+    sql(
+        s,
+        "ALTER TABLE storage_migrations RENAME TO current_history",
+        "CREATE TABLE storage_migrations AS SELECT * FROM current_history WHERE version<=40",
+        "PRAGMA user_version=40");
+    seal(copy, 40);
+    assertThat(report(copy, 40).at("/comparison/changeBinding/rehearsal").asText())
+        .isEqualTo("CANDIDATE");
+    sql(s, "UPDATE storage_migrations SET version=41 WHERE version=39");
+    var mixed = report(copy, 40);
+    assertThat(mixed.at("/comparison/changeBinding/rehearsal").asText()).isEqualTo("HOLD");
+    assertThat(mixed.at("/metrics/migrationHistory").asInt(-1)).isEqualTo(39);
+    assertThat(mixed.at("/metrics/migrationAnomalies").asInt(-1)).isOne();
+    sql(
+        s,
+        "ALTER TABLE storage_migrations RENAME TO mixed_history",
+        "ALTER TABLE current_history RENAME TO storage_migrations",
+        "PRAGMA user_version=43");
+    seal(copy, CURRENT);
     sql(s, "UPDATE storage_migrations SET version=44 WHERE version=43");
     var incomplete = report(copy, CURRENT);
     assertThat(incomplete.at("/comparison/changeBinding/equivalence").asText())
@@ -945,5 +965,15 @@ class InventoryTest {
     assertThat(InventoryCommand.inspect("--delegation-inventory", copy.toString(), "44").exitCode())
         .isEqualTo(2);
     assertThat(fingerprint(copy)).isEqualTo(before);
+  }
+
+  @Test
+  void outOfRangeMarkerNeverCertifiesAnOtherwiseCompleteHistory() throws Exception {
+    var copy = storage("INSERT INTO storage_migrations VALUES(44,'COMPLETE',NULL,'future')");
+    seal(copy, CURRENT);
+    var data = report(copy, CURRENT);
+    assertThat(data.at("/metrics/migrationHistory").asInt(-1)).isEqualTo(CURRENT);
+    assertThat(data.at("/metrics/migrationAnomalies").asInt(-1)).isOne();
+    assertThat(data.path("holds").toString()).contains("ORIGIN");
   }
 }
