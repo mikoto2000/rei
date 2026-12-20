@@ -5,11 +5,13 @@ using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 
 public sealed class WindowsRegressionDiagnostics
 {
     private const int ChunkSize = 64 * 1024;
+    private static readonly JsonSerializerOptions SummaryJson = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly BlockingCollection<Chunk> chunks = new BlockingCollection<Chunk>(256);
     private readonly ConcurrentQueue<Snapshot> snapshots = new ConcurrentQueue<Snapshot>();
     private readonly AutoResetEvent pending = new AutoResetEvent(false);
@@ -19,6 +21,7 @@ public sealed class WindowsRegressionDiagnostics
     private int readers = 2;
     private long droppedStdout, droppedStderr;
     private bool publishedArtifact;
+    private DateTime startedUtc;
 
     public WindowsRegressionDiagnostics(string repository, string runId, string shard, int deadlineSeconds, string stepOutput)
     {
@@ -32,6 +35,7 @@ public sealed class WindowsRegressionDiagnostics
 
     public void Start(Process process)
     {
+        startedUtc = DateTime.UtcNow;
         var stdout = process.StandardOutput.BaseStream;
         var stderr = process.StandardError.BaseStream;
         StartBackground(() => ReadPipe(stdout, false));
@@ -89,7 +93,8 @@ public sealed class WindowsRegressionDiagnostics
             using var stdout = Optional(() => OpenLog(rawDirectory, "stdout.log"));
             using var stderr = Optional(() => OpenLog(rawDirectory, "stderr.log"));
             var progress = stdout == null ? null : Optional(() =>
-                new SurefireProgress(Path.Combine(rawDirectory, "stdout.log"), Path.Combine(repository, "src/test/java")));
+                new SurefireProgress(Path.Combine(rawDirectory, "stdout.log"), Path.Combine(repository, "src/test/java"),
+                    trackFailures: shard == "A"));
             var artifactPath = Path.Combine(repository, artifact);
             Optional(() => Directory.CreateDirectory(Path.GetDirectoryName(artifactPath)));
             bool stdoutWritable = stdout != null;
@@ -226,6 +231,17 @@ public sealed class WindowsRegressionDiagnostics
             cleanup = sample.Cleanup,
             exitCode = sample.ExitCode
         });
+        if (shard == "A" && sample.Phase == "finished" && sample.MavenExitCode is int code && code != 0)
+        {
+            try
+            {
+                var summary = SurefireFailureSummary.Collect(repository, startedUtc, progress);
+                var final = JsonNode.Parse(json).AsObject();
+                final["failureSummary"] = JsonSerializer.SerializeToNode(summary, SummaryJson);
+                json = final.ToJsonString();
+            }
+            catch (Exception) { }
+        }
         try
         {
             File.AppendAllText(path, json + Environment.NewLine);

@@ -36,7 +36,7 @@ def snapshot():
 
 with tempfile.TemporaryDirectory(prefix="rei-c-writer-") as root:
     old = command("ScheduleWriterProbe", target / "vc2/target/classes")
-    new = command("ScheduleSeed", target / "classes")
+    new = command("ScheduleSeed", target / ("vc3/target/classes" if "--adjacent" in sys.argv else "classes"))
     with subprocess.Popen(old + [mode], text=True, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as child:
         try:

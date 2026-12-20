@@ -1,10 +1,12 @@
 # Phase 9-C 正式実装依頼書　対象別の切替機構
 
+[9-B の独立レビュー R118〜R122](../../implementation-progress/review-r118-r122.md)と[資材・再検証記録](../../implementation-progress/review-r118-r122-verification.md)を引き継ぐ。最新の停止証明、旧 owner・担当・履歴・独立証跡が欠ける場合は HOLD。隔離照合の成功から受領、再公開、発行や経路切替を許可しない。
+
 [Phase 9 上位依頼書](phase-09.md)と[共通手順・段階ゲート](../phase-09-roadmap.md)を全て適用する。今回の分割時点では未着手。後続の個別依頼で次を実施する。
 
 ## 着手条件
 
-A の同等性と B の整合復元・切り戻しを立証した対象だけを合成試験の許可表に載せる。
+A の同等性と B の整合復元・切り戻しを立証した対象だけを合成試験の許可表に載せる。[B からの引き継ぎ](../../implementation-progress/phase-09-b.md#9-c-への引き継ぎ)と[停止条件別の証拠](../../implementation-progress/phase-09-b-scenarios.md)を使用する。未確認の owner・原資、残存 writer、旧受付、復帰先の権限を確認できない対象は除く。実環境の U2 は別承認。
 
 ## 作業範囲
 

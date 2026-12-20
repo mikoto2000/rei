@@ -21,7 +21,7 @@ if ($mode -eq 'parallel') {
 } else {
     [Environment]::GetCommandLineArgs() | Select-Object -Skip 4 | Set-Content arguments.txt
 }
-if ($mode -in 'failure', 'orphan', 'timeout', 'volume', 'volume-flood') {
+if ($mode -in 'failure', 'orphan', 'timeout', 'volume', 'volume-flood' -or $mode -like 'summary-*') {
     Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile -File child.ps1' -WindowStyle Hidden
     $wait = [Diagnostics.Stopwatch]::StartNew()
     while (!(Test-Path child.pid) -and $wait.ElapsedMilliseconds -lt 3000) { Start-Sleep -Milliseconds 50 }
@@ -36,7 +36,43 @@ if ($mode -in 'volume', 'volume-flood') {
 }
 [Console]::WriteLine("[INFO] Running dev.fixture.ExampleTest$('$' + $secret)")
 [Console]::WriteLine('[INFO] Running dev.fixture.eXaMpLeTest')
-if ($mode -eq 'failure') {
+if ($mode -like 'summary-*' -and $mode -ne 'summary-missing') {
+    $reports = New-Item -ItemType Directory -Force -Path target/surefire-reports
+    if ($mode -eq 'summary-mixed') {
+        $xml = '<testsuite name="dev.fixture.ExampleTest" failures="1" errors="1">' +
+            '<testcase classname="dev.fixture.ExampleTest" name="expectedFailure[1] ' + $secret + '">' +
+            '<failure type="org.opentest4j.AssertionFailedError" message="' + $secret + '">' + $secret + '</failure></testcase>' +
+            '<testcase classname="dev.fixture.ExampleTest" name="' + $secret + '">' +
+            '<error type="' + $secret + '" message="' + $secret + '"/></testcase></testsuite>'
+        Set-Content -LiteralPath (Join-Path $reports 'TEST-dev.fixture.ExampleTest.xml') -Value $xml -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $reports 'TEST-invalid.xml') -Value '<testsuite' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $reports 'TEST-doctype.xml') -Value '<!DOCTYPE testsuite [<!ENTITY canary "fixture">]><testsuite/>' -Encoding utf8
+        [IO.File]::WriteAllText((Join-Path $reports 'TEST-oversized.xml'), ('x' * 524289))
+        $stale = Join-Path $reports 'TEST-stale.xml'
+        Set-Content -LiteralPath $stale -Value $xml -Encoding utf8
+        [IO.File]::SetLastWriteTimeUtc($stale, [DateTime]::UtcNow.AddDays(-1))
+        Set-Content -LiteralPath (Join-Path $reports 'TEST-unlisted.xml') -Value ($xml.Replace('dev.fixture.ExampleTest', "dev.fixture.$secret")) -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $reports 'TEST-unselected.xml') -Value ($xml.Replace('dev.fixture.ExampleTest', 'dev.fixture.UnselectedTest')) -Encoding utf8
+    } elseif ($mode -eq 'summary-boundaries') {
+        $xml = '<testsuite name="dev.fixture.ExampleTest" failures="2" errors="0">' +
+            '<testcase classname="dev.fixture.ExampleTest" name="helperOnly"/>' +
+            '<foreign:sibling xmlns:foreign="urn:synthetic"><failure type="java.lang.IllegalStateException"/></foreign:sibling>' +
+            '<testcase classname="dev.fixture.ExampleTest" name="helperOnly"><failure type="java.lang.AssertionError"/></testcase>' +
+            '<testcase classname="dev.fixture.ExampleTest" name="commentOnly"><failure type="org.opentest4j.AssertionFailedError"/></testcase>' +
+            '</testsuite>'
+        Set-Content -LiteralPath (Join-Path $reports 'TEST-dev.fixture.ExampleTest.xml') -Value $xml -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $reports 'TEST-truncated-passing.xml') -Value '<testsuite failures="0" errors="0"><testcase' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $reports 'TEST-wellformed-passing.xml') -Value '<testsuite failures="0" errors="0"><testcase/></testsuite>' -Encoding utf8
+    } elseif ($mode -eq 'summary-output') {
+        foreach ($i in 1..20) {
+            $class = "dev.fixture.ExampleCase$i"
+            $xml = '<testsuite name="' + $class + '" failures="1" errors="0">' +
+                '<testcase classname="' + $class + '"><failure type="java.lang.AssertionError"/></testcase></testsuite>'
+            Set-Content -LiteralPath (Join-Path $reports "TEST-$class.xml") -Value $xml -Encoding utf8
+        }
+    }
+}
+if ($mode -eq 'failure' -or $mode -like 'summary-*') {
     [Console]::WriteLine('[ERROR] Tests run: 4, Failures: 1, Errors: 0, Skipped: 1, Time elapsed: 0.12 s <<< FAILURE! -- in dev.fixture.ExampleTest')
     exit 7
 }
@@ -64,8 +100,20 @@ function New-Fixture([string]$Name, [string]$Mode) {
     $ci = New-Item -ItemType Directory -Path (Join-Path $root '.github/ci')
     Copy-Item (Join-Path $PSScriptRoot 'full-test.ps1'), (Join-Path $PSScriptRoot 'WindowsRegressionJob.cs'),
         (Join-Path $PSScriptRoot 'WindowsRegressionDiagnostics.cs') $ci
+    $summarySource = Join-Path $PSScriptRoot 'SurefireFailureSummary.cs'
+    Copy-Item -LiteralPath $summarySource -Destination $ci
     $package = New-Item -ItemType Directory -Path (Join-Path $root 'src/test/java/dev/fixture')
-    Set-Content (Join-Path $package 'ExampleTest.java') 'package dev.fixture; class ExampleTest {}'
+    $methods = @('void expectedFailure() {}', 'void helperOnly() {}', '/*', 'void commentOnly() {}', '*/')
+    Set-Content (Join-Path $package 'ExampleTest.java') (@('package dev.fixture;', 'class ExampleTest {') + $methods + '}')
+    Set-Content (Join-Path $package 'UnselectedTest.java') 'package dev.fixture; class UnselectedTest {}'
+    $allowed = @('dev/fixture/ExampleTest.java')
+    if ($Mode -eq 'summary-output') {
+        foreach ($i in 1..20) {
+            Set-Content (Join-Path $package "ExampleCase$i.java") "package dev.fixture; class ExampleCase$i {}"
+            $allowed += "dev/fixture/ExampleCase$i.java"
+        }
+    }
+    Set-Content (Join-Path $ci 'java-shard-a.txt') $allowed
     Set-Content (Join-Path $root 'mvnw.cmd') $wrapper -Encoding ascii
     Set-Content (Join-Path $root 'fixture.ps1') $fixture
     Set-Content (Join-Path $root 'child.ps1') $child
@@ -74,12 +122,14 @@ function New-Fixture([string]$Name, [string]$Mode) {
 }
 
 function Add-FixtureFault($Case, [string]$Root) {
-    $path = Join-Path $Root '.github/ci/WindowsRegressionDiagnostics.cs'
+    $path = if ($Case.stage -eq 'summary') { Join-Path $Root '.github/ci/SurefireFailureSummary.cs' }
+        else { Join-Path $Root '.github/ci/WindowsRegressionDiagnostics.cs' }
     $source = Get-Content -LiteralPath $path -Raw
     $anchor = switch ($Case.stage) {
         'init' { 'using var identity = WindowsIdentity.GetCurrent();' }
         { $_ -in 'read', 'final-read' } { 'progress.Sample();' }
         'log-write' { 'file.Write(chunk.Bytes);' }
+        'summary' { 'var allowlist = ReadClassAllowlist(repository);' }
         default { 'File.AppendAllText(path, json + Environment.NewLine);' }
     }
     $condition = switch ($Case.stage) {
@@ -87,7 +137,7 @@ function Add-FixtureFault($Case, [string]$Root) {
         { $_ -in 'final', 'final-read' } { 'sample.Phase == "finished"' }
         default { 'File.Exists("fault-trigger.txt") && !File.Exists("fault-hit.txt")' }
     }
-    $fault = if ($Case.slow) { 'Thread.Sleep(15000);' } else { 'throw new IOException("synthetic diagnostic failure");' }
+    $fault = if ($Case.slow) { 'System.Threading.Thread.Sleep(15000);' } else { 'throw new IOException("synthetic diagnostic failure");' }
     Require ($source.IndexOf($anchor) -ge 0 -and $source.IndexOf($anchor) -eq $source.LastIndexOf($anchor)) 'Expected exactly one fault injection point'
     $injection = "if ($condition) { File.WriteAllText(" + '"fault-hit.txt", "hit"); ' + "$fault } "
     Set-Content -LiteralPath $path ($source.Replace($anchor, $injection + $anchor))
@@ -136,6 +186,13 @@ function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
 }
 
 foreach ($case in @(
+    @{ name = 'summary-boundaries'; mode = 'summary-boundaries'; code = 7; shard = 'A'; summary = 'failure_reports' }
+    @{ name = 'summary-mixed'; mode = 'summary-mixed'; code = 7; shard = 'A'; summary = 'failure_reports' }
+    @{ name = 'summary-missing'; mode = 'summary-missing'; code = 7; shard = 'A'; summary = 'reports_missing' }
+    @{ name = 'summary-empty'; mode = 'summary-empty'; code = 7; shard = 'A'; summary = 'no_report_xml' }
+    @{ name = 'summary-output'; mode = 'summary-output'; code = 7; shard = 'A'; summary = 'failure_reports' }
+    @{ name = 'summary-delay'; mode = 'summary-missing'; code = 7; shard = 'A'; summary = 'time_limit'; stage = 'summary'; slow = $true }
+    @{ name = 'summary-deadline'; mode = 'timeout'; code = 124; shard = 'A' }
     @{ name = 'success'; mode = 'success'; code = 0; shard = 'A' }
     @{ name = 'failure'; mode = 'failure'; code = 7; shard = 'B' }
     @{ name = 'volume'; mode = 'volume'; code = 0; shard = 'C' }
@@ -183,7 +240,7 @@ foreach ($case in @(
             Require (Test-Path fault-hit.txt) "$name did not exercise its diagnostic fault"
         }
         if ($case.slow) { Require ($watch.Elapsed.TotalSeconds -lt 13) "$name waited for the 15 second I/O stall" }
-        if ($mode -in 'failure', 'orphan', 'timeout', 'volume', 'volume-flood') {
+        if ($mode -in 'failure', 'orphan', 'timeout', 'volume', 'volume-flood' -or $mode -like 'summary-*') {
             $childId = [int](Get-Content child.pid)
             Require (!(Get-Process -Id $childId -ErrorAction SilentlyContinue)) "$name left its child running"
         }
@@ -195,6 +252,50 @@ foreach ($case in @(
             $final = $records[-1]
             Require ($final.phase -eq 'finished' -and $final.exitCode -eq $case.code) "$name has an incorrect final record"
             Require ($final.cleanup -eq 'verified' -and $final.activeProcesses -eq 0) "$name left work in its job"
+        }
+        if ($case.summary) {
+            $final = $records[-1]
+            $summary = $final.failureSummary
+            Require ($final.phase -eq 'finished' -and $final.mavenExitCode -eq 7 -and
+                $final.exitCode -eq 7 -and $final.cleanup -eq 'verified' -and $final.activeProcesses -eq 0) "$name did not preserve the original failure and cleanup"
+            Require ($null -ne $summary -and $summary.status -ceq $case.summary) "$name did not report the expected bounded summary"
+            Require ([Text.Encoding]::UTF8.GetByteCount(($summary | ConvertTo-Json -Depth 5 -Compress)) -lt 4096) "$name exceeded the summary output limit"
+            Require (!$console.Contains($root)) "$name published a checkout path"
+            $published = Get-Artifacts $env:GITHUB_OUTPUT
+            $publishedFinal = Get-Content -LiteralPath $published.Path -Tail 1 | ConvertFrom-Json
+            Require ($publishedFinal.failureSummary.status -ceq $case.summary) "$name did not preserve the summary in the uploaded artifact"
+            if ($name -eq 'summary-boundaries') {
+                $defects = @()
+                if ($summary.entries | Where-Object { $_.PSObject.Properties.Name -contains 'method' }) {
+                    $defects += 'unverified helper/comment method exposed'
+                }
+                if ($summary.seenReports -ne 3 -or $summary.readReports -ne 2 -or $summary.invalidReports -ne 1) {
+                    $defects += 'truncated zero-failure document counted as read'
+                }
+                $types = @($summary.entries | ForEach-Object exceptionType | Sort-Object)
+                if (($types -join ',') -cne 'java.lang.AssertionError,org.opentest4j.AssertionFailedError') {
+                    $defects += 'foreign sibling failure attributed to previous testcase'
+                }
+                Require (!$defects.Count) ($defects -join ' | ')
+            } elseif ($name -eq 'summary-mixed') {
+                Require ($summary.invalidReports -eq 2 -and $summary.oversizedReports -eq 1 -and $summary.staleReports -eq 1 -and
+                    $summary.unlistedReports -eq 2) "$name did not distinguish unsafe or stale XML reports"
+                Require ($summary.entries.Count -eq 2) "$name did not publish exactly the two safe XML failure entries"
+                $failure = $summary.entries | Where-Object kind -eq 'failure'
+                $error = $summary.entries | Where-Object kind -eq 'error'
+                Require ($failure.testClass -ceq 'dev.fixture.ExampleTest' -and ($failure.PSObject.Properties.Name -notcontains 'method') -and
+                    $failure.exceptionType -ceq 'org.opentest4j.AssertionFailedError' -and $failure.source -ceq 'xml') "$name did not identify the approved test and failure type"
+                Require ($error.testClass -ceq 'dev.fixture.ExampleTest' -and ($error.PSObject.Properties.Name -notcontains 'method') -and !$error.exceptionType) "$name included unlisted XML fields"
+            } elseif ($name -eq 'summary-output') {
+                Require ($summary.entries.Count -eq 8 -and $summary.entriesLimited) "$name did not enforce the failure entry limit"
+            } elseif ($name -eq 'summary-delay') {
+                Require ($summary.entries.Count -eq 0) "$name published a class before the allowlist was available"
+            } else {
+                Require ($summary.entries.Count -eq 1 -and $summary.entries[0].testClass -ceq 'dev.fixture.ExampleTest' -and
+                    $summary.entries[0].source -ceq 'maven-progress') "$name did not retain the safe Maven class fallback"
+            }
+        } elseif (!$case.stage) {
+            Require ($null -eq $final.failureSummary) "$name published a summary without a Shard A Maven failure"
         }
         if (!$case.stage) {
             $artifact = Get-Artifacts $env:GITHUB_OUTPUT

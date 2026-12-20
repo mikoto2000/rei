@@ -32,7 +32,7 @@ def check(lines, status):
 
 
 def run(before, after):
-    expected = after or sys.argv[1]
+    expected = "38" if after == "c2" else after or sys.argv[1]
     with tempfile.TemporaryDirectory(prefix="rei-grant-probe-") as root:
         def prepare(version, status):
             check(subprocess.check_output(command(version, root, "prepare"),
@@ -73,6 +73,8 @@ def run(before, after):
 subprocess.run([java / "javac", classpath(""), "-proc:none", "-d", peer,
                 "scripts/GrantWriterProbe.java"], check=True)
 run("36", "37")
+if "--adjacent" in sys.argv[2:]:
+    run("37", "c2")
 if sys.argv[1] != "37":
     run("36", "")
     run("37", "")
