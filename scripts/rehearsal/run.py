@@ -162,11 +162,18 @@ def run(number, gen, case):
         for name, value in before.items():
             if name not in DBS and (not name.startswith('site/.storage/') or 'plan-route-witnesses' in name):
                 require(name in migrated_files and migrated_files[name] == value, 'independent media changed ' + name)
+        if case == 'rollback':
+            from business import late_changes
+            pre_effect = late_changes(work, store, point)
+            after, migrated_files, first = rows(work), files(work), counters(work)
+            require(first == [1,1,1], 'late effects')
         projection = report(work, 43)
         check(case, gen, work, projection)
         store.expect(work, migrated_files)
         latest = store.capture(43)
         expect_hold(lambda: store.clone(point, rollback=True))
+        if case == 'rollback':
+            expect_hold(lambda: store.clone(pre_effect, rollback=True))
         if case == 'identities':
             refuse_change(store, latest, '.local-owners', substitute)
         if case == 'old':
@@ -197,8 +204,11 @@ def run(number, gen, case):
         require(rows(checked) == after and files(checked) == files(work), 'restore')
         require(projection == report(checked, 43), 'diagnostic drift')
         # Reopen under the original principal. Reissue must fail, not generate another operation.
+        evidence = lambda: {k: v for k,v in files(checked).items() if k not in DBS}
+        previous_evidence = evidence()
         peer(checked, CURRENT, 'verify')
         offline(checked)
+        require(evidence() == previous_evidence, 'replay changed evidence')
         require(after == rows(checked) and counters(checked) == first, 'replay changed ledger')
         replayed = report(checked, 43)
         require(replayed == projection, 'replay projection')
@@ -231,7 +241,7 @@ CASES = {
     15: [(40,'pending')],
     16: [(43,'git')],
     17: [(v,'context') for v in (41,42,43)],
-    18: [(43,'rollback')]
+    18: [(40,'rollback')]
 }
 
 

@@ -8,8 +8,8 @@ from custody import C, dbfile, digest, duplicate, files, require, rows
 from fixtures import cwrite, read
 
 
-def git(root, *args, data=None):
-    repo = root / 'repo.git'
+def git(root, *args, data=None, name='repo.git'):
+    repo = root / name
     env = {k: os.environ[k] for k in ('PATH', 'SystemRoot', 'WINDIR') if k in os.environ}
     env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                GIT_TERMINAL_PROMPT='0', HOME=str(root.parent), GIT_ALLOW_PROTOCOL='',
@@ -29,16 +29,39 @@ def commit(root, body, parent=None):
     return git(root, 'commit-tree', tree, *parents, '-m', 'fixed')
 
 
-def event(root, seq, rev, state, detail):
-    evidence = json.dumps(detail, sort_keys=True)
-    prev = read(root, C, 'SELECT evidence FROM implementation_events ORDER BY seq DESC LIMIT 1')
-    prior = digest(prev[0][0].encode()) if prev else ''
+def hash_row(row):
+    return digest(json.dumps(row, ensure_ascii=True, separators=(',',':')).encode())
+
+
+def chain(root, subject):
+    return read(root,C, "SELECT id,seq,rev,project,session,principal,state,evidence,previous,created "
+                       f"FROM implementation_events WHERE id='{subject}' ORDER BY seq")
+
+
+def event(root, seq, rev, state, detail, subject='impl'):
+    prior = chain(root, subject)
+    previous = hash_row(prior[-1]) if prior else ''
+    row = (subject,seq,rev,'project','session','A',state,json.dumps(detail,sort_keys=True),previous,1000+seq)
     with dbfile(root, C, True) as db, db:
         db.execute("""INSERT INTO implementation_events
                     (id,seq,rev,project,session,principal,state,evidence,previous,created)
-                    VALUES('impl',?,?,'project','session','A',?,?,?,?)""",
-                   (seq, rev, state, evidence, prior, 1000 + seq))
-    (root / 'independent' / f'implementation-{seq}').write_text(digest(evidence.encode()))
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""",row)
+    (root / 'independent' / f'{subject}-{seq}').write_text(hash_row(row))
+
+
+def matches(root, subject, expected):
+    events = chain(root,subject)
+    previous = ''
+    if [(row[2],row[6]) for row in events] != expected:
+        return False
+    for seq, row in enumerate(events,1):
+        proof = root / 'independent' / f'{subject}-{seq}'
+        if row[1] != seq or row[8] != previous or row[3:6] != ('project','session','A'):
+            return False
+        previous = hash_row(row)
+        if not proof.is_file() or proof.read_text() != previous:
+            return False
+    return not (root / 'independent' / f'{subject}-{len(events)+1}').exists()
 
 
 def refs(root):
@@ -48,15 +71,6 @@ def refs(root):
 def observed(root):
     # The retained worktree .git file still points at the old installation. Never follow it.
     bare = root / 'repo.git'
-    chain = read(root, C, 'SELECT seq,evidence,previous FROM implementation_events ORDER BY seq')
-    previous = ''
-    for n,(seq,evidence,parent) in enumerate(chain,1):
-        previous = digest(previous.encode()) if n > 1 else ''
-        if seq != n or previous != parent:
-            return 'HOLD'
-        if (root / f'independent/implementation-{seq}').read_text() != digest(evidence.encode()):
-            return 'HOLD'
-        previous = evidence
     prior = json.loads((root / 'expected.json').read_text())
     base, proposal = prior['base'], prior['proposal']
     main, branch = refs(root)
@@ -71,8 +85,15 @@ def observed(root):
             return 'HOLD'
         if claim.read_text() != base + ' ' + oid or not proof.is_file() or proof.read_text() != oid:
             return 'HOLD'
-    state = read(root, C, "SELECT state FROM implementation_events ORDER BY seq DESC LIMIT 1")
-    return 'MATCH' if main == branch == proposal and state == [('MERGED',)] else 'HOLD'
+    closed = [(1,'REJECTED')] + [(2,state) for state in
+              ('EVALUATED','ACCEPTED','COMMIT_CLAIMED','COMMITTED','MERGE_CLAIMED','MERGED')]
+    if not matches(root,'impl',closed):
+        return 'HOLD'
+    for row in chain(root,'impl')[1:]:
+        detail = json.loads(row[7])
+        if (detail['base'],detail['proposal'],detail['repository']) != (base,proposal,'repo.git'):
+            return 'HOLD'
+    return 'MATCH' if main == branch == proposal else 'HOLD'
 
 
 def interrupted(root, expected):
@@ -108,13 +129,22 @@ def setup(root, publish):
             'patch',1,2)""")
     evidence = {'base': base, 'proposal': proposal, 'path': 'fixed.txt', 'review': 'independent',
                 'artifact': digest((root / 'protected/artifact').read_bytes())}
-    for seq, state in enumerate(('REJECTED', 'EVALUATED', 'ACCEPTED'), 1):
-        event(root, seq, min(seq, 2), state, dict(evidence, decision=state))
+    # A rejected revision keeps its own repository and is never the one accepted later.
+    def separate(name):
+        git(root,'init','--bare','--initial-branch=main',str(root/name),name=name)
+        return name
+    rejected = separate('rejected.git')
+    git(root,'hash-object','-w','--stdin',name=rejected,data='rejected patch')
+    event(root,1,1,'REJECTED',dict(repository=rejected,review='first',source='old-DIRECT'))
+    evidence.update(repository='repo.git', source='old-SPEC', evaluation='assessment-2', revision=2)
+    for seq,state in ((2,'EVALUATED'),(3,'ACCEPTED')):
+        event(root,seq,2,state,dict(evidence,decision=state))
     if not publish:
-        event(root, 4, 3, 'ALLOCATING', evidence)
-        event(root, 5, 4, 'TESTED', evidence)
-        event(root, 6, 5, 'EVALUATED', evidence)
-        (root / 'independent/cancel').write_text('revision-5')
+        for name,state in [('allocation','ALLOCATING'),('test','TESTED'),('waiting','EVALUATED'),
+                           ('cancel','STOPPED')]:
+            event(root,1,1,state,dict(repository=separate(name + '.git'),source='old-DIRECT',
+                  revision=1,assessment=name),name)
+        (root / 'independent/cancelled').write_text('cancel:1')
         return
     # Real object + CAS transitions, interrupted before and after each publication.
     for seq, operation, branch in ((4, 'commit', 'proposal'), (6, 'merge', 'main')):

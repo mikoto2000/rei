@@ -1,5 +1,6 @@
 """Domain-specific fault probes against genuine schema generations, all identities synthetic."""
 import json
+from pathlib import Path
 import shutil
 import sqlite3
 
@@ -24,8 +25,16 @@ def parent(root, gen):
     (root / 'independent/child-slot').write_text('parent:1:child:slot')
 
 
+def cut(root, label):
+    """Cold image of an actual committed prefix; never a migration source for a later tip."""
+    saved = root.parent / label
+    offline(root)
+    duplicate(root, saved)
+    require(files(root) == files(saved) and rows(root) == rows(saved), 'prefix')
+
+
 def graph(root, gen):
-    parent(root, gen)
+    cut(root, 'before-step')
     cwrite(root, C,
            "INSERT INTO checkpoint_heads VALUES('project','task',2,'A','run')",
            """INSERT INTO checkpoint_parent_origins(root,project,task,parent,authority,session,principal,step,intent,origin_revision)
@@ -33,9 +42,14 @@ def graph(root, gen):
            """INSERT INTO checkpoint_parent_steps(root,step,head,lease,event)
            VALUES('root',1,2,'run','event')""",
            """INSERT INTO checkpoint_parent_commands(root,step,ordinal,slot,receipt,call_id,input,state,admission,version)
-           VALUES('root',1,0,'slot','child-slot','call','input','SAVED','child-slot',1)""",
+           VALUES('root',1,0,'slot','child-slot','call','input','SAVED','child-slot',1)""")
+    cut(root, 'step')
+    parent(root, gen)
+    cut(root, 'admitted')
+    cwrite(root, C,
            """INSERT INTO agent_goals(id,project,root,session,objective,file,digest,max_runs,max_calls,attempts,used,status)
            VALUES('goal','project','project','session','review','fixed','hash',3,9,1,2,'STOPPED')""")
+    cut(root, 'goal')
     for node, slot, receipt in [('child','slot','child-slot'),('second','right','branch-2')]:
         snapshot = json.dumps(dict(graphId='graph', id=node, project='project', session='session',
                                    version=1, root='project', parentRun='parent', agent='reader', task=slot,
@@ -44,11 +58,13 @@ def graph(root, gen):
                                    consumedTokens=19 if node == 'child' else 0,
                                    usageUnknown=node == 'second', updated='2023-11-14T22:13:20Z'))
         cwrite(root, M, f"INSERT INTO subagent_checkpoints VALUES('{node}',2,'{snapshot}')")
+        cut(root, node)
 
 
 def timer(root, gen):
-    duplicate(root, root.parent / 'before-due')
+    cut(root, 'before-due')
     peer(root, gen, 'due')
+    cut(root, 'fired')
     parent(root, gen)
     sql(root, gen, """INSERT INTO dot_requests(id,project,session,run,root,publication,status,created,
         expires,published,creation_fingerprint,delivery) VALUES
@@ -56,11 +72,21 @@ def timer(root, gen):
         ('old','project','session','old-run','legacy','{}','PENDING',1,120000,1,'old','POLL')""",
         """INSERT INTO dot_members(request,generation,receipt,member,role,ordinal,definition,epoch,
         checkpoint,admission,child,digest,proof) VALUES('req','g','receipt','A','reader',0,'v1','boot',
-        2,'child-slot','child','digest','proof')""",
-        "INSERT INTO dot_receipts VALUES('req','submission','hash','result','receipt',61000)",
-        "INSERT INTO dot_resume_intents VALUES('req','PENDING','parent','timer-managed-one',1,62000)")
+        2,'child-slot','child','digest','proof')""")
+    cut(root, 'member')
+    sql(root, gen, """UPDATE dot_requests SET status='CLAIMED',claim='claim-1',claim_json='{}',lease=90000
+                      WHERE id='req'""")
+    cut(root, 'claimed')
+    sql(root, gen, "INSERT INTO dot_receipts VALUES('req','submission','hash','result','receipt',61000)",
+        "UPDATE dot_requests SET status='SUBMITTED' WHERE id='req'")
+    cut(root, 'submitted')
+    sql(root, gen, "INSERT INTO dot_resume_intents VALUES('req','REQUESTED','parent','timer-managed-one',1,62000)")
+    cut(root, 'requested')
+    sql(root, gen, "UPDATE dot_resume_intents SET status='ADMITTED' WHERE request='req'",
+        "UPDATE dot_members SET resumed='parent' WHERE request='req' AND resumed IS NULL")
+    cut(root, 'resumed')
     (root / 'independent/.dot-host-req').write_text('g:root:submission')
-    (root / 'independent/due').write_text('60000:1:run:lease')
+    (root / 'independent/due').write_text('60000:1:run:due')
 
 
 def host(root, gen):
@@ -85,6 +111,7 @@ def host(root, gen):
 
 def findings(root, gen):
     old(root, gen)
+    (root / 'protected/evaluation').write_bytes(b'assessment')
     peer(root, gen, 'review')
     offline(root)
     cwrite(root, C, f"""INSERT INTO text_change_sets(id,project_id,root,path,baseline,proposed,
@@ -109,6 +136,9 @@ def prepare(root, gen, case):
     elif case in ('pending','git'):
         publication.setup(root, case == 'git')
     elif case == 'context':
+        if gen >= 42:
+            sql(root, gen, "INSERT INTO context_selection_rebuild VALUES('isolated','BLOCKED',0,7,'[1]')",
+                "INSERT INTO context_selection_turn_sources VALUES('isolated',1,'run','{}')")
         if gen != 43:
             directory = root / 'site/state/context/summaries'
             directory.mkdir(parents=True, exist_ok=True)
@@ -116,27 +146,32 @@ def prepare(root, gen, case):
         sql(root, gen, """INSERT INTO context_selections(scope,revision,through_sequence,record)
             VALUES('isolated',1,0,'{}')""")
     elif case == 'rollback':
-        # A pre-change point, followed by actual durable decision/debit/stop/unknown writes.
-        from custody import Points
-        control = Points(root)
-        old_point = control.capture(43)
-        control.dirty()
-        parent(root, gen)
-        sql(root, gen, f"INSERT INTO delegation_exposure VALUES('{X}',1,0)",
-            "INSERT INTO delegation_decisions VALUES('revoked','L','GRANT')",
-            "INSERT INTO delegation_grants VALUES('L','binding','revoked',1,1,1700000400000,1)",
-            attempt('spent','plan',grant=True),
-            "INSERT INTO delegation_grant_debits VALUES('spent','L','act')",
-            f"INSERT INTO delegation_operations VALUES('{OP}','spent',1,1,'data',1,'POSSIBLE',NULL,NULL,NULL)")
-        publication.event(root,1,1,'ACCEPTED',{'decision':'human','version':1})
-        (root / 'independent/decision').write_text('A:human:accepted:1')
-        from run import expect_hold
-        expect_hold(lambda: Points(root, control.tip).clone(old_point, rollback=True))
-        offline(root)
-        control.expect(root, files(root))
-        return control
+        # The S40 image is frozen first. New writes occur only on a migrated S43 copy.
+        return None
     else:
         raise ValueError(case)
+
+
+def late_changes(root, control, old_point):
+    from run import expect_hold
+    from custody import Points
+    gen = 43
+    control.expect(root, files(root))
+    pre_effect = control.capture(43)
+    control.dirty()
+    parent(root, gen)
+    sql(root, gen, f"INSERT INTO delegation_exposure VALUES('{X}',1,0)",
+        "INSERT INTO delegation_decisions VALUES('revoked','L','GRANT')",
+        "INSERT INTO delegation_grants VALUES('L','binding','revoked',1,1,1700000400000,1)",
+        attempt('spent','plan',grant=True),
+        "INSERT INTO delegation_grant_debits VALUES('spent','L','act')",
+        f"INSERT INTO delegation_operations VALUES('{OP}','spent',1,1,'data',1,'POSSIBLE',NULL,NULL,NULL)")
+    publication.event(root,1,1,'ACCEPTED',{'decision':'human','version':1})
+    (root / 'independent/decision').write_text('A:human:accepted:1')
+    offline(root)
+    for blocked in (old_point, pre_effect):
+        expect_hold(lambda: Points(root, control.tip).clone(blocked, rollback=True))
+    return pre_effect
 
 
 def inspect(root, case, data):
@@ -151,19 +186,34 @@ def inspect(root, case, data):
         require(read(root,S,'SELECT * FROM delegation_exposure') == [(X,1,0)], 'writer change')
     if case == 'due':
         require(read(root,C,'SELECT due,generation,run FROM agent_schedule_firings') == [(60000,1,'run')], 'due')
+        require(read(root,C,'SELECT run,receipt,state FROM agent_schedule_firings')
+                == [('run','due','RUNNING')], 'firing ownership')
+        require(read(root,S,"SELECT claim,lease FROM dot_requests WHERE id='req'") == [('claim-1',90000)], 'lease')
+        require(read(root,S,'SELECT resumed,status FROM dot_members JOIN dot_resume_intents USING(request)')
+                == [('parent','ADMITTED')], 'resume')
         require(m['submissions'] == m['resumeIntents'] == m['dotMembers'] == 1, 'post')
         require(read(root,S,'SELECT delivery FROM dot_requests ORDER BY id') == [('POLL',), ('HOST',)], 'lanes')
     if case == 'host':
         require('HOST_INDEPENDENT_EVIDENCE' in data['holds'] and m['matchedIssues'] == 2, 'proof')
         require(m['observedSubtotal'] == 41 and m['unknownUsage'] == 1 and m['unconfirmedExternal'] == 2, 'P/D')
     if case == 'findings':
-        require(m['legacyReviews'] == 1 and m['pendingChanges'] == 1 and m['pendingReviews'] == 2, 'finding')
-        require(read(root,C,'SELECT count(*) FROM review_findings') == [(2,)], 'recurrence')
+        require(m['legacyReviews'] == 1 and m['pendingChanges'] == 1 and m['pendingReviews'] == 3, 'finding')
+        findings = read(root,C,"SELECT rev,finding FROM review_findings ORDER BY rev")
+        statuses = {(rev,json.loads(f)['state']) for rev,f in findings}
+        require(len(findings) == 6 and statuses == {(1,'NEW'),(2,'CONTINUING'),(3,'REOPENED'),
+                                                    (3,'RESOLUTION_PROPOSED')}, 'recurrence')
+        require(read(root,C,"""SELECT json_extract(job,'$.from.revision'),
+            json_extract(event,'$.result.operation') FROM review_revisions WHERE state='EVALUATED'""")
+            == [(3,'auditor')], 'independent evaluation')
+        require(m['reviewReceipts'] == 0, 'unconfirmed')
         require((root / 'project/fixed.txt').read_text() == 'before', 'applied')
     if case in ('pending', 'git'):
         require((root / 'work/untracked').read_text() == 'keep' and (root / 'work/.merge-claim').exists(), 'work')
         require(m['legacyImplementations'] == 2 and m['rejected'] == 1, 'old work')
         if case == 'pending':
+            require(publication.matches(root,'impl',[(1,'REJECTED'),(2,'EVALUATED'),(2,'ACCEPTED')]),
+                    'revision evidence')
+            require(publication.matches(root,'cancel',[(1,'STOPPED')]),'cancelled')
             require(m['acceptedUnmerged'] == 1 and m['allocatingRevisions'] == 1 and
                     m['awaitingEvaluation'] == m['awaitingAcceptance'] == 1, 'unmerged')
         else:
@@ -181,6 +231,26 @@ def inspect(root, case, data):
 
 def faults(case, store, latest, point):
     from run import refuse_change, substitute
+    if case in ('split','due'):
+        from run import expect_hold
+        from custody import Points
+        transitions = ([('before-step','step',C), ('step','admitted',S), ('admitted','goal',C),
+                        ('goal','child',M), ('child','second',M)] if case == 'split' else
+                       [('before-due','fired',C), ('fired','member',S), ('member','claimed',S), ('claimed','submitted',S),
+                        ('submitted','requested',S), ('requested','resumed',S)])
+        for a,b,medium in transitions:
+            before, after = store.lab/a, store.lab/b
+            require(rows(before) != rows(after), 'no commit')
+            # Rehearse each boundary in a separate control chain, preserving the real prefix.
+            from peer import area
+            with area() as lab:
+                original = lab / 'prefix'
+                duplicate(after, original)
+                at = Points(original)
+                sealed = at.capture(read(original,S,'pragma user_version')[0][0])
+                refuse_change(at,sealed,medium,lambda path: shutil.copyfile(before / medium,path))
+                require(rows(at.clone(sealed)) == rows(after), 'prefix mismatch')
+            expect_hold(lambda: store.clone(latest,candidate=after))
     if case in ('split','findings','pending','git','rollback'):
         table = {'split':'checkpoint_parent_commands', 'findings':'text_change_sets'}.get(case, 'implementation_events')
         restored = store.clone(latest)
@@ -235,6 +305,7 @@ def faults(case, store, latest, point):
             refuse_change(store,latest,key,substitute)
     if case == 'findings':
         refuse_change(store,latest,'project/fixed.txt',substitute)
+        refuse_change(store,latest,'protected/evaluation',substitute)
         # A connection with only the earlier v1 capability, then a reopened one.
         for _ in range(2):
             isolated = store.clone(latest)
@@ -251,7 +322,15 @@ def faults(case, store, latest, point):
     if case in ('pending', 'git'):
         refuse_change(store,latest,'work/untracked',Path.unlink)
         refuse_change(store,latest,'work/.merge-claim',substitute)
+    if case in ('pending','git'):
+        stale = store.clone(latest)
+        shutil.copyfile(stale / 'independent/impl-1',stale / 'independent/impl-3')
+        require(not publication.matches(stale,'impl',[(row[2],row[6]) for row in publication.chain(stale,'impl')]),
+                'cross revision')
     if case == 'git':
+        wrong = store.clone(latest)
+        cwrite(wrong,C,"UPDATE implementation_events SET state='MERGED' WHERE seq=4")
+        require(publication.observed(wrong) == 'HOLD','fabricated chain')
         for name in ('commit','merge'):
             isolated = store.clone(latest)
             (isolated / 'repo.git' / (name + '.published')).unlink()
