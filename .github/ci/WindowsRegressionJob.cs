@@ -131,9 +131,11 @@ public sealed class SurefireProgress
     private static readonly Regex AnsiColor = new Regex(@"\x1b\[[0-9;]{0,24}m");
     private static readonly Regex Started = new Regex(@"^\[INFO\] Running (?<type>[\w.$]+)$");
     private static readonly Regex Completed = new Regex(
-        @"^\[(?:INFO|WARNING|ERROR)\] Tests run: (?<count>[0-9]{1,8}), Failures: [0-9]+, Errors: [0-9]+, Skipped: [0-9]+, Time elapsed: [0-9.,]+ s(?: <<< (?:FAILURE|ERROR)!)? -- in (?<type>[\w.$]+)$");
+        @"^\[(?:INFO|WARNING|ERROR)\] Tests run: (?<count>[0-9]{1,8}), Failures: (?<failures>[0-9]+), Errors: (?<errors>[0-9]+), Skipped: [0-9]+, Time elapsed: [0-9.,]+ s(?: <<< (?:FAILURE|ERROR)!)? -- in (?<type>[\w.$]+)$");
     private readonly string stdout;
     private readonly HashSet<string> sourceClasses = new HashSet<string>(StringComparer.Ordinal);
+    private readonly List<string> failureClasses = new List<string>();
+    private readonly bool trackFailures;
     private readonly byte[] block = new byte[256 * 1024];
     private readonly byte[] line = new byte[1024];
     private long offset;
@@ -147,10 +149,13 @@ public sealed class SurefireProgress
     public long SkippedBytes { get; private set; }
     public long SkippedLongLines { get; private set; }
     public bool ReadAvailable { get; private set; }
+    internal string[] FailureClasses => failureClasses.ToArray();
+    internal bool FailureClassesLimited { get; private set; }
 
-    public SurefireProgress(string stdout, string sourceRoot)
+    public SurefireProgress(string stdout, string sourceRoot, bool trackFailures)
     {
         this.stdout = stdout;
+        this.trackFailures = trackFailures;
         var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
         foreach (string file in Directory.EnumerateFiles(sourceRoot, "*.java", options))
         {
@@ -226,6 +231,14 @@ public sealed class SurefireProgress
         if (completed == null)
             return;
         LastCompleted = completed;
+        if (trackFailures && !failureClasses.Contains(completed) &&
+            (end.Groups["failures"].Value.Trim('0').Length > 0 || end.Groups["errors"].Value.Trim('0').Length > 0))
+        {
+            if (failureClasses.Count == SurefireFailureSummary.MaxEntries)
+                FailureClassesLimited = true;
+            else
+                failureClasses.Add(completed);
+        }
         CompletedSuites++;
         CompletedTests += int.Parse(end.Groups["count"].Value, System.Globalization.CultureInfo.InvariantCulture);
     }
