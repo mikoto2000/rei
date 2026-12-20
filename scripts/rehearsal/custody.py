@@ -37,7 +37,7 @@ IDENTITY = OWNER + '.identity'
 
 
 def files(root):
-    """Retain empty directories too. This lab has no linked or shared files."""
+    """Retain empty directories too. Only the product owner pair may share an inode."""
     result = {}
     def visit(p):
         info = p.lstat()
@@ -129,7 +129,7 @@ def preserved(old, new):
         for row, count in values.items():
             projection[tuple(row[k] for k in keep)] += count
         require(not records - projection, 'lost evidence ' + key[1])
-        if key[1] not in ('storage_migrations', 'sqlite_sequence'):
+        if key[1] not in ('storage_migrations', 'sqlite_sequence', 'context_selection_legacy'):
             require(records == projection, 'added history ' + key[1])
 
 
@@ -177,6 +177,9 @@ class Points:
         self.control.mkdir(exist_ok=True)
         self.tip = tip
         self.times = {}
+        # Fixed once, before acquisition. Only a newly populated synthetic fixture or a
+        # separately checked migration may establish this in-memory reference.
+        self.expected = files(root) if tip is None else None
 
     def check(self):
         events = sorted(self.control.iterdir())
@@ -186,8 +189,14 @@ class Points:
         previous = None
         for index, event in enumerate(events, 1):
             require(event.name == '%06d' % index, 'order')
+            require(event.is_file() and not event.is_symlink() and event.stat().st_nlink == 1,
+                    'invalid proof file')
             body = event.read_bytes()
-            data = json.loads(body)
+            try:
+                data = json.loads(body)
+            except ValueError as error:
+                raise Hold('malformed proof') from error
+            require(isinstance(data, dict) and 'previous' in data, 'invalid proof')
             require(data['previous'] == previous, 'lineage')
             previous = digest(body)
         require(self.tip == previous, 'lost latest proof')
@@ -203,6 +212,12 @@ class Points:
         # Before a new write, fence all older points even if every other medium is rolled back.
         self.check()
         self.advance({'pending': True})
+        self.expected = None
+
+    def expect(self, root, inventory):
+        require(root.parent == self.lab and self.check().get('pending'), 'unguarded transition')
+        self.source = root
+        self.expected = inventory
 
     def capture(self, version, fault=lambda _: None):
         start = time.monotonic_ns()
@@ -211,6 +226,7 @@ class Points:
         require(prior is None or prior.get('pending'), 'missing write barrier')
         path = self.lab / uuid.uuid4().hex
         before = files(root)
+        require(before == self.expected, 'unapproved image')
         require(all(k in before for k in (*DBS, 'installation', 'delegation-witnesses',
                                           'control.json', 'independent', 'protected')), 'incomplete set')
         require((root / 'installation').read_text() == 'synthetic-A', 'wrong owner')
@@ -226,14 +242,16 @@ class Points:
         self.times['backup'] = (time.monotonic_ns() - start) / 1e6
         return path
 
-    def clone(self, point, rollback=False):
+    def clone(self, point, rollback=False, candidate=None):
         start = time.monotonic_ns()
         record = self.check()
         require(record and point.parent == self.lab and record.get('point') == point.name,
                 'stale or pending')
         expected = record['inventory']
-        if rollback:
-            require(digest(encode(files(self.source))) == expected, 'newer local evidence')
+        if candidate is not None:
+            require(candidate.parent == self.lab, 'foreign installation')
+            point = candidate
+        require(digest(encode(files(self.source))) == expected, 'newer local evidence')
         require(digest(encode(files(point))) == expected, 'restore mismatch')
         destination = self.lab / uuid.uuid4().hex
         duplicate(point, destination)
@@ -242,7 +260,8 @@ class Points:
                 'changed during restore')
         image(destination, record['version'])
         require(rows(point) == rows(destination), 'content')
-        require(self.check() == record, 'concurrent advance')
+        require(self.check() == record and digest(encode(files(self.source))) == expected,
+                'concurrent advance')
         self.times['rollback' if rollback else 'restore'] = (copied - start) / 1e6
         self.times['check'] = (time.monotonic_ns() - copied) / 1e6
         return destination

@@ -63,6 +63,23 @@ class Custody(unittest.TestCase):
         with self.assertRaisesRegex(Hold, 'latest'):
             Points(self.root, self.store.tip).clone(point)
 
+    def test_incomplete_or_rolled_back_authority(self):
+        item = self.root / 'control.json'
+        saved = item.read_bytes()
+        item.unlink()
+        with self.assertRaises(Hold):
+            self.store.capture(28)
+        item.write_bytes(saved)
+        point = self.store.capture(28)
+        tip = self.store.tip
+        with self.assertRaises(Hold):
+            Points(self.root).clone(point)
+        with self.assertRaises(Hold):
+            Points(self.root, tip).clone(point, candidate=self.root.parent / 'source' / '..')
+        (self.store.control / '000001').write_bytes(b'{')
+        with self.assertRaises(Hold):
+            Points(self.root, tip).clone(point)
+
     def test_no_implicit_rollback(self):
         before = rows(self.root)
         old = self.store.capture(28)
@@ -73,6 +90,7 @@ class Custody(unittest.TestCase):
         peer(self.root, 43, 'business')
         offline(self.root)
         preserved(before, rows(self.root))
+        self.store.expect(self.root, files(self.root))
         new = self.store.capture(43)
         with self.assertRaises(Hold):
             self.store.clone(old, rollback=True)
