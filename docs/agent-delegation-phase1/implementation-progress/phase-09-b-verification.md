@@ -125,6 +125,7 @@ db8c9b0d9 Reacquire coordinator and database exclusion at restore time
 9cfd002e3 Verify individual business commits, historical evaluation and publication chains across rollback
 30a5508c8 Check completeness and cross-platform ledger evidence for every rehearsal
 b88b45041 Record generation-specific rehearsal results, boundaries and prerequisites for later routing
+64fcc2365 Document final Windows, WSL2, CLI and static checks with reproduction steps
 ```
 
 変更は以下の全32ファイル。試験用 DB、ログ、実行体、旧クラス、生成物は含まない。
@@ -163,3 +164,34 @@ scripts/rehearsal/run.py
 scripts/rehearsal/test_custody.py
 scripts/schedule-writers.py
 ```
+
+## 正式な独立レビューと提出判定
+
+実装を担当していない独立レビュー担当 review9b が、実装・試験版 `30a5508c8e705e90a926ce176051f84edafb1ee0` と検証記録を含む審査 HEAD `64fcc2365e3495a3ecfdf95dc11f7789e7e10bbb` を読み取り専用で確認した。**20項目すべて GO。必須指摘の残件なし。Phase 9-B は合成・隔離した限定範囲で PASS。**
+
+| 依頼 §16 | 独立担当者が照合した根拠 | 判定 |
+|---|---|---|
+| 1 開始 | 承認された媒体・権限と専用一時領域の制限 | GO |
+| 2 main と 9-A | #726、承認版の祖先関係、R113〜117 の独立判断、分岐元と S43 | GO |
+| 3 旧環境 | 旧16ビルドの各 SHA、当時の定数、各 build.log、C2 と C3 の区別 | GO |
+| 4 復元点 | S/C/M の排他、証跡・構成・保護・Git、先端、全保存行、世代、外部キー | GO |
+| 5 所有 | 元 owner の照会、B の拒否、登録世代7/8、旧 payer の拘束と欠落 | GO |
+| 6 既存拘束 | 承認、失効、既消費と残予約、停止版、後発拘束の保全 | GO |
+| 7 不明と曝露 | 各 Runtime の17 / 2 / 2、旧 P/D の41 / 1 / 2、未報告の区別 | GO |
+| 8 R33・R62・R70 | 既存起源と LEGACY、三軸、X と *、旧版を推測しないこと | GO |
+| 9 writer | 旧 Grant・予定・Dot・固定レビューの拒否。S37 の raw 対照、取得・復元時の排他 | GO |
+| 10 成果 | 旧本文、未確認の解消、別評価と未受領、版ごとの repo、取消、製品試験 XML | GO |
+| 11 Git | ref、OID、到達性、全行の連鎖、claim 前後、片側差替えと公開障害の対照 | GO |
+| 12 シナリオ | 01〜18 PASS。各 OS の47構成、16中断、2製品対照を再集計、表と一致 | GO |
+| 13 保留 | 新たな supervisor による再拒否、原本・失敗像の不変と先端の後退拒否 | GO |
+| 14 切り戻し | 追加効果後は旧 S40 と以前の S43 を拒否、最新点からの別複製だけ | GO |
+| 15 再配送 | 両 OS 計94行ですべて増分0、業務行・診断・DB 外の全内容を再照合 | GO |
+| 16 三軸 | 診断29件と migration HOLD。比較可能性を実移転の許可に用いない | GO |
+| 17 引き継ぎ | 対象版、再接続・復帰条件と残課題。時間表19行と容量を再計算し一致 | GO |
+| 18 回帰・品質 | XML 1,568本、Windows 11,123件、WSL2 1,224件、CLI 230件、監査125行、品質ゲート、9文書の164リンクと見出し24件 | GO |
+| 19 実環境 | NOT READY、production Host と実 Runtime 追加開示は無効。旧経路撤去 HOLD、処分 HOLD・別承認 | GO |
+| 20 版の一致 | 30a5508c8 から審査 HEAD は文書9件のみ。非文書差分なし、git diff --check 成功 | GO |
+
+独立担当者は試験を再実行せず、保存済みの結果と内容を再集計した。外部 CI の直接照会、実環境、OS 強制隔離、実 Native、長期運用性能は審査対象外。並行した既存回帰の入力が不変であることを確認した。DAG の前回不一致の原因は未確定のまま。
+
+審査後の変更は本節と履歴の追記だけで、判定を記録するコミット自体は審査対象に含まれない。提出時に別途非文書差分と審査後の変更範囲を検査する。9-C は対象別の前提を確認して別途判断する。今回の実装・審査はここまで。専用 Worktree とブランチを保持し、push、PR、main 統合は実施しない。
