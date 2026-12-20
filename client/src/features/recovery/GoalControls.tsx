@@ -284,6 +284,13 @@ export function GoalControls({
         const result = await call("workspace_execute", { serverId, operation });
         saved = result.items[0];
         if (
+          action === "stopStatus" &&
+          (!stopRequestId ||
+            !saved ||
+            field(saved, "Stop request") !== stopRequestId)
+        )
+          throw "InvalidResponse";
+        if (
           (action === "goalCancel" || retryStop || action === "stopStatus") &&
           saved?.id === id &&
           field(saved, "Project") === projectId &&

@@ -60,8 +60,10 @@ it("restores a pending stop after Goal refresh and desktop remount", async () =>
   });
 });
 
-it("recovers the exact stop target after an unconfirmed submission and desktop remount", async () => {
+it("keeps the original stop target after a foreign status response and desktop remount", async () => {
   window.localStorage.clear();
+  const foreignRequestId = "00000000-0000-4000-8000-000000000003";
+  let returnForeignStatus = true;
   let target = [
     ["Stop generation", "1"],
     ["Stop Run", "old"],
@@ -78,9 +80,19 @@ it("recovers the exact stop target after an unconfirmed submission and desktop r
             title: "Goal stop",
             fields: [
               ["Project", "p"],
-              ["Stop request", operation.requestId],
-              ["Stop acceptance", "UNCONFIRMED"],
-              ["Stop result", "PENDING"],
+              [
+                "Stop request",
+                returnForeignStatus ? foreignRequestId : operation.requestId,
+              ],
+              [
+                "Stop acceptance",
+                returnForeignStatus ? "ACCEPTED" : "UNCONFIRMED",
+              ],
+              [
+                "Saved Goal state",
+                returnForeignStatus ? "CANCELLED" : "RUNNING",
+              ],
+              ["Stop result", returnForeignStatus ? "CANCELLED" : "PENDING"],
             ],
           },
         ],
@@ -121,18 +133,39 @@ it("recovers the exact stop target after an unconfirmed submission and desktop r
     ([, args]) => args.operation.operation === "goalCancelAt",
   )?.[1].operation;
   expect(original).toMatchObject({ generation: 1, runId: "old" });
+  const savedStop = { ...window.localStorage };
+  expect(Object.values(savedStop).join()).toContain(original.requestId);
   current.unmount();
   target = [
     ["Stop generation", "2"],
     ["Stop Run", "new"],
   ];
-  render(panel);
+  const restored = render(panel);
   await userEvent.click(
     await screen.findByRole("button", { name: "Goalを確認" }),
   );
   await userEvent.click(
     await screen.findByRole("button", { name: "停止要求を照会" }),
   );
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "サーバーから想定外の応答がありました。",
+  );
+  expect(screen.queryByText("CANCELLED")).toBeNull();
+  expect(screen.queryByText(foreignRequestId)).toBeNull();
+  expect(screen.getByText(original.requestId)).not.toBeNull();
+  expect({ ...window.localStorage }).toEqual(savedStop);
+
+  restored.unmount();
+  returnForeignStatus = false;
+  render(panel);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Goalを確認" }),
+  );
+  expect(screen.getByText(original.requestId)).not.toBeNull();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "停止要求を照会" }),
+  );
+  await screen.findByText("停止要求 UNCONFIRMED / PENDING");
   expect(call).toHaveBeenCalledWith("workspace_execute", {
     serverId: "s",
     operation: {

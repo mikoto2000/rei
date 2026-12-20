@@ -358,12 +358,17 @@ impl HttpReiClient {
             } else {
                 (None, Self::json(request, Operation::Resource).await?)
             };
-            if let Some(stop) = response
-                .get("stop")
-                .or_else(|| status_request.is_some().then_some(&response))
-            {
+            let receipt = if status_request.is_some() {
+                Some(&response)
+            } else {
+                response.get("stop")
+            };
+            if let Some(stop) = receipt {
                 let stop: StopReceipt =
                     serde_json::from_value(stop.clone()).map_err(|_| AppError::InvalidResponse)?;
+                if status_request.is_some_and(|expected| stop.request_id.to_string() != expected) {
+                    return Err(AppError::InvalidResponse);
+                }
                 if let Some(status) = post_status {
                     stop.validate_post(status, body.as_ref())?;
                 }
