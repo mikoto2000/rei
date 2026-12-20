@@ -142,12 +142,18 @@ public record AgentRunContext(
         scope);
   }
 
+  public boolean isAutonomousDraft() {
+    return toolScope == ToolScope.DRAFT_CONTEXT_ONLY || toolScope == ToolScope.DRAFT_WITH_WEB_SEARCH;
+  }
+
   public enum ToolScope {
     STANDARD,
+    DRAFT_WITH_WEB_SEARCH,
     DRAFT_CONTEXT_ONLY;
 
     public boolean permits(String tool) {
       return this == STANDARD
+          || this == DRAFT_WITH_WEB_SEARCH
           || switch (tool) {
             case "activitySummary", "activityWorkInferences", "today", "now" -> true;
             default -> false;

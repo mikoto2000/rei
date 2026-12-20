@@ -84,7 +84,6 @@ class AutonomousDraftRunLifecycleTest {
       var generator =
           new ContextualAutonomousPostGenerator(
               () -> owner,
-              () -> "れい",
               ContextualAutonomousPostGenerator.managedExecution(
                   (context, prompt, budget) -> {
                     assertThat(
@@ -122,6 +121,7 @@ class AutonomousDraftRunLifecycleTest {
           assertThat(registry.get(context.runId()).status()).isEqualTo(RunStatus.RUNNING);
           assertThat(registry.ownsExecution(context.runId())).isTrue();
           assertThat(context.mode()).isEqualTo(AgentRunContext.Mode.READ_ONLY);
+          assertThat(call.<String>getArgument(1)).startsWith("今回は Bluesky の投稿案を考え");
           verify(continuations).attachParent(eq(context), same(call.getArgument(3)), any());
           return ChatExecutionResult.success(answer, false);
         });
@@ -160,9 +160,6 @@ class AutonomousDraftRunLifecycleTest {
       context.registerBean(
           dev.mikoto2000.rei.application.session.SessionRepository.class,
           () -> mock(dev.mikoto2000.rei.application.session.SessionRepository.class));
-      var system = mock(dev.mikoto2000.rei.core.configuration.SystemPromptService.class);
-      when(system.systemPrompt()).thenReturn("れい");
-      context.getBeanFactory().registerSingleton("system", system);
       context.registerBean(
           dev.mikoto2000.rei.autonomous.AutonomousActionProperties.class,
           () -> new dev.mikoto2000.rei.autonomous.AutonomousActionProperties(true, null));

@@ -7,15 +7,20 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import dev.mikoto2000.rei.autonomous.AutonomousActionProperties;
 import dev.mikoto2000.rei.checkpoint.CheckpointException;
 import dev.mikoto2000.rei.checkpoint.PersistentCheckpointService;
 import dev.mikoto2000.rei.conversation.ConversationTurnStore;
+import dev.mikoto2000.rei.core.configuration.SystemPromptService;
 import dev.mikoto2000.rei.core.service.CommandCancellationService;
 import dev.mikoto2000.rei.core.service.ModelHolderService;
 import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.AgentRunFailedPayload;
+import dev.mikoto2000.rei.llm.FixedLlmChatClientProvider;
+import dev.mikoto2000.rei.llm.FixedLlmModelProvider;
+import dev.mikoto2000.rei.llm.LlmProperties;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -24,8 +29,12 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -43,6 +52,7 @@ class ChatExecutionCheckpointCapacityTest {
 
   /** 検証に使うモデル呼び出し回数。 */
   private final AtomicInteger modelCalls = new AtomicInteger();
+  private final List<Prompt> prompts = new ArrayList<>();
 
   /** 検証に使う再開用の記録一覧。 */
   private final PersistentCheckpointService checkpoints = mock(PersistentCheckpointService.class);
@@ -67,22 +77,69 @@ class ChatExecutionCheckpointCapacityTest {
           /** {@code stream} の条件を再現するための補助情報を返す。 */
           public Flux<ChatResponse> stream(Prompt prompt) {
             modelCalls.incrementAndGet();
+            prompts.add(prompt);
             return stream;
           }
         };
     var models = mock(ModelHolderService.class);
     when(models.get()).thenReturn("test");
+    var client = ChatClient.builder(model).build();
+    var clients =
+        new FixedLlmChatClientProvider(client) {
+          @Override
+          public ChatClient parallelChatClient(AgentRunContext.Mode mode) {
+            return client;
+          }
+        };
     var service =
         new ChatExecutionService(
-            ChatClient.builder(model).build(),
+            clients,
             models,
+            new FixedLlmModelProvider(),
+            new LlmProperties(),
             new CommandCancellationService(),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty(),
+            Clock.systemUTC(),
             Optional.empty(),
             new AgentEventFactory(Clock.systemUTC()),
             events::add);
     service.setCheckpoints(checkpoints);
     service.setConversationTurnStore(turns);
     return service;
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = AgentRunContext.ToolScope.class,
+      names = {"DRAFT_CONTEXT_ONLY", "DRAFT_WITH_WEB_SEARCH"})
+  void cancelledDraftSavesOnlyTheRequestAndSendsPersonaAsSystemGuidance(
+      AgentRunContext.ToolScope toolScope) {
+    var draftOwner = owner.asReadOnly().withToolScope(toolScope);
+    var system = mock(SystemPromptService.class);
+    var settings = new AutonomousActionProperties(true, null);
+    String persona = "classpath:/system-prompt.md\n\n## キャラクター";
+    when(system.systemPrompt()).thenReturn(persona);
+    when(checkpoints.modelHandoff(draftOwner.runId()))
+        .thenReturn(new PersistentCheckpointService.ModelHandoff("", false));
+    var service = service(Flux.error(new java.util.concurrent.CancellationException()));
+    service.setDraftSystemPrompt(system, settings);
+    String request = "今回は Bluesky の投稿案を考えてください。\n話題は開発環境です。";
+
+    var result = service.execute(draftOwner, request, new UserInterventionQueue());
+
+    assertThat(result.status()).as("Draft outcome (%s)", result.errorMessage())
+        .isEqualTo(ChatExecutionResult.Status.CANCELLED);
+    verify(checkpoints).start(draftOwner, request);
+    verify(checkpoints).finish(draftOwner, "CANCELLED");
+    assertThat(prompts).hasSize(1);
+    assertThat(prompts.getFirst().getUserMessage().getText()).isEqualTo(request);
+    assertThat(prompts.getFirst().getInstructions())
+        .filteredOn(SystemMessage.class::isInstance)
+        .extracting(Message::getText)
+        .anySatisfy(text -> assertThat(text).contains(persona, settings.bluesky().systemPrompt()));
   }
 
   /** {@code full} の条件を再現するための補助情報を返す。 */

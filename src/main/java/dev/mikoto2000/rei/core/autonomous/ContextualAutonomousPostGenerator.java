@@ -17,7 +17,8 @@ import java.util.function.Supplier;
     name = {"enabled", "bluesky.enabled"},
     havingValue = "true")
 public final class ContextualAutonomousPostGenerator implements AutonomousPostGenerator {
-  private static final String DRAFT_REQUEST = "今回は Bluesky の投稿案を考え、ドラフトとして返してください。公開しないでください。";
+  /** First line of the draft request, also present in saved requests with older prompt prefixes. */
+  public static final String DRAFT_REQUEST = "今回は Bluesky の投稿案を考え、ドラフトとして返してください。公開しないでください。";
 
   public static boolean isLegacyDraftRequest(String request) {
     return request != null
@@ -32,7 +33,6 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
   }
 
   private final Supplier<AgentRunContext> selection;
-  private final Supplier<String> persona;
   private final Execution execution;
   private final Duration manualTimeout;
   private final Duration scheduledTimeout;
@@ -42,7 +42,6 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
       dev.mikoto2000.rei.core.chat.ChatExecutionService engine,
       dev.mikoto2000.rei.core.project.ProjectService projects,
       dev.mikoto2000.rei.application.session.SessionRepository sessions,
-      dev.mikoto2000.rei.core.configuration.SystemPromptService system,
       dev.mikoto2000.rei.autonomous.AutonomousActionProperties settings,
       dev.mikoto2000.rei.application.run.RunRegistry registry,
       dev.mikoto2000.rei.application.run.RunService runs,
@@ -50,7 +49,6 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
           continuations) {
     this(
         () -> selection(projects, sessions),
-        () -> system.systemPrompt() + "\n" + settings.bluesky().systemPrompt(),
         managedExecution(
             (owner, prompt, budget) ->
                 engine.execute(
@@ -149,20 +147,17 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
 
   ContextualAutonomousPostGenerator(
       Supplier<AgentRunContext> selection,
-      Supplier<String> persona,
       Execution execution,
       Duration timeout) {
-    this(selection, persona, execution, timeout, timeout);
+    this(selection, execution, timeout, timeout);
   }
 
   ContextualAutonomousPostGenerator(
       Supplier<AgentRunContext> selection,
-      Supplier<String> persona,
       Execution execution,
       Duration manualTimeout,
       Duration scheduledTimeout) {
     this.selection = selection;
-    this.persona = persona;
     this.execution = execution;
     this.manualTimeout = manualTimeout;
     this.scheduledTimeout = scheduledTimeout;
@@ -196,7 +191,7 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
             .asReadOnly()
             .withToolScope(
                 webSearch
-                    ? AgentRunContext.ToolScope.STANDARD
+                    ? AgentRunContext.ToolScope.DRAFT_WITH_WEB_SEARCH
                     : AgentRunContext.ToolScope.DRAFT_CONTEXT_ONLY);
     String research =
         webSearch
@@ -210,9 +205,7 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
             投稿方針は話題選びの指針として扱い、会話や活動に話題がなければ SKIP を返してください。
             """;
     var prompt =
-        persona.get()
-            + "\n"
-            + DRAFT_REQUEST
+        DRAFT_REQUEST
             + "\n"
             + research
             + """
