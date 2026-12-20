@@ -12,7 +12,7 @@ Each file adds `language` and `analysisMode`:
 | Mode | Meaning |
 |---|---|
 | JAVA_AST | Existing parse-only Java declarations/imports; no compiler binding resolution |
-| HEURISTIC | Bounded lexical, line-oriented declaration and local-module candidates |
+| HEURISTIC | Bounded structural declaration and local-module candidates |
 | INVENTORY_ONLY | File inventory without source-language analysis |
 
 Heuristic results always set `partial` and warn that a semantic compiler/module resolver is absent.
@@ -23,8 +23,17 @@ File/package/module metadata and SHA describe the bounded scan, not a complete r
 
 Supported structural candidates:
 
-- TS/JS: named classes/interfaces/types/enums, functions, single-line arrow declarations and basic methods;
-  explicit relative ES imports/re-exports, literal CommonJS require and literal import candidates.
+- Files ending in `.ts` (case-insensitive, including `.d.ts`) use tree-sitter-ng by default.
+  The TypeScript grammar extracts named classes, interfaces, types, enums, functions, arrow
+  declarations, and methods, including declarations inside namespaces and ambient modules.
+  Parentheses can wrap an arrow initializer. Functions nested inside ordinary function bodies
+  are outside this index.
+  The index reads static imports and re-exports, including TypeScript `import = require()`,
+  and `import()` and `require()` with a single string literal argument. It decodes string
+  escapes before redaction and local resolution. Invalid escapes yield a partial syntax result.
+  Multiline declarations and imports are supported.
+- `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` use the lexical index.
+  That index reads named declarations, single-line arrow declarations, basic methods and local imports.
 - Rust: struct/enum/trait/type/function/module declarations and basic impl methods;
   module declarations, local crate/self/super use paths and bounded grouped use declarations.
 - Go: package, type, function and receiver-method declarations; literal single/grouped imports resolved
@@ -32,13 +41,16 @@ Supported structural candidates:
 - Python: class/function/basic method declarations; explicit dotted and relative module imports,
   with candidates restricted to the source build root.
 
-Comments and ordinary string/template literals are masked before declaration matching. Unterminated
-comments/strings produce `LEXICAL_ERROR` with no invented symbols. A heuristic lexer is not a grammar
-validator: macros, decorators, generators, multiline declarations, computed/dynamic imports, aliases,
-TS path mappings/package exports, Rust cfg/macro expansion, Go build tags and Python runtime search
-paths may require additional analysis. Ambiguous local paths do not select an arbitrary target.
-TS `.js` specifiers can yield a unique observed TS source candidate; this is explicit heuristic substitution.
-No external package download or remote source fetch occurs.
+The lexical index masks comments and ordinary string and template literals. Unterminated comments or
+strings can make a file unreadable. With tree-sitter-ng, broken top-level constructs are skipped,
+and completely observed constructs can still contribute candidates. Invalid UTF-8, syntax errors,
+native initialization, grammar ABI, parse and query failures, deadlines, and work or output limits
+produce partial results with warnings. Use the warnings when deciding which regression tests to run.
+
+Computed imports, aliases, TypeScript path mappings and package exports, Rust cfg and macros, Go build
+tags, and Python runtime search paths may require additional analysis. The resolver reports only
+unique observed local candidates. This includes mapping a `.js` specifier to a single observed
+TypeScript source file. Indexing uses local repository files and the bundled parser.
 
 ## Build boundaries, cache and limits
 
@@ -46,7 +58,9 @@ Observed `pom.xml`, `package.json`, `Cargo.toml`, `go.mod`, `pyproject.toml` and
 nearest build roots. Cargo package and Go module names are bounded metadata observations, not evaluated
 configuration. Boundaries without readable metadata fall back conservatively and remain partial.
 Boundary changes invalidate heuristic namespace cache keys; observed identity changes alter Map version.
-Java metadata persists separately; heuristic source bodies and literal contents are not persisted.
+The selected `.ts` parser and its metadata format are part of the cache key and Map version. A `.ts`
+file is cached only after successful analysis. The in-memory cache holds extracted Java metadata.
+The optional SQLite index stores Java metadata only.
 
 Existing source limits remain: 1,024 inventory entries, 128 KiB per source, 16 MiB combined read budget,
 ten-second scan budget, 64 symbols and 128 imports per file, two cached Project roots,
@@ -60,10 +74,26 @@ heuristic files. Legacy Java package summaries remain available; multilingual pa
 are exposed per file. Test candidates recognize existing test directories plus TS/JS `.test`/`.spec`,
 Rust `tests`, Go `_test.go` and Python `test_*.py` conventions.
 
-No new enable flag is required for the existing READ Tools. `rei.repository-map.persistent-index-enabled`
-remains false by default and persists only Java metadata. Old result fields and constructors are preserved.
+To switch both tools to the original TypeScript behavior, set `rei.repository-map.typescript-parser`
+to `legacy` and restart the Backend. The same JAR can be used for either setting. Legacy mode and
+default runs that never analyze an eligible `.ts` file leave both Tree-sitter libraries unloaded.
+See [Backend configuration](configuration.md#repository-map--changetest-impact).
+
+The TypeScript index shares the ten-second scan deadline and adds a per-file query work limit.
+Each scan initializes its language, parser and compiled query on the first uncached eligible file.
+It releases each query cursor and syntax tree before the next file and closes the remaining native
+resources on the scanning thread when the scan exits.
+Native parse and query callbacks observe the deadline and Run interruption. After returning from
+native code, the tool closes its native handles and propagates Run cancellation. Library loading,
+query compilation and any native operation that never reaches a callback can delay that return.
+A stuck native call cannot be forcibly stopped safely inside the JVM.
 
 ## Verification
+
+Packaged Backend verification covers Windows 11 x64 on Oracle JDK 25. It exercises both READ tools,
+lazy native loading, same-JAR rollback and restart, and cancellation recovery. Linux ARM64 still
+requires packaged startup, tool execution, native-load observation and cancellation verification
+before the default change can be merged.
 
 Fixtures cover all five language families, declarations/methods, local import chains and reverse Impact,
 comments/strings, ambiguity, secret redaction, bounds, Python scope, module identity/version changes,

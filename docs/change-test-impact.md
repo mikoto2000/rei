@@ -1,6 +1,10 @@
 # Change/Test Impact
 
-`changeTestImpact(changedFiles, limit)` はProject相対変更pathからJava ASTとTS/JS/Rust/Go/Python heuristicの影響候補を返すREAD Tool。
+`changeTestImpact(changedFiles, limit)` は Project 相対の変更パスから、Java AST や多言語の構造索引を用いて影響候補を返す READ Tool。
+既定では末尾が `.ts` のファイル（`.d.ts` を含む）を tree-sitter-ng で構文解析する。
+文字列リテラルのエスケープを復元してから秘匿処理とローカル import の照合を行う。
+[配布物の検証範囲](multilanguage-repository-map.md#verification)を参照。
+旧方式へ戻す場合は [Backend 設定](configuration.md#repository-map--changetest-impact) を変更して Backend を再起動する。
 多言語の方式・制限は[多言語Map](multilanguage-repository-map.md)を参照。
 1〜64path、limitは1〜100（既定20）。CHATと明示要求したSubAgentから利用する。
 changedFiles省略時はGitのステージ済み・未ステージ・未追跡変更を自動収集する。明示空配列は従来どおり拒否する。
@@ -18,7 +22,8 @@ NUL区切りで空白・日本語pathを保持し、Gitignore対象の未追跡f
 
 Repository Mapの同じ走査・内容ハッシュcacheを再利用する。内部snapshotは表示の100file/200relation
 上限を適用せず、索引自体の1024file/16MiB/10秒等の制限を保持する。
-別のparser・ファイルcache・推測したRelatedFileGraph関係は追加しない。
+索引が返す構文エラー、解析失敗、期限や上限の警告を引き継ぐ。期限切れでは確認済みの構造候補を返す。
+Run 取消は JNI から戻り資源を閉じた後に伝播する。進捗通知に到達しないネイティブ呼び出しの強制停止は保証しない。
 
 明示importの逆方向とTEST_NAME_CANDIDATEを幅優先で推移的にたどり、cycleと重複を除く。
 各候補はpath、test配下か、最短distance、最後のedge種別とviaを持つ。

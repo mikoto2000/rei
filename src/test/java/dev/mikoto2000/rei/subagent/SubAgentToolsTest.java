@@ -22,6 +22,39 @@ import org.junit.jupiter.api.io.TempDir;
 /** 補助エージェントツール一覧の結果と状態の契約を検証するテスト。 */
 @org.junit.jupiter.api.Tag("integration")
 class SubAgentToolsTest {
+  @Test
+  void repositoryMapCallbackUsesTheBackendTypeScriptPolicy() throws Exception {
+    Files.writeString(directory.resolve("app.ts"), "export const nativeArrow =\n  () => 42;\n");
+    var knowledge = mock(dev.mikoto2000.rei.search.SearchTools.class);
+    var web = mock(dev.mikoto2000.rei.websearch.WebSearchTools.class);
+    var run =
+        new dev.mikoto2000.rei.core.chat.AgentRunContext(
+            "fixture-run",
+            "fixture-conversation",
+            directory,
+            "fixture-project",
+            dev.mikoto2000.rei.core.chat.AgentRunContext.RequestSource.WEB,
+            dev.mikoto2000.rei.core.chat.AgentRunContext.Mode.CONVERSATION);
+    try (var ignored = dev.mikoto2000.rei.core.chat.AgentRunScope.open(run)) {
+      for (var mode : dev.mikoto2000.rei.core.TypeScriptParserMode.values()) {
+        var callback =
+            new SubAgentToolCatalog(knowledge, web, mode)
+                .createTools().stream()
+                    .filter(
+                        candidate -> candidate.getToolDefinition().name().equals("repositoryMap"))
+                    .findFirst()
+                    .orElseThrow();
+        var result = callback.call("{\"limit\":20}");
+        assertThat(result).contains("app.ts", "HEURISTIC");
+        if (mode == dev.mikoto2000.rei.core.TypeScriptParserMode.LEGACY) {
+          assertThat(result).doesNotContain("app.nativeArrow");
+        } else {
+          assertThat(result).contains("app.nativeArrow");
+        }
+      }
+    }
+  }
+
   /** 自動委譲データ形式について、旧形式を保持することを確認する。 */
   @Test
   void automaticDelegationSchemaPreservesLegacyAndAddsExplicitDestination() {

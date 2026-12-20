@@ -543,9 +543,28 @@ Reflectionのlesson候補管理は `REI_REFLECTION_LESSONS_ENABLED`（既定fals
 既存delivery enabled/Project allowlist/Policyも必要。Slackの送信先とsecretは管理者設定だけで指定する。
 receipt・rate limit・UNKNOWN・retryとfixture設定は [Slack通知](slack-notification-provider.md) を参照。
 
-Repository Map/ImpactはJava ASTに加えTS/JS/Rust/Go/Pythonのbounded heuristic候補を返す。
-新しいenable flagは不要。`rei.repository-map.persistent-index-enabled`（既定false）はJava metadataのみ永続化する。
-解析方式・不完全性・build境界・制限は [多言語Map](multilanguage-repository-map.md) を参照。
+### Repository Map / Change/Test Impact
+
+既定の `tree-sitter-ng` は末尾が `.ts` のファイル（`.d.ts` を含む）を構文解析する。
+問題がある場合は `/config path` で外部 `application.yaml` の場所を確認し、既存の `rei:` に
+次の設定を加える。
+
+```yaml
+rei:
+  repository-map:
+    typescript-parser: legacy
+```
+
+同じ配布物の Backend を停止して再起動すると旧方式に切り替わる。
+CLI や GUI の再接続だけでは反映されない。キーを削除して Backend を再起動すると既定に戻る。
+環境変数を使う場合は `REI_REPOSITORY_MAP_TYPESCRIPT_PARSER=legacy` を Backend の起動環境に設定し、
+既定に戻すときはこの環境変数も解除する。指定できる値は `tree-sitter-ng` と `legacy` で、
+ほかの値は起動時にエラーになる。
+
+`rei.repository-map.persistent-index-enabled`（既定false）は Java のメタデータを永続化する。
+解析結果・警告・走査上限は [多言語Map](multilanguage-repository-map.md) を参照。
+
+### その他の設定
 version/schema、AND/OR/NOT/型比較/MATCH、UNKNOWNと各上限は[Declarative predicates](declarative-predicates.md)を参照。
 
 `rei.task-manager.enabled=true`（既定false）で認証済みHTTP/Nativeの横断Task一覧・個別操作を

@@ -28,6 +28,8 @@ class ExternalConfigLoadingTest {
         rei:
           web-search:
             enabled: false
+          repository-map:
+            typescript-parser: legacy
         """);
 
     SpringApplication application = new SpringApplication(TestConfiguration.class);
@@ -39,10 +41,35 @@ class ExternalConfigLoadingTest {
             "--rei.data-dir=" + tempDir,
             "--logging.file.name=target/test-external-config.log")) {
       assertEquals("false", context.getEnvironment().getProperty("rei.web-search.enabled"));
+      assertEquals(
+          dev.mikoto2000.rei.core.TypeScriptParserMode.LEGACY,
+          context.getBean(dev.mikoto2000.rei.core.TypeScriptParserMode.class));
     }
+  }
+
+  @Test
+  void badTypeScriptParserPreventsBackendContextStartup() throws Exception {
+    Files.writeString(
+        tempDir.resolve("application.yaml"),
+        """
+        rei:
+          repository-map:
+            typescript-parser: unsupported
+        """);
+    SpringApplication application = new SpringApplication(TestConfiguration.class);
+    application.setDefaultProperties(ExternalConfigSupport.defaultProperties(tempDir));
+    org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            application
+                .run(
+                    "--spring.main.web-application-type=none",
+                    "--logging.file.name=target/test-invalid-typescript-parser.log")
+                .close())
+        .hasRootCauseMessage(
+            "rei.repository-map.typescript-parser must be tree-sitter-ng or legacy");
   }
 
   /** 検証対象に必要な依存先と設定を組み立てるテスト用構成。 */
   @Configuration
+  @org.springframework.context.annotation.Import(dev.mikoto2000.rei.core.RepositoryMapService.class)
   static class TestConfiguration {}
 }

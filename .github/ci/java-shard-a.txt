@@ -141,6 +141,7 @@ dev/mikoto2000/rei/core/SearchPreparationReuseTest.java
 dev/mikoto2000/rei/core/SearchRankingBudgetTest.java
 dev/mikoto2000/rei/core/ShellFileReadExecutionTest.java
 dev/mikoto2000/rei/core/TestReportDiagnosisTest.java
+dev/mikoto2000/rei/core/TreeSitterNativeLifetimeTest.java
 dev/mikoto2000/rei/core/WriteDiffResultTest.java
 dev/mikoto2000/rei/core/WriteVerificationTest.java
 dev/mikoto2000/rei/core/actionplan/ActionPlanAdvisorTest.java
