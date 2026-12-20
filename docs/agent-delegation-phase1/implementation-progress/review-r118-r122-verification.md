@@ -75,3 +75,18 @@ python -B scripts/rehearsal/compare.py $pin $sha
 - 整合点の追加試験で helper 準備前の引数ファイル欠落を修正。停止証明 API がない段階の失敗を確認した。元媒体のない新規監督を通常初期化した試験で FileNotFoundError となったため、失効した tip と、再起動して停止証明を持たない監督を分けて HOLD を確認した。
 - 製品経路の追加前は完了印不足で失敗。現行世代だけの開発確認で S43 を本来の旧世代向け故障注入に使うと変更が起きないケースがあった。正式世代で故障注入を維持し、経路単体の確認と分けた。Dot の保存文書不正は StorageDatabase が例外を包むため外側と原因を照合した。
 - 投影検査の追加前は引数不足、異種の移行記録を混ぜた対照ではソートの型エラーが発生。多重集合の比較で異常を検出するよう修正。集計試験は契約実装前に import 失敗、実装後に全6件が成功。異なる SHA を指定した compare の実プロセスも終了1を確認した。
+
+## 全体回帰・自己点検
+
+| 検査 | 総数 | 成功 | 失敗 | エラー | Skip |
+|---|---:|---:|---:|---:|---:|
+| Windows Backend | 11,123 | 11,113 | 0 | 0 | 10 |
+| WSL2 Linux x64 関連選択 | 1,224 | 1,224 | 0 | 0 | 0 |
+| 軽量 CLI と端末 | 230 | 230 | 0 | 0 | 0 |
+| 9-A InventoryTest（Windows 内数） | 29 | 29 | 0 | 0 | 0 |
+
+- Windows の全1,568 XML を3分割定義に割り当てて check-test-partition.ps1 で A 4,156、B 6,556、C 411、計11,123、重複・漏れなしを確認。ローカルで起動可能な App Server / Copilot 用の3件は実行し、既定 Skip の残り10件を照合した。GitHub の実シャード実行は PR とマージ後に別確認する。CLI は224+6。WSL2 は127コンテナ、aborted 0。Windows と WSL2 の監査行は review 121、implementation 2、revision 1、handoff 1 の多重集合が一致。
+- 既存6 Backend、Goal・DAG・予定・Dot、旧・固定レビュー、旧・隔離実装、追加開示、SQLite 移行・復元を含む。Windows の内数は DelegationShellIntegrationTest 242、PlanShellExecutionTest 353、GrantBookTest 67、StorageMigrationCoordinatorTest 27、ImplementationWorkflowTest 47、SubAgentDagServiceTest 10。前回 CI の timeoutCanResumeRemainingChildrenWithoutResettingOriginalBudget は今回 Windows で1.809秒、成功。以前の UNKNOWN の原因は未確定で [#699](https://github.com/mikoto2000/rei/issues/699)・[#703](https://github.com/mikoto2000/rei/issues/703) に引き継ぐ。
+- 別実行の inventory-generations、grant-writers 43 --adjacent、schedule-writers と dot-writers（通常・--adjacent）で旧起点と現行、隣接遷移、維持接続と再起動、未登録 DML の拒否を確認した。定期実行の gateway は0。回帰件数には加算しない。
+- Backend 全体 Maven package / verify 成功（1時間35分）。ArchUnit 1、Architecture Guard 5、Spotless 3,668ファイル変更不要。Checkstyle 0、SpotBugs 0、CI 静的解析ゲートと各 gate・partition・性能報告の異常系対照が成功。Native は DelegationNative の静的照合のみ（main 292、test 16、commands 39、fields 86、records 15）。実バイナリと強制隔離の確認は含まない。
+- 事前点検で無効時 CLI の検査、合成予定の再 claim と提案・先行版 digest の限界を確認し、[証拠の読み方](review-r118-r122.md)に反映した。製品側への修正、試験の削減、新規 Skip、閾値の変更はない。実環境の経路有効化、外部推論、本番移行は実施していない。関連 Issue の close は行わない。
