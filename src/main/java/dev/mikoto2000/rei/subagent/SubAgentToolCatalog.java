@@ -36,7 +36,7 @@ public class SubAgentToolCatalog {
 
   /** 指定された値や利用先を使って、SubAgentToolCatalogを初期化する。 */
   public SubAgentToolCatalog(SearchTools knowledge, WebSearchTools web) {
-    this(knowledge, web, TypeScriptParserMode.TREE_SITTER_NG);
+    this(knowledge, web, TypeScriptParserMode.LEGACY);
   }
 
   @org.springframework.beans.factory.annotation.Autowired

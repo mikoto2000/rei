@@ -23,14 +23,46 @@ import org.junit.jupiter.api.io.TempDir;
 @org.junit.jupiter.api.Tag("integration")
 class SubAgentToolsTest {
   @Test
+  void repositoryMapCallbackUsesLegacyWhenParserModeIsOmitted() throws Exception {
+    writeTypeScriptFixture();
+    var catalog =
+        new SubAgentToolCatalog(
+            mock(dev.mikoto2000.rei.search.SearchTools.class),
+            mock(dev.mikoto2000.rei.websearch.WebSearchTools.class));
+
+    assertThat(repositoryMapCallbackResult(catalog))
+        .contains("app.ts", "HEURISTIC", "app.shared")
+        .doesNotContain("app.nativeArrow");
+  }
+
+  @Test
   void repositoryMapCallbackUsesTheBackendTypeScriptPolicy() throws Exception {
+    writeTypeScriptFixture();
+    var knowledge = mock(dev.mikoto2000.rei.search.SearchTools.class);
+    var web = mock(dev.mikoto2000.rei.websearch.WebSearchTools.class);
+
+    for (var mode : dev.mikoto2000.rei.core.TypeScriptParserMode.values()) {
+      var result = repositoryMapCallbackResult(new SubAgentToolCatalog(knowledge, web, mode));
+      assertThat(result).contains("app.ts", "HEURISTIC");
+      if (mode == dev.mikoto2000.rei.core.TypeScriptParserMode.LEGACY) {
+        assertThat(result).doesNotContain("app.nativeArrow");
+      } else {
+        assertThat(result).contains("app.nativeArrow");
+      }
+    }
+  }
+
+  private void writeTypeScriptFixture() throws Exception {
     var init =
         new ProcessBuilder("git", "init", "--quiet", "--template=", directory.toString()).start();
     assertThat(init.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
     assertThat(init.exitValue()).isZero();
-    Files.writeString(directory.resolve("app.ts"), "export const nativeArrow =\n  () => 42;\n");
-    var knowledge = mock(dev.mikoto2000.rei.search.SearchTools.class);
-    var web = mock(dev.mikoto2000.rei.websearch.WebSearchTools.class);
+    Files.writeString(
+        directory.resolve("app.ts"),
+        "export function shared() {}\nexport const nativeArrow =\n  () => 42;\n");
+  }
+
+  private String repositoryMapCallbackResult(SubAgentToolCatalog catalog) {
     var run =
         new dev.mikoto2000.rei.core.chat.AgentRunContext(
             "fixture-run",
@@ -40,22 +72,12 @@ class SubAgentToolsTest {
             dev.mikoto2000.rei.core.chat.AgentRunContext.RequestSource.WEB,
             dev.mikoto2000.rei.core.chat.AgentRunContext.Mode.CONVERSATION);
     try (var ignored = dev.mikoto2000.rei.core.chat.AgentRunScope.open(run)) {
-      for (var mode : dev.mikoto2000.rei.core.TypeScriptParserMode.values()) {
-        var callback =
-            new SubAgentToolCatalog(knowledge, web, mode)
-                .createTools().stream()
-                    .filter(
-                        candidate -> candidate.getToolDefinition().name().equals("repositoryMap"))
-                    .findFirst()
-                    .orElseThrow();
-        var result = callback.call("{\"limit\":20}");
-        assertThat(result).contains("app.ts", "HEURISTIC");
-        if (mode == dev.mikoto2000.rei.core.TypeScriptParserMode.LEGACY) {
-          assertThat(result).doesNotContain("app.nativeArrow");
-        } else {
-          assertThat(result).contains("app.nativeArrow");
-        }
-      }
+      var callback =
+          catalog.createTools().stream()
+              .filter(candidate -> candidate.getToolDefinition().name().equals("repositoryMap"))
+              .findFirst()
+              .orElseThrow();
+      return callback.call("{\"limit\":20}");
     }
   }
 
