@@ -40,6 +40,7 @@ class FallbackChatModel implements ChatModel {
   @Override
   public ChatResponse call(Prompt prompt) {
     dev.mikoto2000.rei.core.chat.RunCancellation.checkActive(prompt);
+    if (ImportanceScoringPermit.present(prompt.getOptions())) return primary.call(prompt);
     try {
       return primary.call(prompt);
     } catch (RuntimeException e) {
@@ -64,7 +65,8 @@ class FallbackChatModel implements ChatModel {
           .onErrorResume(error -> {
             dev.mikoto2000.rei.core.chat.RunCancellation.checkActive(prompt);
             dev.mikoto2000.rei.core.chat.RunCancellation.propagate(error);
-            if (emitted.get()) return Flux.error(error);
+            if (emitted.get() || ImportanceScoringPermit.present(prompt.getOptions()))
+              return Flux.error(error);
             logFeatureFailure("stream", error);
             return fallback.stream(fallbackPrompt(prompt));
           });

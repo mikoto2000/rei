@@ -25,6 +25,7 @@ public record LlmEndpointCapabilities(
     STREAMING,
     REASONING_REPLAY,
     REASONING_EFFORT,
+    REASONING_NONE,
     VISION,
     FILE_INPUT,
     STRUCTURED_OUTPUT,
@@ -161,6 +162,7 @@ public record LlmEndpointCapabilities(
               Capability.VISION,
               Capability.FILE_INPUT,
               Capability.REASONING_EFFORT,
+              Capability.REASONING_NONE,
               Capability.STRUCTURED_OUTPUT)) transport.put(capability, Support.SUPPORTED);
       transport.put(Capability.CHAT_COMPLETIONS, Support.UNSUPPORTED);
       for (var capability :
@@ -209,6 +211,7 @@ public record LlmEndpointCapabilities(
         Capability.FUNCTION_CALLING,
         Capability.REASONING_REPLAY,
         Capability.REASONING_EFFORT,
+        Capability.REASONING_NONE,
         Capability.VISION,
         Capability.FILE_INPUT,
         Capability.STRUCTURED_OUTPUT,

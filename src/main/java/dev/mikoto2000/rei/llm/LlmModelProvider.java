@@ -4,8 +4,10 @@ import dev.mikoto2000.rei.context.RunCancellationStatus;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventPublisher;
 import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
+import dev.mikoto2000.rei.modeloptions.ResponsesConfigurationException;
 import io.micrometer.observation.ObservationRegistry;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.openai.OpenAiChatModel;
@@ -27,6 +29,13 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
   /** Null means the caller must retain its explicitly configured feature path. */
   public AuxiliaryChatRequest inheritedChatRequest(
       String feature, org.springframework.ai.model.tool.ToolCallingChatOptions parent) {
+    return inheritedChatRequest(feature, parent, false);
+  }
+
+  private AuxiliaryChatRequest inheritedChatRequest(
+      String feature,
+      org.springframework.ai.model.tool.ToolCallingChatOptions parent,
+      boolean scoring) {
     var server = resolvedServer(feature);
     if (!LlmFeature.CHAT.equals(feature)
         && server != null
@@ -34,7 +43,8 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
       return null;
     var connections = chatConnections.get();
     if (connections == null) return null;
-    var request = connections.auxiliaryRequest(parent);
+    var request =
+        scoring ? connections.scoringRequest(parent) : connections.auxiliaryRequest(parent);
     var options = request.options();
     if (LlmFeature.AGENT_SKILLS.equals(feature) && options instanceof OpenAiChatOptions chat)
       options = chat.mutate().streamUsage(true).build();
@@ -143,6 +153,9 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
 
   /** キャッシュ。 */
   private final Map<String, ChatModel> cache = new ConcurrentHashMap<>();
+
+  private final Map<String, Optional<DedicatedScoringRoute>> dedicatedScoringRoutes =
+      new ConcurrentHashMap<>();
 
   private final Map<String, java.util.Optional<LlmProperties.Server>> resolvedSettings =
       new ConcurrentHashMap<>();
@@ -360,6 +373,155 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
         : configured;
   }
 
+  /**
+   * Scoring follows the configured feature or the accepted parent connection without model
+   * fallback.
+   */
+  public AuxiliaryChatRequest scoringRequest(
+      String feature, org.springframework.ai.model.tool.ToolCallingChatOptions parent) {
+    var server = resolvedServer(feature);
+    boolean dedicatedFeature = !LlmFeature.CHAT.equals(feature);
+    boolean explicitDedicatedResponses =
+        dedicatedFeature && server != null && server.getApi() == LlmApiType.RESPONSES;
+    var inherited = explicitDedicatedResponses ? null : inheritedChatRequest(feature, parent, true);
+    if (inherited == null && dedicatedFeature) {
+      var dedicated =
+          dedicatedScoringRoutes.computeIfAbsent(
+              feature, name -> Optional.ofNullable(dedicatedScoringRoute(name, server)));
+      if (dedicated.isPresent()) {
+        var route = dedicated.get();
+        return scoringRequest(
+            route.model(), route.model().getOptions(), route.endpoint(), route.none());
+      }
+      if (explicitDedicatedResponses) throw ResponsesConfigurationException.forImportanceScoring();
+    }
+    var model = inherited == null ? chatModel(feature) : inherited.model();
+    var options =
+        inherited == null
+            ? requestOptions(
+                feature,
+                LlmFeature.CHAT.equals(feature) && parent != null ? parent.getModel() : null,
+                false)
+            : inherited.options();
+    dev.mikoto2000.rei.core.chat.ToolLoopSupport.requireNoDefaultTools(model);
+    var context = new java.util.HashMap<String, Object>();
+    if (options.getToolContext() != null) context.putAll(options.getToolContext());
+    var bound = context.get(ResolvedLlmEndpoint.CONTEXT_KEY);
+    var endpoint = bound instanceof ResolvedLlmEndpoint value ? value : resolvedEndpoint(feature);
+    boolean none = false;
+    var captured =
+        context.get(dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY);
+    if (captured instanceof RunLlmConnection connection) {
+      none =
+          connection.endpoint().equals(endpoint)
+              && connection.capabilities().get(LlmEndpointCapabilities.Capability.REASONING_NONE)
+                  == LlmEndpointCapabilities.Support.SUPPORTED;
+    } else if (server != null && java.util.Objects.equals(server.getModel(), options.getModel())) {
+      none =
+          LlmEndpointCapabilities.resolve(
+                      server,
+                      LlmProvider.OPENAI_API,
+                      endpoint.apiType(),
+                      defaultMaxTools,
+                      feature,
+                      false)
+                  .effective()
+                  .get(LlmEndpointCapabilities.Capability.REASONING_NONE)
+              == LlmEndpointCapabilities.Support.SUPPORTED;
+    }
+    return scoringRequest(model, options, endpoint, none);
+  }
+
+  private static AuxiliaryChatRequest scoringRequest(
+      ChatModel model,
+      org.springframework.ai.model.tool.ToolCallingChatOptions options,
+      ResolvedLlmEndpoint endpoint,
+      boolean none) {
+    var context = new java.util.HashMap<String, Object>();
+    if (options.getToolContext() != null) context.putAll(options.getToolContext());
+    context.put(ImportanceScoringPermit.KEY, new ImportanceScoringPermit(endpoint, none));
+    if (options
+        instanceof org.springframework.ai.openai.responses.OpenAiResponsesChatOptions responses) {
+      var builder = responses.mutate();
+      builder.reasoningEffort(none ? "none" : responses.getReasoningEffort());
+      builder.toolContext(null);
+      builder.toolContext(context);
+      options = builder.build();
+    } else options = options.mutate().toolContext(null).toolContext(context).build();
+    return new AuxiliaryChatRequest(model, options);
+  }
+
+  private record DedicatedScoringRoute(
+      ResponsesAdapter model, ResolvedLlmEndpoint endpoint, boolean none) {}
+
+  private DedicatedScoringRoute dedicatedScoringRoute(String feature, LlmProperties.Server source) {
+    if (source == null
+        || source.getReasoningReplay() == null
+        || !RunLlmConnectionFactory.declaresResponses(source.getServerCapabilities())) return null;
+    boolean explicitModel = source.getModel() != null && !source.getModel().isBlank();
+    if (source.getApi() == LlmApiType.RESPONSES && (!source.hasCustomServer() || !explicitModel))
+      return null;
+    String model = model(source, null);
+    var declarations = model == null ? null : source.getModelCapabilitiesByName().get(model);
+    if (declarations == null && java.util.Objects.equals(model, source.getModel()))
+      declarations = source.getModelCapabilities();
+    if (declarations == null || !RunLlmConnectionFactory.declaresResponses(declarations))
+      return null;
+
+    var route = source.copy();
+    if (!route.hasCustomServer()) {
+      if (!explicitModel
+          || LlmFeature.VOICE_CORRECTION.equals(feature)
+          || !(defaultChatModel instanceof OpenAiChatModel openAi)
+          || !canUseDefaultScoringConnection(openAi.getOptions())) return null;
+      var defaults = openAi.getOptions();
+      route.setBaseUrl(defaults.getBaseUrl());
+      route.setApiKey(defaults.getApiKey());
+      if (route.getTemperature() == null) route.setTemperature(defaults.getTemperature());
+    }
+    route.setModel(model);
+    route.setApi(LlmApiType.RESPONSES);
+    route.setModelCapabilities(declarations);
+    var endpoint = endpoint(route, model, feature);
+    try {
+      var provider = LlmProvider.configured(route.getProvider(), feature);
+      var auth = LlmAuthentication.resolve(route, provider, false, feature);
+      if (provider == LlmProvider.CHATGPT_PLAN
+          || route.getAccountRef() != null
+          || auth != LlmAuthentication.API_KEY && auth != LlmAuthentication.LEGACY) return null;
+      ResponsesProductionPolicy.requireScoringConfiguration(route, endpoint, feature);
+    } catch (ResponsesConfigurationException | IllegalArgumentException unsupported) {
+      return null;
+    }
+    boolean none =
+        LlmEndpointCapabilities.resolve(
+                    route,
+                    LlmProvider.OPENAI_API,
+                    LlmApiType.RESPONSES,
+                    defaultMaxTools,
+                    feature,
+                    false)
+                .effective()
+                .get(LlmEndpointCapabilities.Capability.REASONING_NONE)
+            == LlmEndpointCapabilities.Support.SUPPORTED;
+    return new DedicatedScoringRoute(
+        ResponsesAdapter.createForScoring(
+            endpoint, responsesOptions(route, endpoint, true), responsesProductionTransport),
+        endpoint,
+        none);
+  }
+
+  private static boolean canUseDefaultScoringConnection(OpenAiChatOptions options) {
+    var headers = options.getCustomHeaders();
+    return "https://api.openai.com/v1".equals(options.getBaseUrl())
+        && options.getCredential() == null
+        && options.getDeploymentName() == null
+        && !options.isMicrosoftFoundry()
+        && options.getProxy() == null
+        && options.getOrganizationId() == null
+        && (headers == null || headers.isEmpty());
+  }
+
   /** Resolve child options only after the caller has assigned the child's own scope. */
   public java.util.function.BiFunction<
           String,
@@ -420,24 +582,9 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
               || !(host.endsWith(".invalid")
                   || java.util.Set.of("localhost", "127.0.0.1", "::1", "[::1]").contains(host))))
         throw new IllegalStateException("Responses fixture endpoint must be owned locally");
-      var builder = org.springframework.ai.openai.responses.OpenAiResponsesChatOptions.builder();
-      builder.baseUrl(endpoint.baseUrl());
-      builder.apiKey(nativeServer.getApiKey() == null ? "fixture-key" : nativeServer.getApiKey());
-      builder.model(endpoint.model());
-      builder.temperature(endpoint.temperature());
-      builder.maxOutputTokens(endpoint.maxOutputTokens());
-      builder.maxRetries(0);
-      builder.timeout(endpoint.readTimeout());
-      builder.strict(false);
-      if (production) builder.reasoningEffort("low").serviceTier("default");
-      var context = new java.util.HashMap<String, Object>();
-      context.put(ResolvedLlmEndpoint.CONTEXT_KEY, endpoint);
-      if (endpoint.capabilities().maxTools() != null)
-        context.put(LlmCapabilities.MAX_TOOLS_CONTEXT_KEY, endpoint.capabilities().maxTools());
-      builder.toolContext(context);
       return ResponsesAdapter.create(
           endpoint,
-          builder.build(),
+          responsesOptions(nativeServer, endpoint, production),
           production ? responsesProductionTransport : responsesFixtureCustomizers,
           production);
     }
@@ -491,6 +638,27 @@ public class LlmModelProvider implements dev.mikoto2000.rei.secretary.SecretaryP
                     + "\n"
                     + model(feature, null),
                 key -> new ModelOutageGuard(java.time.Clock.systemUTC(), outageCooldown)));
+  }
+
+  private static org.springframework.ai.openai.responses.OpenAiResponsesChatOptions
+      responsesOptions(
+          LlmProperties.Server server, ResolvedLlmEndpoint endpoint, boolean production) {
+    var builder = org.springframework.ai.openai.responses.OpenAiResponsesChatOptions.builder();
+    builder.baseUrl(endpoint.baseUrl());
+    builder.apiKey(server.getApiKey() == null ? "fixture-key" : server.getApiKey());
+    builder.model(endpoint.model());
+    builder.temperature(endpoint.temperature());
+    builder.maxOutputTokens(endpoint.maxOutputTokens());
+    builder.maxRetries(0);
+    builder.timeout(endpoint.readTimeout());
+    builder.strict(false);
+    if (production) builder.reasoningEffort("low").serviceTier("default");
+    var context = new java.util.HashMap<String, Object>();
+    context.put(ResolvedLlmEndpoint.CONTEXT_KEY, endpoint);
+    if (endpoint.capabilities().maxTools() != null)
+      context.put(LlmCapabilities.MAX_TOOLS_CONTEXT_KEY, endpoint.capabilities().maxTools());
+    builder.toolContext(context);
+    return builder.build();
   }
 
   /** 用途に応じたモデル利用で用いるモデルを返す。 */

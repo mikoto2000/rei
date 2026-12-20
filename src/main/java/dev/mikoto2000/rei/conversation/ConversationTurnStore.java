@@ -49,6 +49,33 @@ public class ConversationTurnStore implements ConversationHistory {
     }
   }
 
+  /** Ephemeral storage positions for automatic context; never rewrite durable Turn metadata. */
+  public static final String CONTEXT_ORDINAL = "rei.context.turn-ordinal";
+
+  public static final String CONTEXT_GAP = "rei.context.turn-gap";
+
+  public List<Turn> readForContext(String conversation) {
+    var turns = read(conversation);
+    var result = new ArrayList<Turn>();
+    for (int index = 0; index < turns.size(); index++)
+      result.add(positioned(turns.get(index), index));
+    return List.copyOf(result);
+  }
+
+  protected static Turn positioned(Turn turn, long ordinal) {
+    var metadata = new HashMap<>(turn.metadata());
+    metadata.put(CONTEXT_ORDINAL, Long.toString(ordinal));
+    return new Turn(
+        turn.runId(),
+        turn.request(),
+        turn.status(),
+        turn.assistantMessage(),
+        turn.createdAt(),
+        turn.source(),
+        turn.sourceId(),
+        metadata);
+  }
+
   /** 対象を特定できるよう、実行を探す。 */
   public Optional<Turn> findRun(String conversation, String run) {
     synchronized (turnLock) {

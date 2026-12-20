@@ -230,6 +230,16 @@ public final class RawToolResultStore {
   }
 
   /** 指定された対象の内容を読み取り、後続の処理で参照できるようにする。 */
+  Result readVerifiedSource(String conversation, String ref) {
+    var actor = AgentRunScope.current();
+    if (actor != null)
+      synchronized (this) {
+        var removed = cache.remove(new CacheKey(actor, ref));
+        if (removed != null) cachedBytes -= removed.bytes();
+      }
+    return read(conversation, ref);
+  }
+
   public Result read(String conversation, String ref) {
     var actor = AgentRunScope.current();
     if (actor != null && !actor.conversationId().equals(conversation))

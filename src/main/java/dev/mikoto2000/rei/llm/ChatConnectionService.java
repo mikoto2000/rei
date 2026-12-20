@@ -508,6 +508,14 @@ public final class ChatConnectionService
 
   /** Auxiliary inference follows the accepted parent, or the current selection without a parent. */
   public AuxiliaryChatRequest auxiliaryRequest(ToolCallingChatOptions parent) {
+    return auxiliaryRequest(parent, false);
+  }
+
+  public AuxiliaryChatRequest scoringRequest(ToolCallingChatOptions parent) {
+    return auxiliaryRequest(parent, true);
+  }
+
+  private AuxiliaryChatRequest auxiliaryRequest(ToolCallingChatOptions parent, boolean scoring) {
     var context = parent == null ? null : parent.getToolContext();
     var connection =
         context != null
@@ -518,6 +526,12 @@ public final class ChatConnectionService
             : connections.find(AgentRunContext.current());
     if (connection == null) connection = connections.snapshot();
     factory.verifyBinding(connection);
+    if (scoring) {
+      var route = factory.scoringConnection(connection);
+      if (!route.equals(connection))
+        return new AuxiliaryChatRequest(
+            modelCache.scoringModel(connection, route), RunNativeOptions.options(route));
+    }
     return new AuxiliaryChatRequest(routed, RunNativeOptions.options(connection));
   }
 

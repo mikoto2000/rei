@@ -253,6 +253,7 @@ public final class StorageBackup {
             "memory-consolidation.db",
             "slack.db",
             "state",
+            "conversations",
             "events",
             "artifacts",
             "logs/activity.jsonl",
@@ -277,8 +278,12 @@ public final class StorageBackup {
           }
           for (String name :
               List.of(
-                  "state", "events", "artifacts", "logs/activity.jsonl", "logs/activity-archives"))
-            scanPath(root, project.resolve(name), visitor, total);
+                  "state",
+                  "conversations",
+                  "events",
+                  "artifacts",
+                  "logs/activity.jsonl",
+                  "logs/activity-archives")) scanPath(root, project.resolve(name), visitor, total);
         }
       }
     return total.snapshot();

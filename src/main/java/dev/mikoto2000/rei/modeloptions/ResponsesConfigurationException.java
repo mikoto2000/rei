@@ -6,8 +6,20 @@ public final class ResponsesConfigurationException extends IllegalStateException
 
   /** Build a safe diagnostic containing only supported configuration names and constraints. */
   public ResponsesConfigurationException() {
+    this("rei.llm.features の対象用途（chat / output-limit-planner）について、", "");
+  }
+
+  public static ResponsesConfigurationException forImportanceScoring() {
+    return new ResponsesConfigurationException(
+        "rei.context-compression.summary-model-feature で選んだ rei.llm.features の設定について、",
+        "server-capabilities と対象 model-capabilities の responses（supported）、");
+  }
+
+  private ResponsesConfigurationException(String usage, String declarations) {
     super(
-        "Responses の接続設定が対応条件と一致しません。rei.llm.features の対象用途（chat / output-limit-planner）について、"
+        "Responses の接続設定が対応条件と一致しません。"
+            + usage
+            + declarations
             + "base-url（OpenAI）、model、api-key、fallback-to-default（false）、"
             + "endpoint-generation（1）、reasoning-replay（encrypted）、max-tools（36）、"
             + "supported-settings（reasoning-effort）、temperature（未指定）と"

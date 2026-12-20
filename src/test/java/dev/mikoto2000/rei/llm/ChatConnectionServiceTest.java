@@ -33,6 +33,100 @@ import org.springframework.boot.context.properties.source.MapConfigurationProper
 class ChatConnectionServiceTest {
   @TempDir Path root;
 
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void scoringPrefersConfirmedResponsesOnTheSameServerWithoutChangingNormalLow(boolean reject)
+      throws Exception {
+    try (var fixture = new PinnedChatModelsTest.Fixture()) {
+      var requests =
+          new java.util.concurrent.CopyOnWriteArrayList<com.fasterxml.jackson.databind.JsonNode>();
+      fixture.server.createContext(
+          "/v1/responses",
+          exchange -> {
+            var body =
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readTree(exchange.getRequestBody().readAllBytes());
+            requests.add(body);
+            byte[] bytes =
+                (reject
+                        ? "{\"error\":{\"message\":\"fixture denial\"}}"
+                        : "{\"id\":\"response_fixture\",\"object\":\"response\",\"created_at\":0,\"status\":\"completed\",\"model\":\"first-model\",\"output\":[{\"type\":\"message\",\"id\":\"message_fixture\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"[]\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(reject ? 400 : 200, bytes.length);
+            try (var out = exchange.getResponseBody()) {
+              out.write(bytes);
+            } finally {
+              exchange.close();
+            }
+          });
+      String base = fixture.pin("first", "ignored", LlmAuthentication.NONE).endpoint().baseUrl();
+      var props = named(base, "http://unrelated.invalid/v1");
+      var chat = props.feature("chat");
+      var endpoints = chat.getEndpoints();
+      var first = endpoints.get("first");
+      first.setReasoningReplay(ReasoningReplayMode.NONE);
+      first.setServerCapabilities(
+          Map.of(
+              "chat-completions",
+              "supported",
+              "streaming",
+              "supported",
+              "responses",
+              "supported",
+              "reasoning-effort",
+              "supported",
+              "reasoning-none",
+              "supported",
+              "max-output-tokens",
+              "supported"));
+      first.setModelCapabilities(
+          Map.of(
+              "responses",
+              "supported",
+              "reasoning-effort",
+              "supported",
+              "reasoning-none",
+              "supported",
+              "max-output-tokens",
+              "supported"));
+      first.setGeneration(Map.of("reasoning-effort", "low"));
+      first.setMaxOutputTokens(400);
+      chat.setEndpoints(endpoints);
+      props.setFeature("chat", chat);
+      try (var service = service(props, new ModelHolderService("ambient"), new ArrayList<>())) {
+        var parent = owner("same-route", AgentRunContext.Mode.EXCLUSIVE);
+        var accepted = service.accept(parent);
+        var normal = service.options(parent);
+        var models = new LlmModelProvider(mock(ChatModel.class), props);
+        models.setChatConnections(provider(ChatConnectionService.class, service));
+        var scoring = models.scoringRequest("chat", normal);
+        assertThat(scoring.options())
+            .isInstanceOf(org.springframework.ai.openai.responses.OpenAiResponsesChatOptions.class);
+        var isolated = scoring.singleRequest(scoring.options(), Map.of());
+        Runnable score = () -> scoring.model().call(new Prompt("score fixture", isolated));
+        if (reject) assertThatThrownBy(score::run).isInstanceOf(RuntimeException.class);
+        else score.run();
+        assertThat(requests).hasSize(1);
+        assertThat(fixture.bodies).isEmpty();
+        var sent = requests.getFirst();
+        assertThat(sent.path("model").asText()).isEqualTo("first-model");
+        assertThat(sent.path("reasoning").path("effort").asText()).isEqualTo("none");
+        assertThat(normal.getModel()).isEqualTo("first-model");
+        assertThat(RunNativeOptions.generation(normal)).containsEntry("reasoning_effort", "low");
+        assertThat(service.require(parent)).isEqualTo(accepted);
+        var normalRequest = service.auxiliaryRequest(normal);
+        normalRequest
+            .model()
+            .call(
+                new Prompt(
+                    "ordinary", normalRequest.singleRequest(normalRequest.options(), Map.of())));
+        assertThat(fixture.bodies).hasSize(1);
+        assertThat(fixture.bodies.getFirst().path("reasoning_effort").asText()).isEqualTo("low");
+      }
+    }
+  }
+
   @Test
   void auxiliaryRequestsFollowSelectionAndKeepAcceptedParentsAcrossSwitches() throws Exception {
     try (var first = new PinnedChatModelsTest.Fixture();

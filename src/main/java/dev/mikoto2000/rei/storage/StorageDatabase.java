@@ -86,6 +86,79 @@ public final class StorageDatabase {
     read(connection -> null);
   }
 
+  /** Read the versioned context selection only after the startup gate has prepared storage. */
+  public String contextSelection(String scope) {
+    return new ContextSelectionStorage(this).read(scope);
+  }
+
+  public static void recordContextSourceGap(
+      Connection connection, String scope, long safe, long position, String source, String reason)
+      throws SQLException, IOException {
+    ContextSelectionStorage.recordGap(connection, scope, safe, position, source, reason);
+  }
+
+  public long contextSelectionSourceThrough(String scope) {
+    return new ContextSelectionStorage(this).sourceThrough(scope);
+  }
+
+  /** Legacy positions are inventory metadata, never successful selection positions. */
+  public long legacyContextThrough(String relativePath) {
+    return new ContextSelectionStorage(this).legacyThrough(relativePath);
+  }
+
+  /** Commit the opaque selection record, position, rebuild state and source protection together. */
+  public void commitContextSelection(
+      String scope,
+      long expectedRevision,
+      long revision,
+      long through,
+      String record,
+      String legacyPath,
+      String state,
+      java.util.Map<String, String> conversations,
+      Runnable verifySources) {
+    commitContextSelection(
+        scope,
+        expectedRevision,
+        revision,
+        through,
+        record,
+        legacyPath,
+        state,
+        conversations,
+        verifySources,
+        () -> {});
+  }
+
+  /**
+   * Selection-specific optional, repeatable validity guard. It must not perform storage work. Other
+   * transaction callers keep their original API.
+   */
+  public void commitContextSelection(
+      String scope,
+      long expectedRevision,
+      long revision,
+      long through,
+      String record,
+      String legacyPath,
+      String state,
+      java.util.Map<String, String> conversations,
+      Runnable verifySources,
+      Runnable beforeCommit) {
+    new ContextSelectionStorage(this)
+        .commit(
+            scope,
+            expectedRevision,
+            revision,
+            through,
+            record,
+            legacyPath,
+            state,
+            conversations,
+            verifySources,
+            beforeCommit);
+  }
+
   /**
    * A live managed account needs an independent installation witness outside the restored data
    * directory.
@@ -314,6 +387,10 @@ public final class StorageDatabase {
 
   /** データ保存の共通処理で用いる一連の更新を返す。 */
   public <T> T transaction(Work<T> work) {
+    return transactionGuarded(work, null);
+  }
+
+  <T> T transactionGuarded(Work<T> work, Runnable beforeCommit) {
     synchronized (state) {
       if (state.transaction)
         throw new IllegalStateException("Nested storage transactions are not supported");
@@ -329,6 +406,7 @@ public final class StorageDatabase {
             connection.setAutoCommit(false);
             requireCurrentSchema(connection);
             T result = work.run(connection);
+            if (beforeCommit != null) beforeCommit.run();
             connection.commit();
             return result;
           } catch (Exception | Error error) {

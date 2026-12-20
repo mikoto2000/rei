@@ -121,7 +121,19 @@ public final class ModelMessageCodec {
     var metadata = root.putObject("metadata");
     if (message instanceof ToolResponseMessage tool) metadata.set("delivery", encodeDelivery(tool));
     for (var entry : new java.util.TreeMap<>(message.getMetadata()).entrySet()) {
-      if (entry.getKey().equals("messageType")) continue;
+      // Projection-only source annotations are recomputed from authoritative history. They are
+      // neither protocol payload fields nor replay authority, and must not change grant identity.
+      if (Set.of(
+              "messageType",
+              "rei.context.source-record",
+              "rei.context.originalBlocks",
+              "rei.context.source-unavailable",
+              "rei.context.sourceBarrier",
+              "rei.context.sourceScope",
+              "rei.context.completedRunSlot",
+              "rei.context.completedRunBarrier",
+              "rei.context.completedRunProjectionThrough")
+          .contains(entry.getKey())) continue;
       if (message instanceof ToolResponseMessage
           && Set.of(
                   "rei.deliveryPolicies",

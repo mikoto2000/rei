@@ -198,6 +198,98 @@ final class RunLlmConnectionFactory {
     return snapshot;
   }
 
+  /** Pure pre-send route choice. No discovery request, credential lookup or fallback retry. */
+  RunLlmConnection scoringConnection(RunLlmConnection accepted) {
+    verifyBinding(accepted);
+    if (accepted.endpoint().apiType() != LlmApiType.CHAT_COMPLETIONS) return accepted;
+    var source =
+        STATIC_CHAT.equals(accepted.profileId())
+            ? catalog.feature(LlmFeature.CHAT)
+            : catalog.connection(accepted.profileId());
+    if (source == null) return accepted;
+    var model = accepted.endpoint().model();
+    var declarations = source.getModelCapabilitiesByName().get(model);
+    if (declarations == null && java.util.Objects.equals(model, source.getModel()))
+      declarations = source.getModelCapabilities();
+    if (!declaresResponses(source.getServerCapabilities())
+        || declarations == null
+        || !declaresResponses(declarations)) return accepted;
+    var endpoint = accepted.endpoint();
+    var replay = source.getReasoningReplay();
+    if (replay == null) return accepted;
+    var responseCapabilities =
+        LlmEndpointCapabilities.resolve(
+            source,
+            accepted.provider(),
+            LlmApiType.RESPONSES,
+            endpoint.capabilities().maxTools(),
+            "scoring route",
+            accepted.named());
+    if (!java.util.Objects.equals(model, source.getModel()))
+      responseCapabilities =
+          responseCapabilities
+              .forUnconfirmedModel()
+              .withModelDeclarations(declarations, "scoring model");
+    var caps = responseCapabilities.effective();
+    var generation = new java.util.LinkedHashMap<String, Object>();
+    accepted
+        .generation()
+        .forEach((name, value) ->
+            generation.put(
+                name.equals("max_tokens") || name.equals("max_completion_tokens")
+                    ? "max_output_tokens"
+                    : name,
+                value));
+    var routed =
+        new RunLlmConnection(
+            accepted.profileId(),
+            accepted.named(),
+            accepted.provider(),
+            accepted.authentication(),
+            accepted.accountRef(),
+            accepted.accountRegistration(),
+            new ResolvedLlmEndpoint(
+                endpoint.endpointId(),
+                endpoint.generation(),
+                LlmApiType.RESPONSES,
+                endpoint.baseUrl(),
+                endpoint.credentialRef(),
+                model,
+                new LlmCapabilities(
+                    replay,
+                    endpoint.capabilities().maxTools(),
+                    endpoint.capabilities().supportedSettings()),
+                endpoint.maxOutputTokens(),
+                endpoint.temperature(),
+                endpoint.readTimeout()),
+            caps,
+            generation,
+            accepted.transport());
+    try {
+      var options =
+          (org.springframework.ai.openai.responses.OpenAiResponsesChatOptions)
+              RunNativeOptions.options(routed);
+      if (routed.named()) {
+        ResponsesProfilePolicy.requireConnection(routed);
+        ResponsesProfilePolicy.requireRequest(routed, options);
+      } else {
+        ResponsesProductionPolicy.requireConfigured(source, routed.endpoint(), LlmFeature.CHAT);
+        ResponsesProductionPolicy.requestOptions(options, routed.endpoint());
+      }
+    } catch (IllegalArgumentException | IllegalStateException unsupported) {
+      // A configured route which Rei cannot encode is unavailable before the first send.
+      return accepted;
+    }
+    return routed;
+  }
+
+  static boolean declaresResponses(java.util.Map<String, String> declarations) {
+    return declarations.entrySet().stream()
+        .anyMatch(entry ->
+            entry.getKey().strip().equalsIgnoreCase("responses")
+                && entry.getValue().strip().equalsIgnoreCase("supported"));
+  }
+
   private record NamedConfiguration(
       ResolvedLlmEndpoint endpoint,
       java.util.Map<LlmEndpointCapabilities.Capability, LlmEndpointCapabilities.Support>

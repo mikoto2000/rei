@@ -180,16 +180,80 @@ public final class ModelMessagePayloadStore {
     String owner = metadata.get(HISTORY_OWNER);
     identifier(owner);
     var ref = new Ref(metadata.get(HISTORY_ID), metadata.get(HISTORY_HASH));
-    return transaction(db -> {
-      byte[] bytes = read(db, scope, ref);
-      if (scalar(
-              db,
-              "SELECT COUNT(*) FROM model_message_references WHERE payload_id=? AND kind='HISTORY' AND owner=?",
-              ref.id(),
-              owner)
-          != 1) throw rejected();
-      return java.util.Optional.of(codec.decode(bytes));
-    });
+    return transaction(db -> java.util.Optional.of(readPublishedHistory(db, scope, ref, owner)));
+  }
+
+  private static Message readPublishedHistory(Connection db, Scope scope, Ref ref, String owner)
+      throws SQLException {
+    byte[] bytes = read(db, scope, ref);
+    if (scalar(
+            db,
+            "SELECT COUNT(*) FROM model_message_references WHERE payload_id=? AND kind='HISTORY' AND owner=?",
+            ref.id(),
+            owner)
+        != 1) throw rejected();
+    return new ModelMessageCodec().decode(bytes);
+  }
+
+  /** Local startup inspection only: produces diagnostics, never replay authority or a new store. */
+  public static String inspectHistorySource(
+      Connection db,
+      String project,
+      String conversation,
+      String run,
+      String role,
+      java.util.Map<String, String> metadata)
+      throws SQLException {
+    if (!hasHistoryReference(metadata)) return null;
+    if (role == null || run == null) return "MALFORMED_PROTOCOL_REFERENCE";
+    String id = metadata.get(HISTORY_ID);
+    String hash = metadata.get(HISTORY_HASH);
+    String owner = metadata.get(HISTORY_OWNER);
+    try {
+      identifier(id);
+      identifier(owner);
+      if (hash == null || !hash.matches("[0-9a-f]{64}")) return "MALFORMED_PROTOCOL_REFERENCE";
+    } catch (IllegalStateException invalid) {
+      return "MALFORMED_PROTOCOL_REFERENCE";
+    }
+    if (db == null) return "MISSING_PROTOCOL_DATABASE";
+    try (var exists = db.createStatement();
+        var tables =
+            exists.executeQuery(
+                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('model_message_payloads','model_message_references','model_message_receipts')")) {
+      if (tables.getInt(1) != 3) return "MISSING_PROTOCOL_SCHEMA";
+    }
+    try (var query =
+        db.prepareStatement(
+            "SELECT project,root_path,conversation,run,message_key FROM model_message_payloads WHERE id=?")) {
+      query.setString(1, id);
+      try (var rows = query.executeQuery()) {
+        if (!rows.next()) return "MISSING_PROTOCOL_PAYLOAD";
+        if (!project.equals(rows.getString(1))
+            || !conversation.equals(rows.getString(3))
+            || !run.equals(rows.getString(4))) return "PROTOCOL_SCOPE_MISMATCH";
+        var scope = new Scope(project, rows.getString(2), conversation);
+        try {
+          var message = readPublishedHistory(db, scope, new Ref(id, hash), owner);
+          if (!role.equalsIgnoreCase(message.getMessageType().name()))
+            return "PROTOCOL_ROLE_MISMATCH";
+        } catch (IllegalStateException | IllegalArgumentException invalid) {
+          return "INVALID_OR_UNPUBLISHED_PROTOCOL_PAYLOAD";
+        }
+        if (scalar(
+                db,
+                "SELECT COUNT(*) FROM model_message_receipts WHERE project=? AND root_path=? AND conversation=? AND run=? AND message_key=? AND payload_id=? AND sha256=?",
+                project,
+                scope.root(),
+                conversation,
+                run,
+                rows.getString(5),
+                id,
+                hash)
+            != 1) return "PROTOCOL_RECEIPT_MISMATCH";
+      }
+    }
+    return null;
   }
 
   /**
@@ -386,6 +450,157 @@ public final class ModelMessagePayloadStore {
     }
   }
 
+  public record ContextSource(long sequence, Ref reference, Message message) {}
+
+  public record ContextPrefix(
+      java.util.List<ContextSource> sources,
+      long verifiedThrough,
+      String reason,
+      long missingPosition) {
+    public ContextPrefix {
+      sources = java.util.List.copyOf(sources);
+    }
+  }
+
+  public long beginContextSegment(Scope scope, String run) {
+    validate(scope);
+    identifier(run);
+    return transaction(db -> ModelMessageContextSources.begin(db, scope, run));
+  }
+
+  public long ensureContextSegmentAfter(Scope scope, String run, long current, long floor) {
+    validate(scope);
+    identifier(run);
+    if (current > floor) return current;
+    return transaction(db -> {
+      long count =
+          scalar(
+              db,
+              "SELECT count(*) FROM model_message_context_sources WHERE project=? AND root_path=? AND conversation=? AND run=? AND segment=?",
+              scope.project(),
+              scope.root(),
+              scope.conversation(),
+              run,
+              current);
+      count +=
+          scalar(
+              db,
+              "SELECT count(*) FROM model_message_context_requests WHERE project=? AND root_path=? AND conversation=? AND run=? AND segment=?",
+              scope.project(),
+              scope.root(),
+              scope.conversation(),
+              run,
+              current);
+      if (count != 0 || floor > (Long.MAX_VALUE - 1_000_000_000L) / 1_000_000_000L)
+        throw rejected();
+      try (var remove =
+          db.prepareStatement(
+              "DELETE FROM model_message_context_segments WHERE project=? AND root_path=? AND conversation=? AND run=? AND segment=? AND closed=0")) {
+        bind(remove, scope.project(), scope.root(), scope.conversation(), run, current);
+        if (remove.executeUpdate() != 1) throw rejected();
+      }
+      long next =
+          Math.max(
+              floor + 1,
+              scalar(
+                  db,
+                  "SELECT COALESCE(MAX(segment),0)+1 FROM model_message_context_segments WHERE project=? AND root_path=? AND conversation=? AND run=?",
+                  scope.project(),
+                  scope.root(),
+                  scope.conversation(),
+                  run));
+      try (var insert =
+          db.prepareStatement("INSERT INTO model_message_context_segments VALUES(?,?,?,?,?,0)")) {
+        bind(insert, scope.project(), scope.root(), scope.conversation(), run, next);
+        insert.executeUpdate();
+      }
+      return next;
+    });
+  }
+
+  public void recordContextRequest(Scope scope, String run, String key, long segment) {
+    recordContextRequest(scope, run, key, segment, Math.multiplyExact(segment, 1_000_000_000L));
+  }
+
+  public void recordContextRequest(
+      Scope scope, String run, String key, long segment, long through) {
+    validate(scope);
+    identifier(run);
+    identifier(key);
+    transaction(db -> {
+      ModelMessageContextSources.request(db, scope, run, key, segment, through);
+      return null;
+    });
+  }
+
+  public void recordContextResponse(Scope scope, String run, String key, String role, Ref ref) {
+    validate(scope);
+    identifier(run);
+    identifier(key);
+    transaction(db -> {
+      ModelMessageContextSources.response(db, scope, run, key, role, ref);
+      return null;
+    });
+  }
+
+  public static ContextPrefix inspectContextPrefix(
+      Connection db, String project, String conversation, String run, long required)
+      throws SQLException {
+    return ModelMessageContextSources.prefix(db, project, conversation, run, required, null);
+  }
+
+  public ContextPrefix contextPrefix(Scope scope, String run, long required) {
+    validate(scope);
+    identifier(run);
+    return transaction(db ->
+        ModelMessageContextSources.prefix(
+            db, scope.project(), scope.conversation(), run, required, scope.root()));
+  }
+
+  public java.util.Optional<Ref> findContextSource(
+      Scope scope, String run, long sequence, Message message) {
+    validate(scope);
+    identifier(run);
+    return transaction(db -> {
+      try (var query =
+          db.prepareStatement(
+              "SELECT payload_id,sha256 FROM model_message_context_sources WHERE project=? AND root_path=? AND conversation=? AND run=? AND sequence=?")) {
+        bind(query, scope.project(), scope.root(), scope.conversation(), run, sequence);
+        try (var rows = query.executeQuery()) {
+          if (!rows.next()) return java.util.Optional.<Ref>empty();
+          var ref = new Ref(rows.getString(1), rows.getString(2));
+          if (!java.util.Arrays.equals(
+              codec.encode(message),
+              codec.encode(ModelMessageContextSources.read(db, scope, run, ref)))) throw rejected();
+          return java.util.Optional.of(ref);
+        }
+      }
+    });
+  }
+
+  public java.util.Optional<ContextSource> terminalContextSource(
+      Scope scope, String run, String text) {
+    validate(scope);
+    identifier(run);
+    return transaction(db -> {
+      try (var query =
+          db.prepareStatement(
+              "SELECT payload_id,sha256 FROM model_message_context_terminals WHERE project=? AND root_path=? AND conversation=? AND run=?")) {
+        bind(query, scope.project(), scope.root(), scope.conversation(), run);
+        try (var rows = query.executeQuery()) {
+          if (!rows.next()) return java.util.Optional.<ContextSource>empty();
+          var ref = new Ref(rows.getString(1), rows.getString(2));
+          var message = ModelMessageContextSources.read(db, scope, run, ref);
+          return message instanceof org.springframework.ai.chat.messages.AssistantMessage assistant
+                  && assistant.getToolCalls().isEmpty()
+                  && java.util.Objects.equals(text, message.getText())
+              ? java.util.Optional.of(new ContextSource(0, ref, message))
+              : java.util.Optional.<ContextSource>empty();
+        }
+      }
+    });
+  }
+
   public record Ref(String id, String sha256) {}
 
   public record Limits(long runBytes, long totalBytes, java.time.Duration stagingLifetime) {}
@@ -548,6 +763,10 @@ public final class ModelMessagePayloadStore {
   public java.util.List<java.util.Map<String, String>> historyReferences(
       Scope scope, History history, String owner) {
     var roles = protectReferences(scope, history, ReferenceKind.HISTORY, owner);
+    transaction(db -> {
+      ModelMessageContextSources.terminal(db, scope, history);
+      return null;
+    });
     var result = new java.util.ArrayList<java.util.Map<String, String>>();
     for (int i = 0; i < history.entries().size(); i++) {
       var ref = history.entries().get(i).reference();
@@ -723,7 +942,7 @@ public final class ModelMessagePayloadStore {
     transaction(db -> {
       execute(db, "CREATE TABLE IF NOT EXISTS model_message_schema(version INTEGER NOT NULL)");
       long version = scalar(db, "SELECT COALESCE(MAX(version),0) FROM model_message_schema");
-      if (version < 0 || version > 3) throw rejected();
+      if (version < 0 || version > 4) throw rejected();
       if (version == 0) {
         execute(
             db,
@@ -757,6 +976,10 @@ public final class ModelMessagePayloadStore {
             "INSERT INTO model_message_receipts SELECT project,root_path,conversation,run,message_key,id,sha256 FROM model_message_payloads");
         execute(db, "UPDATE model_message_schema SET version=3");
       }
+      if (version <= 3) {
+        ModelMessageContextSources.create(db);
+        execute(db, "UPDATE model_message_schema SET version=4");
+      }
       if (scalar(db, "SELECT COUNT(*) FROM model_message_schema") != 1) throw rejected();
       // Verify even existing schemas before accepting a write; do not reinterpret future versions.
       execute(
@@ -770,6 +993,31 @@ public final class ModelMessagePayloadStore {
           db,
           "SELECT project,root_path,conversation,run,message_key,payload_id,sha256 FROM model_message_receipts LIMIT 0");
       return null;
+    });
+  }
+
+  /**
+   * Resolve physical identity only from one exact, owned, published source; ambiguity is not
+   * guessed.
+   */
+  public java.util.Optional<Ref> findRunSource(Scope scope, String run, Message message) {
+    validate(scope);
+    identifier(run);
+    byte[] bytes = codec.encode(message);
+    String hash = digest(bytes);
+    return transaction(db -> {
+      try (var query =
+          db.prepareStatement(
+              "SELECT p.id FROM model_message_payloads p WHERE p.project=? AND p.root_path=? AND p.conversation=? AND p.run=? AND p.sha256=? AND EXISTS(SELECT 1 FROM model_message_references r WHERE r.payload_id=p.id AND r.kind='RUN' AND r.owner=?) LIMIT 2")) {
+        bind(query, scope.project(), scope.root(), scope.conversation(), run, hash, run);
+        try (var rows = query.executeQuery()) {
+          if (!rows.next()) return java.util.Optional.<Ref>empty();
+          var ref = new Ref(rows.getString(1), hash);
+          if (rows.next()) return java.util.Optional.<Ref>empty();
+          if (!java.util.Arrays.equals(bytes, read(db, scope, ref))) throw rejected();
+          return java.util.Optional.of(ref);
+        }
+      }
     });
   }
 
@@ -962,7 +1210,7 @@ public final class ModelMessagePayloadStore {
     throw rejected();
   }
 
-  private static byte[] read(Connection db, Scope scope, Ref ref) throws SQLException {
+  static byte[] read(Connection db, Scope scope, Ref ref) throws SQLException {
     if (ref == null) throw rejected();
     identifier(ref.id());
     if (ref.sha256() == null || !ref.sha256().matches("[0-9a-f]{64}")) throw rejected();

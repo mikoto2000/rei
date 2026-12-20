@@ -15,6 +15,17 @@ final class PinnedChatModels implements AutoCloseable {
       new java.util.concurrent.atomic.AtomicBoolean();
   private final okhttp3.OkHttpClient transport;
 
+  private record ScoringKey(RunLlmConnection accepted, RunLlmConnection route) {}
+
+  private final org.springframework.util.ConcurrentLruCache<ScoringKey, ChatModel> scoringCache =
+      new org.springframework.util.ConcurrentLruCache<>(
+          64, key -> create(key.route(), key.accepted()));
+
+  ChatModel scoringModel(RunLlmConnection accepted, RunLlmConnection route) {
+    verify(accepted);
+    return scoringCache.get(new ScoringKey(accepted, route));
+  }
+
   private static okhttp3.OkHttpClient transport(okhttp3.Dns dns) {
     return new okhttp3.OkHttpClient.Builder()
         .dns(dns)
@@ -111,10 +122,14 @@ final class PinnedChatModels implements AutoCloseable {
   }
 
   private ChatModel create(RunLlmConnection connection) {
-    verify(connection);
+    return create(connection, connection);
+  }
+
+  private ChatModel create(RunLlmConnection connection, RunLlmConnection authority) {
+    verify(authority);
     if (connection.endpoint().apiType() == LlmApiType.RESPONSES && connection.named())
       ResponsesProfilePolicy.requireConnection(connection);
-    var client = client(connection, java.util.List.of());
+    var client = client(connection, java.util.List.of(), authority);
     try {
       if (connection.endpoint().apiType() == LlmApiType.RESPONSES && connection.named())
         return decorate.apply(
@@ -159,6 +174,13 @@ final class PinnedChatModels implements AutoCloseable {
 
   private com.openai.client.OpenAIClient client(
       RunLlmConnection connection, java.util.List<okhttp3.Interceptor> extra) {
+    return client(connection, extra, connection);
+  }
+
+  private com.openai.client.OpenAIClient client(
+      RunLlmConnection connection,
+      java.util.List<okhttp3.Interceptor> extra,
+      RunLlmConnection authority) {
     var interceptors = new java.util.ArrayList<okhttp3.Interceptor>();
     interceptors.add(
         new ChatStreamTimeoutInterceptor(connection.endpoint().readTimeout(), connection.named()));
@@ -167,12 +189,12 @@ final class PinnedChatModels implements AutoCloseable {
     return PinnedOpenAiClients.open(
         connection,
         () -> {
-          verify(connection);
-          return credential.apply(connection);
+          verify(authority);
+          return credential.apply(authority);
         },
         transport,
         interceptors,
-        () -> verify(connection));
+        () -> verify(authority));
   }
 
   private void verify(RunLlmConnection connection) {
@@ -184,6 +206,7 @@ final class PinnedChatModels implements AutoCloseable {
   public void close() {
     if (!closed.compareAndSet(false, true)) return;
     cache.clear();
+    scoringCache.clear();
     transport.dispatcher().cancelAll();
     transport.connectionPool().evictAll();
     transport.dispatcher().executorService().shutdown();
