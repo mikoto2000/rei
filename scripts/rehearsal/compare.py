@@ -1,32 +1,28 @@
-"""Compare completed Phase 9-B logs. Physical sizes and elapsed times are deliberately OS-specific."""
+"""Recheck archived receipts against a separately retained lock hash and code revision."""
 import json
 from pathlib import Path
+import sys
 
-from run import CASES, require
+from contract import summary, CASES, BOUNDARIES, PRODUCT, UNITS
+from custody import encode, require
+from manifest import identity, load, LOCK, fingerprint
 
 
-def summary(path):
-    result = {}
-    boundaries = []
-    product = []
-    for line in path.read_text(encoding='utf8',errors='replace').splitlines():
-        if line.startswith('BOUNDARY '):
-            boundaries.append(line)
-        if line.startswith('PRODUCT '):
-            product.append(line)
-        if not line.startswith('REHEARSAL '):
-            continue
-        row = json.loads(line.split(' ',1)[1])
-        key = (row['id'],row['origin'],row['case'])
-        require(key not in result and row['result']=='PASS' and row['delta']==[0,0,0], 'failed/repeated')
-        result[key] = [row[k] for k in ('ledger','subtotal','unknown','external','delta')]
-    require(set(result) == {(n,str(v),c) for n in CASES for v,c in CASES[n]}, 'incomplete')
-    require(len(set(boundaries)) == len(boundaries) == 16 and len(product) == 2, 'missing controls')
-    print(path.name, 'scenarios', len(CASES), 'images', len(result), 'boundaries',len(boundaries),
-          'product', len(product))
-    return result, sorted(boundaries), sorted(product)
+def compare(pin, sha, folder='target'):
+    base = Path(folder)
+    data = load(base / LOCK.name, pin, sha)
+    results = []
+    for system in ('Windows', 'Linux'):
+        path = base / ('proof-' + system + '.json')
+        raw = path.read_bytes()
+        proof = json.loads(raw)
+        require(encode(proof) == raw, 'noncanonical or incomplete receipt')
+        results.append(summary(proof, identity(data, pin, system), system))
+        print(system, fingerprint(path), 'verified', len(results[-1]))
+    require(results[0] == results[1], 'different observation')
+    print('MATCH', sha, 'scenarios', len(set(n for n, _, _ in CASES)), 'images', len(CASES),
+          'boundaries', len(BOUNDARIES), 'product', len(PRODUCT), 'units', len(UNITS))
 
 
 if __name__ == '__main__':
-    require(summary(Path('target/rehearsal.log')) == summary(Path('target/rl.log')), 'different observation')
-    print('MATCH')
+    compare(*sys.argv[1:])

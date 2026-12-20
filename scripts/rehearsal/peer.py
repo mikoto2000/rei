@@ -31,7 +31,12 @@ def cp(version):
     return '@' + str(arg)
 
 
+frozen = False
+
+
 def build():
+    if frozen:
+        return
     OUT.mkdir(exist_ok=True)
     subprocess.run([TOOLS / 'javac', cp(CURRENT), '-proc:none', '-encoding', 'UTF-8',
                     '-d', OUT, *sorted(SCRIPTS.glob('*.java'))], check=True)

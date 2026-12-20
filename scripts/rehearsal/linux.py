@@ -1,59 +1,72 @@
-"""Transfer only harness/class outputs to Linux storage, never a working installation."""
-from pathlib import Path
+"""Transfer the pinned Windows build to Linux storage. Never include a working installation."""
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
 
+if sys.platform == 'linux':
+    os.environ['JAVA_HOME'] = str(Path('/usr/bin/javac').resolve().parents[1])
 
-def bundle():
-    sources = [Path('scripts/rehearsal'), Path('scripts/rehearsal-versions.txt'),
-               Path('target/parent-cp.txt'), Path('target/classes'), Path('target/test-classes')]
-    for line in sources[1].read_text().splitlines():
-        folder = Path('target/v' + line.split()[0])
-        sources.extend([folder / 'compiled.txt', folder / 'target/classes'])
-    with zipfile.ZipFile('target/restore-bundle.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as out:
-        for source in sources:
-            if not source.exists():
-                raise FileNotFoundError(source)
-            for p in sorted(source.rglob('*')) if source.is_dir() else [source]:
-                if p.is_file() and '__pycache__' not in p.parts:
+import manifest
+from custody import require
+
+BUNDLE = Path('target/restore-bundle.zip')
+
+
+def bundle(pin, sha):
+    lock = manifest.load(manifest.LOCK, pin, sha)
+    manifest.verify(lock)
+    with zipfile.ZipFile(BUNDLE, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as out:
+        for p in [manifest.LOCK, *manifest.scripts(),
+                  *(Path('target/v' + v + '/compiled.txt') for v in manifest.GENERATIONS)]:
+            out.write(p, p.as_posix())
+        for directory in manifest.class_dirs():
+            for p in directory.rglob('*'):
+                if p.is_file() and not (directory.name == 'rehearsal-classes' and p.suffix == '.args'):
                     out.write(p, p.as_posix())
+        for n, library in enumerate(manifest.libraries()):
+            out.write(library, f'deps/{n}/{library.parent.name}/{library.name}')
+    print(manifest.fingerprint(BUNDLE))
 
 
-def linux(root):
-    with zipfile.ZipFile('target/restore-bundle.zip') as archive:
+def linux(root, pin, sha, archive_sha):
+    require(manifest.fingerprint(BUNDLE) == archive_sha, 'archive drift')
+    output = Path('target/proof-Linux.json').resolve()
+    require(not output.exists(), 'use a fresh output')
+    with zipfile.ZipFile(BUNDLE) as archive:
         for member in archive.namelist():
             path = (root / member).resolve()
-            if not path.is_relative_to(root):
-                raise ValueError('outside lab')
+            require(path.is_relative_to(root), 'outside lab')
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open('xb') as dst, archive.open(member) as src:
                 shutil.copyfileobj(src, dst)
-    cp = root / 'target/parent-cp.txt'
+    os.chdir(root)
+    lock = manifest.load(manifest.LOCK, pin, sha)
     local = []
-    for n, entry in enumerate(cp.read_text('utf-8-sig').strip().split(';')):
-        if entry[1:3] not in (':\\', ':/') or not entry.endswith(('.jar','.pom')):
-            raise ValueError('test jars required')
-        jar = Path('/mnt') / entry[0].lower() / entry[3:].replace('\\', '/')
-        dst = root / f'{n}-{jar.name}'
-        shutil.copyfile(jar, dst)
-        local.append(str(dst))
-    cp.write_text(':'.join(local))
+    for n, (name, version, _) in enumerate(lock['material']['dependencies']):
+        path = root / 'deps' / str(n) / version / name
+        require(path.resolve().is_relative_to(root / 'deps') and ':' not in str(path), 'dependency path')
+        local.append(str(path))
+    Path('target/parent-cp.txt').write_text(':'.join(local))
+    manifest.verify(lock)
     env = dict(PATH='/usr/bin:/bin', LANG='C.UTF-8', HOME=str(root), TMPDIR=str(root),
                JAVA_HOME=str(Path('/usr/bin/javac').resolve().parents[1]))
-    for script in ('test_custody.py','run.py'):
-        subprocess.run(['/usr/bin/python3','-B','scripts/rehearsal/' + script], cwd=root,
-                       check=True, env=env, timeout=5400)
+    subprocess.run(['/usr/bin/python3','-B','scripts/rehearsal/collect.py',pin,sha],
+                   check=True, env=env, timeout=7800)
+    proof = Path('target/proof-Linux.json')
+    with output.open('xb') as dest, proof.open('rb') as src:
+        shutil.copyfileobj(src, dest)
+    require(manifest.fingerprint(proof) == manifest.fingerprint(output), 'receipt transfer')
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['bundle']:
-        bundle()
-    elif sys.argv[1:] == ['linux'] and sys.platform == 'linux':
+    if sys.argv[1] == 'bundle':
+        bundle(*sys.argv[2:])
+    elif sys.argv[1] == 'linux' and sys.platform == 'linux':
         with tempfile.TemporaryDirectory(prefix='rei-restore-', dir='/tmp') as folder:
-            linux(Path(folder))
+            linux(Path(folder), *sys.argv[2:])
     else:
         raise SystemExit('expected bundle or linux')
