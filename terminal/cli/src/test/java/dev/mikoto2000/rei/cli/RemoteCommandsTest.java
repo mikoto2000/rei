@@ -1059,6 +1059,23 @@ class RemoteCommandsTest {
                 null));
   }
 
+  @Test
+  void goalStopReplayCarriesOriginalGenerationAndStatusIsReadOnly() {
+    String requestId = "bbfb4f37-cd5f-4dc7-8440-58163e869e7a";
+    var cancel =
+        RemoteCommands.route(
+            List.of("/goal", "cancel", "goal", "--stop-request-id", requestId,
+                "--stop-generation", "4", "--run-id", "none"),
+            "project", "session");
+    assertEquals("POST", cancel.method());
+    assertEquals("/api/v1/projects/project/goals/goal/cancel", cancel.path());
+    assertEquals(Map.of("requestId", requestId, "generation", 4L), cancel.body());
+    var status = RemoteCommands.route(
+        List.of("/goal", "stop-status", "goal", "--stop-request-id", requestId), "project", "session");
+    assertEquals("GET", status.method());
+    assertEquals("/api/v1/projects/project/goals/goal/stops/" + requestId, status.path());
+  }
+
   /** 目標完了について、JSON変換対象データを送信することを確認する。 */
   @Test
   void goalCompletionSendsJsonObjectAndRequiresExactlyOneDefinitionOrProof() {

@@ -77,6 +77,20 @@ export type WorkspaceOperation =
       id: string;
     }
   | {
+      operation: "goalStopStatus";
+      projectId: string;
+      id: string;
+      requestId: string;
+    }
+  | {
+      operation: "goalCancelAt";
+      projectId: string;
+      id: string;
+      requestId: string;
+      generation: number;
+      runId: string | null;
+    }
+  | {
       operation: "goalReconcile";
       projectId: string;
       id: string;

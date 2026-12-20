@@ -1537,7 +1537,31 @@ public final class RemoteCommands {
               "acknowledgeDuplicateRisk",
               Boolean.parseBoolean(options.get("--acknowledge-duplicate-risk"))));
     }
-    if (name.equals("/goal") && Set.of("run", "cancel", "verify").contains(action)
+    if (name.equals("/goal") && Set.of("cancel", "stop-target", "stop-status").contains(action)) {
+      if (words.size() < 3) throw invalid();
+      String goal = base + "/" + id(words.get(2));
+      if (action.equals("stop-target")) {
+        exact(words, 3);
+        return get(goal + "/stop-target");
+      }
+      var args = options(words, 3, Set.of("--stop-request-id", "--stop-generation", "--run-id"), Set.of());
+      String request = args.get("--stop-request-id");
+      if (action.equals("stop-status")) {
+        if (args.size() != 1 || request == null) throw invalid();
+        return get(goal + "/stops/" + java.util.UUID.fromString(request));
+      }
+      if (args.isEmpty()) return post(goal + "/cancel", Map.of());
+      if (request == null || !args.containsKey("--stop-generation")) throw invalid();
+      long generation = Long.parseLong(args.get("--stop-generation"));
+      if (generation < 0) throw invalid();
+      var body = new java.util.LinkedHashMap<String, Object>();
+      body.put("requestId", java.util.UUID.fromString(request).toString());
+      body.put("generation", generation);
+      String run = args.get("--run-id");
+      if (run != null && !run.equals("none")) body.put("runId", run);
+      return post(goal + "/cancel", body);
+    }
+    if (name.equals("/goal") && Set.of("run", "verify").contains(action)
         || name.equals("/timer") && Set.of("activate", "cancel").contains(action)) {
       exact(words, 3);
       return post(base + "/" + id(words.get(2)) + "/" + action, Map.of());

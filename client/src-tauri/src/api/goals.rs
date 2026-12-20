@@ -10,6 +10,7 @@ struct Goal {
     objective: String,
     status: String,
     current_run_id: Option<String>,
+    stop_target: Option<StopTarget>,
     reason: String,
     max_runs: u32,
     max_llm_calls: u32,
@@ -42,6 +43,23 @@ struct History {
     history: Vec<serde_json::Value>,
     attempts: Vec<serde_json::Value>,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StopReceipt {
+    request_id: uuid::Uuid,
+    acceptance: String,
+    saved_goal_state: Option<String>,
+    request_result: Option<String>,
+    run_state: String,
+    external_state: String,
+    diagnostic: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StopTarget {
+    generation: u64,
+    run_id: Option<String>,
+}
 impl Goal {
     fn validate(&self, project: &str, id: Option<&str>) -> Result<()> {
         if self.project_id != project
@@ -71,7 +89,7 @@ impl Goal {
         Ok(())
     }
     fn item(self) -> WorkspaceItem {
-        WorkspaceItem {
+        let mut item = WorkspaceItem {
             id: Some(self.id),
             title: self.objective,
             fields: vec![
@@ -93,7 +111,14 @@ impl Goal {
                     serde_json::to_string_pretty(&self.criteria).unwrap_or_default(),
                 ),
             ],
+        };
+        if let Some(target) = self.stop_target {
+            item.fields.extend([
+                ("Stop generation".into(), target.generation.to_string()),
+                ("Stop Run".into(), target.run_id.unwrap_or_default()),
+            ]);
         }
+        item
     }
 }
 impl HttpReiClient {
@@ -151,6 +176,30 @@ impl HttpReiClient {
             WorkspaceOperation::GoalVerify { project_id, id } => (project_id, id, "verify", None),
             WorkspaceOperation::GoalRun { project_id, id } => (project_id, id, "run", None),
             WorkspaceOperation::GoalCancel { project_id, id } => (project_id, id, "cancel", None),
+            WorkspaceOperation::GoalCancelAt {
+                project_id,
+                id,
+                request_id,
+                generation,
+                run_id,
+            } => (
+                project_id,
+                id,
+                "cancel",
+                Some(
+                    serde_json::json!({"requestId":request_id,"generation":generation,"runId":run_id}),
+                ),
+            ),
+            WorkspaceOperation::GoalStopStatus {
+                project_id,
+                id,
+                request_id,
+            } => (
+                project_id,
+                id,
+                "stop-status",
+                Some(serde_json::json!({"requestId":request_id})),
+            ),
             WorkspaceOperation::GoalReconcile {
                 project_id,
                 id,
@@ -199,20 +248,31 @@ impl HttpReiClient {
             ));
             return Ok(result("Goal history", vec![item]));
         }
+        let status_request = if action == "stop-status" {
+            Some(
+                body.as_ref()
+                    .and_then(|body| body["requestId"].as_str())
+                    .ok_or(AppError::InvalidInput)?,
+            )
+        } else {
+            None
+        };
         let mut request = self.request(
-            if action.is_empty() {
+            if action.is_empty() || status_request.is_some() {
                 Method::GET
             } else {
                 Method::POST
             },
-            &if action.is_empty() {
+            &if let Some(request) = status_request {
+                format!("{base}/stops/{request}")
+            } else if action.is_empty() {
                 base
             } else {
                 format!("{base}/{action}")
             },
             true,
         )?;
-        if let Some(body) = &body {
+        if let Some(body) = body.as_ref().filter(|_| status_request.is_none()) {
             request = request.json(body);
         }
         if action == "verify" {
@@ -227,11 +287,61 @@ impl HttpReiClient {
                 .push(("Verification".into(), inspection.verification.reason));
             return Ok(result("Goal verification", vec![item]));
         }
+        if action == "cancel" || status_request.is_some() {
+            let response: serde_json::Value = Self::json(request, Operation::Resource).await?;
+            if let Some(stop) = response
+                .get("stop")
+                .or_else(|| status_request.is_some().then_some(&response))
+            {
+                let stop: StopReceipt =
+                    serde_json::from_value(stop.clone()).map_err(|_| AppError::InvalidResponse)?;
+                if let Some(expected) = body.as_ref().and_then(|body| body["requestId"].as_str()) {
+                    if stop.request_id.to_string() != expected {
+                        return Err(AppError::InvalidResponse);
+                    }
+                }
+                let mut item = if response.get("id").is_some() {
+                    let goal: Goal =
+                        serde_json::from_value(response).map_err(|_| AppError::InvalidResponse)?;
+                    goal.validate(&project, Some(&id))?;
+                    goal.item()
+                } else {
+                    WorkspaceItem {
+                        id: Some(id),
+                        title: "Goal stop".into(),
+                        fields: vec![("Project".into(), project)],
+                    }
+                };
+                item.fields.extend([
+                    ("Stop request".into(), stop.request_id.to_string()),
+                    ("Stop acceptance".into(), stop.acceptance),
+                    (
+                        "Saved Goal state".into(),
+                        stop.saved_goal_state.unwrap_or_default(),
+                    ),
+                    (
+                        "Stop result".into(),
+                        stop.request_result.unwrap_or_else(|| "PENDING".into()),
+                    ),
+                    ("Original Run state".into(), stop.run_state),
+                    ("External state".into(), stop.external_state),
+                    (
+                        "Stop diagnostic".into(),
+                        stop.diagnostic.unwrap_or_default(),
+                    ),
+                ]);
+                return Ok(result("Goal stop", vec![item]));
+            }
+            let goal: Goal =
+                serde_json::from_value(response).map_err(|_| AppError::InvalidResponse)?;
+            goal.validate(&project, Some(&id))?;
+            if goal.status != "CANCELLED" {
+                return Err(AppError::InvalidResponse);
+            }
+            return Ok(result("Goal", vec![goal.item()]));
+        }
         let goal: Goal = Self::json(request, Operation::Resource).await?;
         goal.validate(&project, Some(&id))?;
-        if action == "cancel" && goal.status != "CANCELLED" {
-            return Err(AppError::InvalidResponse);
-        }
         if action == "reconcile" {
             let expected = body
                 .as_ref()

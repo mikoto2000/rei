@@ -7,9 +7,11 @@ import dev.mikoto2000.rei.goal.GoalLoopService;
 import dev.mikoto2000.rei.goal.GoalRepository;
 import dev.mikoto2000.rei.goal.GoalWaitRepository;
 import dev.mikoto2000.rei.goal.GoalWaitService;
+import dev.mikoto2000.rei.goalstop.GoalStop;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
@@ -32,6 +34,8 @@ import org.springframework.web.bind.annotation.RestController;
 public class GoalController {
   /** 保存と検索の窓口。 */
   private final GoalRepository repository;
+
+  private final GoalLoopService loop;
 
   /** 繰り返し。 */
   private final BiFunction<String, String, GoalCompletionProgress> readProgress;
@@ -64,8 +68,12 @@ public class GoalController {
   private record Creation(CreateRequest request, int runs, int calls) {}
 
   /** 指定された値や利用先を使って、GoalControllerを初期化する。 */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "HTTP and Shell use the same injected Goal service.")
   public GoalController(GoalRepository repository, GoalLoopService loop) {
     this.repository = repository;
+    this.loop = loop;
     this.readProgress = (project, id) -> loop.progress(project, id);
     this.readStages = (project, id) -> loop.stageProgress(project, id);
     this.verifyGoal = (project, id) -> loop.verify(project, id);
@@ -199,9 +207,17 @@ public class GoalController {
   }
 
   /** 利用者が対象の情報を確認できるように表示する。 */
-  @GetMapping("/{id}")
-  public GoalRepository.Goal show(@PathVariable String projectId, @PathVariable String id) {
+  public GoalRepository.Goal show(String projectId, String id) {
     return repository.get(projectId, id);
+  }
+
+  public record GoalDetails<T>(
+      @com.fasterxml.jackson.annotation.JsonUnwrapped T goal, GoalStop.Target stopTarget) {}
+
+  @GetMapping("/{id}")
+  public GoalDetails<GoalRepository.Goal> details(
+      @PathVariable String projectId, @PathVariable String id) {
+    return repository.inspectStopTarget(projectId, id, GoalDetails::new);
   }
 
   /** Web APIによる操作で用いる進捗を返す。 */
@@ -319,15 +335,76 @@ public class GoalController {
   }
 
   /** Web APIによる操作の操作を実行する。 */
-  @PostMapping("/{id}/run")
-  public GoalRepository.Goal run(@PathVariable String projectId, @PathVariable String id) {
+  public GoalRepository.Goal run(String projectId, String id) {
     return control(() -> runGoal.apply(projectId, id));
   }
 
+  @PostMapping("/{id}/run")
+  public GoalDetails<GoalRepository.Goal> runDetails(
+      @PathVariable String projectId, @PathVariable String id) {
+    run(projectId, id);
+    return details(projectId, id);
+  }
+
   /** 対象の実行をキャンセルする。 */
-  @PostMapping("/{id}/cancel")
-  public GoalRepository.Goal cancel(@PathVariable String projectId, @PathVariable String id) {
+  public GoalRepository.Goal cancel(String projectId, String id) {
     return control(() -> cancelGoal.apply(projectId, id));
+  }
+
+  public record StopInput(UUID requestId, Long generation, String runId)
+      implements StrictApiRequest {}
+
+  public record StopResponse<T>(
+      @com.fasterxml.jackson.annotation.JsonUnwrapped T goal, GoalStop.Result stop) {}
+
+  /** Cancel or replay the same request against its observed execution generation. */
+  @PostMapping("/{id}/cancel")
+  public org.springframework.http.ResponseEntity<StopResponse<GoalRepository.Goal>> requestStop(
+      @PathVariable String projectId,
+      @PathVariable String id,
+      @RequestBody(required = false) StopInput input) {
+    boolean first =
+        input == null
+            || (input.requestId() == null && input.generation() == null && input.runId() == null);
+    if (!first
+        && (input.requestId() == null || input.generation() == null || input.generation() < 0))
+      throw new IllegalArgumentException("Stop request ID and observed generation required");
+    var stop =
+        control(() ->
+            loop.requestStop(
+                projectId,
+                id,
+                first ? UUID.randomUUID() : input.requestId(),
+                first ? null : new GoalStop.Target(input.generation(), input.runId())));
+    // The receipt supplies the stop outcome even if a fresh full Goal read is unavailable.
+    GoalRepository.Goal goal = null;
+    if (stop.savedGoalState() != null) {
+      try {
+        goal = repository.get(projectId, id);
+      } catch (org.springframework.dao.DataAccessException unavailable) {
+        // Keep the confirmed receipt in the response.
+      }
+    }
+    var body = new StopResponse<>(goal, stop);
+    return switch (stop.acceptance()) {
+      case "REJECTED" -> org.springframework.http.ResponseEntity.status(409).body(body);
+      case "UNCONFIRMED" -> org.springframework.http.ResponseEntity.status(202).body(body);
+      default ->
+          stop.requestResult() == null
+              ? org.springframework.http.ResponseEntity.status(202).body(body)
+              : org.springframework.http.ResponseEntity.ok(body);
+    };
+  }
+
+  @GetMapping("/{id}/stop-target")
+  public GoalStop.Target stopTarget(@PathVariable String projectId, @PathVariable String id) {
+    return repository.stopTarget(projectId, id);
+  }
+
+  @GetMapping("/{id}/stops/{requestId}")
+  public GoalStop.Result stopStatus(
+      @PathVariable String projectId, @PathVariable String id, @PathVariable UUID requestId) {
+    return control(() -> loop.stopStatus(projectId, id, requestId));
   }
 
   /**

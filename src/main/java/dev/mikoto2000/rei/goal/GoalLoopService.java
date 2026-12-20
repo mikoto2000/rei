@@ -3,6 +3,9 @@ package dev.mikoto2000.rei.goal;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.ChatExecutionResult;
 import dev.mikoto2000.rei.core.policy.ToolPermissionProperties;
+import dev.mikoto2000.rei.goalstop.GoalStop;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -44,8 +47,28 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
     /** 対象の実行をキャンセルする。 */
     default void cancel(GoalRepository.Goal goal) {}
 
+    default void cancel(GoalRepository.Goal goal, String run) {
+      if (!Objects.equals(run, goal.currentRunId()))
+        throw new IllegalStateException("Goal Run changed");
+      cancel(goal);
+    }
+
+    default boolean requestRunStop(GoalRepository.Goal goal, String run) {
+      cancel(goal, run);
+      return stopReady(goal, run);
+    }
+
     /** 目標の達成管理において、入力先Flightかどうかを判定する。 */
     default boolean isInFlight(GoalRepository.Goal goal) {
+      return true;
+    }
+
+    /** The registered Run observation is independent of the Goal's saved state. */
+    default String stopRunState(String project, String session, String run) {
+      return "UNKNOWN";
+    }
+
+    default boolean stopReady(GoalRepository.Goal goal, String run) {
       return true;
     }
   }
@@ -357,16 +380,18 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
   /** 現在の状態と記録を照合し、差異に応じて管理状態を整える。 */
   public synchronized GoalRepository.Goal reconcile(
       String project, String id, String expectedRunId) {
+    var target = goals.stopTarget(project, id);
     var goal = goals.get(project, id);
     gateway.validate(goal);
     if (gateway.isInFlight(goal))
       throw new IllegalStateException(
           "Goal Run is queued or executing; stop it through the normal Run controls");
-    if (java.util.Objects.equals(goal.currentRunId(), expectedRunId)
-        && goal.status().equals("RUNNING")) goals.delegations().close(goal);
+    if ((Objects.equals(goal.currentRunId(), expectedRunId) && goal.status().equals("RUNNING"))
+        || (Objects.equals(target.runId(), expectedRunId)
+            && goals.pendingStopId(project, id, target) != null)) goals.delegations().close(goal);
     var result =
-        goals.atomic(() -> {
-          var reconciled = goals.reconcile(project, id, expectedRunId);
+        goals.stopWrite(() -> {
+          var reconciled = goals.reconcile(project, id, expectedRunId, target.generation());
           if (stages != null) stages.reconcile(reconciled, expectedRunId);
           return reconciled;
         });
@@ -376,35 +401,164 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
 
   /** 対象の実行をキャンセルする。 */
   public GoalRepository.Goal cancel(String project, String id) {
-    var before = goals.get(project, id);
-    goals.delegations().close(before);
-    var goal =
-        goals.atomic(() -> {
-          var cancelled = goals.cancel(project, id);
-          if (stages != null) stages.cancelled(cancelled);
-          return cancelled;
-        });
-    if (before.status().equals("RUNNING")) gateway.cancel(goal);
-    events.publish(goal);
-    return goal;
+    return requireCancelled(project, id, requestStop(project, id, UUID.randomUUID(), null));
   }
 
   /** 対象の実行をキャンセルする。 */
   public GoalRepository.Goal cancel(
       String project, String id, String expectedRun, long expectedAttempts) {
-    var before = goals.get(project, id);
-    if (before.attempts() == expectedAttempts
-        && java.util.Objects.equals(expectedRun, before.currentRunId()))
+    var target = goals.stopTarget(project, id, expectedRun, expectedAttempts);
+    return requireCancelled(project, id, requestStop(project, id, UUID.randomUUID(), target));
+  }
+
+  private GoalRepository.Goal requireCancelled(String project, String id, GoalStop.Result result) {
+    if ("CANCELLED".equals(result.requestResult())) return goals.get(project, id);
+    if ("REJECTED".equals(result.acceptance()))
+      throw new IllegalStateException("Goal stop rejected: " + result.requestId());
+    throw new IllegalStateException("Goal stop pending: " + result.requestId());
+  }
+
+  public GoalStop.Result requestStop(
+      String project, String id, UUID requestId, GoalStop.Target expected) {
+    String request = requestId.toString();
+    GoalRepository.Goal before;
+    GoalRepository.StopRequest saved;
+    try {
+      if (expected == null) expected = goals.stopTarget(project, id);
+      before = goals.get(project, id);
+      gateway.validate(before);
+      saved = goals.acceptStop(project, id, request, expected);
+    } catch (RuntimeException failure) {
+      GoalRepository.propagateUnlessStopBusy(failure);
+      return readStopAfterBusy(project, id, request, expected);
+    }
+    if (saved == null) return rejectedStop(request, expected, before.status());
+    if (!saved.inserted()) {
+      if (saved.result() == null
+          && (saved.runId() == null
+              || java.util.Set.of("CANCELLED", "FAILED", "COMPLETED", "FINISHED")
+                  .contains(observedRun(project, saved)))
+          && stopReady(before, saved)) {
+        try {
+          return finishStop(project, id, requestId, saved);
+        } catch (IllegalStateException incomplete) {
+          return stopResult(project, saved, "stop_evidence_unconfirmed");
+        } catch (RuntimeException failure) {
+          GoalRepository.propagateUnlessStopBusy(failure);
+          return readStopAfterBusy(project, id, request, expected);
+        }
+      }
+      return stopResult(project, saved, null);
+    }
+
+    // Only the transaction that inserted the request may send notifications. A replay can observe
+    // the receipt even if this process stops between insertion, closure and the final commit.
+    try {
       goals.delegations().close(before);
-    var goal =
-        goals.atomic(() -> {
-          var cancelled = goals.cancel(project, id, expectedRun, expectedAttempts);
-          if (stages != null) stages.cancelled(cancelled);
-          return cancelled;
-        });
-    if (before.status().equals("RUNNING")) gateway.cancel(goal);
-    events.publish(goal);
-    return goal;
+      if (saved.runId() != null && !gateway.requestRunStop(before, saved.runId()))
+        return stopResult(project, saved, "run_stop_unconfirmed");
+    } catch (RuntimeException failure) {
+      return stopResult(project, saved, "stop_evidence_unconfirmed");
+    }
+    try {
+      return finishStop(project, id, requestId, saved);
+    } catch (RuntimeException failure) {
+      GoalRepository.propagateUnlessStopBusy(failure);
+      return readStopAfterBusy(project, id, request, expected);
+    }
+  }
+
+  private boolean stopReady(GoalRepository.Goal goal, GoalRepository.StopRequest saved) {
+    return saved.runId() == null || gateway.stopReady(goal, saved.runId());
+  }
+
+  private GoalStop.Result finishStop(
+      String project, String id, UUID requestId, GoalRepository.StopRequest saved) {
+    var cancelled =
+        goals.finishStop(
+            project,
+            id,
+            saved,
+            goal -> {
+              if (stages != null) stages.cancelled(goal);
+            });
+    if (cancelled == null) return stopStatus(project, id, requestId);
+    events.publish(cancelled);
+    return stopResult(
+        project,
+        new GoalRepository.StopRequest(
+            saved.id(),
+            saved.generation(),
+            saved.session(),
+            saved.runId(),
+            "CANCELLED",
+            cancelled.status(),
+            false),
+        null);
+  }
+
+  public GoalStop.Result stopStatus(String project, String id, UUID requestId) {
+    try {
+      var goal = goals.get(project, id);
+      gateway.validate(goal);
+      var saved = goals.stopRequest(project, id, requestId.toString());
+      if (saved != null) return stopResult(project, saved, null);
+      return unconfirmed(requestId.toString(), null, goal.status(), "receipt_unavailable");
+    } catch (RuntimeException failure) {
+      GoalRepository.propagateUnlessStopBusy(failure);
+      return unconfirmed(requestId.toString(), null, null, "database_busy");
+    }
+  }
+
+  private GoalStop.Result readStopAfterBusy(
+      String project, String id, String request, GoalStop.Target expected) {
+    var observed = stopStatus(project, id, UUID.fromString(request));
+    if ("ACCEPTED".equals(observed.acceptance()))
+      return expected == null || expected.equals(observed.target())
+          ? observed
+          : rejectedStop(request, expected, observed.savedGoalState());
+    return unconfirmed(request, expected, observed.savedGoalState(), "database_busy");
+  }
+
+  private static GoalStop.Result rejectedStop(
+      String request, GoalStop.Target target, String goalState) {
+    return new GoalStop.Result(
+        request,
+        target,
+        "REJECTED",
+        goalState,
+        null,
+        "UNKNOWN",
+        "UNKNOWN",
+        "goal_or_request_changed");
+  }
+
+  private static GoalStop.Result unconfirmed(
+      String request, GoalStop.Target target, String goalState, String diagnostic) {
+    return new GoalStop.Result(
+        request, target, "UNCONFIRMED", goalState, null, "UNKNOWN", "UNKNOWN", diagnostic);
+  }
+
+  private String observedRun(String project, GoalRepository.StopRequest saved) {
+    if (saved.runId() == null) return "NO_RUN";
+    try {
+      return gateway.stopRunState(project, saved.session(), saved.runId());
+    } catch (RuntimeException unavailable) {
+      return "UNKNOWN";
+    }
+  }
+
+  private GoalStop.Result stopResult(
+      String project, GoalRepository.StopRequest saved, String diagnostic) {
+    return new GoalStop.Result(
+        saved.id(),
+        new GoalStop.Target(saved.generation(), saved.runId()),
+        "ACCEPTED",
+        saved.goalState(),
+        saved.result(),
+        observedRun(project, saved),
+        "UNKNOWN",
+        diagnostic == null && saved.result() == null ? "reconciliation_required" : diagnostic);
   }
 
   /** 目標の達成管理に関する次を処理する。 */
@@ -477,11 +631,29 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
                 java.nio.file.Path.of(goal.projectRoot()),
                 goal.projectId(),
                 AgentRunContext.RequestSource.WEB));
-      gateway.dispatch(claim, run, outcome -> completed(claim, run, outcome));
+      gateway.dispatch(
+          claim,
+          run,
+          outcome -> {
+            try {
+              completed(claim, run, outcome);
+            } catch (RuntimeException failure) {
+              GoalRepository.propagateUnlessStopBusy(failure);
+              // A persistence failure is not a second Run outcome. Preserve the saved state for
+              // explicit reconciliation instead of allowing the gateway to deliver a failed
+              // outcome.
+              stopContention(claim);
+            }
+          });
     } catch (RuntimeException error) {
-      if (goals.active(claim, run)) {
-        recordAttempt(claim, run, "FAILED", "admission_failed");
-        stop(claim, "FAILED", "admission_failed");
+      if (GoalRepository.stopBusy(error)) stopContention(claim);
+      else {
+        try {
+          stopAttempt(claim, run, "FAILED", "FAILED", "admission_failed");
+        } catch (RuntimeException failure) {
+          GoalRepository.propagateUnlessStopBusy(failure);
+          stopContention(claim);
+        }
       }
     }
   }
@@ -492,15 +664,13 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
     var result = outcome.result();
     if (result.status() == ChatExecutionResult.Status.CANCELLED
         || Thread.currentThread().isInterrupted()) {
-      recordAttempt(claim, run, "CANCELLED", "run_cancelled");
-      stop(claim, "PAUSED", "run_cancelled");
+      stopAttempt(claim, run, "CANCELLED", "PAUSED", "run_cancelled");
       return;
     }
     var current = goals.get(claim.goal().projectId(), claim.goal().id());
     if (goals.delegations().pending(current.id())
         && !"permission_required".equals(outcome.stopReason())) {
-      recordAttempt(claim, run, "BLOCKED", "delegation_reconciliation_required");
-      stop(claim, "BLOCKED", "delegation_reconciliation_required");
+      stopAttempt(claim, run, "BLOCKED", "BLOCKED", "delegation_reconciliation_required");
       return;
     }
     if (current.maxTotalTokens() > 0
@@ -511,8 +681,7 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
           current.pendingLlmCalls() > 0 || current.tokenUsageUnknown()
               ? "token_usage_unknown"
               : "token_budget_exhausted";
-      recordAttempt(claim, run, "BLOCKED", reason);
-      stop(claim, "BLOCKED", reason);
+      stopAttempt(claim, run, "BLOCKED", "BLOCKED", reason);
       return;
     }
     boolean controlledBudgetEnd =
@@ -523,8 +692,7 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
       if (goals.tokenExhausted(claim)) {
         var goal = goals.get(claim.goal().projectId(), claim.goal().id());
         String reason = goal.tokenUsageUnknown() ? "token_usage_unknown" : "token_budget_exhausted";
-        recordAttempt(claim, run, "BLOCKED", reason);
-        stop(claim, "BLOCKED", reason);
+        stopAttempt(claim, run, "BLOCKED", "BLOCKED", reason);
         return;
       }
       String state =
@@ -534,15 +702,13 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
             default -> goals.remainingLlm(claim) == 0 ? "BLOCKED" : "FAILED";
           };
       String reason = outcome.stopReason().isBlank() ? "execution_stopped" : outcome.stopReason();
-      recordAttempt(claim, run, state, reason);
-      stop(claim, state, reason);
+      stopAttempt(claim, run, state, state, reason);
       return;
     }
     try {
       gateway.validate(claim.goal());
     } catch (RuntimeException error) {
-      recordAttempt(claim, run, "BLOCKED", "owner_unavailable");
-      stop(claim, "BLOCKED", "owner_unavailable");
+      stopAttempt(claim, run, "BLOCKED", "BLOCKED", "owner_unavailable");
       return;
     }
     if (!goals.completionPhase(claim, "VERIFYING")) return;
@@ -585,20 +751,18 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
     var verification = verifyGoal.apply(verifiedGoal);
     // Final Goal repair Runs have no Stage Attempt, but must preserve every Stage contract too.
     if (stageManagement != null && !stageManagement.allVerified(verifiedGoal)) {
-      recordAttempt(claim, run, "UNVERIFIED", "stage_evidence_stale");
-      stop(claim, "BLOCKED", "stage_evidence_stale");
+      stopAttempt(claim, run, "UNVERIFIED", "BLOCKED", "stage_evidence_stale");
       return;
     }
-    recordAttempt(
-        claim, run, verification.satisfied() ? "VERIFIED" : "UNVERIFIED", verification.reason());
     if (verification.satisfied()) {
-      stop(claim, "COMPLETED", verification.reason());
+      stopAttempt(claim, run, "VERIFIED", "COMPLETED", verification.reason());
       return;
     }
     if (!GoalRepairDiagnosis.of(verification.reason()).repairable()) {
-      stop(claim, "BLOCKED", verification.reason());
+      stopAttempt(claim, run, "UNVERIFIED", "BLOCKED", verification.reason());
       return;
     }
+    recordAttempt(claim, run, "UNVERIFIED", verification.reason());
     if (controlledBudgetEnd && !outcome.stopReason().equals("repair_reserve_reached")) {
       stop(claim, "BLOCKED", "budget_exhausted");
       return;
@@ -612,6 +776,28 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
       goals.delegations().close(claim.goal());
       events.publish(goals.stop(claim, state, reason));
     }
+  }
+
+  private void stopAttempt(
+      GoalRepository.Claim claim, String run, String attemptState, String state, String reason) {
+    if (!goals.active(claim, run)) return;
+    goals.delegations().close(claim.goal());
+    events.publish(
+        goals.stop(
+            claim,
+            state,
+            reason,
+            () -> {
+              if (stages != null) stages.interrupted(claim, run, reason);
+              goals.recordAttempt(claim, run, attemptState, reason);
+            }));
+  }
+
+  private void stopContention(GoalRepository.Claim claim) {
+    org.slf4j.LoggerFactory.getLogger(GoalLoopService.class)
+        .warn(
+            "Goal {} outcome persistence busy; inspect saved state before resuming",
+            claim.goal().id());
   }
 
   /** 後から経緯や使用量を確認できるよう、試行を記録する。 */
@@ -658,12 +844,8 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
   }
 
   @Override
-  public synchronized void stop(String project, String id, boolean cancel) {
-    var goal = goals.get(project, id);
-    gateway.validate(goal);
-    if (cancel && !java.util.Set.of("COMPLETED", "CANCELLED").contains(goal.status()))
-      cancel(project, id);
-    else gateway.cancel(goal);
+  public void stop(String project, String id, boolean cancel) {
+    stopRun(project, id, cancel);
   }
 
   @Override
@@ -677,9 +859,28 @@ public class GoalLoopService implements dev.mikoto2000.rei.secretary.SecretaryGo
   }
 
   @Override
-  public synchronized String stopRun(String project, String id, boolean cancel) {
+  public String stopRun(String project, String id, boolean cancel) {
+    var target = goals.stopTarget(project, id);
     var before = goals.get(project, id);
-    stop(project, id, cancel);
-    return before.currentRunId();
+    gateway.validate(before);
+    if (cancel && !java.util.Set.of("COMPLETED", "CANCELLED").contains(before.status())) {
+      var result = requestStop(project, id, UUID.randomUUID(), target);
+      if (!"ACCEPTED".equals(result.acceptance()))
+        throw new IllegalStateException("Goal stop unconfirmed: " + result.requestId());
+    } else if (target.runId() != null) gateway.cancel(before, target.runId());
+    return target.runId();
+  }
+
+  @Override
+  public boolean stopConfirmed(String project, String id, String run) {
+    var target = goals.stopTarget(project, id);
+    var goal = goals.get(project, id);
+    gateway.validate(goal);
+    if ("CANCELLED".equals(goal.status())) return Objects.equals(run, goal.currentRunId());
+    if (!Objects.equals(run, target.runId())) return false;
+    var request = goals.pendingStopId(project, id, target);
+    return request != null
+        && "CANCELLED"
+            .equals(requestStop(project, id, UUID.fromString(request), target).requestResult());
   }
 }

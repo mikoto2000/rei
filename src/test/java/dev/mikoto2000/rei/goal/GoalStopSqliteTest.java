@@ -1,0 +1,310 @@
+package dev.mikoto2000.rei.goal;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import dev.mikoto2000.rei.core.chat.AgentRunContext;
+import dev.mikoto2000.rei.core.policy.ToolPermissionProperties;
+import dev.mikoto2000.rei.goalstop.GoalStop;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Clock;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+/** File-backed SQLite with a competing commit at the Goal writer boundary. */
+@Tag("integration")
+class GoalStopSqliteTest {
+  @TempDir Path directory;
+  private DriverManagerDataSource second;
+  private GoalRepository goals;
+  private final AtomicBoolean compete = new AtomicBoolean();
+  private final AtomicBoolean loseCommit = new AtomicBoolean();
+
+  @BeforeEach
+  void setup() throws SQLException {
+    String url = "jdbc:sqlite:" + directory.resolve("goals.db");
+    second = new DriverManagerDataSource(url);
+    try (var connection = second.getConnection();
+        var sql = connection.createStatement()) {
+      try (var mode = sql.executeQuery("PRAGMA journal_mode=WAL")) {
+        assertTrue(mode.next());
+        assertEquals("wal", mode.getString(1));
+      }
+      sql.execute("CREATE TABLE scheduler_tick(tick INTEGER)");
+    }
+    goals =
+        new GoalRepository(
+            new DriverManagerDataSource(url) {
+              @Override
+              public Connection getConnection() throws SQLException {
+                var actual = super.getConnection();
+                var finalizing = new AtomicBoolean();
+                return (Connection)
+                    Proxy.newProxyInstance(
+                        Connection.class.getClassLoader(),
+                        new Class<?>[] {Connection.class},
+                        (proxy, method, args) -> {
+                          if (method.getName().equals("prepareStatement")
+                              && (((String) args[0]).startsWith("UPDATE agent_goals SET")
+                                  || ((String) args[0]).startsWith("INSERT INTO agent_goal_stops"))
+                              && compete.compareAndSet(true, false)) {
+                            try (var peer = second.getConnection();
+                                var writer = peer.createStatement()) {
+                              writer.executeUpdate("INSERT INTO scheduler_tick VALUES(1)");
+                            }
+                          }
+                          if (method.getName().equals("prepareStatement")
+                              && ((String) args[0])
+                                  .startsWith("UPDATE agent_goal_stops SET result='CANCELLED'"))
+                            finalizing.set(true);
+                          try {
+                            var result = method.invoke(actual, args);
+                            if (method.getName().equals("commit")
+                                && finalizing.get()
+                                && loseCommit.compareAndSet(true, false))
+                              throw new org.sqlite.SQLiteException(
+                                  "synthetic lost commit response",
+                                  org.sqlite.SQLiteErrorCode.SQLITE_BUSY);
+                            return result;
+                          } catch (InvocationTargetException failure) {
+                            throw failure.getCause();
+                          }
+                        });
+              }
+            },
+            Clock.systemUTC());
+  }
+
+  private GoalRepository.Goal create() {
+    return goals.create(
+        new AgentRunContext("source", "session", directory, "project"),
+        "Synthetic output",
+        "out.txt",
+        "a".repeat(64),
+        3,
+        3);
+  }
+
+  private GoalLoopService loop(GoalRepository repository, GoalLoopService.Gateway gateway) {
+    return new GoalLoopService(
+        repository,
+        new FileGoalVerifier(),
+        gateway,
+        new ToolPermissionProperties(true, null, null, null),
+        new GoalEvents(event -> {}, Clock.systemUTC()));
+  }
+
+  @Test
+  void claimedStopSurvivesCompetingCommit() {
+    var goal = create();
+    var claim = goals.claim("project", goal.id());
+    compete.set(true);
+    assertEquals("BLOCKED", goals.stop(claim, "BLOCKED", "synthetic_stop").status());
+    assertFalse(compete.get());
+    assertEquals("BLOCKED", goals.get("project", goal.id()).status());
+  }
+
+  @Test
+  void productCancelSurvivesCompetingCommit() {
+    var goal = create();
+    var loop = loop(goals, (claim, run, done) -> {});
+    loop.run("project", goal.id());
+    compete.set(true);
+    assertEquals("CANCELLED", loop.cancel("project", goal.id()).status());
+    assertFalse(compete.get());
+    assertEquals("CANCELLED", goals.attempts("project", goal.id()).getFirst().status());
+  }
+
+  @Test
+  void originalRunCancellationCommitsAttemptAndGoalDespitePeerWriteAndInterrupt() {
+    var goal = create();
+    var gateway = new SyntheticGateway();
+    var loop = loop(goals, gateway);
+    loop.run("project", goal.id());
+    compete.set(true);
+    Thread.currentThread().interrupt();
+    try {
+      gateway.callback.accept(
+          new GoalLoopService.Outcome(
+              dev.mikoto2000.rei.core.chat.ChatExecutionResult.cancelled()));
+      assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
+    assertFalse(compete.get());
+    assertEquals("PAUSED", goals.get("project", goal.id()).status());
+    assertEquals("CANCELLED", goals.attempts("project", goal.id()).getFirst().status());
+    assertEquals(1, gateway.dispatches.get());
+    assertEquals(0, gateway.notifications.get());
+  }
+
+  private static final class SyntheticGateway implements GoalLoopService.Gateway {
+    private final AtomicInteger dispatches = new AtomicInteger();
+    private final AtomicInteger notifications = new AtomicInteger();
+    private final AtomicBoolean ended = new AtomicBoolean();
+    private Consumer<GoalLoopService.Outcome> callback;
+    private GoalRepository.Claim claim;
+
+    @Override
+    public void dispatch(
+        GoalRepository.Claim claim, String run, Consumer<GoalLoopService.Outcome> done) {
+      dispatches.incrementAndGet();
+      callback = done;
+      this.claim = claim;
+    }
+
+    @Override
+    public void cancel(GoalRepository.Goal goal) {
+      notifications.incrementAndGet();
+    }
+
+    @Override
+    public String stopRunState(String project, String session, String run) {
+      return ended.get() ? "CANCELLED" : "RUNNING";
+    }
+
+    @Override
+    public boolean stopReady(GoalRepository.Goal goal, String run) {
+      return ended.get();
+    }
+
+    @Override
+    public boolean isInFlight(GoalRepository.Goal goal) {
+      return !ended.get();
+    }
+  }
+
+  @Test
+  void busyBeforeAcceptanceIsQueryableAndSameRequestCanBeSubmittedAfterRelease() throws Exception {
+    var goal = create();
+    var gateway = new SyntheticGateway();
+    var loop = loop(goals, gateway);
+    var target = goals.stopTarget("project", goal.id());
+    var request = UUID.randomUUID();
+    try (var peer = second.getConnection();
+        var writer = peer.createStatement()) {
+      writer.execute("BEGIN IMMEDIATE");
+      try {
+        var result = loop.requestStop("project", goal.id(), request, target);
+        assertEquals("UNCONFIRMED", result.acceptance());
+        assertEquals("READY", result.savedGoalState());
+        assertNull(result.requestResult());
+        assertEquals("UNCONFIRMED", loop.stopStatus("project", goal.id(), request).acceptance());
+      } finally {
+        writer.execute("ROLLBACK");
+      }
+    }
+    assertEquals(
+        "CANCELLED", loop.requestStop("project", goal.id(), request, target).requestResult());
+    assertEquals(0, gateway.dispatches.get());
+    assertEquals(0, gateway.notifications.get());
+    var another =
+        goals.create(
+            new AgentRunContext("other", "other-session", directory, "other-project"),
+            "Different owner",
+            "out.txt",
+            "b".repeat(64),
+            3,
+            3);
+    assertEquals(
+        "REJECTED", loop.requestStop("other-project", another.id(), request, target).acceptance());
+    assertEquals("READY", goals.get("other-project", another.id()).status());
+  }
+
+  @Test
+  void pendingStopSurvivesReopeningAndConcurrentResendsCannotSendAgain() throws Exception {
+    var goal = create();
+    var other = create();
+    var gateway = new SyntheticGateway();
+    var loop = loop(goals, gateway);
+    loop.run("project", goal.id());
+    var target = goals.stopTarget("project", goal.id());
+    var request = UUID.randomUUID();
+    try (var workers = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+      var start = new java.util.concurrent.CountDownLatch(1);
+      java.util.concurrent.Callable<GoalStop.Result> submit =
+          () -> {
+            start.await();
+            return loop.requestStop("project", goal.id(), request, target);
+          };
+      var first = workers.submit(submit);
+      var duplicate = workers.submit(submit);
+      start.countDown();
+      for (var response : java.util.List.of(first.get(), duplicate.get())) {
+        assertEquals("ACCEPTED", response.acceptance());
+        assertEquals("RUNNING", response.savedGoalState());
+        assertNull(response.requestResult());
+        assertEquals("RUNNING", response.runState());
+        assertEquals("UNKNOWN", response.externalState());
+      }
+    }
+    assertThrows(RuntimeException.class, () -> goals.claim("project", other.id()));
+    assertFalse(goals.reserveLlm(gateway.claim, target.runId()));
+    gateway.callback.accept(
+        new GoalLoopService.Outcome(
+            dev.mikoto2000.rei.core.chat.ChatExecutionResult.failed("late synthetic response")));
+    var reopened = new GoalRepository(second, Clock.systemUTC());
+    var restarted = loop(reopened, gateway);
+    assertNull(restarted.stopStatus("project", goal.id(), request).requestResult());
+    assertThrows(
+        IllegalArgumentException.class, () -> restarted.stopStatus("other", goal.id(), request));
+    gateway.ended.set(true);
+    assertEquals(
+        "CANCELLED", restarted.requestStop("project", goal.id(), request, target).requestResult());
+    assertEquals("CANCELLED", restarted.stopStatus("project", goal.id(), request).requestResult());
+    assertEquals("RUNNING", reopened.claim("project", other.id()).goal().status());
+    assertEquals(1, gateway.dispatches.get());
+    assertEquals(1, gateway.notifications.get());
+    assertEquals(
+        1L,
+        reopened.history("project", goal.id()).stream()
+            .filter(entry -> entry.status().equals("CANCELLED"))
+            .count());
+  }
+
+  @Test
+  void oldGenerationWithoutRunCannotStopNewClaim() {
+    var goal = create();
+    var first = goals.claim("project", goal.id());
+    var stale = goals.stopTarget("project", goal.id());
+    goals.stop(first, "PAUSED", "synthetic_stop");
+    var next = goals.claim("project", goal.id());
+    var gateway = new SyntheticGateway();
+    var result = loop(goals, gateway).requestStop("project", goal.id(), UUID.randomUUID(), stale);
+    assertEquals("REJECTED", result.acceptance());
+    assertTrue(goals.active(next));
+    assertEquals(0, gateway.notifications.get());
+  }
+
+  @Test
+  void lostFinalCommitResponseIsResolvedFromReceiptWithoutRepeatingHistory() {
+    var goal = create();
+    var loop = loop(goals, (claim, run, done) -> {});
+    var request = UUID.randomUUID();
+    var target = goals.stopTarget("project", goal.id());
+    loseCommit.set(true);
+    assertEquals(
+        "CANCELLED", loop.requestStop("project", goal.id(), request, target).requestResult());
+    assertFalse(loseCommit.get());
+    assertEquals("CANCELLED", loop.stopStatus("project", goal.id(), request).requestResult());
+    assertEquals(
+        1L,
+        goals.history("project", goal.id()).stream()
+            .filter(entry -> entry.status().equals("CANCELLED"))
+            .count());
+  }
+}

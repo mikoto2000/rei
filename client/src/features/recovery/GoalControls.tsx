@@ -131,15 +131,26 @@ export function GoalControls({
       }
     }
   };
-  const act = async (action: Action | "track") => {
+  const act = async (action: Action | "track" | "stopStatus") => {
     if (!serverId || busy.current || !visible || !selected) return;
-    if (action !== "track" && confirmation?.action !== action) return;
+    if (
+      action !== "track" &&
+      action !== "stopStatus" &&
+      confirmation?.action !== action
+    )
+      return;
     if (action === "goalReconcile" && !ack) return;
     busy.current = true;
     setPending(true);
     setError(null);
     const revision = generation.current;
     const id = selected.id!;
+    const stopGeneration = field(selected, "Stop generation");
+    const stopRequestId = field(selected, "Stop request");
+    const submittedRequestId =
+      action === "goalCancel" && stopGeneration
+        ? stopRequestId || window.crypto.randomUUID()
+        : null;
     try {
       let saved = selected;
       if (action !== "track") {
@@ -152,9 +163,36 @@ export function GoalControls({
                 expectedRunId: field(selected, "Run") || "none",
                 acknowledgeUncertainSideEffects: true,
               }
-            : { operation: action, projectId, id };
+            : action === "stopStatus"
+              ? {
+                  operation: "goalStopStatus",
+                  projectId,
+                  id,
+                  requestId: stopRequestId,
+                }
+              : action === "goalCancel" && submittedRequestId
+                ? {
+                    operation: "goalCancelAt",
+                    projectId,
+                    id,
+                    requestId: submittedRequestId,
+                    generation: Number(stopGeneration),
+                    runId: field(selected, "Stop Run") || null,
+                  }
+                : { operation: action, projectId, id };
         const result = await call("workspace_execute", { serverId, operation });
         saved = result.items[0];
+        if (
+          (action === "goalCancel" || action === "stopStatus") &&
+          saved?.id === id &&
+          field(saved, "Project") === projectId &&
+          field(saved, "Stop request")
+        ) {
+          const fields = new Map([...selected.fields, ...saved.fields]);
+          if (fields.get("Saved Goal state"))
+            fields.set("Status", fields.get("Saved Goal state")!);
+          saved = { ...selected, fields: Array.from(fields) };
+        }
         if (!valid(saved, id, field(selected, "Session")))
           throw "InvalidResponse";
         if (revision === generation.current) {
@@ -163,7 +201,11 @@ export function GoalControls({
             owner,
             items: visible.items.map((item) => (item.id === id ? saved : item)),
           });
-          setMessage("Goalの状態を更新しました。");
+          setMessage(
+            field(saved, "Stop request")
+              ? `停止要求 ${field(saved, "Stop acceptance")} / ${field(saved, "Stop result")}`
+              : "Goalの状態を更新しました。",
+          );
         }
       }
       if (action === "track" || (action === "goalRun" && field(saved, "Run"))) {
@@ -188,8 +230,17 @@ export function GoalControls({
           errorText(failure) +
             " 自動再送は行いません。Goalを更新して状態と履歴を確認し、受け付けられたRunは既存Runの追跡で確認してください。",
         );
-        setDetail(null);
-        setSnapshot(null);
+        if (submittedRequestId) {
+          const fields = new Map(selected.fields);
+          fields.set("Stop request", submittedRequestId);
+          setDetail({
+            owner,
+            item: { ...selected, fields: Array.from(fields) },
+          });
+        } else if (action !== "stopStatus") {
+          setDetail(null);
+          setSnapshot(null);
+        }
       }
     } finally {
       if (revision === generation.current) {
@@ -273,6 +324,11 @@ export function GoalControls({
           {field(selected, "Run") && (
             <button disabled={pending} onClick={() => void act("track")}>
               Goalの既存Runを追跡
+            </button>
+          )}
+          {field(selected, "Stop request") && (
+            <button disabled={pending} onClick={() => void act("stopStatus")}>
+              停止要求を照会
             </button>
           )}
         </article>

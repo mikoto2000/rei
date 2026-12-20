@@ -157,6 +157,18 @@ pub enum WorkspaceOperation {
         project_id: String,
         id: String,
     },
+    GoalCancelAt {
+        project_id: String,
+        id: String,
+        request_id: uuid::Uuid,
+        generation: u64,
+        run_id: Option<String>,
+    },
+    GoalStopStatus {
+        project_id: String,
+        id: String,
+        request_id: uuid::Uuid,
+    },
     GoalReconcile {
         project_id: String,
         id: String,

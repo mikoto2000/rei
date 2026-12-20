@@ -386,13 +386,21 @@ public final class GoalDelegations {
     if (permit != null) {
       ParentCommands commands;
       synchronized (permit) {
+        commands = permit.stopDispatched ? null : permit.commands;
+        permit.stopDispatched = true;
         permit.closing = true;
-        commands = permit.commands;
       }
       if (commands != null) commands.stop();
     }
     if (selected(goal.id())) {
-      goals.atomic(() -> {
+      goals.stopWrite(() -> {
+        require(
+            goals
+                    .jdbc()
+                    .sql("UPDATE goal_delegation_origins SET frozen=frozen WHERE goal=?")
+                    .param(goal.id())
+                    .update()
+                == 1);
         var bound =
             goals
                 .jdbc()
@@ -503,6 +511,7 @@ public final class GoalDelegations {
     final GoalDelegationReservations reservations;
     ParentCommands commands;
     volatile boolean closing;
+    boolean stopDispatched;
     volatile boolean ready;
 
     Permit(

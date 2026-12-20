@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.goal.FileGoalVerifier;
@@ -41,6 +43,8 @@ class GoalHttpTest {
     /** 検証に使うlive。 */
     final AtomicBoolean live = new AtomicBoolean(true);
 
+    final AtomicInteger stops = new AtomicInteger();
+
     /** {@code dispatch} の条件を再現するため、検証用の操作や状態を扱う。 */
     public void dispatch(
         GoalRepository.Claim claim,
@@ -53,6 +57,81 @@ class GoalHttpTest {
     public boolean isInFlight(GoalRepository.Goal goal) {
       return live.get();
     }
+
+    @Override
+    public void cancel(GoalRepository.Goal goal) {
+      stops.incrementAndGet();
+    }
+
+    @Override
+    public boolean stopReady(GoalRepository.Goal goal, String run) {
+      return !live.get();
+    }
+
+    @Override
+    public String stopRunState(String project, String session, String run) {
+      return live.get() ? "RUNNING" : "CANCELLED";
+    }
+  }
+
+  @Test
+  void pendingCancellationCanBeQueriedAndConfirmedThroughHttpWithoutAnotherNotification()
+      throws Exception {
+    var repo = new Config().goals(dir.toString());
+    var gateway = new Gateway();
+    var api =
+        org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
+                new GoalController(repo, new Config().loop(repo, gateway, new FileGoalVerifier())))
+            .build();
+    var goal =
+        repo.create(
+            new AgentRunContext("source", "session", dir, "p"),
+            "Synthetic goal",
+            "out.txt",
+            "a".repeat(64),
+            3,
+            20);
+    String path = "/api/v1/projects/p/goals/" + goal.id();
+    assertEquals(200, api.perform(post(path + "/run")).andReturn().getResponse().getStatus());
+    var mapper = new tools.jackson.databind.ObjectMapper();
+    var details =
+        mapper.readTree(api.perform(get(path)).andReturn().getResponse().getContentAsString());
+    assertEquals("RUNNING", details.path("status").asString());
+    var target = details.path("stopTarget");
+    var request = java.util.UUID.randomUUID();
+    String body =
+        mapper.writeValueAsString(
+            java.util.Map.of(
+                "requestId",
+                request,
+                "generation",
+                target.path("generation").asLong(),
+                "runId",
+                target.path("runId").asString()));
+    var pending =
+        api.perform(post(path + "/cancel").contentType("application/json").content(body))
+            .andReturn()
+            .getResponse();
+    assertEquals(202, pending.getStatus());
+    var view = mapper.readTree(pending.getContentAsString());
+    assertEquals("RUNNING", view.path("status").asString());
+    assertEquals("ACCEPTED", view.path("stop").path("acceptance").asString());
+    assertEquals("UNKNOWN", view.path("stop").path("externalState").asString());
+    var inquiry = api.perform(get(path + "/stops/" + request)).andReturn().getResponse();
+    assertEquals(200, inquiry.getStatus());
+    assertEquals(
+        "RUNNING", mapper.readTree(inquiry.getContentAsString()).path("runState").asString());
+    gateway.live.set(false);
+    var finished =
+        api.perform(post(path + "/cancel").contentType("application/json").content(body))
+            .andReturn()
+            .getResponse();
+    assertEquals(200, finished.getStatus());
+    var receipt = mapper.readTree(finished.getContentAsString()).path("stop");
+    assertEquals("CANCELLED", receipt.path("requestResult").asString());
+    assertEquals("CANCELLED", receipt.path("runState").asString());
+    assertEquals(1, gateway.dispatched.get());
+    assertEquals(1, gateway.stops.get());
   }
 
   /** 検証対象に必要な依存先と設定を組み立てるテスト用構成。 */
