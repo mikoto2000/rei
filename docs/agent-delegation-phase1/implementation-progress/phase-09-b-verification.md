@@ -1,5 +1,7 @@
 # Phase 9-B　検証手順・自己点検・独立判定
 
+> 初回の履歴を保持する。現行の[判定条件](review-r118-r122.md)と[再現手順・結果](review-r118-r122-verification.md)を参照。
+
 [対象と権限](phase-09-b.md) / [ケースごとの実測・復旧限界](phase-09-b-scenarios.md)
 
 ## 再現

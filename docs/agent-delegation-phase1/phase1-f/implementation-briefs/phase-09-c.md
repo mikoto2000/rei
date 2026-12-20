@@ -1,5 +1,7 @@
 # Phase 9-C 正式実装依頼書　対象別の切替機構
 
+[9-B の独立レビュー R118〜R122](../../implementation-progress/review-r118-r122.md)と[資材・再検証記録](../../implementation-progress/review-r118-r122-verification.md)を引き継ぐ。最新の停止証明、旧 owner・担当・履歴・独立証跡が欠ける場合は HOLD。隔離照合の成功から受領、再公開、発行や経路切替を許可しない。
+
 [Phase 9 上位依頼書](phase-09.md)と[共通手順・段階ゲート](../phase-09-roadmap.md)を全て適用する。今回の分割時点では未着手。後続の個別依頼で次を実施する。
 
 ## 着手条件

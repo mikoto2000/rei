@@ -1,5 +1,7 @@
 # Phase 9-B　停止した合成環境の移行・復元演習
 
+> 初回の履歴を保持する。現行の[判定条件](review-r118-r122.md)と[再現手順・結果](review-r118-r122-verification.md)を参照。
+
 ## 対象と着手条件
 
 2026-12-20。開始時 fetch の origin/main は [#726](https://github.com/mikoto2000/rei/pull/726) の `638a542d0d5c1754071398ac3d85adc7be250ef7`。9-A 検証版 93a47be8a と独立 GO の系譜、統合後 CI 成功、S43 を確認。依頼 §3 の承認対象は [保全表](phase-09-a-storage.md)、[経路別評価](phase-09-a-routes.md)、[18シナリオ](phase-09-a-scenarios.md) に基づく合成データのみ。専用 checkout p9b/rei、実行者はローカルの作成者。生成先の作成・読書き、子 JVM の所有・終了、合成 Git の作成・照会だけを使う。既存 DB、実際の利用者の repository や資格情報、実 Runtime への発行、現用 writer 制御は対象外。実環境の操作権は得ていない。

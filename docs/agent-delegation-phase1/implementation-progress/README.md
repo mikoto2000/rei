@@ -50,3 +50,5 @@ Windows x64 の公式 Runtime 起動と、公式 Java SDK を通す固定 Snapsh
 [Phase 9-A 独立指摘 R113〜R117](review-r113-r117.md)・[正式スキーマと統合検証](review-r113-r117-verification.md)
 
 9-A の [診断手順](phase-09-a-inventory.md)・[経路比較](phase-09-a-routes.md)・[保全表](phase-09-a-storage.md)・[9-B 用シナリオ](phase-09-a-scenarios.md)・[検証と独立レビュー](phase-09-a-verification.md)。9-B の[停止した合成環境の移行・復元](phase-09-b.md)・[18シナリオの照合](phase-09-b-scenarios.md)・[検証と独立判定](phase-09-b-verification.md)を参照。9-C〜E は未着手。
+
+[9-B の独立レビュー R118〜R122](review-r118-r122.md)と[資材・再検証記録](review-r118-r122-verification.md)を参照。別配置の所有権、実環境への移行、旧受付の撤去は保留。

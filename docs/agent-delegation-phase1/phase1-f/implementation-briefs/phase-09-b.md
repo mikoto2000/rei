@@ -1,5 +1,7 @@
 # Phase 9-B 正式実装依頼書　移行・復元リハーサル
 
+[9-B の独立レビュー R118〜R122](../../implementation-progress/review-r118-r122.md)と[資材・再検証記録](../../implementation-progress/review-r118-r122-verification.md)を参照。別配置の所有権、実環境への移行、旧受付の撤去は保留。
+
 [Phase 9 上位依頼書](phase-09.md)と[共通手順・段階ゲート](../phase-09-roadmap.md)を全て適用する。分割時の要件を以下に保持する。実施内容は[復元点の設計](../../implementation-progress/phase-09-b.md)と[検証記録](../../implementation-progress/phase-09-b-verification.md)を参照。
 
 ## 着手条件

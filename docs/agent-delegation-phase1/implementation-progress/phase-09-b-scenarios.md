@@ -1,5 +1,7 @@
 # Phase 9-B　合成媒体の直接照合と18シナリオ
 
+> 初回の履歴を保持する。現行の[判定条件](review-r118-r122.md)と[再現手順・結果](review-r118-r122-verification.md)を参照。
+
 [設計・権限](phase-09-b.md) / [再現と品質検証](phase-09-b-verification.md) / [原表](phase-09-a-scenarios.md) / [旧版の正確な SHA](../../../scripts/rehearsal-versions.txt)
 
 ## 読み方
