@@ -31,7 +31,8 @@ function Post-Diagnostic([string]$Phase) {
 }
 
 try {
-    Add-Type -Path (Join-Path $PSScriptRoot 'WindowsRegressionJob.cs'), (Join-Path $PSScriptRoot 'WindowsRegressionDiagnostics.cs')
+    Add-Type -Path (Join-Path $PSScriptRoot 'WindowsRegressionJob.cs'),
+        (Join-Path $PSScriptRoot 'WindowsRegressionDiagnostics.cs'), (Join-Path $PSScriptRoot 'SurefireFailureSummary.cs')
     $job = [WindowsRegressionJob]::new()
     $diagnostics = [WindowsRegressionDiagnostics]::new($repository, [Guid]::NewGuid().ToString('N'),
         $Shard, $TimeoutSeconds, $env:GITHUB_OUTPUT)
