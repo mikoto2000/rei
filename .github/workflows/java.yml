@@ -32,7 +32,18 @@ jobs:
           "TMP=$testTemp" >> $env:GITHUB_ENV
           "TEMP=$testTemp" >> $env:GITHUB_ENV
       - name: Full regression with process deadline
+        id: full-regression
         run: ./.github/ci/full-test.ps1 -Shard ${{ matrix.shard }}
+      - name: Preserve Windows regression diagnostics
+        if: always() && steps.full-regression.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-regression-diagnostics-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: target/ci-full-diagnostics.jsonl
       - name: Preserve architecture evidence
         if: always() && matrix.shard == 'A'
         uses: actions/upload-artifact@v7

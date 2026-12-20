@@ -6,7 +6,11 @@ $artifacts = Join-Path $repository 'target'
 New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
 $stdout = Join-Path $artifacts 'ci-full.stdout.log'
 $stderr = Join-Path $artifacts 'ci-full.stderr.log'
-$wrapper = Join-Path $repository 'mvnw.cmd'
+$diagnostics = Join-Path $artifacts 'ci-full-diagnostics.jsonl'
+[IO.File]::WriteAllText($diagnostics, '')
+[IO.File]::WriteAllText($stdout, '')
+[IO.File]::WriteAllText($stderr, '')
+
 # An explicit excludes file replaces Surefire's default nested-class exclusion.
 $selection = switch ($Shard) {
     'A' { ' "-Dsurefire.includesFile=.github/ci/java-shard-a.txt" "-Dsurefire.excludes=**/*$*" "-Dsurefire.excludesFile=.github/ci/java-shard-c.txt" "-Darchitecture.report=true"' }
@@ -14,38 +18,125 @@ $selection = switch ($Shard) {
     'C' { ' "-Dsurefire.includesFile=.github/ci/java-shard-c.txt"' }
     default { '' }
 }
-$commandText = '"' + $wrapper + '" -B -Pfull "-Djava.io.tmpdir=' + $env:TEMP + '"' + $selection + ' test'
-$process = Start-Process -FilePath $env:ComSpec -ArgumentList ('/d /s /c "' + $commandText + '"') `
-    -WorkingDirectory $repository -WindowStyle Hidden -PassThru `
-    -RedirectStandardOutput $stdout -RedirectStandardError $stderr
 $elapsed = [Diagnostics.Stopwatch]::StartNew()
-$nextProgress = 15
-$timedOut = $false
+$mavenElapsed = [Diagnostics.Stopwatch]::new()
+$job = $process = $progress = $mavenExitCode = $finalAccounting = $null
+$assigned = $false
+$cleanup = 'not-needed'
+$result = 125
+
+function Write-Diagnostic([string]$Phase) {
+    $accounting = $finalAccounting
+    if ($assigned) {
+        try { $accounting = $job.Sample() } catch { }
+    }
+    $record = [ordered]@{
+        timestampUtc = [DateTime]::UtcNow.ToString('o')
+        shard = $Shard
+        phase = $Phase
+        elapsedMs = $elapsed.ElapsedMilliseconds
+        mavenMs = $mavenElapsed.ElapsedMilliseconds
+        deadlineSeconds = $TimeoutSeconds
+        completedSuites = $progress.CompletedSuites
+        completedTests = $progress.CompletedTests
+        lastStarted = $progress.LastStarted
+        lastCompleted = $progress.LastCompleted
+        skippedStdoutBytes = $progress.SkippedBytes
+        skippedLongLines = $progress.SkippedLongLines
+        stdoutReadable = $progress.ReadAvailable
+        activeProcesses = $accounting.ActiveProcesses
+        cpuMs = if ($null -ne $accounting) { [long](($accounting.UserTime + $accounting.KernelTime) / 10000) } else { $null }
+        readBytes = $accounting.Io.ReadBytes
+        writeBytes = $accounting.Io.WriteBytes
+        mavenExitCode = $mavenExitCode
+        cleanup = $cleanup
+        exitCode = if ($Phase -eq 'finished') { $result } else { $null }
+    }
+    $json = $record | ConvertTo-Json -Compress
+    [IO.File]::AppendAllText($diagnostics, $json + [Environment]::NewLine)
+    Write-Output $json
+}
+
 try {
-    while (-not $process.WaitForExit(1000)) {
-        if ($elapsed.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
-            $timedOut = $true
-            # This Process object owns the Maven wrapper started above, including its descendants.
-            $process.Kill($true)
-            if (-not $process.WaitForExit(10000)) { throw 'Owned Maven process did not terminate' }
+    Write-Diagnostic 'starting'
+    Add-Type -Path (Join-Path $PSScriptRoot 'WindowsRegressionJob.cs')
+    $job = [WindowsRegressionJob]::new()
+    $progress = [SurefireProgress]::new($stdout, (Join-Path $repository 'src/test/java'))
+    $start = [Diagnostics.ProcessStartInfo]::new($env:ComSpec)
+    # cmd reads one line before launching the wrapper, so no child can start before job assignment.
+    $start.Arguments = '/d /v:off /s /c "set /p REI_CI_START=&& .\mvnw.cmd -B -Pfull "-Djava.io.tmpdir=%TEMP%"' +
+        $selection + ' test 1>target\ci-full.stdout.log 2>target\ci-full.stderr.log"'
+    $start.WorkingDirectory = $repository
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $process = [Diagnostics.Process]::Start($start)
+    $job.Assign($process)
+    $assigned = $true
+    $mavenElapsed.Start()
+    $process.StandardInput.WriteLine('start')
+    $process.StandardInput.Close()
+    Write-Diagnostic 'running'
+
+    $deadlineMs = $TimeoutSeconds * 1000
+    $checkpointMs = $deadlineMs - [Math]::Min(30000, $deadlineMs / 2)
+    $checkpointSaved = $false
+    $nextProgressMs = 15000
+    while ($true) {
+        $remainingMs = $deadlineMs - $mavenElapsed.ElapsedMilliseconds
+        if ($remainingMs -le 0) {
+            $mavenElapsed.Stop()
+            $result = 124
+            Write-Diagnostic 'deadline-reached'
             break
         }
-        if ($elapsed.Elapsed.TotalSeconds -ge $nextProgress) {
-            Write-Output ('Full regression elapsed: {0:N0}s' -f $elapsed.Elapsed.TotalSeconds)
-            Get-Content -LiteralPath $stdout -Tail 5 -ErrorAction SilentlyContinue
-            $nextProgress += 15
+        if ($process.WaitForExit([int][Math]::Min(500, $remainingMs))) {
+            $mavenElapsed.Stop()
+            $mavenExitCode = $process.ExitCode
+            $result = $mavenExitCode
+            Write-Diagnostic 'wrapper-exited'
+            break
+        }
+        $progress.Sample()
+        if (!$checkpointSaved -and $mavenElapsed.ElapsedMilliseconds -ge $checkpointMs) {
+            Write-Diagnostic 'before-deadline'
+            $checkpointSaved = $true
+        } elseif ($mavenElapsed.ElapsedMilliseconds -ge $nextProgressMs) {
+            Write-Diagnostic 'progress'
+            $nextProgressMs = $mavenElapsed.ElapsedMilliseconds + 15000
         }
     }
+} catch {
+    $mavenElapsed.Stop()
+    if ($result -ne 124) { $result = 125 }
+    Write-Diagnostic 'monitor-error'
 } finally {
-    if (-not $process.HasExited) { $process.Kill($true) }
-    Get-Content -LiteralPath $stdout -ErrorAction SilentlyContinue
-    Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue
+    try {
+        if ($assigned) {
+            $cleanup = 'incomplete'
+            if ($job.Sample().ActiveProcesses -gt 0) {
+                $job.Terminate()
+                $cleanupElapsed = [Diagnostics.Stopwatch]::StartNew()
+                while ($cleanupElapsed.ElapsedMilliseconds -lt 10000 -and $job.Sample().ActiveProcesses -gt 0) {
+                    Start-Sleep -Milliseconds 100
+                }
+            }
+            $finalAccounting = $job.Sample()
+            if ($finalAccounting.ActiveProcesses -eq 0) { $cleanup = 'verified' }
+        } elseif ($null -ne $process -and !$process.HasExited) {
+            # The startup gate has never been opened in this case.
+            $process.Kill()
+            $cleanup = if ($process.WaitForExit(10000)) { 'verified' } else { 'incomplete' }
+        }
+    } catch {
+        $cleanup = 'incomplete'
+    } finally {
+        if ($null -ne $job) { $job.Dispose() }
+        if ($null -ne $process) { $process.Dispose() }
+    }
+    if ($result -eq 0 -and $cleanup -eq 'incomplete') { $result = 125 }
+    if ($null -ne $progress) { $progress.Sample() }
+    $assigned = $false
+    Write-Diagnostic 'finished'
 }
-if ($timedOut) {
-    Write-Output "Full regression exceeded ${TimeoutSeconds}s; partial logs and reports are retained."
-    exit 124
-}
-$process.Refresh()
-$exitCode = $process.ExitCode
-if ($null -eq $exitCode) { throw 'Maven exit code is unavailable' }
-exit $exitCode
+exit $result
