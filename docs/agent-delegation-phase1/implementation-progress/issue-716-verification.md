@@ -49,7 +49,7 @@ Get-FileHash "$proof/*.json","$proof/*.csv","target/summary.csv","target/waves.c
 - 予備試験は本測定と混ぜない。Windows の長い一括ファイル生成コマンドが OS の長さ制限で起動前に失敗したため、分割して保存した。
 
 - Windows 20万の補助実行1回目は2回の復元まで通過後、集計時に local reservations で停止。SQL 抽出直後のタプルと保存済み配列の比較が原因。ログで親/予約/起動=30/30/30を確認し、補助呼出しも主系列と同様に JSON を経由した。初回を除外して両環境で全再計測した。WSL の一時領域は終了後の容量確認時に既になかったため、補助試験は新規展開とした。
-- 自己照合時の一時的な読取コマンドは相対パスの as_uri と、対照群 controls を持たない追加系列への参照でそれぞれ停止。絶対パスと追加系列専用の集計に直して再確認した。いずれも計測済みファイルへの書込みなし。
+- 自己照合時の一時的な読取コマンドは相対パスの as_uri と、対照群 controls や復元後 volume を持たない系列への表作成時の参照でそれぞれ停止。絶対パスと追加系列専用の集計に直して再確認した。いずれも計測済みファイルへの書込みなし。
 
 ## 検証結果
 
@@ -222,3 +222,116 @@ for name in ('Windows.json','Linux.json','Windows-200000.json','Linux-200000.jso
  print(name,'status and stop OK')
 '@ | python -B -
 ```
+
+## 独立レビュー
+
+初回対象 `7e219882b66c1bd09eac73206d56d7b3c88bc92c`。実装と分離した担当が読み取り専用で確認し **GO**。評価方法と提出証拠に対する判定。実環境の有効化、性能 SLA、移行の許可は含まない。
+
+| 依頼 §18 | 確認範囲と根拠 |
+|---|---|
+| 1〜3 | P/M/S/R の要求、事前コミット ac3f46b77 の暫定基準・縮退条件、11課題の分担と旧資材再利用を照合。Issue 本文・状態の取得は実装担当の記録を確認 |
+| 4〜7 | S43 への直接投入と製品の呼出し、背景の分布、主5規模と20万、1〜16並列の同一 S/C/ParentBoot を確認。全経路同時発行は未評価 |
+| 8〜9 | JSON 4本・pin・完了 digest と ZIP のスクリプト、コンパイル3組と依存物325件を照合。操作等12,204標本を独自再集計し主 CSV 1,312行・88区間の全列が一致。p99 の制限を確認 |
+| 10〜11 | Windows 元6組・復元先12組を直接再読。元の親受付計384件と復元各組の S/C コマンド、固定応答版・参照・本文 hash、root/child 証跡、消費、未確認曝露、Goal、保護資料を照合。7製品対照の M05 28件、人間受領1件、timer/dot 各 Goal 受領1件等を確認。12点のファイル・容量・閉鎖・後続拘束・破損候補と両 OS の24試行の記録を突合 |
+| 12〜14 | OS 別条件、6区間の資源変化と容量を照合。Windows の不変 DB で SQL 3種を6規模各初回+10回再計測。計画・結果一致。exposure 中央値は順に0.0023、0.0146、0.1451、9.5576、105.9919、212.4526 ms、seek 0.0011〜0.0016 ms |
+| 15〜16 | A1、A3 優先、測れた範囲と推定の区別を確認。長期連続運転、上位の救済、外部停止と別 owner の実復帰は未確認 |
+| 17〜18 | Windows 1,568 XML と軽量 CLI 39 XML を独自再集計。WSL2 とゲートはログ確認。専用実行、計測版以降の差分、文書参照と差分検査を確認 |
+| 19〜20 | 既存安全判定を維持。性能は NEEDS_IMPROVEMENT、9-C は該当対象未確定のため HOLD、#716 を一律の開始条件としない |
+
+独立担当が再実行したのは読み取り専用 SQL、再集計と直接照合。Java の負荷試験・障害注入・復元・全体回帰は提出した結果の検証に限定し、消失した WSL の一時 DB は再読していない。阻害指摘0。非阻害3件のうち M02 の合成発火履歴と Local の不明状態を[測定結果](issue-716-performance-results.md)で明示し、もう1件の初期化・停止・再起動の反復を下記で補った。
+
+## 初期化と停止の追加反復手順
+
+主計測とは別の新規設置を同じ実装で1組ずつ作成。初回系列では P01、混在後 P13 がそれぞれ1標本、P11-ledger が5標本しかなかったため、主5規模で負荷投入までを再実行した。再起動・初期化を各計2標本、停止を各計10標本とし、初回と追試の順序が分かるように分けて保存した。20万は探索用1系列のまま。既に2復元を終えた障害試験と単発の別設置製品対照は繰り返さない。初回の CSV と主系列は変更しない。ログは target/repeat-windows.log、target/repeat-linux.log。
+
+```powershell
+$pin='92bf86fb2d66c1d31c10937e27fd512e8da7cb0708d2483fb8cdc40163a0ea9c'
+$more=@'
+import sys,time,datetime,platform,shutil
+from pathlib import Path
+sys.path.insert(0,"scripts/perf716")
+import collect716 as c,aggregate716 as a,run716 as r
+pin=sys.argv[1]
+osname=platform.system()
+path=Path("target")/(osname+"-repeat.json")
+assert not path.exists()
+sha=c.material716.verify(pin)
+data=dict(system=osname,sha=sha,pin=pin,environment=c.environment(),levels=[])
+for scale in c.LEVELS:
+    assert shutil.disk_usage("target").free>20*1024**3
+    start=datetime.datetime.now(datetime.timezone.utc).isoformat()
+    t=time.monotonic()
+    cpu=c.load()
+    x,root=r.attempt(scale)
+    r.product_checks(x)
+    x.update(start=start,seconds=time.monotonic()-t,cpu_ticks=[cpu,c.load()])
+    assert x["trace"]
+    for phase,op,k in (("first","P01",1),("basic","P11-ledger",5),("control","P13-common",2),("reopen","P13",1)):
+        v=[s for s in x["samples"] if s.split(",")[0]==phase and s.split(",")[3]==op and s.endswith(",ok")]
+        assert len(v)==k
+    data["levels"].append(x)
+    print("verified",scale,x["seconds"],flush=True)
+assert c.material716.verify(pin)==sha
+with path.open("xb") as f:
+    f.write(c.encode(dict(run=data,complete=c.digest(c.encode(data)))))
+print(osname,c.digest(path.read_bytes()))
+'@
+$more |python -B - $pin *> target/repeat-windows.log
+$v=$LASTEXITCODE;Get-Content target/repeat-windows.log -Tail 3;if($v){exit $v}
+$preamble=@'
+import sys,json,os,hashlib,zipfile,tempfile,shutil
+from pathlib import Path
+cwd=Path.cwd()
+pack=Path("target/transport716.zip")
+assert hashlib.file_digest(pack.open("rb"),"sha256").hexdigest()==sys.argv[2]
+tmp=Path(tempfile.mkdtemp(prefix="perf716-",dir="/tmp"))
+with zipfile.ZipFile(pack) as z:
+    assert all((tmp/p).resolve().is_relative_to(tmp) for p in z.namelist())
+    z.extractall(tmp)
+os.chdir(tmp)
+deps=json.loads(Path("target/identity716.json").read_bytes())["material"]["deps"]
+Path("target/parent-cp.txt").write_text(":".join(str(tmp/"libs"/str(i)/v/p) for i,(p,v,_) in enumerate(deps)))
+os.environ.update(HOME=str(tmp),TMPDIR=str(tmp))
+tempfile.tempdir=str(tmp)
+
+'@
+$save=@'
+with path.open("rb") as src,(cwd/path).open("xb") as out:
+    shutil.copyfileobj(src,out)
+'@
+($preamble + "`n" + $more + "`n" + $save) |wsl.exe -d Ubuntu-24.04 -- env -i LANG=C.UTF-8 PATH=/usr/bin:/bin JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 python3 -B - $pin 6b3f0b963a0ebd7430d2b29fccb67945e8320259fe429a21b42c16f637cc961e *> target/repeat-linux.log
+$v=$LASTEXITCODE;Get-Content target/repeat-linux.log -Tail 4;if($v){exit $v}
+Get-FileHash target/*-repeat.json
+```
+
+次のコマンドは保存した追加系列の検査。前記の $proof と JAVA_HOME を使う。Windows の作業 DB が手元にある場合に限り原本も照合する。
+
+```powershell
+@'
+import json,sys,hashlib
+from pathlib import Path
+sys.path.insert(0,"scripts/perf716")
+import aggregate716 as a,run716 as r
+d=Path(sys.argv[1])
+for os in ("Windows","Linux"):
+    x=a.decode(d/(os+"-repeat.json"))
+    ref=a.decode(d/(os+".json"))
+    assert x['system']==os and (x['sha'],x['pin'])==(ref['sha'],ref['pin'])
+    assert [b['n'] for b in x['levels']]==[0,100,1000,10000,100000]
+    for b,old in zip(x['levels'],ref['levels']):
+        assert b['lab']!=old['lab'] and b['before']==old['before']
+        assert b['after']['operations']==old['after']['operations']
+        for k in ('before','after'):
+            b[k]={s:list(map(tuple,z)) for s,z in b[k].items()}
+        r.product_checks(b)
+        m={}
+        for s in b['samples']:
+            g,w,i,op,t,h=s.split(',')
+            m.setdefault((g,op),[]).append(int(t))
+        if os=='Windows' and Path("target",b['lab'],"source").exists():
+            assert r.direct(Path("target",b["lab"],"source").resolve())==b["after"]
+        print(os,b['n'],[a.stats(m[k])[:4] for k in [('first','P01'),('basic','P11-ledger'),('reopen','P13')]])
+'@ |python -B - $proof
+```
+
+追加結果の SHA-256 は Windows `5c4dd7b94960f7dc3e7d57fee10745673a23373cd57408bac47e095b0acb392c`、WSL2 `a1dd8f3a574c0a6a2710488e53bfbb3a863aba4c245a9a035096ba85cf74e3b0`。各5規模・全10設置で初回と異なる lab、初期台帳同値と終了時の操作状態別件数・使用量・採用数の一致を確認。Windows 追加5組は原本を再読した。
