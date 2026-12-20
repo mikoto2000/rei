@@ -11,7 +11,7 @@ SCRIPTS = Path(__file__).resolve().parent
 TOOLS = Path(os.environ['JAVA_HOME']) / 'bin'
 VERSIONS = dict(line.split() for line in (SCRIPTS.parent / 'rehearsal-versions.txt').read_text().splitlines())
 CURRENT = '43'
-OUT = TARGET / 'rehearsal-peer'
+OUT = TARGET / 'rehearsal-classes'
 
 
 def cp(version):

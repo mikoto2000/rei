@@ -14,7 +14,7 @@ def bundle():
     for line in sources[1].read_text().splitlines():
         folder = Path('target/v' + line.split()[0])
         sources.extend([folder / 'compiled.txt', folder / 'target/classes'])
-    with zipfile.ZipFile('target/rehearsal.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as out:
+    with zipfile.ZipFile('target/restore-bundle.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as out:
         for source in sources:
             if not source.exists():
                 raise FileNotFoundError(source)
@@ -24,7 +24,7 @@ def bundle():
 
 
 def linux(root):
-    with zipfile.ZipFile('target/rehearsal.zip') as archive:
+    with zipfile.ZipFile('target/restore-bundle.zip') as archive:
         for member in archive.namelist():
             path = (root / member).resolve()
             if not path.is_relative_to(root):
