@@ -11,6 +11,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.sqlite.SQLiteConnection;
 
 class InventoryTest {
+  private static final int CURRENT = StorageMigrationCoordinator.SCHEMA_VERSION;
   @TempDir Path temp;
 
   private Path storage(String... seed) throws Exception {
@@ -54,7 +55,7 @@ class InventoryTest {
               """)) {
         assertThat(row.next()).isTrue();
         assertThat(row.getInt(1)).isOne();
-        assertThat(row.getInt(2)).isEqualTo(40);
+        assertThat(row.getInt(2)).isEqualTo(CURRENT);
       }
     }
     assertThat(Files.readAllBytes(file)).isEqualTo(image);
@@ -122,13 +123,21 @@ class InventoryTest {
   @Test
   void refusesImplicitTargetsAndDoesNotBootstrapMissingDatabases() throws Exception {
     assertThat(InventoryCommand.inspect("--delegation-inventory").exitCode()).isEqualTo(2);
-    assertThat(InventoryCommand.inspect("--delegation-inventory", ".", "40").exitCode())
+    assertThat(
+            InventoryCommand.inspect("--delegation-inventory", ".", String.valueOf(CURRENT))
+                .exitCode())
         .isEqualTo(2);
-    assertThat(InventoryCommand.inspect("--delegation-inventory", temp.toString(), "40").exitCode())
+    assertThat(
+            InventoryCommand.inspect(
+                    "--delegation-inventory", temp.toString(), String.valueOf(CURRENT))
+                .exitCode())
         .isEqualTo(3);
     assertThat(temp).isEmptyDirectory();
-    seal(temp, 40);
-    assertThat(InventoryCommand.inspect("--delegation-inventory", temp.toString(), "40").exitCode())
+    seal(temp, CURRENT);
+    assertThat(
+            InventoryCommand.inspect(
+                    "--delegation-inventory", temp.toString(), String.valueOf(CURRENT))
+                .exitCode())
         .isEqualTo(5);
     assertThat(temp.resolve("storage.db")).doesNotExist();
   }
@@ -136,15 +145,18 @@ class InventoryTest {
   @Test
   void requiresMatchingSealedGenerationAndQuiescentImage() throws Exception {
     var copy = storage();
-    seal(copy, 40);
+    seal(copy, CURRENT);
     assertThat(InventoryCommand.inspect("--delegation-inventory", copy.toString(), "39").exitCode())
         .isEqualTo(3);
     seal(copy, 39);
     assertThat(InventoryCommand.inspect("--delegation-inventory", copy.toString(), "39").exitCode())
         .isEqualTo(5);
-    seal(copy, 40);
+    seal(copy, CURRENT);
     Files.createFile(copy.resolve("storage.db-wal"));
-    assertThat(InventoryCommand.inspect("--delegation-inventory", copy.toString(), "40").exitCode())
+    assertThat(
+            InventoryCommand.inspect(
+                    "--delegation-inventory", copy.toString(), String.valueOf(CURRENT))
+                .exitCode())
         .isEqualTo(5);
   }
 
@@ -179,8 +191,8 @@ class InventoryTest {
   @Test
   void unresolvedLineagesKeepDebtAndExposureAcrossAliases() throws Exception {
     var copy = unresolved();
-    seal(copy, 40);
-    var result = report(copy, 40);
+    seal(copy, CURRENT);
+    var result = report(copy, CURRENT);
     assertThat(result.at("/storageOrigin").asText()).isEqualTo("PRE_EXISTING");
     var m = result.path("metrics");
     for (String key :
@@ -205,7 +217,7 @@ class InventoryTest {
         .contains("ALL_PLAN", "BILLING_SCOPE", "OWNER", "UNCONFIRMED", "SNAPSHOT");
     assertThat(result.toString())
         .doesNotContain("secret-project", "token-secret", "raw-secret", CLAIM, PAYER);
-    assertThat(report(copy, 40)).isEqualTo(result);
+    assertThat(report(copy, CURRENT)).isEqualTo(result);
   }
 
   @Test
@@ -214,12 +226,12 @@ class InventoryTest {
     var dir = Files.createDirectories(copy.resolve("delegation-witnesses").resolve(PAYER));
     Files.writeString(dir.resolve("legacy"), "legacy");
     var op = Files.writeString(dir.resolve("op-" + CLAIM), "issued");
-    seal(copy, 40);
-    var first = report(copy, 40);
+    seal(copy, CURRENT);
+    var first = report(copy, CURRENT);
     assertThat(first.at("/metrics/matchedIssues").asInt(-1)).isOne();
     assertThat(first.at("/metrics/missingIssues").asInt(-1)).isOne();
     Files.move(op, dir.resolve("op-22222222-2222-2222-2222-222222222222"));
-    var second = report(copy, 40);
+    var second = report(copy, CURRENT);
     assertThat(second.at("/metrics/orphanIssues").asInt(-1)).isOne();
     assertThat(second.at("/metrics/matchedIssues").asInt(-1)).isZero();
     assertThat(second.at("/media/W")).isNotEqualTo(first.at("/media/W"));
@@ -258,8 +270,8 @@ class InventoryTest {
   @Test
   void retainsRevisionClaimsPendingReceiptsAndCrossStoreGaps() throws Exception {
     var copy = history();
-    seal(copy, 40);
-    var before = report(copy, 40);
+    seal(copy, CURRENT);
+    var before = report(copy, CURRENT);
     assertThat(before.toString())
         .doesNotContain("secret", "someone", "protected-graph", "other-session");
     for (String key :
@@ -278,7 +290,7 @@ class InventoryTest {
     sql(
         copy.resolve("memory-consolidation.db"),
         "UPDATE review_events SET event='different-secret'");
-    var after = report(copy, 40);
+    var after = report(copy, CURRENT);
     assertThat(after.path("metrics")).isEqualTo(before.path("metrics"));
     assertThat(after.at("/media/C")).isNotEqualTo(before.at("/media/C"));
   }
@@ -313,8 +325,8 @@ class InventoryTest {
         });
     assertThat(fixed).isNotEqualTo(legacy.id());
     assertThat(service.inspect(project, fixed).proposalSha256()).isEqualTo(legacy.proposalSha256());
-    seal(copy, 40);
-    var result = report(copy, 40);
+    seal(copy, CURRENT);
+    var result = report(copy, CURRENT);
     assertThat(result.at("/metrics/migrations").asInt(-1)).isOne();
     assertThat(result.at("/metrics/verifiedChangeBindings").asInt(-1)).isEqualTo(2);
     assertThat(result.at("/comparison/changeBinding/equivalence").asText()).isEqualTo("EQUIVALENT");
@@ -328,35 +340,35 @@ class InventoryTest {
     assertThat(result.at("/comparison/changeBinding/migration").asText()).isEqualTo("HOLD");
     assertThat(result.path("missing").toString()).contains("M", "W");
     var s = copy.resolve("storage.db");
-    sql(s, "UPDATE storage_migrations SET version=41 WHERE version=40");
-    var incomplete = report(copy, 40);
+    sql(s, "UPDATE storage_migrations SET version=44 WHERE version=43");
+    var incomplete = report(copy, CURRENT);
     assertThat(incomplete.at("/comparison/changeBinding/equivalence").asText())
         .isEqualTo("EQUIVALENT");
     assertThat(incomplete.at("/comparison/changeBinding/rehearsal").asText()).isEqualTo("HOLD");
     sql(
         s,
-        "UPDATE storage_migrations SET version=40 WHERE version=41",
+        "UPDATE storage_migrations SET version=43 WHERE version=44",
         "ALTER TABLE delegation_cli_processes RENAME TO unavailable_cli");
-    assertThat(report(copy, 40).at("/comparison/changeBinding/rehearsal").asText())
+    assertThat(report(copy, CURRENT).at("/comparison/changeBinding/rehearsal").asText())
         .isEqualTo("HOLD");
     sql(s, "ALTER TABLE unavailable_cli RENAME TO delegation_cli_processes");
-    assertThat(report(copy, 40).at("/comparison/changeBinding/rehearsal").asText())
+    assertThat(report(copy, CURRENT).at("/comparison/changeBinding/rehearsal").asText())
         .isEqualTo("CANDIDATE");
     sql(
         s,
         "ALTER TABLE delegation_grant_aliases RENAME TO original_aliases",
         "CREATE TABLE delegation_grant_aliases AS SELECT * FROM original_aliases",
         "INSERT INTO delegation_grant_aliases VALUES('p','s','actor','alias','orphan')");
-    assertThat(report(copy, 40).at("/comparison/changeBinding/rehearsal").asText())
+    assertThat(report(copy, CURRENT).at("/comparison/changeBinding/rehearsal").asText())
         .isEqualTo("HOLD");
     sql(copy.resolve("storage.db"), "PRAGMA user_version=36");
     seal(copy, 36);
     assertThat(report(copy, 36).at("/comparison/changeBinding/rehearsal").asText())
         .isEqualTo("HOLD");
-    sql(copy.resolve("storage.db"), "PRAGMA user_version=40");
-    seal(copy, 40);
+    sql(copy.resolve("storage.db"), "PRAGMA user_version=43");
+    seal(copy, CURRENT);
     sql(c, "UPDATE text_change_sets SET proposed='drift'");
-    var changed = report(copy, 40);
+    var changed = report(copy, CURRENT);
     assertThat(changed.at("/comparison/changeBinding/rehearsal").asText()).isEqualTo("HOLD");
     assertThat(changed.path("holds").toString()).contains("CHANGE_BINDING");
     assertThat(Files.readString(root.resolve("sample.md"))).isEqualTo("old-secret");
@@ -365,8 +377,8 @@ class InventoryTest {
   @Test
   void missingRecordsCannotQualifyAnUnrelatedContract() throws Exception {
     var copy = storage();
-    seal(copy, 40);
-    var data = report(copy, 40);
+    seal(copy, CURRENT);
+    var data = report(copy, CURRENT);
     assertThat(data.path("comparison").toString()).doesNotContain("CANDIDATE");
     assertThat(data.at("/metrics/observedSubtotal").isMissingNode()).isTrue();
     assertThat(data.at("/metrics/unknownUsage").asInt(-1)).isZero();
@@ -420,7 +432,7 @@ class InventoryTest {
                 "dev.mikoto2000.rei.ReiApplication",
                 flag,
                 copy.toString(),
-                "40",
+                String.valueOf(CURRENT),
                 "--json")
             .directory(temp.toFile())
             .redirectOutput(output.toFile())
@@ -478,7 +490,7 @@ class InventoryTest {
     Files.writeString(copy.resolve("owner"), "original-owner");
     var w = Files.createDirectories(copy.resolve("delegation-witnesses").resolve(PAYER));
     Files.writeString(w.resolve("legacy"), "legacy");
-    seal(copy, 40);
+    seal(copy, CURRENT);
     var before = fingerprint(copy);
     String text = launch(copy, 0, "--delegation-inventory");
     assertThat(text)
@@ -495,7 +507,7 @@ class InventoryTest {
   @Test
   void wideReadPermissionsRefuseTheWholeInstallationEvenForOneFile() throws Exception {
     var copy = history();
-    seal(copy, 40);
+    seal(copy, CURRENT);
     var file = copy.resolve("memory.db");
     var acl = Files.getFileAttributeView(file, java.nio.file.attribute.AclFileAttributeView.class);
     if (acl == null) {
@@ -514,7 +526,8 @@ class InventoryTest {
       acl.setAcl(entries);
     }
     var result =
-        InventoryCommand.inspect("--delegation-inventory", copy.toString(), "40", "--json");
+        InventoryCommand.inspect(
+            "--delegation-inventory", copy.toString(), String.valueOf(CURRENT), "--json");
     assertThat(result.exitCode()).isEqualTo(3);
     assertThat(result.envelope().toString()).doesNotContain("secret", copy.toString(), "metrics");
   }
@@ -540,8 +553,8 @@ class InventoryTest {
             "INSERT INTO delegation_snapshots VALUES('id','p','s','owner','"
                 + "0".repeat(64)
                 + "',2,x'1234')");
-    seal(copy, 40);
-    var result = report(copy, 40);
+    seal(copy, CURRENT);
+    var result = report(copy, CURRENT);
     assertThat(result.at("/metrics/corruptSnapshots").asInt(-1)).isOne();
     assertThat(result.path("holds").toString()).contains("SNAPSHOT");
   }
@@ -552,7 +565,10 @@ class InventoryTest {
     assertThat(InventoryCommand.requested(new String[] {"--message", "--delegation-inventory"}))
         .isFalse();
     assertThat(InventoryCommand.requested(new String[] {"--delegation-inventory"})).isTrue();
-    assertThat(InventoryCommand.inspect("--delegation-inventory", "/\\offline", "40").exitCode())
+    assertThat(
+            InventoryCommand.inspect(
+                    "--delegation-inventory", "/\\offline", String.valueOf(CURRENT))
+                .exitCode())
         .isEqualTo(2);
   }
 
@@ -588,8 +604,8 @@ class InventoryTest {
             "INSERT INTO delegation_operations VALUES('first','cli',1,1,'x',1,'POSSIBLE',NULL,NULL,NULL),('second','claude',1,1,'x',1,'TERMINAL','raw-secret',13,NULL)",
             "INSERT INTO delegation_cli_processes(operation,instance,subtotal) VALUES('first','one',11)",
             "INSERT INTO delegation_claude_processes(operation,instance,subtotal) VALUES('second','two',13)");
-    seal(copy, 40);
-    var result = report(copy, 40);
+    seal(copy, CURRENT);
+    var result = report(copy, CURRENT);
     assertThat(result.at("/metrics/multiRegistrationScopes").asInt(-1)).isOne();
     assertThat(result.path("holds").toString()).contains("REGISTRATION_REVIEW");
     assertThat(result.at("/metrics/observedSubtotal").asInt(-1)).isEqualTo(24);
@@ -624,10 +640,10 @@ class InventoryTest {
         Files.createDirectory(copy.resolve("delegation-witnesses"))
             .resolve("verified-copilot-payer");
     Files.writeString(marker, "copilot-" + "a".repeat(64));
-    seal(copy, 40);
-    var result = report(copy, 40);
+    seal(copy, CURRENT);
+    var result = report(copy, CURRENT);
     Files.writeString(marker, "copilot-" + "b".repeat(64));
-    var changed = report(copy, 40);
+    var changed = report(copy, CURRENT);
     assertThat(result.at("/media/W").asText()).hasSize(64);
     assertThat(changed.at("/media/W")).isNotEqualTo(result.at("/media/W"));
     assertThat(changed.at("/migration").asText()).isEqualTo("HOLD");
@@ -640,13 +656,19 @@ class InventoryTest {
     var image = Files.readAllBytes(file);
     image[18] = 2;
     Files.write(file, image);
-    seal(copy, 40);
+    seal(copy, CURRENT);
     var before = fingerprint(copy);
-    assertThat(InventoryCommand.inspect("--delegation-inventory", copy.toString(), "40").exitCode())
+    assertThat(
+            InventoryCommand.inspect(
+                    "--delegation-inventory", copy.toString(), String.valueOf(CURRENT))
+                .exitCode())
         .isEqualTo(5);
     assertThat(fingerprint(copy)).isEqualTo(before);
     Files.writeString(file, "not-a-database");
-    assertThat(InventoryCommand.inspect("--delegation-inventory", copy.toString(), "40").exitCode())
+    assertThat(
+            InventoryCommand.inspect(
+                    "--delegation-inventory", copy.toString(), String.valueOf(CURRENT))
+                .exitCode())
         .isEqualTo(5);
     assertThat(Files.readString(file)).isEqualTo("not-a-database");
   }
@@ -680,9 +702,9 @@ class InventoryTest {
   @Test
   void distinguishesAbsentJournalAbsentSampleAndUnconfirmedExposure() throws Exception {
     Path copy = usage();
-    seal(copy, 40);
+    seal(copy, CURRENT);
     var before = fingerprint(copy);
-    var data = report(copy, 40);
+    var data = report(copy, CURRENT);
     var m = data.path("metrics");
     assertThat(m.path("observedSubtotal").asLong(-1)).isEqualTo(89);
     assertThat(m.path("missingJournals").asLong(-1)).isEqualTo(2);
@@ -705,8 +727,8 @@ class InventoryTest {
   void absentTableDoesNotEraseOtherBackendsOrMeanZero() throws Exception {
     var copy = usage();
     sql(copy.resolve("storage.db"), "DROP TABLE delegation_claude_processes");
-    seal(copy, 40);
-    var data = report(copy, 40);
+    seal(copy, CURRENT);
+    var data = report(copy, CURRENT);
     assertThat(data.at("/metrics/observedSubtotal").asInt(-1)).isEqualTo(89);
     assertThat(data.path("missing").toString()).contains("CLAUDE");
     assertThat(data.at("/accounting/CLAUDE/missingJournals").isNumber()).isFalse();
@@ -720,8 +742,8 @@ class InventoryTest {
     sql(
         copy.resolve("storage.db"),
         "INSERT INTO delegation_cli_processes(operation,instance,subtotal) VALUES('e','bad',777),('lost','orphan',999)");
-    seal(copy, 40);
-    var data = report(copy, 40);
+    seal(copy, CURRENT);
+    var data = report(copy, CURRENT);
     assertThat(data.at("/metrics/unattributedJournals").asInt(-1)).isEqualTo(2);
     assertThat(data.at("/metrics/observedSubtotal").asInt(-1)).isEqualTo(86);
     assertThat(data.at("/metrics/operationSubtotal").asInt(-1)).isEqualTo(24);
@@ -756,9 +778,9 @@ class InventoryTest {
         INSERT INTO text_document_change_sets(id,project,root,session,payload,sha,status)
          VALUES('a','p','root','s','protected','sha','PROPOSED'),('b','p','root','s','protected','sha','UNKNOWN')
         """);
-    seal(copy, 40);
+    seal(copy, CURRENT);
     var before = fingerprint(copy);
-    var result = report(copy, 40);
+    var result = report(copy, CURRENT);
     var m = result.path("metrics");
     for (String key :
         java.util.List.of(
@@ -791,9 +813,9 @@ class InventoryTest {
          ('z',3,1,'p','s','u','COMMITTED'),('z',4,1,'p','s','u','MERGE_CLAIMED'),
          ('w',1,1,'p','s','u','EVALUATED'),('w',2,1,'p','s','u','REJECTED')
         """);
-    seal(copy, 40);
+    seal(copy, CURRENT);
     var before = fingerprint(copy);
-    var m = report(copy, 40).path("metrics");
+    var m = report(copy, CURRENT).path("metrics");
     for (String key :
         java.util.List.of(
             "allocatingRevisions",
@@ -845,11 +867,11 @@ class InventoryTest {
       assertThat(rows.next()).isTrue();
       assertThat(rows.getInt(1)).isEqualTo(3);
     }
-    seal(copy, 40);
+    seal(copy, CURRENT);
     var before = fingerprint(copy);
-    var data = report(copy, 40);
+    var data = report(copy, CURRENT);
     assertThat(data.path("storageOrigin").asText()).isEqualTo("FRESH_AT_31");
-    assertThat(data.at("/metrics/migrationHistory").asInt(-1)).isEqualTo(40);
+    assertThat(data.at("/metrics/migrationHistory").asInt(-1)).isEqualTo(CURRENT);
     for (String key :
         java.util.List.of(
             "childCheckpoints",
@@ -878,8 +900,8 @@ class InventoryTest {
             VALUES ('id','project','session','actor','adm','digest','app-v1:x','missing','bad',
             'revision','reg','model','scope',100,'[]','bind','UNKNOWN',1)
             """);
-    seal(copy, 40);
-    var data = report(copy, 40);
+    seal(copy, CURRENT);
+    var data = report(copy, CURRENT);
     assertThat(data.at("/accounting/HOST/operations").asInt(-1)).isZero();
     assertThat(data.at("/metrics/unknownUsage").asInt(-1)).isOne();
     assertThat(data.at("/metrics/unconfirmedExternal").asInt(-1)).isEqualTo(2);
@@ -897,11 +919,31 @@ class InventoryTest {
               ('b','root','goal','b','i','a','p','usage-v2/b','b',1,7,0),
               ('c','root','goal','c','i','a','p','usage-v2/c','c',1,NULL,1)
             """);
-    seal(copy, 40);
-    var data = report(copy, 40);
+    seal(copy, CURRENT);
+    var data = report(copy, CURRENT);
     assertThat(data.at("/metrics/localUnknown").asInt(-1)).isEqualTo(2);
     assertThat(data.at("/accounting/LOCAL/observedSubtotal").asInt(-1)).isEqualTo(18);
     assertThat(data.at("/accounting/LOCAL/usageUnreported").asInt(-1)).isOne();
     assertThat(data.at("/metrics/observedSubtotal").isMissingNode()).isTrue();
+  }
+
+  @Test
+  void contextSelectionHistoryIsNeverOpenedOrMigrated() throws Exception {
+    assertThat(CURRENT).isEqualTo(43);
+    Path copy =
+        storage(
+            "INSERT INTO context_selection_legacy VALUES('sensitive-location','secret-digest',5,NULL,'unresolved')",
+            "INSERT INTO context_selections VALUES('scope',1,5,'secret-context')");
+    seal(copy, CURRENT);
+    var before = fingerprint(copy);
+    var result = report(copy, CURRENT);
+    assertThat(result.at("/metrics/contextSelections").asLong(-1)).isOne();
+    assertThat(result.at("/metrics/legacySelections").asLong(-1)).isOne();
+    assertThat(result.at("/metrics/selectionRebuilds").asLong(-1)).isZero();
+    assertThat(result.toString())
+        .doesNotContain("sensitive-location", "secret-digest", "secret-context");
+    assertThat(InventoryCommand.inspect("--delegation-inventory", copy.toString(), "44").exitCode())
+        .isEqualTo(2);
+    assertThat(fingerprint(copy)).isEqualTo(before);
   }
 }

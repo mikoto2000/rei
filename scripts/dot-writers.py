@@ -23,7 +23,7 @@ def classpath(version):
 
 def command(version, root, mode):
     return [java / "java", classpath(version), "dev.mikoto2000.rei.storage.DotWriterProbe",
-            root, mode, "39" if version=="39" else "38"]
+            root, mode, {"39":"39","c3":"38","":"43"}[version]]
 
 
 
@@ -55,4 +55,4 @@ for before in ("c3","39"):
     with sqlite3.connect(Path(root,"timer.db").as_uri()+"?mode=ro", uri=True) as timers:
         assert timers.execute("SELECT status FROM agent_schedules").fetchall()==[("SCHEDULED",)]
     timers.close()
-    print(before, "-> 40: old repo/MCP, retained statement and raw DML denied, legacy receipt and review preserved")
+    print(before, "-> 43: old repo/MCP, retained statement and raw DML denied, legacy receipt and review preserved")

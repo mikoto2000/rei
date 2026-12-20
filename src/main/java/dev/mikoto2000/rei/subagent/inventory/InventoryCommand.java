@@ -48,7 +48,7 @@ public final class InventoryCommand {
     try {
       if ((args.length != 3 && !(args.length == 4 && "--json".equals(args[3])))
           || !OPTION.equals(args[0])
-          || !args[2].matches("[1-9]|[1-3][0-9]|40")
+          || !args[2].matches("[1-9]|[1-3][0-9]|4[0-3]")
           || args[1].replace('\\', '/').startsWith("//")) return failure(Code.INVALID_INPUT);
       Path target = Path.of(args[1]);
       if (!target.isAbsolute()

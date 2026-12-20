@@ -32,11 +32,11 @@ public final class DotWriterProbe {
     if(args[1].equals("seed")){
       try(var gate=new StorageMigrationCoordinator(root)){
         var upgrade=gate.prepare();
-        if(upgrade.schemaVersion()!=40)throw new AssertionError();
+        if(upgrade.schemaVersion()!=Integer.parseInt(args[2]))throw new AssertionError();
         var copy=java.nio.file.Files.createDirectory(root.resolve("restore"));
         StorageBackup.restoreToEmptyDirectory(upgrade.backup(),copy);
         try(var restored=new StorageMigrationCoordinator(copy)){
-          if(restored.prepare().schemaVersion()!=40)throw new AssertionError();
+          if(restored.prepare().schemaVersion()!=Integer.parseInt(args[2]))throw new AssertionError();
           var prior=new DotRequestRepository(copy,clock);
           if(prior.list(Set.of(PROJECT),"VERIFIED",null,2).size()!=1)throw new AssertionError();
         }

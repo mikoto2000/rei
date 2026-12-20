@@ -21,8 +21,13 @@ public final class InventoryGeneration {
     assertThat(data.at("/metrics/migrationHistory").asInt(-1)).isEqualTo(version);
     assertThat(data.at("/metrics/unknownUsage").asInt(-1)).isZero();
     assertThat(data.at("/metrics/observedSubtotal").isMissingNode()).isTrue();
-    assertThat(data.path("missing").toString()).contains("hostCalls");
-    assertThat(data.at("/metrics/hostCalls").isMissingNode()).isTrue();
+    if (version < 40) {
+      assertThat(data.path("missing").toString()).contains("hostCalls");
+      assertThat(data.at("/metrics/hostCalls").isMissingNode()).isTrue();
+    } else {
+      assertThat(data.at("/metrics/hostCalls").asInt(-1)).isZero();
+    }
+    assertThat(data.at("/metrics/contextSelections").isMissingNode()).isTrue();
     if (version == 36) {
       assertThat(data.path("holds").toString()).contains("ALL_PLAN");
       assertThat(data.path("missing").toString()).contains("legacyAllPlan", "lineageGaps");

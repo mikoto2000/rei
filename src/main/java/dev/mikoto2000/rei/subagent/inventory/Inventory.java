@@ -40,7 +40,7 @@ record Inventory(
         "SELECT pristine FROM S.delegation_rollout_origin WHERE singleton=1 AND pristine IN (0,1)");
     facts.measure(
         "migrationHistory",
-        "SELECT count(DISTINCT version) FROM S.storage_migrations WHERE status='COMPLETE' AND version BETWEEN 1 AND 40");
+        "SELECT count(DISTINCT version) FROM S.storage_migrations WHERE status='COMPLETE' AND version BETWEEN 1 AND 43");
     facts.measure(
         "issuanceHistory",
         """
@@ -62,6 +62,16 @@ record Inventory(
           UNION ALL SELECT 1 FROM S.delegation_review_steps
           UNION ALL SELECT 1 FROM S.delegation_notices)
         """);
+    // #725 stores selection state and legacy references in S. Never resolve those references.
+    if (version >= 41) {
+      facts.measure("contextSelections", "SELECT count(*) FROM S.context_selections");
+      facts.measure("legacySelections", "SELECT count(*) FROM S.context_selection_legacy");
+    }
+    if (version >= 42) {
+      facts.measure("selectionRebuilds", "SELECT count(*) FROM S.context_selection_rebuild");
+      facts.measure(
+          "selectionTurnSources", "SELECT count(*) FROM S.context_selection_turn_sources");
+    }
     facts.authority();
     var accounting = new UsageInventory().collect(db, facts.values, facts.missing);
     facts.snapshots();
@@ -143,9 +153,9 @@ record Inventory(
     // Only the project-bound, offline C projection can qualify. Reject every other risk signal.
     boolean candidate =
         bound
-            && version == 40
+            && (version == 40 || version == 43)
             && storageComplete
-            && facts.values.getOrDefault("migrationHistory", 0L) == 40
+            && facts.values.getOrDefault("migrationHistory", 0L) == version
             && java.util.Set.of("INDEPENDENT_RESTORE_NOT_PROVEN", "INCOMPLETE", "RESULT")
                 .containsAll(reasons)
             && facts.idleStorage();

@@ -26,7 +26,7 @@ def classpath(version):
 current = classpath(0)
 subprocess.run([tools / "javac", current, "-proc:none", "-d", peer,
                 "scripts/GrantWriterProbe.java", "scripts/InventoryGeneration.java"], check=True)
-for version in (36, 37, 39):
+for version in (36, 37, 39, 40):
     with tempfile.TemporaryDirectory(prefix="rei-grant-probe-") as root:
         subprocess.run([tools / "java", classpath(version),
                         "dev.mikoto2000.rei.storage.GrantWriterProbe", root, "prepare"],

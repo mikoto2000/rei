@@ -15,12 +15,12 @@
 
 1. 既に安全に採取された固定コピーを専用の空ディレクトリに置く。配下の DB は SQLite の独立して読める単一ファイル形式に限る。`storage.db` (S) が必須。`memory-consolidation.db` (C)、`memory.db` (M)、`delegation-witnesses` (W) はあれば下記の範囲を検査する。データディレクトリ本体、資格情報ディレクトリ、稼働ファイル、ネットワークドライブ、同期領域は渡さない。世代を合わせるために原本の WAL や journal を外してはならない。
 2. 読み取りを委ねた OS アカウントの私有領域を使う。親経路の差替え、別名やハードリンク、他 writer のない状態を準備者が保証する。Unix は所有者限定（例 ディレクトリ 0700、ファイル 0600）。Windows は専用所有者、SYSTEM、Administrators 以外に許可を与えない。対象・標識・読み取る媒体は同じ所有者に揃える。検査は OS の実効読み取り、所有者、既存の私有 ACL 規則、実際の open で行う。アプリのユーザー名や自己申告フラグを管理権の根拠にしない。管理権を委任できない場合は渡さず HOLD。
-3. そのコピー専用の `inventory.scope` を置く。例は ASCII `rei-offline-v1:S40` と LF 1 個、BOM なし。これは準備者による対象と S 世代の指定。真正性・停止・排他や管理権の証明として使わない。標識も私有化する。C/M/W はそれぞれのファイル指紋で版を特定する。S の世代からの類推は禁止。
-4. JVM Backend の第一引数に診断を指定する。通常 Shell、軽量 CLI、Web、MCP には転送しない。下記の `$jar` はビルドした Spring Boot JAR、`$copy` は上記の絶対パス。世代の数字は事前に確認した S の `user_version`（1〜40）。カレントディレクトリ・設定・環境変数の既定値は使用しない。
+3. そのコピー専用の `inventory.scope` を置く。例は ASCII `rei-offline-v1:S43` と LF 1 個、BOM なし。これは準備者による対象と S 世代の指定。真正性・停止・排他や管理権の証明として使わない。標識も私有化する。C/M/W はそれぞれのファイル指紋で版を特定する。S の世代からの類推は禁止。
+4. JVM Backend の第一引数に診断を指定する。通常 Shell、軽量 CLI、Web、MCP には転送しない。下記の `$jar` はビルドした Spring Boot JAR、`$copy` は上記の絶対パス。世代の数字は事前に確認した S の `user_version`（1〜43）。カレントディレクトリ・設定・環境変数の既定値は使用しない。
 
 ```powershell
-java --enable-native-access=ALL-UNNAMED -jar $jar --delegation-inventory $copy 40
-java --enable-native-access=ALL-UNNAMED -jar $jar --delegation-inventory $copy 40 --json
+java --enable-native-access=ALL-UNNAMED -jar $jar --delegation-inventory $copy 43
+java --enable-native-access=ALL-UNNAMED -jar $jar --delegation-inventory $copy 43 --json
 ```
 
 実試験は同じ [ReiApplication.main](../../../src/main/java/dev/mikoto2000/rei/ReiApplication.java) をクラスパスから別 JVM で起動。既存 SubAgentCommand 経由の [InventoryCommand](../../../src/main/java/dev/mikoto2000/rei/subagent/inventory/InventoryCommand.java) が BackendMode、StartupOptions、Spring、DataSource の生成より先に分岐する。通常引数の値や `--` 後に同名文字列を与えても分岐しない。

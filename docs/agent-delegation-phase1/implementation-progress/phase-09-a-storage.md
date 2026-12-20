@@ -35,6 +35,7 @@
 | 32〜35 | app_sessions、copilot_sessions、cli_processes、claude_processes と Operation・instance・Session・turn | 終端・停止証拠と各 Journal の部分使用量。別 registration や Runtime 名の付け直しでは上限を増やさない |
 | 36〜38 | 親受付と停止、37 の grant_authorities / aliases / books / history / versions / uses、38 の GrantWriter | 旧系統、Purpose・revision、枠、系列、失効・承認・履歴を保存。旧 writer と保持接続は個別検査 |
 | 39〜40 | DotWriter、40 の host_limits / calls / events、App Server 観測と親停止 | [R97](../../agent-delegation-phase8/implementation-progress/review-r93-r97.md) の P と D を別々に扱う。操作・要求・実行・開示・承認、現行像と独立 proof の照合まで未確認。実 Runtime では無効 |
+| 41〜43 | #725 の context_selections、context_selection_legacy、context_selection_rebuild、context_selection_turn_sources | 41 から前二表、42 から後二表を行数だけ診断。旧パス・record・出所を開かず、欠損を補わない。S41/42 は演習候補外。再構築・照合は診断外 |
 
 [R113 の使用量単位と R114 の成果保全](review-r113-r117.md)を適用する。Backend 別に観測済み小計と未報告・記録欠損・帰属不明を照合する。生の台帳値、Local、Host の親子、独立記録を二重加算しない。S32〜34 でも後発表の欠損だけを根拠に他 Backend の既知値を捨てない。
 
