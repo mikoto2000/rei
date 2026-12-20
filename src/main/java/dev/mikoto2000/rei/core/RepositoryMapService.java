@@ -346,7 +346,7 @@ public final class RepositoryMapService {
 
   /** 指定された値や利用先を使って、RepositoryMapServiceを初期化する。 */
   RepositoryMapService(Inventory inventory, JavaCompiler compiler) {
-    this(inventory, compiler, TypeScriptParserMode.TREE_SITTER_NG);
+    this(inventory, compiler, TypeScriptParserMode.LEGACY);
   }
 
   @Autowired
@@ -362,7 +362,7 @@ public final class RepositoryMapService {
 
   @Bean
   static TypeScriptParserMode typeScriptParserMode(
-      @Value("${rei.repository-map.typescript-parser:tree-sitter-ng}") String setting) {
+      @Value("${rei.repository-map.typescript-parser:legacy}") String setting) {
     return TypeScriptParserMode.fromConfig(setting);
   }
 

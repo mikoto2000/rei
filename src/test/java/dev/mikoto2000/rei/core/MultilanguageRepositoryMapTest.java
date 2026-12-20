@@ -34,6 +34,13 @@ class MultilanguageRepositoryMapTest {
     return new RepositoryMapService(directory -> List.copyOf(paths));
   }
 
+  RepositoryMapService treeSitterService() {
+    return new RepositoryMapService(
+        directory -> List.copyOf(paths),
+        javax.tools.ToolProvider.getSystemJavaCompiler(),
+        TypeScriptParserMode.TREE_SITTER_NG);
+  }
+
   /** {@code item} の条件を再現するための補助情報を返す。 */
   RepositoryMapService.File item(RepositoryMapService.View view, String path) {
     return view.items().stream()
@@ -109,7 +116,7 @@ class MultilanguageRepositoryMapTest {
           () => dep();
         """);
     file("tests/app.spec.ts", "import { app } from '../src/app';\n");
-    var service = service();
+    var service = treeSitterService();
     var view = service.map(root, "", 100);
     var app = item(view, "src/app.ts");
     assertEquals(
@@ -151,7 +158,7 @@ class MultilanguageRepositoryMapTest {
           function local() {}
         }
         """);
-    var parsed = item(service().map(root, "", 100), "src/scoped.ts");
+    var parsed = item(treeSitterService().map(root, "", 100), "src/scoped.ts");
     assertEquals("HEURISTIC", parsed.status());
     assertEquals(
         List.of(
@@ -182,7 +189,7 @@ class MultilanguageRepositoryMapTest {
         import './synthetic\\u0000control';
         """);
     file("tests/app.spec.ts", "import '../src/app';");
-    var maps = service();
+    var maps = treeSitterService();
     var view = maps.map(root, "", 100);
     var app = item(view, "src/app.ts");
     assertEquals("HEURISTIC", app.status());
@@ -200,6 +207,12 @@ class MultilanguageRepositoryMapTest {
   }
 
   @Test
+  void unconfiguredMapsRetainTheLegacyTypeScriptIndex() throws Exception {
+    file("src/feature.ts", "export const newArrow =\n  () => 42;\n");
+    assertTrue(item(service().map(root, "", 100), "src/feature.ts").symbols().isEmpty());
+  }
+
+  @Test
   void parserModeSeparatesVersionsAndKeepsOtherExtensionsOnTheirExistingPath() throws Exception {
     String multiline = "export const newArrow =\n  () => 42;\n";
     file("src/feature.ts", multiline);
@@ -209,7 +222,7 @@ class MultilanguageRepositoryMapTest {
         List.of("tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "java", "rs", "go", "py");
     for (String extension : unaffected) file("other/item." + extension, multiline);
 
-    var nativeMaps = service();
+    var nativeMaps = treeSitterService();
     var legacyMaps =
         new RepositoryMapService(
             directory -> List.copyOf(paths),
@@ -255,7 +268,7 @@ class MultilanguageRepositoryMapTest {
     file("src/dep.ts", "export const dep = 1;");
     Files.write(root.resolve("binary.ts"), new byte[] {(byte) 0xc3});
     paths.add("binary.ts");
-    var maps = service();
+    var maps = treeSitterService();
     var view = maps.map(root, "", 100);
     var app = item(view, "src/app.ts");
     assertEquals("LEXICAL_ERROR", app.status());
@@ -381,10 +394,11 @@ class MultilanguageRepositoryMapTest {
     assertTrue(view.partial());
     assertTrue(item(view, "bad.ts").symbols().isEmpty());
     assertEquals("LEXICAL_ERROR", item(view, "bad.ts").status());
-    assertEquals("LEXICAL_ERROR", item(view, "template.ts").status());
+    var nativeTemplate = item(treeSitterService().map(root, "", 100), "template.ts");
+    assertEquals("LEXICAL_ERROR", nativeTemplate.status());
     assertEquals(
         List.of(new RepositoryMapService.Symbol("template.real", "FUNCTION", 1, false)),
-        item(view, "template.ts").symbols());
+        nativeTemplate.symbols());
     assertEquals("TOO_LARGE", item(view, "large.py").status());
     assertTrue(view.items().stream().noneMatch(value -> value.path().equals("secrets.rs")));
     var before = view.version();

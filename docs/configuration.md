@@ -545,21 +545,26 @@ receipt・rate limit・UNKNOWN・retryとfixture設定は [Slack通知](slack-no
 
 ### Repository Map / Change/Test Impact
 
-既定の `tree-sitter-ng` は末尾が `.ts` のファイル（`.d.ts` を含む）を構文解析する。
-問題がある場合は `/config path` で外部 `application.yaml` の場所を確認し、既存の `rei:` に
+Repository Map と Change Test Impact の TypeScript 索引は、未設定時は従来の `legacy` を使う。
+`legacy` では Tree-sitter のネイティブライブラリはロードされない。
+
+新方式を試すには `/config path` で外部 `application.yaml` の場所を確認し、既存の `rei:` に
 次の設定を加える。
 
 ```yaml
 rei:
   repository-map:
-    typescript-parser: legacy
+    typescript-parser: tree-sitter-ng
 ```
 
-同じ配布物の Backend を停止して再起動すると旧方式に切り替わる。
-CLI や GUI の再接続だけでは反映されない。キーを削除して Backend を再起動すると既定に戻る。
-環境変数を使う場合は `REI_REPOSITORY_MAP_TYPESCRIPT_PARSER=legacy` を Backend の起動環境に設定し、
-既定に戻すときはこの環境変数も解除する。指定できる値は `tree-sitter-ng` と `legacy` で、
-ほかの値は起動時にエラーになる。
+同じ配布物の Backend を停止して再起動すると、両ツールで末尾が `.ts` のファイル
+（大文字小文字を区別せず `.d.ts` も含む）に新方式が適用される。`.tsx` や JavaScript などは従来の方式を使う。
+従来方式に戻すにはキーを削除するか `legacy` を明示し、Backend を再起動する。
+CLI や GUI の再接続だけでは反映されない。
+環境変数で有効にする場合は `REI_REPOSITORY_MAP_TYPESCRIPT_PARSER=tree-sitter-ng` を Backend の
+起動環境に設定する。既定に戻す際は、この環境変数も解除する。
+指定できる値は `legacy` と `tree-sitter-ng` で、ほかの値は起動時にエラーになる。
+新方式の解析失敗は途中結果の警告として返される。従来方式への自動切り替えは行わない。
 
 `rei.repository-map.persistent-index-enabled`（既定false）は Java のメタデータを永続化する。
 解析結果・警告・走査上限は [多言語Map](multilanguage-repository-map.md) を参照。

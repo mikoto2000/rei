@@ -674,7 +674,7 @@ public class Tools {
   /** 共通の実行基盤で用いる変更検証影響を返す。 */
   @Tool(
       description =
-          "変更pathからJavaの逆import、.tsの構文解析（既定はtree-sitter-ng）とTSX等/JS/Rust/Go/Pythonの構造索引によるlocal import、テスト命名候補を探索します。changedFiles省略時はProjectのGitステージ済み・未ステージ・未追跡変更を読み取り取得します（HEAD必須、最大64path）。明示時はProject相対pathを1〜64件、limitは1〜100（既定20）。coverageReportsでJaCoCo/Cobertura XML・LCOVの保存reportを最大8件指定できます。changedLinesはpath/first/last（包括）で最大64range/256line。両変更指定省略時はGit HEAD-to-worktree hunks。coverageは独立したpartialな行観測で現source revisionやtest成功の証明ではありません。未計測/stale/証拠なしを区別し、広い回帰も実施してください。")
+          "変更pathからJavaの逆import、TypeScript索引（既定は従来方式、.tsは設定でtree-sitter-ngを選択可）とTSX等/JS/Rust/Go/Pythonの構造索引によるlocal import、テスト命名候補を探索します。changedFiles省略時はProjectのGitステージ済み・未ステージ・未追跡変更を読み取り取得します（HEAD必須、最大64path）。明示時はProject相対pathを1〜64件、limitは1〜100（既定20）。coverageReportsでJaCoCo/Cobertura XML・LCOVの保存reportを最大8件指定できます。changedLinesはpath/first/last（包括）で最大64range/256line。両変更指定省略時はGit HEAD-to-worktree hunks。coverageは独立したpartialな行観測で現source revisionやtest成功の証明ではありません。未計測/stale/証拠なしを区別し、広い回帰も実施してください。")
   ChangeTestImpactService.Result changeTestImpact(
       @org.springframework.ai.tool.annotation.ToolParam(required = false) List<String> changedFiles,
       @org.springframework.ai.tool.annotation.ToolParam(required = false) Integer limit,
@@ -716,7 +716,7 @@ public class Tools {
   /** 共通の実行基盤で用いる保存と検索の窓口対応表を返す。 */
   @Tool(
       description =
-          "プロジェクトの構造索引を取得します。Git管理外はキャッシュ・秘密設定・リンクを除外する上限付きディレクトリ走査（Git ignore規則は未適用）。Java AST、.tsの構文解析（既定はtree-sitter-ng）、TSX等/JS/Rust/Go/Pythonの上限付き構造索引から宣言・local import・テスト候補を返します。sourceやbuildを実行しません。analysisMode=HEURISTICの候補はpartialで、semantic resolverによる結果ではありません。summaryは絞り込み前の走査範囲です。queryで表示を絞り込み、limitは1〜100、既定20。partial/warningsを確認してください。")
+          "プロジェクトの構造索引を取得します。Git管理外はキャッシュ・秘密設定・リンクを除外する上限付きディレクトリ走査（Git ignore規則は未適用）。Java AST、TypeScript索引（既定は従来方式、.tsは設定でtree-sitter-ngを選択可）、TSX等/JS/Rust/Go/Pythonの上限付き構造索引から宣言・local import・テスト候補を返します。sourceやbuildを実行しません。analysisMode=HEURISTICの候補はpartialで、semantic resolverによる結果ではありません。summaryは絞り込み前の走査範囲です。queryで表示を絞り込み、limitは1〜100、既定20。partial/warningsを確認してください。")
   RepositoryMapService.View repositoryMap(
       @org.springframework.ai.tool.annotation.ToolParam(required = false) String query,
       @org.springframework.ai.tool.annotation.ToolParam(required = false) Integer limit)

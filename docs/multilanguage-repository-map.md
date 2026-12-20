@@ -23,7 +23,7 @@ File/package/module metadata and SHA describe the bounded scan, not a complete r
 
 Supported structural candidates:
 
-- Files ending in `.ts` (case-insensitive, including `.d.ts`) use tree-sitter-ng by default.
+- Files ending in `.ts` (case-insensitive, including `.d.ts`) can use the opt-in tree-sitter-ng parser.
   The TypeScript grammar extracts named classes, interfaces, types, enums, functions, arrow
   declarations, and methods, including declarations inside namespaces and ambient modules.
   Parentheses can wrap an arrow initializer. Functions nested inside ordinary function bodies
@@ -32,7 +32,7 @@ Supported structural candidates:
   and `import()` and `require()` with a single string literal argument. It decodes string
   escapes before redaction and local resolution. Invalid escapes yield a partial syntax result.
   Multiline declarations and imports are supported.
-- `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` use the lexical index.
+- The lexical index handles `.ts` by default and always handles `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`.
   That index reads named declarations, single-line arrow declarations, basic methods and local imports.
 - Rust: struct/enum/trait/type/function/module declarations and basic impl methods;
   module declarations, local crate/self/super use paths and bounded grouped use declarations.
@@ -74,9 +74,12 @@ heuristic files. Legacy Java package summaries remain available; multilingual pa
 are exposed per file. Test candidates recognize existing test directories plus TS/JS `.test`/`.spec`,
 Rust `tests`, Go `_test.go` and Python `test_*.py` conventions.
 
-To switch both tools to the original TypeScript behavior, set `rei.repository-map.typescript-parser`
-to `legacy` and restart the Backend. The same JAR can be used for either setting. Legacy mode and
-default runs that never analyze an eligible `.ts` file leave both Tree-sitter libraries unloaded.
+Both tools use the original TypeScript index when the setting is omitted. To opt in, set
+`rei.repository-map.typescript-parser` to `tree-sitter-ng` and restart the Backend. The same JAR
+supports switching back by removing the setting or selecting `legacy` and restarting. Clear
+`REI_REPOSITORY_MAP_TYPESCRIPT_PARSER` if you used it to opt in. Legacy runs leave both native
+libraries unloaded. With the new parser selected, the first eligible scan loads them.
+Native parse failures yield partial results with warnings. The selected parser remains in use for later scans.
 See [Backend configuration](configuration.md#repository-map--changetest-impact).
 
 The TypeScript index shares the ten-second scan deadline and adds a per-file query work limit.
@@ -91,9 +94,10 @@ A stuck native call cannot be forcibly stopped safely inside the JVM.
 ## Verification
 
 Packaged Backend verification covers Windows 11 x64 on Oracle JDK 25. It exercises both READ tools,
-lazy native loading, same-JAR rollback and restart, and cancellation recovery. Linux ARM64 still
-requires packaged startup, tool execution, native-load observation and cancellation verification
-before the default change can be merged.
+legacy by default, lazy native loading on opt-in, same-JAR rollback by removing the setting and restarting,
+and cancellation recovery. Linux ARM64 still requires packaged startup, tool execution, native-load
+observation, and cancellation verification. Switching the default is a separate decision and retains
+the cold-scan performance gate.
 
 Fixtures cover all five language families, declarations/methods, local import chains and reverse Impact,
 comments/strings, ambiguity, secret redaction, bounds, Python scope, module identity/version changes,

@@ -1,10 +1,11 @@
 # Change/Test Impact
 
 `changeTestImpact(changedFiles, limit)` は Project 相対の変更パスから、Java AST や多言語の構造索引を用いて影響候補を返す READ Tool。
-既定では末尾が `.ts` のファイル（`.d.ts` を含む）を tree-sitter-ng で構文解析する。
-文字列リテラルのエスケープを復元してから秘匿処理とローカル import の照合を行う。
+TypeScript は従来方式が既定。[Backend 設定](configuration.md#repository-map--changetest-impact)で
+`tree-sitter-ng` を指定して Backend を再起動すると、末尾が `.ts` のファイル（`.d.ts` を含む）を
+新方式で構文解析する。新方式では文字列リテラルのエスケープを復元してから秘匿処理とローカル import の照合を行う。
+設定を削除して Backend を再起動すると従来方式に戻る。
 [配布物の検証範囲](multilanguage-repository-map.md#verification)を参照。
-旧方式へ戻す場合は [Backend 設定](configuration.md#repository-map--changetest-impact) を変更して Backend を再起動する。
 多言語の方式・制限は[多言語Map](multilanguage-repository-map.md)を参照。
 1〜64path、limitは1〜100（既定20）。CHATと明示要求したSubAgentから利用する。
 changedFiles省略時はGitのステージ済み・未ステージ・未追跡変更を自動収集する。明示空配列は従来どおり拒否する。

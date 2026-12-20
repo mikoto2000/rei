@@ -358,7 +358,7 @@ public class ExternalConfigFileService {
         prompt-enhancement:
           enabled: ${REI_IMAGE_PROMPT_ENHANCEMENT_ENABLED:true}
       repository-map:
-        typescript-parser: ${REI_REPOSITORY_MAP_TYPESCRIPT_PARSER:tree-sitter-ng}
+        typescript-parser: ${REI_REPOSITORY_MAP_TYPESCRIPT_PARSER:legacy}
         persistent-index-enabled: ${REI_REPOSITORY_MAP_PERSISTENT_INDEX_ENABLED:false}
       predicates:
         enabled: ${REI_PREDICATES_ENABLED:false}

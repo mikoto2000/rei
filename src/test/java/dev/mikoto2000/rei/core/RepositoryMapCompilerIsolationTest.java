@@ -13,6 +13,8 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /** 保存と検索の窓口対応表コンパイラー作業の分離の結果と状態の契約を検証するテスト。 */
 @org.junit.jupiter.api.Tag("integration")
@@ -20,11 +22,12 @@ class RepositoryMapCompilerIsolationTest {
   /** 保存や復元を既存データから独立して検証するための一時ディレクトリ。 */
   @TempDir Path root;
 
-  @Test
-  void typeScriptScanDoesNotOpenAJavaFileManager() throws Exception {
+  @ParameterizedTest
+  @EnumSource(TypeScriptParserMode.class)
+  void typeScriptScanDoesNotOpenAJavaFileManager(TypeScriptParserMode mode) throws Exception {
     Files.writeString(root.resolve("app.ts"), "export function listen() {}");
     var compiler = org.mockito.Mockito.mock(javax.tools.JavaCompiler.class);
-    var maps = new RepositoryMapService(path -> List.of("app.ts"), compiler);
+    var maps = new RepositoryMapService(path -> List.of("app.ts"), compiler, mode);
     var view = maps.map(root, "", 10);
     assertEquals("HEURISTIC", view.items().getFirst().status());
     org.mockito.Mockito.verifyNoInteractions(compiler);

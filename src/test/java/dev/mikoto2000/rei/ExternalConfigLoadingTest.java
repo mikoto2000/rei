@@ -2,6 +2,7 @@ package dev.mikoto2000.rei;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import dev.mikoto2000.rei.core.TypeScriptParserMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
@@ -29,7 +30,7 @@ class ExternalConfigLoadingTest {
           web-search:
             enabled: false
           repository-map:
-            typescript-parser: legacy
+            typescript-parser: tree-sitter-ng
         """);
 
     SpringApplication application = new SpringApplication(TestConfiguration.class);
@@ -42,8 +43,37 @@ class ExternalConfigLoadingTest {
             "--logging.file.name=target/test-external-config.log")) {
       assertEquals("false", context.getEnvironment().getProperty("rei.web-search.enabled"));
       assertEquals(
-          dev.mikoto2000.rei.core.TypeScriptParserMode.LEGACY,
-          context.getBean(dev.mikoto2000.rei.core.TypeScriptParserMode.class));
+          TypeScriptParserMode.TREE_SITTER_NG, context.getBean(TypeScriptParserMode.class));
+    }
+  }
+
+  @Test
+  void omittedSettingUsesLegacyBeforeAndAfterOptIn() throws Exception {
+    Path configFile = tempDir.resolve("application.yaml");
+    assertEquals(TypeScriptParserMode.LEGACY, startAndReadParserMode());
+
+    Files.writeString(
+        configFile,
+        """
+        rei:
+          repository-map:
+            typescript-parser: tree-sitter-ng
+        """);
+    assertEquals(TypeScriptParserMode.TREE_SITTER_NG, startAndReadParserMode());
+
+    Files.writeString(configFile, "{}\n");
+    assertEquals(TypeScriptParserMode.LEGACY, startAndReadParserMode());
+  }
+
+  private TypeScriptParserMode startAndReadParserMode() {
+    SpringApplication application = new SpringApplication(TestConfiguration.class);
+    application.setDefaultProperties(ExternalConfigSupport.defaultProperties(tempDir));
+    try (var context =
+        application.run(
+            "--spring.main.web-application-type=none",
+            "--rei.data-dir=" + tempDir,
+            "--logging.file.name=target/test-external-config.log")) {
+      return context.getBean(TypeScriptParserMode.class);
     }
   }
 

@@ -24,6 +24,10 @@ import org.junit.jupiter.api.io.TempDir;
 class SubAgentToolsTest {
   @Test
   void repositoryMapCallbackUsesTheBackendTypeScriptPolicy() throws Exception {
+    var init =
+        new ProcessBuilder("git", "init", "--quiet", "--template=", directory.toString()).start();
+    assertThat(init.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+    assertThat(init.exitValue()).isZero();
     Files.writeString(directory.resolve("app.ts"), "export const nativeArrow =\n  () => 42;\n");
     var knowledge = mock(dev.mikoto2000.rei.search.SearchTools.class);
     var web = mock(dev.mikoto2000.rei.websearch.WebSearchTools.class);
