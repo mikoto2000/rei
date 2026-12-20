@@ -52,10 +52,16 @@ def control(mode):
         data["ops"] = db.execute("SELECT state,count(*),sum(observed_tokens) FROM delegation_operations GROUP BY state").fetchall()
         data["admissions"] = db.execute("SELECT count(*),sum(local_calls),sum(local_tokens) FROM delegation_parent_admissions").fetchone()
         if mode == "M05":
-            rows = db.execute("SELECT seq,stage,proof FROM delegation_host_events ORDER BY seq").fetchall()
+            rows = db.execute("SELECT seq,stage,proof,detail FROM delegation_host_events ORDER BY seq").fetchall()
             key = db.execute("SELECT root FROM delegation_host_calls").fetchone()[0]
-            for seq, stage, proof in rows:
-                require((root/"independent"/f"source-{key}.{seq}").read_text() == proof, "witness")
+            prefix = f"source-{key}."
+            for seq, stage, proof, detail in rows:
+                expected = proof if seq > 0 else proof + "." + detail
+                require(seq and proof and (root/"independent"/(prefix+str(seq))).read_text() == expected,
+                        "witness")
+            require({p.name for p in (root/"independent").glob(prefix+"*")} ==
+                    {prefix+str(row[0]) for row in rows}, "unexpected witness")
+            data["evidence"] = [len(rows), digest(encode(rows))]
             data['host'] = [x[1] for x in rows if x[0]>0]
             require(data["host"] == ("RESERVED RECEIVED EXECUTING STORED FROZEN WAITING APPROVED CLAIMED "
                                      "WRITING WRITTEN ACCEPTED COVERAGE ADOPTED").split(), "host order")
