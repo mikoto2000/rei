@@ -58,5 +58,5 @@ def interrupt():
             peer(restored, target)
             offline(restored)
             image(restored, target)
-            preserved(initial, rows(restored))
+            preserved(initial, rows(restored), restored)
             require(files(root) == original, 'source drift')

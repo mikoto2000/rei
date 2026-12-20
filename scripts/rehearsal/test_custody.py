@@ -94,7 +94,7 @@ class Custody(unittest.TestCase):
         self.store.dirty()
         peer(self.root, 43, 'business')
         offline(self.root)
-        preserved(before, rows(self.root))
+        preserved(before, rows(self.root), self.root, business=True)
         self.store.expect(self.root, files(self.root))
         new = self.store.capture(43)
         with self.assertRaises(Hold):

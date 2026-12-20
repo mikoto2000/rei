@@ -143,21 +143,23 @@ def run(number, gen, case):
             peer(work, 31)
             offline(work)
             image(work, 31)
-            preserved(previous, rows(work))
+            preserved(previous, rows(work), work)
+            previous = rows(work)
             require(report(work, 31)['storageOrigin'] == 'PRE_EXISTING', 'S31 origin')
         if case in ('known', 'many', 'decision', 'none'):
             peer(work, 37)
             offline(work)
             image(work, 37)
             grants_restored(work, case)
-            preserved(previous, rows(work))
+            preserved(previous, rows(work), work)
+            previous = rows(work)
         migrated = peer(work, CURRENT, 'business' if version(gen) < 40 else 'prepare')
         require(migrated.endswith('true' if version(gen) < 43 else 'false'), 'coordinator backup')
         offline(work)
         stats['migrate'] = round((time.monotonic_ns() - start) / 1e6)
         image(work, 43)
         after = rows(work)
-        preserved(previous, after)
+        preserved(previous, after, work, business=version(gen) < 40)
         migrated_files = files(work)
         for name, value in before.items():
             if name not in DBS and (not name.startswith('site/.storage/') or 'plan-route-witnesses' in name):
@@ -235,6 +237,10 @@ def run(number, gen, case):
             check(case, gen, recovered, projection)
             require(files(original) == before, 'source changed by loss exercise')
             stats['loss'] = 'SEALED_COPY_ONLY'
+        from evidence import assess
+        stats['axes'] = assess(checked, case)
+        require(stats['axes'] == assess(work if case not in ('context','rollback') else recovered, case),
+                'assessment drift')
         m = projection['metrics']
         stats.update({k: round(v) for k, v in {**store.times, **restored.times}.items()})
         delta = [n - prior for n, prior in zip(counters(checked),first)]

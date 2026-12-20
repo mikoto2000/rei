@@ -118,7 +118,7 @@ def rows(root):
     return result
 
 
-def preserved(old, new):
+def preserved(old, new, root, business=False):
     # DDL may add columns and tables. No existing column/value or row multiplicity may disappear.
     for key, (columns, records) in old.items():
         require(key in new, 'lost table ' + key[1])
@@ -131,6 +131,9 @@ def preserved(old, new):
         require(not records - projection, 'lost evidence ' + key[1])
         if key[1] not in ('storage_migrations', 'sqlite_sequence', 'context_selection_legacy'):
             require(records == projection, 'added history ' + key[1])
+
+    from projections import expected
+    expected(old, new, root, business)
 
 
 @contextmanager
