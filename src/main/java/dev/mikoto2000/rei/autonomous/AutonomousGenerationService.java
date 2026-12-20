@@ -1,7 +1,11 @@
 package dev.mikoto2000.rei.autonomous;
 
+import dev.mikoto2000.rei.event.CredentialRedactor;
+import dev.mikoto2000.rei.llm.LlmFeature;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
@@ -12,6 +16,8 @@ import org.springframework.stereotype.Service;
     name = {"enabled", "bluesky.enabled"},
     havingValue = "true")
 public final class AutonomousGenerationService {
+  private static final Logger log = LoggerFactory.getLogger(AutonomousGenerationService.class);
+
   public enum Status {
     SKIPPED,
     DRAFT_CREATED,
@@ -129,6 +135,10 @@ public final class AutonomousGenerationService {
                   .collect(Collectors.toUnmodifiableSet()));
       if (decision instanceof AutonomousPostResponse.Skip skip) {
         drafts.skip(claim, skip.reason());
+        log.info(
+            "[{}] decision=SKIP reason={}",
+            LlmFeature.AUTONOMOUS_BLUESKY,
+            CredentialRedactor.redact(skip.reason()).replaceAll("\\R", " "));
         return skipped(skip.reason());
       }
       var content = ((AutonomousPostResponse.Proposal) decision).content();
@@ -137,17 +147,19 @@ public final class AutonomousGenerationService {
               ? drafts.completeRegeneration(
                   claim, content.text(), content.reason(), content.sourceIds())
               : drafts.complete(claim, content.text(), content.reason(), content.sourceIds());
-      return saved
-          .map(draft ->
-              new Result(
-                  regeneration ? Status.DRAFT_REGENERATED : Status.DRAFT_CREATED,
-                  "pending_review",
-                  draft.id(),
-                  draft))
-          .orElseGet(() -> skipped("consideration_aborted"));
+      if (saved.isEmpty()) return skipped("consideration_aborted");
+      var draft = saved.get();
+      var status = regeneration ? Status.DRAFT_REGENERATED : Status.DRAFT_CREATED;
+      log.info(
+          "[{}] decision=PROPOSE_POST status={} draftId={}",
+          LlmFeature.AUTONOMOUS_BLUESKY,
+          status,
+          draft.id());
+      return new Result(status, "pending_review", draft.id(), draft);
     } catch (RuntimeException failed) {
       // Never copy provider errors, response fragments or stack traces into UI/audit messages.
       drafts.fail(claim);
+      log.warn("[{}] draft generation failed", LlmFeature.AUTONOMOUS_BLUESKY);
       return new Result(Status.FAILED, "generation_failed", null);
     }
   }
