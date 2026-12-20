@@ -335,3 +335,17 @@ for os in ("Windows","Linux"):
 ```
 
 追加結果の SHA-256 は Windows `5c4dd7b94960f7dc3e7d57fee10745673a23373cd57408bac47e095b0acb392c`、WSL2 `a1dd8f3a574c0a6a2710488e53bfbb3a863aba4c245a9a035096ba85cf74e3b0`。各5規模・全10設置で初回と異なる lab、初期台帳同値と終了時の操作状態別件数・使用量・採用数の一致を確認。Windows 追加5組は原本を再読した。
+
+## 独立再レビューと提出検査
+
+対象 `0e8f2686301bec55303cf2b9e53357909a3d5372`。追加系列も **GO**、初回指摘3件解消、阻害事項0。独立担当は追試10設置10,822標本を独自に集計し、補足表10行の全列、P06、Windows 1千件の非 idle 32.5%、投入・環境・pin・digest と初期台帳を照合した。独立再集計の初回は Windows の出力文字コードで停止し、UTF-8 に切り替えて全件照合。1千件16並列の成功分 p95 は2,234.16 / 2,082.72 ms。追試の停止段階の BUSY は6 / 2件で RUNNING と一致した。
+
+Windows 追試5組を読み取り専用で確認し、親受付354件の両 DB、保存応答本文・版と独立証跡、各7 token 小計と不明フラグ、原資、Goal、保護物を突合。1千件の最終枠は30件中4消費で Grant 勝者1件。WSL の追試は保存記録を検査し、独立担当による Java 負荷、復元、全体回帰の再実行は含めない。主系列・追加20万・追試で計23,026標本の再集計となる。
+
+提出前の再 fetch でも origin/main は `103eec49b5f54c8f07dc8177beb918c32b6f4fdb`。実装・試験・計測コードの最終検証は `1f0d0e266530c2bbe6f1e108fe84c2f8fef60277` と同じ内容。初回レビュー以降の変更は文書と追試 JSON、再レビュー後は判定記録のみ。提出時は git diff --check、文書リンク・見出し、保存データと測定版の同一性を確認する。全コミットとファイルの正確な一覧は提出版のリポジトリで以下から再生成できる。
+
+```powershell
+git log --reverse --format="%H %s" 103eec49b5f54c8f07dc8177beb918c32b6f4fdb..HEAD
+git diff --name-status 103eec49b5f54c8f07dc8177beb918c32b6f4fdb HEAD
+git diff --exit-code 1f0d0e266530c2bbe6f1e108fe84c2f8fef60277 HEAD -- . ':(exclude)docs/**'
+```
