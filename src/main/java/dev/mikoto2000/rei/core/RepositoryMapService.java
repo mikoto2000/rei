@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticCollector;
 import javax.tools.JavaCompiler;
@@ -366,6 +367,11 @@ public final class RepositoryMapService {
     return TypeScriptParserMode.fromConfig(setting);
   }
 
+  @Bean("subAgentFileToolsFactory")
+  static Supplier<Tools> subAgentFileToolsFactory(TypeScriptParserMode mode) {
+    return () -> Tools.forSubAgent(mode);
+  }
+
   private static boolean isTypeScript(String path) {
     return path.toLowerCase(Locale.ROOT).endsWith(".ts");
   }
@@ -499,7 +505,7 @@ public final class RepositoryMapService {
     var boundaries = HeuristicSourceIndex.boundaries(root, paths, deadline);
     warnings.addAll(boundaries.warnings());
     long bytesRead = boundaries.bytes();
-    try (var typeScriptIndex = new TreeSitterTypeScriptIndex(deadline);
+    try (var typeScriptIndex = new TreeSitterTypeScriptIndex(deadline, RunCancellation::propagate);
         var javaFiles = new ScanJavaFileManager()) {
       for (String relative : paths.stream().limit(1024).toList()) {
         RunCancellation.propagate(null);

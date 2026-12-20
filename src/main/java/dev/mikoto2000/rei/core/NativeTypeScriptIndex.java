@@ -10,7 +10,6 @@ import dev.mikoto2000.rei.core.TreeSitterTypeScriptIndex.DeadlineReached;
 import dev.mikoto2000.rei.core.TreeSitterTypeScriptIndex.Result;
 import dev.mikoto2000.rei.core.TreeSitterTypeScriptIndex.Warning;
 import dev.mikoto2000.rei.core.TreeSitterTypeScriptIndex.WorkLimitReached;
-import dev.mikoto2000.rei.core.chat.RunCancellation;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -161,10 +160,10 @@ final class NativeTypeScriptIndex implements AutoCloseable {
         }
       }
     } catch (DeadlineReached expired) {
-      RunCancellation.propagate(null);
+      budget.propagateCancellation(null);
       return TreeSitterTypeScriptIndex.empty("DECLARATION_LIMIT", Warning.DEADLINE);
     } catch (RuntimeException | LinkageError failure) {
-      RunCancellation.propagate(failure);
+      budget.propagateCancellation(failure);
       if (budget.expired()) {
         return TreeSitterTypeScriptIndex.empty("DECLARATION_LIMIT", Warning.DEADLINE);
       }
@@ -296,10 +295,10 @@ final class NativeTypeScriptIndex implements AutoCloseable {
     } catch (DeadlineReached expired) {
       warnings.add(Warning.DEADLINE);
     } catch (RuntimeException | LinkageError failure) {
-      RunCancellation.propagate(failure);
+      budget.propagateCancellation(failure);
       warnings.add(QUERY_FAILURE);
     }
-    RunCancellation.propagate(null);
+    budget.propagateCancellation(null);
 
     List<RepositoryMapService.Symbol> orderedSymbols =
         symbols.stream()

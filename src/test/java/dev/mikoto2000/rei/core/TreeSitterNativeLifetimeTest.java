@@ -2,6 +2,7 @@ package dev.mikoto2000.rei.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -10,6 +11,7 @@ import dev.mikoto2000.rei.core.NativeTypeScriptIndex.Phase;
 import dev.mikoto2000.rei.core.NativeTypeScriptIndex.Resource;
 import dev.mikoto2000.rei.core.TreeSitterTypeScriptIndex.Budget;
 import dev.mikoto2000.rei.core.TreeSitterTypeScriptIndex.Warning;
+import dev.mikoto2000.rei.core.chat.RunCancellation;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -53,7 +55,7 @@ class TreeSitterNativeLifetimeTest {
               if (interrupt) Thread.currentThread().interrupt();
               else clock.set(1);
             });
-    var budget = new Budget(clock::get, 1, 32_768);
+    var budget = new Budget(clock::get, 1, 32_768, RunCancellation::propagate);
     try {
       if (interrupt) {
         assertThrows(CancellationException.class, () -> extract(nativeIndex, LONG, budget));
@@ -150,6 +152,25 @@ class TreeSitterNativeLifetimeTest {
   }
 
   @Test
+  void wrappedCancellationKeepsItsCauseAndClosesTheScan() {
+    var trace = new Trace();
+    var wrapped = new IllegalStateException("synthetic query failure", new CancellationException());
+    var index =
+        new NativeTypeScriptIndex(
+            (resource, lifetime) -> {
+              trace.accept(resource, lifetime);
+              if (resource == Resource.CURSOR && lifetime == Lifetime.ACQUIRED) throw wrapped;
+            },
+            ignored -> {});
+
+    var cancellation =
+        assertThrows(CancellationException.class, () -> extract(index, SHORT, liveBudget()));
+    assertSame(wrapped, cancellation.getCause());
+    trace.assertClosed();
+    assertHealthy();
+  }
+
+  @Test
   void initializationAndQueryFailureCloseOnlyAcquiredResources() {
     var startup = new Trace();
     var broken =
@@ -186,7 +207,7 @@ class TreeSitterNativeLifetimeTest {
         extract(
             new NativeTypeScriptIndex(trace, ignored -> {}),
             "import './early';\n" + SHORT.repeat(50),
-            new Budget(System::nanoTime, deadline(), 3));
+            new Budget(System::nanoTime, deadline(), 3, RunCancellation::propagate));
     assertEquals(List.of(Warning.WORK_LIMIT), result.warnings());
     assertEquals(List.of("./early"), result.parsed().imports());
     assertTrue(result.parsed().symbols().isEmpty());
@@ -242,7 +263,7 @@ class TreeSitterNativeLifetimeTest {
   }
 
   private static Budget liveBudget() {
-    return new Budget(System::nanoTime, deadline(), 32_768);
+    return new Budget(System::nanoTime, deadline(), 32_768, RunCancellation::propagate);
   }
 
   private static final class Trace implements BiConsumer<Resource, Lifetime> {

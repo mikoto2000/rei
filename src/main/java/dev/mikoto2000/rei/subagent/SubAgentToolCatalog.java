@@ -1,14 +1,15 @@
 package dev.mikoto2000.rei.subagent;
 
 import dev.mikoto2000.rei.core.Tools;
-import dev.mikoto2000.rei.core.TypeScriptParserMode;
 import dev.mikoto2000.rei.search.SearchTools;
 import dev.mikoto2000.rei.websearch.WebSearchTools;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -32,19 +33,21 @@ public class SubAgentToolCatalog {
   /** Web経由の入力または調査に使う窓口。 */
   private final WebSearchTools web;
 
-  private final TypeScriptParserMode typeScriptParserMode;
+  private final Supplier<Tools> fileToolsFactory;
 
   /** 指定された値や利用先を使って、SubAgentToolCatalogを初期化する。 */
   public SubAgentToolCatalog(SearchTools knowledge, WebSearchTools web) {
-    this(knowledge, web, TypeScriptParserMode.LEGACY);
+    this(knowledge, web, Tools::new);
   }
 
   @org.springframework.beans.factory.annotation.Autowired
   public SubAgentToolCatalog(
-      SearchTools knowledge, WebSearchTools web, TypeScriptParserMode typeScriptParserMode) {
+      SearchTools knowledge,
+      WebSearchTools web,
+      @Qualifier("subAgentFileToolsFactory") Supplier<Tools> fileToolsFactory) {
     this.knowledge = knowledge;
     this.web = web;
-    this.typeScriptParserMode = typeScriptParserMode;
+    this.fileToolsFactory = fileToolsFactory;
   }
 
   /** 記録台帳。 */
@@ -76,7 +79,7 @@ public class SubAgentToolCatalog {
 
   /** 新たな対象を利用できるよう、ツール一覧を作成する。 */
   public List<ToolCallback> createTools() {
-    var files = Tools.forSubAgent(typeScriptParserMode);
+    var files = fileToolsFactory.get();
     var localPages = new dev.mikoto2000.rei.core.contextbudget.ToolResultDeliveryProperties();
     localPages.setPageTargetTokens(properties.getPageTargetTokens());
     localPages.setPageMinTokens(properties.getPageMinTokens());

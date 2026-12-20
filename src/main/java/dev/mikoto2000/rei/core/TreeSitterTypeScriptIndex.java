@@ -1,7 +1,7 @@
 package dev.mikoto2000.rei.core;
 
-import dev.mikoto2000.rei.core.chat.RunCancellation;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /** TypeScript indexing policy for one bounded repository scan. */
@@ -38,10 +38,12 @@ final class TreeSitterTypeScriptIndex implements AutoCloseable {
   record Result(HeuristicSourceIndex.Parsed parsed, List<Warning> warnings) {}
 
   private final long deadline;
+  private final Consumer<Throwable> cancellation;
   private NativeTypeScriptIndex nativeIndex;
 
-  TreeSitterTypeScriptIndex(long deadline) {
+  TreeSitterTypeScriptIndex(long deadline, Consumer<Throwable> cancellation) {
     this.deadline = deadline;
+    this.cancellation = cancellation;
   }
 
   Result parse(String path, byte[] utf8, HeuristicSourceIndex.Boundary boundary) {
@@ -49,7 +51,7 @@ final class TreeSitterTypeScriptIndex implements AutoCloseable {
     String pkg = namespace.contains(".") ? namespace.substring(0, namespace.lastIndexOf('.')) : "";
     if (nativeIndex == null) nativeIndex = new NativeTypeScriptIndex();
     return nativeIndex.extract(
-        utf8, namespace, pkg, new Budget(System::nanoTime, deadline, MAX_WORK));
+        utf8, namespace, pkg, new Budget(System::nanoTime, deadline, MAX_WORK, cancellation));
   }
 
   @Override
@@ -65,12 +67,18 @@ final class TreeSitterTypeScriptIndex implements AutoCloseable {
   static final class Budget {
     private final LongSupplier clock;
     private final long deadline;
+    private final Consumer<Throwable> cancellation;
     private int work;
 
-    Budget(LongSupplier clock, long deadline, int work) {
+    Budget(LongSupplier clock, long deadline, int work, Consumer<Throwable> cancellation) {
       this.clock = clock;
       this.deadline = deadline;
       this.work = work;
+      this.cancellation = cancellation;
+    }
+
+    void propagateCancellation(Throwable failure) {
+      cancellation.accept(failure);
     }
 
     boolean expired() {
@@ -82,7 +90,7 @@ final class TreeSitterTypeScriptIndex implements AutoCloseable {
     }
 
     void check() {
-      if (Thread.currentThread().isInterrupted()) RunCancellation.propagate(null);
+      if (Thread.currentThread().isInterrupted()) propagateCancellation(null);
       if (expired()) throw new DeadlineReached();
     }
 
