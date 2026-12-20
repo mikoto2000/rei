@@ -6,7 +6,88 @@ import type {
   WorkspaceOperation,
 } from "../../entities/workspace";
 type Item = WorkspaceResult["items"][number];
-type Action = "goalRun" | "goalVerify" | "goalCancel" | "goalReconcile";
+type Action =
+  "goalRun" | "goalVerify" | "goalCancel" | "goalReconcile" | "retryStop";
+
+type StopIdentity = {
+  requestId: string;
+  generation: number;
+  runId: string | null;
+};
+
+function generationValue(value: string): number | null {
+  const number = Number(value);
+  return value && Number.isSafeInteger(number) && number >= 0 ? number : null;
+}
+
+function stopStorageKey(owner: string, item: Item) {
+  return (
+    "rei.goal-stop." + JSON.stringify([owner, item.id, field(item, "Session")])
+  );
+}
+
+// Keep the caller's identity across a lost response, until the server supplies a receipt.
+function saveStop(owner: string, item: Item, identity: StopIdentity) {
+  try {
+    window.localStorage.setItem(
+      stopStorageKey(owner, item),
+      JSON.stringify(identity),
+    );
+  } catch {
+    // Server receipts are still recoverable when client storage is unavailable.
+  }
+}
+
+function forgetStop(owner: string, item: Item, requestId: string) {
+  try {
+    const key = stopStorageKey(owner, item);
+    if (
+      JSON.parse(window.localStorage.getItem(key) ?? "null")?.requestId ===
+      requestId
+    )
+      window.localStorage.removeItem(key);
+  } catch {
+    // An unavailable local cache does not hide the server receipt.
+  }
+}
+
+function withStopIdentity(item: Item, identity: StopIdentity): Item {
+  const fields = new Map(item.fields);
+  fields.set("Stop request", identity.requestId);
+  fields.set("Stop request generation", String(identity.generation));
+  fields.set("Stop request Run", identity.runId ?? "");
+  fields.set("Stop acceptance", "UNCONFIRMED");
+  fields.set("Stop result", "PENDING");
+  return { ...item, fields: Array.from(fields) };
+}
+
+function recoverStop(owner: string, item: Item): Item {
+  try {
+    const saved = JSON.parse(
+      window.localStorage.getItem(stopStorageKey(owner, item)) ?? "null",
+    );
+    if (
+      !saved ||
+      typeof saved.requestId !== "string" ||
+      !saved.requestId ||
+      !Number.isSafeInteger(saved.generation) ||
+      saved.generation < 0 ||
+      (saved.runId !== null && typeof saved.runId !== "string")
+    )
+      return item;
+    const receiptId = field(item, "Stop request");
+    if (
+      receiptId === saved.requestId ||
+      (receiptId && field(item, "Stop result") === "PENDING")
+    ) {
+      if (receiptId === saved.requestId) forgetStop(owner, item, receiptId);
+      return item;
+    }
+    return withStopIdentity(item, saved);
+  } catch {
+    return item;
+  }
+}
 const field = (item: Item, key: string) =>
   item.fields.find(([name]) => name === key)?.[1] ?? "";
 export function GoalControls({
@@ -112,7 +193,7 @@ export function GoalControls({
         throw "InvalidResponse";
       setDetail({
         owner,
-        item: {
+        item: recoverStop(owner, {
           ...item,
           fields: [
             ...item.fields,
@@ -120,7 +201,7 @@ export function GoalControls({
               ([key]) => key === "History" || key === "Attempts",
             ),
           ],
-        },
+        }),
       });
     } catch (failure) {
       if (revision === generation.current) setError(errorText(failure));
@@ -145,22 +226,43 @@ export function GoalControls({
     setError(null);
     const revision = generation.current;
     const id = selected.id!;
-    const stopGeneration = field(selected, "Stop generation");
-    const stopRequestId = field(selected, "Stop request");
-    const submittedRequestId =
-      action === "goalCancel" && stopGeneration
-        ? stopRequestId || window.crypto.randomUUID()
+    const observed = confirmation?.item ?? selected;
+    const stopRequestId = field(observed, "Stop request");
+    const retryStop = action === "retryStop";
+    const stopGeneration = generationValue(
+      field(
+        observed,
+        retryStop ? "Stop request generation" : "Stop generation",
+      ),
+    );
+    const submittedStop =
+      (action === "goalCancel" || retryStop) && stopGeneration !== null
+        ? {
+            requestId: retryStop ? stopRequestId : window.crypto.randomUUID(),
+            generation: stopGeneration,
+            runId:
+              field(observed, retryStop ? "Stop request Run" : "Stop Run") ||
+              null,
+          }
         : null;
+    if (submittedStop) saveStop(owner, selected, submittedStop);
     try {
       let saved = selected;
       if (action !== "track") {
+        const observedGeneration = generationValue(
+          field(observed, "Stop generation"),
+        );
+        if (action === "goalReconcile" && observedGeneration === null)
+          throw "InvalidResponse";
+        if (action === "retryStop" && !submittedStop) throw "InvalidResponse";
         const operation: WorkspaceOperation =
           action === "goalReconcile"
             ? {
                 operation: action,
                 projectId,
                 id,
-                expectedRunId: field(selected, "Run") || "none",
+                expectedRunId: field(observed, "Stop Run") || "none",
+                expectedGeneration: observedGeneration!,
                 acknowledgeUncertainSideEffects: true,
               }
             : action === "stopStatus"
@@ -170,20 +272,19 @@ export function GoalControls({
                   id,
                   requestId: stopRequestId,
                 }
-              : action === "goalCancel" && submittedRequestId
+              : action === "retryStop" ||
+                  (action === "goalCancel" && submittedStop)
                 ? {
                     operation: "goalCancelAt",
                     projectId,
                     id,
-                    requestId: submittedRequestId,
-                    generation: Number(stopGeneration),
-                    runId: field(selected, "Stop Run") || null,
+                    ...submittedStop!,
                   }
                 : { operation: action, projectId, id };
         const result = await call("workspace_execute", { serverId, operation });
         saved = result.items[0];
         if (
-          (action === "goalCancel" || action === "stopStatus") &&
+          (action === "goalCancel" || retryStop || action === "stopStatus") &&
           saved?.id === id &&
           field(saved, "Project") === projectId &&
           field(saved, "Stop request")
@@ -192,6 +293,8 @@ export function GoalControls({
           if (fields.get("Saved Goal state"))
             fields.set("Status", fields.get("Saved Goal state")!);
           saved = { ...selected, fields: Array.from(fields) };
+          if (field(saved, "Stop acceptance") === "ACCEPTED")
+            forgetStop(owner, selected, field(saved, "Stop request"));
         }
         if (!valid(saved, id, field(selected, "Session")))
           throw "InvalidResponse";
@@ -230,12 +333,10 @@ export function GoalControls({
           errorText(failure) +
             " 自動再送は行いません。Goalを更新して状態と履歴を確認し、受け付けられたRunは既存Runの追跡で確認してください。",
         );
-        if (submittedRequestId) {
-          const fields = new Map(selected.fields);
-          fields.set("Stop request", submittedRequestId);
+        if (submittedStop) {
           setDetail({
             owner,
-            item: { ...selected, fields: Array.from(fields) },
+            item: withStopIdentity(selected, submittedStop),
           });
         } else if (action !== "stopStatus") {
           setDetail(null);
@@ -305,22 +406,29 @@ export function GoalControls({
           <button disabled={pending} onClick={() => startReview("goalVerify")}>
             完了条件の検証内容を確認
           </button>
-          {!["CANCELLED", "COMPLETED"].includes(field(selected, "Status")) && (
-            <button
-              disabled={pending}
-              onClick={() => startReview("goalCancel")}
-            >
-              Goalの取消内容を確認
-            </button>
-          )}
-          {field(selected, "Status") === "RUNNING" && (
-            <button
-              disabled={pending}
-              onClick={() => startReview("goalReconcile")}
-            >
-              不確定Runの照合内容を確認
-            </button>
-          )}
+          {!["CANCELLED", "COMPLETED"].includes(field(selected, "Status")) &&
+            !(
+              field(selected, "Stop acceptance") === "ACCEPTED" &&
+              field(selected, "Stop result") === "PENDING" &&
+              field(selected, "Stop request generation") ===
+                field(selected, "Stop generation")
+            ) && (
+              <button
+                disabled={pending}
+                onClick={() => startReview("goalCancel")}
+              >
+                Goalの取消内容を確認
+              </button>
+            )}
+          {field(selected, "Status") === "RUNNING" &&
+            field(selected, "Stop generation") && (
+              <button
+                disabled={pending}
+                onClick={() => startReview("goalReconcile")}
+              >
+                不確定Runの照合内容を確認
+              </button>
+            )}
           {field(selected, "Run") && (
             <button disabled={pending} onClick={() => void act("track")}>
               Goalの既存Runを追跡
@@ -331,6 +439,16 @@ export function GoalControls({
               停止要求を照会
             </button>
           )}
+          {field(selected, "Stop request") &&
+            field(selected, "Stop request generation") &&
+            field(selected, "Stop result") === "PENDING" && (
+              <button
+                disabled={pending}
+                onClick={() => startReview("retryStop")}
+              >
+                同じ停止要求の再送内容を確認
+              </button>
+            )}
         </article>
       )}
       {confirmation && (
@@ -342,6 +460,7 @@ export function GoalControls({
                 goalVerify:
                   "完了条件を検証しますか？一致したGoalは完了状態になります。",
                 goalCancel: "Goalを取り消しますか？",
+                retryStop: "同じ停止要求を再送しますか？",
                 goalReconcile:
                   "結果不明のRunを照合し、Goalを一時停止しますか？",
               }[confirmation.action]
@@ -351,8 +470,27 @@ export function GoalControls({
           <p>
             Project: {projectId} / Session:{" "}
             {field(confirmation.item, "Session")} / Run:{" "}
-            {field(confirmation.item, "Run") || "未着手"}
+            {field(
+              confirmation.item,
+              confirmation.action === "goalReconcile"
+                ? "Stop Run"
+                : confirmation.action === "retryStop"
+                  ? "Stop request Run"
+                  : confirmation.action === "goalCancel" &&
+                      field(confirmation.item, "Stop generation")
+                    ? "Stop Run"
+                    : "Run",
+            ) || "未着手"}
           </p>
+          {confirmation.action === "retryStop" && (
+            <p>
+              停止要求の世代{" "}
+              {field(confirmation.item, "Stop request generation")}
+            </p>
+          )}
+          {confirmation.action === "goalReconcile" && (
+            <p>照合対象の世代 {field(confirmation.item, "Stop generation")}</p>
+          )}
           <pre>{field(confirmation.item, "Criteria")}</pre>
           <p>
             Runs: {field(confirmation.item, "Runs")} / LLM calls:{" "}

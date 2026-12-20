@@ -33,6 +33,12 @@ class GoalStopSqliteTest {
   private GoalRepository goals;
   private final AtomicBoolean compete = new AtomicBoolean();
   private final AtomicBoolean loseCommit = new AtomicBoolean();
+  private final java.util.List<GoalLoopService> runningLoops = new java.util.ArrayList<>();
+
+  @org.junit.jupiter.api.AfterEach
+  void closeLoops() {
+    runningLoops.forEach(GoalLoopService::closeStopConfirmations);
+  }
 
   @BeforeEach
   void setup() throws SQLException {
@@ -100,12 +106,15 @@ class GoalStopSqliteTest {
   }
 
   private GoalLoopService loop(GoalRepository repository, GoalLoopService.Gateway gateway) {
-    return new GoalLoopService(
-        repository,
-        new FileGoalVerifier(),
-        gateway,
-        new ToolPermissionProperties(true, null, null, null),
-        new GoalEvents(event -> {}, Clock.systemUTC()));
+    var loop =
+        new GoalLoopService(
+            repository,
+            new FileGoalVerifier(),
+            gateway,
+            new ToolPermissionProperties(true, null, null, null),
+            new GoalEvents(event -> {}, Clock.systemUTC()));
+    runningLoops.add(loop);
+    return loop;
   }
 
   @Test
@@ -288,6 +297,180 @@ class GoalStopSqliteTest {
     assertEquals("REJECTED", result.acceptance());
     assertTrue(goals.active(next));
     assertEquals(0, gateway.notifications.get());
+  }
+
+  @Test
+  void reconciliationCannotPauseASecondGenerationBeforeItHasARun() {
+    var goal = create();
+    var gateway = new SyntheticGateway();
+    var loop = loop(goals, gateway);
+    loop.run("project", goal.id());
+    var first = goals.stopTarget("project", goal.id());
+    gateway.ended.set(true);
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            loop.reconcile(
+                "project", goal.id(), new GoalStop.Target(first.generation() - 1, first.runId())));
+    assertEquals("PAUSED", loop.reconcile("project", goal.id(), first).status());
+    goals.claim("project", goal.id());
+    var second = goals.stopTarget("project", goal.id());
+    assertEquals(first.generation() + 1, second.generation());
+    assertNull(second.runId());
+    assertEquals(first.runId(), goals.get("project", goal.id()).currentRunId());
+    assertThrows(IllegalStateException.class, () -> loop.reconcile("project", goal.id(), first));
+    assertThrows(
+        IllegalStateException.class, () -> loop.reconcile("project", goal.id(), first.runId()));
+    assertThrows(
+        dev.mikoto2000.rei.application.state.OperationConflictException.class,
+        () -> loop.cancel("project", goal.id(), first.runId(), 1L));
+    assertEquals("RUNNING", goals.get("project", goal.id()).status());
+    assertEquals("PAUSED", loop.reconcile("project", goal.id(), second).status());
+  }
+
+  @Test
+  void exclusiveReadLockCannotSpendTheWholeSqliteDefaultTimeout() throws Exception {
+    var goal = create();
+    var loop = loop(goals, new SyntheticGateway());
+    var target = goals.stopTarget("project", goal.id());
+    var id = UUID.randomUUID();
+    try (var peer = second.getConnection();
+        var writer = peer.createStatement()) {
+      writer.execute("PRAGMA journal_mode=DELETE");
+      writer.execute("BEGIN EXCLUSIVE");
+      try {
+        long started = System.nanoTime();
+        var result = loop.requestStop("project", goal.id(), id, target);
+        assertEquals("UNCONFIRMED", result.acceptance());
+        assertNull(result.requestResult());
+        long elapsed =
+            java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        assertTrue(elapsed < 2000, "Initial stop response took " + elapsed + " ms");
+      } finally {
+        writer.execute("ROLLBACK");
+      }
+    }
+    assertEquals("CANCELLED", loop.requestStop("project", goal.id(), id, target).requestResult());
+  }
+
+  @Test
+  void terminalCallbackFinalizesTheExactReceiptAfterWriterReleaseWithoutResending()
+      throws Exception {
+    var goal = create();
+    var gateway = new SyntheticGateway();
+    var loop = loop(goals, gateway);
+    loop.run("project", goal.id());
+    var target = goals.stopTarget("project", goal.id());
+    var request = UUID.randomUUID();
+    // A saved receipt can outlive the request handler's confirmation worker.
+    assertTrue(goals.acceptStop("project", goal.id(), request.toString(), target).inserted());
+    gateway.cancel(goals.get("project", goal.id()));
+    var restarted = new GoalRepository(second, Clock.systemUTC());
+    assertEquals(
+        new GoalStop.Receipt(request.toString(), target, null),
+        restarted.latestStop("project", goal.id()));
+    try (var peer = second.getConnection();
+        var writer = peer.createStatement()) {
+      writer.execute("BEGIN IMMEDIATE");
+      try {
+        gateway.ended.set(true);
+        gateway.callback.accept(
+            new GoalLoopService.Outcome(
+                dev.mikoto2000.rei.core.chat.ChatExecutionResult.cancelled()));
+        Thread.sleep(1250);
+        assertNull(loop.stopStatus("project", goal.id(), request).requestResult());
+      } finally {
+        writer.execute("ROLLBACK");
+      }
+    }
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+    while (System.nanoTime() < deadline
+        && !"CANCELLED".equals(loop.stopStatus("project", goal.id(), request).requestResult())) {
+      Thread.sleep(25);
+    }
+    assertEquals("CANCELLED", loop.stopStatus("project", goal.id(), request).requestResult());
+    assertEquals("CANCELLED", goals.get("project", goal.id()).status());
+    assertEquals(
+        new GoalStop.Receipt(request.toString(), target, "CANCELLED"),
+        restarted.latestStop("project", goal.id()));
+    assertEquals(1, gateway.dispatches.get());
+    assertEquals(1, gateway.notifications.get());
+    assertEquals(
+        1L,
+        goals.history("project", goal.id()).stream()
+            .filter(entry -> entry.status().equals("CANCELLED"))
+            .count());
+  }
+
+  @Test
+  void acceptanceAlsoObservesTerminalRunWhenCallbackRacedTheReceipt() throws Exception {
+    var goal = create();
+    var gateway = new SyntheticGateway();
+    var loop = loop(goals, gateway);
+    loop.run("project", goal.id());
+    var target = goals.stopTarget("project", goal.id());
+    var request = UUID.randomUUID();
+    var accepted = loop.requestStop("project", goal.id(), request, target);
+    assertEquals("ACCEPTED", accepted.acceptance());
+    assertNull(accepted.requestResult());
+    // Observe a terminal Run only after the original callback opportunity has passed.
+    gateway.ended.set(true);
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+    while (System.nanoTime() < deadline
+        && loop.stopStatus("project", goal.id(), request).requestResult() == null) {
+      Thread.sleep(25);
+    }
+    assertEquals("CANCELLED", loop.stopStatus("project", goal.id(), request).requestResult());
+    assertEquals(1, gateway.dispatches.get());
+    assertEquals(1, gateway.notifications.get());
+  }
+
+  @Test
+  void acceptedReplyHasDeadlineEvenWhileTheOneRunNotificationIsStillSettling() throws Exception {
+    var goal = create();
+    var notifications = new AtomicInteger();
+    var notified = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.CountDownLatch(1);
+    var gateway =
+        new GoalLoopService.Gateway() {
+          @Override
+          public void dispatch(
+              GoalRepository.Claim claim, String run, Consumer<GoalLoopService.Outcome> done) {}
+
+          @Override
+          public boolean requestRunStop(GoalRepository.Goal original, String run) {
+            notifications.incrementAndGet();
+            notified.countDown();
+            try {
+              return release.await(3, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+              Thread.currentThread().interrupt();
+              return false;
+            }
+          }
+        };
+    var loop = loop(goals, gateway);
+    loop.run("project", goal.id());
+    var target = goals.stopTarget("project", goal.id());
+    var request = UUID.randomUUID();
+    long started = System.nanoTime();
+    try {
+      var result = loop.requestStop("project", goal.id(), request, target);
+      assertEquals(0, notified.getCount());
+      assertEquals("ACCEPTED", result.acceptance());
+      assertNull(result.requestResult());
+      assertEquals("stop_response_deadline", result.diagnostic());
+      assertTrue(System.nanoTime() - started < java.util.concurrent.TimeUnit.SECONDS.toNanos(2));
+    } finally {
+      release.countDown();
+    }
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+    while (System.nanoTime() < deadline
+        && loop.stopStatus("project", goal.id(), request).requestResult() == null) {
+      Thread.sleep(25);
+    }
+    assertEquals("CANCELLED", loop.stopStatus("project", goal.id(), request).requestResult());
+    assertEquals(1, notifications.get());
   }
 
   @Test

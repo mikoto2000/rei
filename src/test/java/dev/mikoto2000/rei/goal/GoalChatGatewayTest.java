@@ -100,6 +100,7 @@ class GoalChatGatewayTest {
   /** 次の検証へ状態を持ち越さないよう、利用した資源と保存先を片付ける。 */
   @AfterEach
   void closeTracking() {
+    if (loop != null) loop.closeStopConfirmations();
     if (tracking != null) tracking.close();
   }
 
@@ -608,7 +609,13 @@ class GoalChatGatewayTest {
     assertEquals(
         0,
         cli.execute(
-            "reconcile", goal.id(), "--run-id", run, "--acknowledge-uncertain-side-effects"));
+            "reconcile",
+            goal.id(),
+            "--run-id",
+            run,
+            "--stop-generation",
+            Long.toString(goals.stopTarget(project, goal.id()).generation()),
+            "--acknowledge-uncertain-side-effects"));
     assertEquals("PAUSED", goals.get(project, goal.id()).status());
     // 追加の処理を依頼していないことも確認し、想定外の副作用を防ぐ。
     verifyNoInteractions(chat);

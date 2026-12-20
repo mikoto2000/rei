@@ -45,7 +45,6 @@ public class GoalController {
   private final BiFunction<String, String, GoalLoopService.Inspection> verifyGoal;
   private final BiFunction<String, String, GoalRepository.Goal> runGoal;
   private final BiFunction<String, String, GoalRepository.Goal> cancelGoal;
-  private final BiFunction<GoalKey, String, GoalRepository.Goal> reconcileGoal;
 
   private record GoalKey(String project, String id) {}
 
@@ -79,7 +78,6 @@ public class GoalController {
     this.verifyGoal = (project, id) -> loop.verify(project, id);
     this.runGoal = (project, id) -> loop.run(project, id);
     this.cancelGoal = (project, id) -> loop.cancel(project, id);
-    this.reconcileGoal = (key, run) -> loop.reconcile(key.project(), key.id(), run);
     this.defineStagePlan =
         (key, plan) ->
             loop.defineStages(key.project(), key.id(), plan.expectedPlanVersion(), plan.stages());
@@ -212,12 +210,17 @@ public class GoalController {
   }
 
   public record GoalDetails<T>(
-      @com.fasterxml.jackson.annotation.JsonUnwrapped T goal, GoalStop.Target stopTarget) {}
+      @com.fasterxml.jackson.annotation.JsonUnwrapped T goal,
+      GoalStop.Target stopTarget,
+      GoalStop.Receipt latestStop) {}
 
   @GetMapping("/{id}")
   public GoalDetails<GoalRepository.Goal> details(
       @PathVariable String projectId, @PathVariable String id) {
-    return repository.inspectStopTarget(projectId, id, GoalDetails::new);
+    return repository.inspectStopTarget(
+        projectId,
+        id,
+        (goal, target) -> new GoalDetails<>(goal, target, repository.latestStop(projectId, id)));
   }
 
   /** Web APIによる操作で用いる進捗を返す。 */
@@ -377,14 +380,7 @@ public class GoalController {
                 first ? UUID.randomUUID() : input.requestId(),
                 first ? null : new GoalStop.Target(input.generation(), input.runId())));
     // The receipt supplies the stop outcome even if a fresh full Goal read is unavailable.
-    GoalRepository.Goal goal = null;
-    if (stop.savedGoalState() != null) {
-      try {
-        goal = repository.get(projectId, id);
-      } catch (org.springframework.dao.DataAccessException unavailable) {
-        // Keep the confirmed receipt in the response.
-      }
-    }
+    var goal = stop.savedGoalState() == null ? null : repository.stopReplyGoal(projectId, id);
     var body = new StopResponse<>(goal, stop);
     return switch (stop.acceptance()) {
       case "REJECTED" -> org.springframework.http.ResponseEntity.status(409).body(body);
@@ -413,7 +409,9 @@ public class GoalController {
    * @param expectedRunId 期待する内容実行の識別子
    * @param acknowledgeUncertainSideEffects acknowledge不確実なSideEffects
    */
-  public record ReconcileRequest(String expectedRunId, boolean acknowledgeUncertainSideEffects) {}
+  public record ReconcileRequest(
+      String expectedRunId, boolean acknowledgeUncertainSideEffects, Long expectedGeneration)
+      implements StrictApiRequest {}
 
   /** 現在の状態と記録を照合し、差異に応じて管理状態を整える。 */
   @PostMapping("/{id}/reconcile")
@@ -423,14 +421,19 @@ public class GoalController {
       @RequestBody ReconcileRequest request) {
     if (request == null
         || !request.acknowledgeUncertainSideEffects()
+        || request.expectedGeneration() == null
+        || request.expectedGeneration() < 0
         || request.expectedRunId() == null
         || request.expectedRunId().isBlank())
       throw new IllegalArgumentException(
-          "Inspect effects and acknowledge the exact saved Run before reconciliation");
+          "Inspect effects and acknowledge the exact saved generation and Run before reconciliation");
     return control(() ->
-        reconcileGoal.apply(
-            new GoalKey(projectId, id),
-            request.expectedRunId().equals("none") ? null : request.expectedRunId()));
+        loop.reconcile(
+            projectId,
+            id,
+            new GoalStop.Target(
+                request.expectedGeneration(),
+                request.expectedRunId().equals("none") ? null : request.expectedRunId())));
   }
 
   /** 待機一覧。 */

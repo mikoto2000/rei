@@ -95,6 +95,7 @@ export type WorkspaceOperation =
       projectId: string;
       id: string;
       expectedRunId: string;
+      expectedGeneration: number;
       acknowledgeUncertainSideEffects: boolean;
     }
   | { operation: "schedules"; projectId: string }

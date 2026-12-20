@@ -130,10 +130,13 @@ class GoalControllerTest {
     verifyNoInteractions(loop);
     assertThrows(
         IllegalArgumentException.class,
-        () -> api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", false)));
+        () -> api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", false, 1L)));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", true, null)));
     verifyNoInteractions(loop);
-    api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", true));
-    verify(loop).reconcile("p", "goal", "old");
+    api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", true, 1L));
+    verify(loop).reconcile("p", "goal", new GoalStop.Target(1, "old"));
     verifyNoMoreInteractions(loop);
   }
 
@@ -142,12 +145,12 @@ class GoalControllerTest {
   void activeRunConflictsAreSafeAndNeverAutomaticallyRetried() {
     var loop = mock(GoalLoopService.class);
     var api = new GoalController(mock(GoalRepository.class), loop);
-    when(loop.reconcile("p", "goal", "old"))
+    when(loop.reconcile("p", "goal", new GoalStop.Target(1, "old")))
         .thenThrow(new IllegalStateException("queued or executing"));
     assertThrows(
         dev.mikoto2000.rei.application.state.OperationConflictException.class,
-        () -> api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", true)));
-    verify(loop, times(1)).reconcile("p", "goal", "old");
+        () -> api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", true, 1L)));
+    verify(loop, times(1)).reconcile("p", "goal", new GoalStop.Target(1, "old"));
     verifyNoMoreInteractions(loop);
   }
 

@@ -26,7 +26,6 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
   private final BiFunction<String, String, GoalLoopService.Inspection> verifyGoal;
   private final BiFunction<String, String, GoalRepository.Goal> runGoal;
   private final GoalLoopService loop;
-  private final BiFunction<GoalKey, String, GoalRepository.Goal> reconcileGoal;
 
   private record GoalKey(String project, String id) {}
 
@@ -193,7 +192,6 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
     this.verifyGoal = (project, id) -> loop.verify(project, id);
     this.runGoal = (project, id) -> loop.run(project, id);
     this.loop = loop;
-    this.reconcileGoal = (key, run) -> loop.reconcile(key.project(), key.id(), run);
     this.defineStagePlan =
         (key, plan) -> loop.defineStages(key.project(), key.id(), plan.version(), plan.plan());
     this.attachStageProof =
@@ -312,12 +310,18 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
             case "run" -> runGoal.apply(project.id(), requiredValue());
             case "verify" -> verifyGoal.apply(project.id(), requiredValue());
             case "reconcile" -> {
-              if (!acknowledgeUncertain || expectedRunId == null || expectedRunId.isBlank())
+              if (!acknowledgeUncertain
+                  || expectedRunId == null
+                  || expectedRunId.isBlank()
+                  || stopGeneration == null
+                  || stopGeneration < 0)
                 throw new IllegalArgumentException(
-                    "Reconcile requires --run-id and --acknowledge-uncertain-side-effects; inspect current effects before resuming");
-              yield reconcileGoal.apply(
-                  new GoalKey(project.id(), requiredValue()),
-                  expectedRunId.equals("none") ? null : expectedRunId);
+                    "Inspect effects and supply --stop-generation, --run-id and --acknowledge-uncertain-side-effects");
+              yield loop.reconcile(
+                  project.id(),
+                  requiredValue(),
+                  new GoalStop.Target(
+                      stopGeneration, "none".equals(expectedRunId) ? null : expectedRunId));
             }
             case "cancel" -> {
               if ((stopRequestId == null) != (stopGeneration == null)

@@ -1473,14 +1473,25 @@ public final class RemoteCommands {
     }
     if (Set.of("/goal", "/timer").contains(name) && action.equals("reconcile")) {
       if (words.size() < 3) throw invalid();
+      boolean goalReconcile = name.equals("/goal");
       var options =
-          options(words, 3, Set.of("--run-id"), Set.of("--acknowledge-uncertain-side-effects"));
+          options(words, 3, goalReconcile ? Set.of("--run-id", "--stop-generation") : Set.of("--run-id"),
+              Set.of("--acknowledge-uncertain-side-effects"));
       String run = options.get("--run-id");
       if (run == null
           || run.isBlank()
           || run.length() > 128
           || !Boolean.parseBoolean(options.get("--acknowledge-uncertain-side-effects")))
         throw invalid();
+      if (goalReconcile) {
+        String generation = options.get("--stop-generation");
+        if (generation == null) throw invalid();
+        long number = Long.parseLong(generation);
+        if (number < 0) throw invalid();
+        return post(base + "/" + id(words.get(2)) + "/reconcile",
+            Map.of("expectedRunId", run, "expectedGeneration", number,
+                "acknowledgeUncertainSideEffects", true));
+      }
       return post(
           base + "/" + id(words.get(2)) + "/reconcile",
           Map.of("expectedRunId", run, "acknowledgeUncertainSideEffects", true));

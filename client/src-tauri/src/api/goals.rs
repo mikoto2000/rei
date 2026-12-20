@@ -11,6 +11,7 @@ struct Goal {
     status: String,
     current_run_id: Option<String>,
     stop_target: Option<StopTarget>,
+    latest_stop: Option<SavedStopReceipt>,
     reason: String,
     max_runs: u32,
     max_llm_calls: u32,
@@ -47,6 +48,7 @@ struct History {
 #[serde(rename_all = "camelCase")]
 struct StopReceipt {
     request_id: uuid::Uuid,
+    target: Option<StopTarget>,
     acceptance: String,
     saved_goal_state: Option<String>,
     request_result: Option<String>,
@@ -59,6 +61,22 @@ struct StopReceipt {
 struct StopTarget {
     generation: u64,
     run_id: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedStopReceipt {
+    request_id: uuid::Uuid,
+    target: StopTarget,
+    request_result: Option<String>,
+}
+fn append_stop_target(fields: &mut Vec<(String, String)>, target: StopTarget) {
+    fields.extend([
+        (
+            "Stop request generation".into(),
+            target.generation.to_string(),
+        ),
+        ("Stop request Run".into(), target.run_id.unwrap_or_default()),
+    ]);
 }
 impl Goal {
     fn validate(&self, project: &str, id: Option<&str>) -> Result<()> {
@@ -117,6 +135,17 @@ impl Goal {
                 ("Stop generation".into(), target.generation.to_string()),
                 ("Stop Run".into(), target.run_id.unwrap_or_default()),
             ]);
+        }
+        if let Some(receipt) = self.latest_stop {
+            item.fields.extend([
+                ("Stop request".into(), receipt.request_id.to_string()),
+                ("Stop acceptance".into(), "ACCEPTED".into()),
+                (
+                    "Stop result".into(),
+                    receipt.request_result.unwrap_or_else(|| "PENDING".into()),
+                ),
+            ]);
+            append_stop_target(&mut item.fields, receipt.target);
         }
         item
     }
@@ -204,6 +233,7 @@ impl HttpReiClient {
                 project_id,
                 id,
                 expected_run_id,
+                expected_generation,
                 acknowledge_uncertain_side_effects,
             } => {
                 if !acknowledge_uncertain_side_effects || expected_run_id.trim().is_empty() {
@@ -214,7 +244,7 @@ impl HttpReiClient {
                     id,
                     "reconcile",
                     Some(
-                        serde_json::json!({"expectedRunId":expected_run_id,"acknowledgeUncertainSideEffects":true}),
+                        serde_json::json!({"expectedRunId":expected_run_id,"expectedGeneration":expected_generation,"acknowledgeUncertainSideEffects":true}),
                     ),
                 )
             }
@@ -330,6 +360,9 @@ impl HttpReiClient {
                         stop.diagnostic.unwrap_or_default(),
                     ),
                 ]);
+                if let Some(target) = stop.target {
+                    append_stop_target(&mut item.fields, target);
+                }
                 return Ok(result("Goal stop", vec![item]));
             }
             let goal: Goal =
@@ -343,17 +376,13 @@ impl HttpReiClient {
         let goal: Goal = Self::json(request, Operation::Resource).await?;
         goal.validate(&project, Some(&id))?;
         if action == "reconcile" {
+            // A paused Goal can still display the Run from its previous generation.
             let expected = body
                 .as_ref()
                 .and_then(|body| body["expectedRunId"].as_str())
                 .ok_or(AppError::InvalidResponse)?;
             if goal.status != "PAUSED"
-                || goal.current_run_id.as_deref()
-                    != if expected == "none" {
-                        None
-                    } else {
-                        Some(expected)
-                    }
+                || (expected != "none" && goal.current_run_id.as_deref() != Some(expected))
             {
                 return Err(AppError::InvalidResponse);
             }

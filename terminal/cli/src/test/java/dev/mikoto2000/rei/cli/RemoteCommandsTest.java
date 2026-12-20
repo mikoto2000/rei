@@ -1060,6 +1060,21 @@ class RemoteCommandsTest {
   }
 
   @Test
+  void goalReconcileRequiresAndForwardsTheObservedGeneration() {
+    assertThrows(IllegalArgumentException.class, () -> RemoteCommands.route(
+        List.of("/goal", "reconcile", "goal", "--run-id", "old", "--acknowledge-uncertain-side-effects"),
+        "project", "session"));
+    var request = RemoteCommands.route(
+        List.of("/goal", "reconcile", "goal", "--run-id", "old", "--stop-generation", "2",
+            "--acknowledge-uncertain-side-effects"),
+        "project", "session");
+    assertEquals("/api/v1/projects/project/goals/goal/reconcile", request.path());
+    assertEquals(
+        Map.of("expectedRunId", "old", "expectedGeneration", 2L, "acknowledgeUncertainSideEffects", true),
+        request.body());
+  }
+
+  @Test
   void goalStopReplayCarriesOriginalGenerationAndStatusIsReadOnly() {
     String requestId = "bbfb4f37-cd5f-4dc7-8440-58163e869e7a";
     var cancel =
@@ -1128,26 +1143,21 @@ class RemoteCommandsTest {
     assertEquals(
         Map.of("approved", false),
         RemoteCommands.route(List.of("/approval", "deny", "request"), "project", "session").body());
-    for (String command : List.of("/goal", "/timer")) {
-      var request =
-          RemoteCommands.route(
-              List.of(
-                  command,
-                  "reconcile",
-                  "item",
-                  "--run-id",
-                  "run",
-                  "--acknowledge-uncertain-side-effects"),
-              "project",
-              "session");
-      assertEquals(
-          Map.of("expectedRunId", "run", "acknowledgeUncertainSideEffects", true), request.body());
-      assertThrows(
-          IllegalArgumentException.class,
-          () ->
-              RemoteCommands.route(
-                  List.of(command, "reconcile", "item", "--run-id", "run"), "project", "session"));
-    }
+    var request =
+        RemoteCommands.route(
+            List.of("/timer", "reconcile", "item", "--run-id", "run",
+                "--acknowledge-uncertain-side-effects"), "project", "session");
+    assertEquals(
+        Map.of("expectedRunId", "run", "acknowledgeUncertainSideEffects", true), request.body());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RemoteCommands.route(
+            List.of("/timer", "reconcile", "item", "--run-id", "run"), "project", "session"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RemoteCommands.route(
+            List.of("/goal", "reconcile", "item", "--run-id", "run", "--stop-generation", "2"),
+            "project", "session"));
   }
 
   /** 目標待機中について、観測形式のバージョンを利用することを確認する。 */

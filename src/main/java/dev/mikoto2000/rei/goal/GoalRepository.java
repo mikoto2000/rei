@@ -282,7 +282,9 @@ public class GoalRepository {
         project,
         id,
         (goal, target) -> {
-          if (goal.attempts() != attempts || !java.util.Objects.equals(run, goal.currentRunId()))
+          String currentRun =
+              goal.status().equals("RUNNING") ? target.runId() : goal.currentRunId();
+          if (goal.attempts() != attempts || !java.util.Objects.equals(run, currentRun))
             throw new dev.mikoto2000.rei.application.state.OperationConflictException();
           return target;
         });
@@ -327,10 +329,30 @@ public class GoalRepository {
   }
 
   // Retry only database writes that can be rolled back as a unit. Never wrap a gateway call.
+  <T> T stopWrite(java.util.function.Supplier<T> action) {
+    return stopTransaction(action, 3);
+  }
+
+  <T> T stopRead(java.util.function.Supplier<T> action) {
+    return stopTransaction(action, 1);
+  }
+
+  /** A stop reply may include a fresh Goal snapshot when it can be read within the stop budget. */
+  public Goal stopReplyGoal(String project, String id) {
+    try {
+      return stopRead(() -> get(project, id));
+    } catch (org.springframework.dao.DataAccessException unavailable) {
+      return null;
+    } catch (RuntimeException failure) {
+      propagateUnlessStopBusy(failure);
+      return null;
+    }
+  }
+
   @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
       value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
       justification = "Preserve the original transaction failure when retries are exhausted.")
-  <T> T stopWrite(java.util.function.Supplier<T> action) {
+  private <T> T stopTransaction(java.util.function.Supplier<T> action, int attempts) {
     if (org.springframework.transaction.support.TransactionSynchronizationManager.hasResource(
         source)) return atomic(action);
     for (int attempt = 0; ; attempt++) {
@@ -341,7 +363,7 @@ public class GoalRepository {
           try {
             var sqlite = connection.unwrap(org.sqlite.SQLiteConnection.class);
             int previousTimeout = sqlite.getBusyTimeout();
-            sqlite.setBusyTimeout(Math.min(previousTimeout, 400));
+            sqlite.setBusyTimeout(Math.min(previousTimeout, 200));
             org.springframework.transaction.support.TransactionSynchronizationManager
                 .registerSynchronization(new RestoreBusyTimeout(sqlite, previousTimeout));
           } catch (java.sql.SQLException failure) {
@@ -353,7 +375,7 @@ public class GoalRepository {
           return action.get();
         });
       } catch (RuntimeException failure) {
-        if (!stopBusy(failure) || attempt == 2) throw failure;
+        if (!stopBusy(failure) || attempt + 1 == attempts) throw failure;
       }
     }
   }
@@ -448,6 +470,7 @@ public class GoalRepository {
             ON agent_goal_stops(goal,generation) WHERE result IS NULL
             """)
         .update();
+    db.sql("CREATE INDEX IF NOT EXISTS agent_goal_stop_history ON agent_goal_stops(goal)").update();
     db.sql(
             "CREATE TABLE IF NOT EXISTS agent_goal_criteria(goal TEXT NOT NULL,ordinal INTEGER NOT NULL,file TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(goal,ordinal))")
         .update();
@@ -1177,12 +1200,13 @@ public class GoalRepository {
                   """
                   UPDATE agent_goals SET status='PAUSED',reason='uncertain_run_reconciled',token=NULL,
                     tokens_unknown=CASE WHEN max_tokens>0 AND tokens_pending>0 THEN 1 ELSE tokens_unknown END
-                  WHERE project=? AND id=? AND (
-                    (status='RUNNING' AND run IS ?) OR EXISTS(
+                  WHERE project=? AND id=? AND execution_generation=? AND ({stop_run}) IS ? AND (
+                    status='RUNNING' OR EXISTS(
                       SELECT 1 FROM agent_goal_stops s WHERE s.goal=agent_goals.id
                         AND s.generation=agent_goals.execution_generation AND s.run IS ? AND s.result IS NULL))
-                  """)
-              .params(project, id, expectedRunId, expectedRunId)
+                  """
+                      .replace("{stop_run}", STOP_RUN))
+              .params(project, id, generation, expectedRunId, expectedRunId)
               .update()
           != 1)
         throw new IllegalStateException("Goal is no longer running with the specified Run ID");
@@ -1243,6 +1267,40 @@ public class GoalRepository {
         .orElse(null);
   }
 
+  /** Receipt discovery is scoped by the owning project, Goal and Session. */
+  public GoalStop.Receipt latestStop(String project, String id) {
+    return db.sql(
+            """
+            SELECT s.request,s.generation,s.run,s.result FROM agent_goal_stops s
+            JOIN agent_goals g ON g.id=s.goal AND g.session=s.session
+            WHERE g.project=? AND g.id=? ORDER BY s.rowid DESC LIMIT 1
+            """)
+        .params(project, id)
+        .query((rs, n) ->
+            new GoalStop.Receipt(
+                rs.getString(1),
+                new GoalStop.Target(rs.getLong(2), rs.getString(3)),
+                rs.getString(4)))
+        .optional()
+        .orElse(null);
+  }
+
+  String pendingStopForRun(Claim claim, String run) {
+    return db.sql(
+            """
+            SELECT s.request FROM agent_goal_stops s
+            WHERE s.result IS NULL AND s.run=? AND EXISTS(
+              SELECT 1 FROM agent_goals WHERE id=s.goal AND project=? AND id=? AND token=?
+                AND status='RUNNING' AND session=s.session AND execution_generation=s.generation
+                AND ({stop_run}) IS s.run)
+            """
+                .replace("{stop_run}", STOP_RUN))
+        .params(run, claim.goal().projectId(), claim.goal().id(), claim.token())
+        .query(String.class)
+        .optional()
+        .orElse(null);
+  }
+
   String pendingStopId(String project, String id, GoalStop.Target target) {
     return db.sql(
             """
@@ -1292,12 +1350,20 @@ public class GoalRepository {
       if (db.sql(
                   """
                   UPDATE agent_goal_stops SET result='CANCELLED'
-                  WHERE goal=? AND request=? AND result IS NULL
+                  WHERE goal=? AND request=? AND generation=? AND session=? AND run IS ? AND result IS NULL
                   AND EXISTS(SELECT 1 FROM agent_goals WHERE id=? AND project=?
                       AND execution_generation=agent_goal_stops.generation
-                      AND session=agent_goal_stops.session)
-                  """)
-              .params(id, request.id(), id, project)
+                      AND session=agent_goal_stops.session AND ({stop_run}) IS agent_goal_stops.run)
+                  """
+                      .replace("{stop_run}", STOP_RUN))
+              .params(
+                  id,
+                  request.id(),
+                  request.generation(),
+                  request.session(),
+                  request.runId(),
+                  id,
+                  project)
               .update()
           != 1) return null;
       var goal = cancelRow(project, id, null, null);

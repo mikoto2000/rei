@@ -173,6 +173,7 @@ pub enum WorkspaceOperation {
         project_id: String,
         id: String,
         expected_run_id: String,
+        expected_generation: u64,
         acknowledge_uncertain_side_effects: bool,
     },
     Dependencies {

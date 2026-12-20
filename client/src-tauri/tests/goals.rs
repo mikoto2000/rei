@@ -121,6 +121,38 @@ async fn native_goal_tracking_uses_actual_run_and_reuses_projection_without_post
     task.abort();
 }
 #[tokio::test]
+async fn a_fresh_client_recovers_the_saved_stop_request_and_its_original_target() {
+    let mut goal = saved_goal();
+    let request_id = "00000000-0000-4000-8000-000000000002";
+    goal["stopTarget"] = json!({"generation":2,"runId":"goal-run"});
+    goal["latestStop"] = json!({
+        "requestId":request_id,"target":{"generation":1,"runId":"old"},"requestResult":"RECONCILED"
+    });
+    let app = Router::new().route(
+        "/api/v1/projects/p/goals/g",
+        get(move || async move { Json(goal) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let restarted = HttpReiClient::new(&url, Some(Secret::new("secret".into()))).unwrap();
+    let details = restarted
+        .workspace(WorkspaceOperation::Goal {
+            project_id: "p".into(),
+            id: "g".into(),
+        })
+        .await
+        .unwrap();
+    let fields = &details.items[0].fields;
+    assert!(fields.contains(&("Stop generation".into(), "2".into())));
+    assert!(fields.contains(&("Stop request".into(), request_id.into())));
+    assert!(fields.contains(&("Stop request generation".into(), "1".into())));
+    assert!(fields.contains(&("Stop request Run".into(), "old".into())));
+    assert!(fields.contains(&("Stop result".into(), "RECONCILED".into())));
+    task.abort();
+}
+
+#[tokio::test]
 async fn unacknowledged_reconciliation_and_foreign_run_session_are_rejected() {
     let app=Router::new().route("/api/v1/projects/p/goals/g",get(||async{Json(saved_goal())})).route("/api/v1/runs/goal-run",get(||async{Json(json!({"runId":"goal-run","projectId":"p","sessionId":"foreign","turnId":null,"status":"QUEUED","failure":null}))}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -132,6 +164,7 @@ async fn unacknowledged_reconciliation_and_foreign_run_session_are_rejected() {
             project_id: "p".into(),
             id: "g".into(),
             expected_run_id: "goal-run".into(),
+            expected_generation: 1,
             acknowledge_uncertain_side_effects: false
         })
         .await,
@@ -165,7 +198,7 @@ async fn explicit_goal_reconciliation_retains_owner_and_requires_saved_run_ackno
                     assert_eq!(headers["authorization"], "Bearer secret");
                     assert_eq!(
                         body,
-                        json!({"expectedRunId":"old","acknowledgeUncertainSideEffects":true})
+                        json!({"expectedRunId":"old","expectedGeneration":2,"acknowledgeUncertainSideEffects":true})
                     );
                     Json(paused)
                 },
@@ -190,6 +223,7 @@ async fn explicit_goal_reconciliation_retains_owner_and_requires_saved_run_ackno
             project_id: "p".into(),
             id: "g".into(),
             expected_run_id: "old".into(),
+            expected_generation: 2,
             acknowledge_uncertain_side_effects: true,
         })
         .await

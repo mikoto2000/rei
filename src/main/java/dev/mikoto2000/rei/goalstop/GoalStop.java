@@ -7,6 +7,9 @@ public final class GoalStop {
   /** Identity observed by a caller before asking to stop a Goal. */
   public record Target(long generation, String runId) {}
 
+  /** Saved request identity for recovery without a client-held response. */
+  public record Receipt(String requestId, Target target, String requestResult) {}
+
   /** Acceptance, saved Goal state and Run observations are independent. */
   public record Result(
       String requestId,

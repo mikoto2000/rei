@@ -117,6 +117,18 @@ class GoalHttpTest {
     assertEquals("RUNNING", view.path("status").asString());
     assertEquals("ACCEPTED", view.path("stop").path("acceptance").asString());
     assertEquals("UNKNOWN", view.path("stop").path("externalState").asString());
+    var reopened = new Config().goals(dir.toString());
+    var reopenedApi =
+        org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
+                new GoalController(
+                    reopened, new Config().loop(reopened, gateway, new FileGoalVerifier())))
+            .build();
+    var restored =
+        mapper
+            .readTree(reopenedApi.perform(get(path)).andReturn().getResponse().getContentAsString())
+            .path("latestStop");
+    assertEquals(request.toString(), restored.path("requestId").asString());
+    assertEquals(target, restored.path("target"));
     var inquiry = api.perform(get(path + "/stops/" + request)).andReturn().getResponse();
     assertEquals(200, inquiry.getStatus());
     assertEquals(
@@ -322,7 +334,10 @@ class GoalHttpTest {
           200, ReadHttpTest.send(client, port, path + "/run", "POST", "{}", true).statusCode());
       assertEquals(1, gateway.dispatched.get());
       String run = repo.get("p", goal.id()).currentRunId();
-      String body = "{\"expectedRunId\":\"" + run + "\",\"acknowledgeUncertainSideEffects\":true}";
+      String body =
+          "{\"expectedRunId\":\""
+              + run
+              + "\",\"expectedGeneration\":1,\"acknowledgeUncertainSideEffects\":true}";
       assertEquals(
           400,
           ReadHttpTest.send(client, port, path + "/reconcile", "POST", "{}", true).statusCode());
@@ -337,7 +352,7 @@ class GoalHttpTest {
                   port,
                   path + "/reconcile",
                   "POST",
-                  "{\"expectedRunId\":\"stale\",\"acknowledgeUncertainSideEffects\":true}",
+                  "{\"expectedRunId\":\"stale\",\"expectedGeneration\":1,\"acknowledgeUncertainSideEffects\":true}",
                   true)
               .statusCode());
       assertEquals(
