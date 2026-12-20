@@ -14,7 +14,8 @@ class RunEventOutputTest {
   void suppressesDraftEventsWithoutInterruptingChatOutput() throws Exception {
     event("message.delta", "chat", "通常の");
     var draft =
-        BackendClient.JSON.createObjectNode()
+        BackendClient.JSON
+            .createObjectNode()
             .put("timestamp", "2026-12-19T08:52:07Z")
             .put("autonomousDraft", true);
     draft.putObject("payload").put("messageId", "draft").put("delta", "{\"decision\":\"SKIP\"}");
@@ -23,8 +24,7 @@ class RunEventOutputTest {
             "llm.request.started",
             "llm.response.first_token",
             "message.delta",
-            "agent.run.completed"))
-      output.acceptEvent(type, draft);
+            "agent.run.completed")) output.acceptEvent(type, draft);
     event("message.delta", "chat", "回答");
     output.flush();
 
@@ -41,9 +41,7 @@ class RunEventOutputTest {
     output.accept("agent.run.started", BackendClient.JSON.createObjectNode());
 
     assertEquals(
-        List.of(
-            "[resume] 応答が揃わないツール呼び出し 3 件を再生用履歴から除外し、操作記録を保持して再開します。",
-            "[agent] running"),
+        List.of("[resume] 応答が揃わないツール呼び出し 3 件を再生用履歴から除外し、操作記録を保持して再開します。", "[agent] running"),
         lines);
   }
 

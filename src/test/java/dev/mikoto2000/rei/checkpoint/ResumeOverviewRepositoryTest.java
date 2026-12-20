@@ -39,8 +39,10 @@ class ResumeOverviewRepositoryTest {
   @Test
   void overviewExcludesDraftsWithRecordedScopesOrLegacyRequestPrefixes() {
     save("ordinary", "INTERRUPTED", 0);
-    for (String scope : List.of("DRAFT_CONTEXT_ONLY", "DRAFT_WITH_WEB_SEARCH", "STANDARD", "legacy")) {
-      var initial = PersistentCheckpoint.initial(scope, "A", "session", "run", directory, "request");
+    for (String scope :
+        List.of("DRAFT_CONTEXT_ONLY", "DRAFT_WITH_WEB_SEARCH", "STANDARD", "legacy")) {
+      var initial =
+          PersistentCheckpoint.initial(scope, "A", "session", "run", directory, "request");
       var fields = repo.fields(initial);
       fields.put("mode", "READ_ONLY");
       fields.put("status", "INTERRUPTED");

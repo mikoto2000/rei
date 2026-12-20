@@ -113,7 +113,8 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
       if (cancelled(prompt, runId)) throw new java.util.concurrent.CancellationException();
       permit = outageGuard.acquire();
       requestEventPublisher.publish(
-          eventFactory.llmRequestStarted(runId, requestId, observedFeature, requestedModel(prompt)));
+          eventFactory.llmRequestStarted(
+              runId, requestId, observedFeature, requestedModel(prompt)));
       ChatResponse response = delegate.call(prompt);
       outageGuard.completed(permit);
       metrics.observe(response);
@@ -317,7 +318,8 @@ final class AgentEventChatModel implements ChatModel, dev.mikoto2000.rei.timing.
   }
 
   /** 用途に応じたモデル利用で用いる観測機能を返す。 */
-  private String observedFeature(Prompt prompt, dev.mikoto2000.rei.core.chat.AgentRunContext owner) {
+  private String observedFeature(
+      Prompt prompt, dev.mikoto2000.rei.core.chat.AgentRunContext owner) {
     if (!LlmFeature.CHAT.equals(feature)) return feature;
     var purpose = toolContext(prompt).get("rei.modelCallPurpose");
     if ("context-summary".equals(purpose) || LlmFeature.AGENT_SKILLS.equals(purpose))

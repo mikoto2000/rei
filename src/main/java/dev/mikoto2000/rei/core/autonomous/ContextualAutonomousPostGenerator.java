@@ -138,9 +138,7 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
   }
 
   ContextualAutonomousPostGenerator(
-      Supplier<AgentRunContext> selection,
-      Execution execution,
-      Duration timeout) {
+      Supplier<AgentRunContext> selection, Execution execution, Duration timeout) {
     this(selection, execution, timeout, timeout);
   }
 
@@ -182,9 +180,7 @@ public final class ContextualAutonomousPostGenerator implements AutonomousPostGe
             .get()
             .asReadOnly()
             .withToolScope(
-                webSearch
-                    ? ToolScope.DRAFT_WITH_WEB_SEARCH
-                    : ToolScope.DRAFT_CONTEXT_ONLY);
+                webSearch ? ToolScope.DRAFT_WITH_WEB_SEARCH : ToolScope.DRAFT_CONTEXT_ONLY);
     String research =
         webSearch
             ? """

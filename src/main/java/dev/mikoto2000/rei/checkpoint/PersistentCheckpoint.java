@@ -419,8 +419,10 @@ public record PersistentCheckpoint(
     return mode == dev.mikoto2000.rei.core.chat.AgentRunContext.Mode.READ_ONLY
         && (toolScope == ToolScope.DRAFT_CONTEXT_ONLY
             || toolScope == ToolScope.DRAFT_WITH_WEB_SEARCH
-            || request != null && request.lines().anyMatch(
-                dev.mikoto2000.rei.autonomous.DraftRequest.INSTRUCTION::equals));
+            || request != null
+                && request
+                    .lines()
+                    .anyMatch(dev.mikoto2000.rei.autonomous.DraftRequest.INSTRUCTION::equals));
   }
 
   /** 作業の中断と再開で用いる初期を返す。 */

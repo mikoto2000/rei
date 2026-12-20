@@ -52,6 +52,7 @@ class ChatExecutionCheckpointCapacityTest {
 
   /** 検証に使うモデル呼び出し回数。 */
   private final AtomicInteger modelCalls = new AtomicInteger();
+
   private final List<Prompt> prompts = new ArrayList<>();
 
   /** 検証に使う再開用の記録一覧。 */
@@ -130,7 +131,8 @@ class ChatExecutionCheckpointCapacityTest {
 
     var result = service.execute(draftOwner, request, new UserInterventionQueue());
 
-    assertThat(result.status()).as("Draft outcome (%s)", result.errorMessage())
+    assertThat(result.status())
+        .as("Draft outcome (%s)", result.errorMessage())
         .isEqualTo(ChatExecutionResult.Status.CANCELLED);
     verify(checkpoints).start(draftOwner, request);
     verify(checkpoints).finish(draftOwner, "CANCELLED");
