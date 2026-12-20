@@ -772,7 +772,6 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
     var json = new com.fasterxml.jackson.databind.ObjectMapper();
     var operations = json.createArrayNode();
     long previous = 0;
-    long characters = 0;
     for (var row : rows) {
       var metadata = row.metadata();
       String role = metadata.get(ModelMessagePayloadStore.HISTORY_ROLE);
@@ -789,11 +788,6 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
           var call = pending.remove(result.id());
           if (call == null || !call.name().equals(result.name()) || result.responseData() == null)
             throw incompatibleToolHistory();
-          characters +=
-              (long) call.name().length()
-                  + call.arguments().length()
-                  + result.responseData().length();
-          if (characters > 131_072) throw incompatibleToolHistory();
           operations
               .addObject()
               .put("operation", call.name())

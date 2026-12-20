@@ -1305,6 +1305,8 @@ public final class RemoteCommands {
         return get(scoped + "/resume-overview");
       }
       if (words.size() == 1 || action.equals("list")) {
+        if (words.size() == 3 && words.getLast().equals("--all"))
+          return get(base + "/report/list?all=true");
         exact(words, words.size() == 1 ? 1 : 2);
         return get(base + (words.size() == 1 ? "/report" : "/report/list"));
       }

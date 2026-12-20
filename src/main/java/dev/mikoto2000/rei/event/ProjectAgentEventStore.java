@@ -78,20 +78,7 @@ public class ProjectAgentEventStore implements AgentEventListener {
     if (event.projectId() == null)
       throw new IllegalArgumentException("ProjectId is required for persisted agent events");
     long next = lastSequence(event.projectId()) + 1;
-    var stored =
-        new AgentEvent(
-            event.id(),
-            next,
-            event.timestamp(),
-            event.type(),
-            event.version(),
-            event.sessionId(),
-            event.turnId(),
-            event.runId(),
-            event.correlationId(),
-            event.parentEventId(),
-            event.payload(),
-            event.projectId());
+    var stored = event.withSequence(next);
     Path file = file(event.projectId());
     try {
       var parent = file.getParent();

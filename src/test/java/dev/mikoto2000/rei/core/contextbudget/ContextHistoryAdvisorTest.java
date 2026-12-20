@@ -143,6 +143,13 @@ class ContextHistoryAdvisorTest {
   })
   void committedProtocolRowsUseTheirCompletedTurnAndEndpointView(
       ConversationTurnStore.Status status, boolean compatible, String scenario) throws Exception {
+    boolean validCompletedToolHistory =
+        java.util.Set.of("completedTool", "completedToolRebuild", "completedToolBytes")
+            .contains(scenario);
+    String toolResult =
+        scenario.equals("completedToolBytes")
+            ? "SUCCESSFUL_OPERATION_RESULT".repeat(6000)
+            : "SUCCESSFUL_OPERATION_RESULT";
     var old = new AgentRunContext("old", "chat", dir, "project");
     var current =
         new AgentRunContext(
@@ -263,9 +270,7 @@ class ContextHistoryAdvisorTest {
                           scenario.equals("completedToolName")
                               ? "otherOperation"
                               : "fixtureOperation",
-                          scenario.equals("completedToolBytes")
-                              ? "PRIVATE_RESULT".repeat(12000)
-                              : "SUCCESSFUL_OPERATION_RESULT")))
+                          toolResult)))
               .build();
       protocolEntries.add(
           new dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.History.Entry(
@@ -490,11 +495,10 @@ class ContextHistoryAdvisorTest {
           .hasMessage("Model message persistence rejected");
       return;
     }
-    if (scenario.startsWith("completedTool")
-        && !java.util.Set.of("completedTool", "completedToolRebuild").contains(scenario)) {
+    if (scenario.startsWith("completedTool") && !validCompletedToolHistory) {
       org.assertj.core.api.Assertions.assertThatThrownBy(() -> advisor.before(request, null))
           .isInstanceOf(IllegalStateException.class)
-          .hasMessageNotContaining("PRIVATE_RESULT")
+          .hasMessageNotContaining(toolResult)
           .hasMessageNotContaining("opaque-native-history");
       assertThat(payloads.restoreHistory(previousExchange.scope(), pointers.get(1)).orElseThrow())
           .isEqualTo(original);
@@ -594,14 +598,13 @@ class ContextHistoryAdvisorTest {
           .isEqualTo(original);
       return;
     }
-    if (java.util.Set.of("completedTool", "completedToolRebuild").contains(scenario)
-        && status == ConversationTurnStore.Status.COMPLETED) {
+    if (validCompletedToolHistory && status == ConversationTurnStore.Status.COMPLETED) {
       assertThat(projected.getContents())
           .contains(
               "old display request",
               "old display answer",
               "fixtureOperation",
-              "SUCCESSFUL_OPERATION_RESULT",
+              toolResult,
               "current request")
           .doesNotContain("opaque-native-history");
       assertThat(

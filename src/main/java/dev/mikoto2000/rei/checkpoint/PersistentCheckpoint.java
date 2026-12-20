@@ -414,6 +414,15 @@ public record PersistentCheckpoint(
   public record ProcessRef(
       String processId, long pid, String startedAt, String command, String owner) {}
 
+  /** Whether this checkpoint belongs to an autonomous Bluesky draft. */
+  public boolean autonomousDraft() {
+    return mode == dev.mikoto2000.rei.core.chat.AgentRunContext.Mode.READ_ONLY
+        && (toolScope == ToolScope.DRAFT_CONTEXT_ONLY
+            || toolScope == ToolScope.DRAFT_WITH_WEB_SEARCH
+            || request != null && request.lines().anyMatch(
+                dev.mikoto2000.rei.autonomous.DraftRequest.INSTRUCTION::equals));
+  }
+
   /** 作業の中断と再開で用いる初期を返す。 */
   public static PersistentCheckpoint initial(
       String task, String project, String session, String run, Path root, String request) {
