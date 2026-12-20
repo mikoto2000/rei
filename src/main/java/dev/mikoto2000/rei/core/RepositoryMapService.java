@@ -357,7 +357,7 @@ public final class RepositoryMapService {
   RepositoryMapService(Inventory inventory, JavaCompiler compiler, TypeScriptParserMode mode) {
     this.inventory = inventory;
     this.compiler = compiler;
-    this.typeScriptParserMode = Objects.requireNonNull(mode);
+    this.typeScriptParserMode = Objects.requireNonNull(mode).requireSupportedPlatform();
   }
 
   @Bean

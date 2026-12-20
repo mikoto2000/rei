@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
 /** 補助エージェントツール一覧の結果と状態の契約を検証するテスト。 */
@@ -36,6 +37,7 @@ class SubAgentToolsTest {
   }
 
   @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
   void repositoryMapCallbackUsesTheBackendTypeScriptPolicy() throws Exception {
     writeTypeScriptFixture();
     var knowledge = mock(dev.mikoto2000.rei.search.SearchTools.class);

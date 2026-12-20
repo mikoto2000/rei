@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Multilanguage保存と検索の窓口対応表の結果と状態の契約を検証するテスト。 */
@@ -104,6 +105,7 @@ class MultilanguageRepositoryMapTest {
   }
 
   @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
   void typescriptMultilineDeclarationsFeedTheRepositoryMapAndReverseImpact() throws Exception {
     file("src/dep.ts", "export function dep() {}\n");
     file(
@@ -134,6 +136,7 @@ class MultilanguageRepositoryMapTest {
   }
 
   @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
   void typescriptKeepsScopedDeclarationsAndParenthesizedArrowInitializers() throws Exception {
     file(
         "src/scoped.ts",
@@ -174,6 +177,7 @@ class MultilanguageRepositoryMapTest {
   }
 
   @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
   void typescriptDecodesLiteralEscapesBeforeResolutionAndRedaction() throws Exception {
     file("src/dep.ts", "export const dep = 1;");
     file("src/other.ts", "export const other = 1;");
@@ -213,6 +217,7 @@ class MultilanguageRepositoryMapTest {
   }
 
   @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
   void parserModeSeparatesVersionsAndKeepsOtherExtensionsOnTheirExistingPath() throws Exception {
     String multiline = "export const newArrow =\n  () => 42;\n";
     file("src/feature.ts", multiline);
@@ -248,6 +253,7 @@ class MultilanguageRepositoryMapTest {
   }
 
   @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
   void typescriptOmitsBrokenUnitsComputedImportsAndSecretsAndKeepsValidUnicodeMetadata()
       throws Exception {
     file(
@@ -384,9 +390,6 @@ class MultilanguageRepositoryMapTest {
   @Test
   void invalidLexicalSourceLimitsAndSecretsDoNotProduceInventedSymbols() throws Exception {
     file("bad.ts", "/* unterminated comment\nexport class Invented {}\n");
-    file(
-        "template.ts",
-        "export function real() {}\nconst text = `unterminated\nexport class Invented {}\n");
     file("large.py", "x".repeat(140000));
     file("secrets.rs", "pub struct Secret {}\n");
     file("normal.js", "export function visible() {}\n");
@@ -394,16 +397,24 @@ class MultilanguageRepositoryMapTest {
     assertTrue(view.partial());
     assertTrue(item(view, "bad.ts").symbols().isEmpty());
     assertEquals("LEXICAL_ERROR", item(view, "bad.ts").status());
-    var nativeTemplate = item(treeSitterService().map(root, "", 100), "template.ts");
-    assertEquals("LEXICAL_ERROR", nativeTemplate.status());
-    assertEquals(
-        List.of(new RepositoryMapService.Symbol("template.real", "FUNCTION", 1, false)),
-        nativeTemplate.symbols());
     assertEquals("TOO_LARGE", item(view, "large.py").status());
     assertTrue(view.items().stream().noneMatch(value -> value.path().equals("secrets.rs")));
     var before = view.version();
     Files.writeString(root.resolve("normal.js"), "export function changed() {}\n");
     assertNotEquals(before, service().map(root, "", 100).version());
+  }
+
+  @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
+  void treeSitterPreservesCompletedDeclarationsBeforeAnUnterminatedTemplate() throws Exception {
+    file(
+        "template.ts",
+        "export function real() {}\nconst text = `unterminated\nexport class Invented {}\n");
+    var parsed = item(treeSitterService().map(root, "", 100), "template.ts");
+    assertEquals("LEXICAL_ERROR", parsed.status());
+    assertEquals(
+        List.of(new RepositoryMapService.Symbol("template.real", "FUNCTION", 1, false)),
+        parsed.symbols());
   }
 
   /** 共通の実行基盤で、異常条件を所定の失敗として扱い、結果を呼び出し元へ伝えることを確認する。 */

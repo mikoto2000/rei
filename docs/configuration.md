@@ -564,6 +564,10 @@ CLI や GUI の再接続だけでは反映されない。
 環境変数で有効にする場合は `REI_REPOSITORY_MAP_TYPESCRIPT_PARSER=tree-sitter-ng` を Backend の
 起動環境に設定する。既定に戻す際は、この環境変数も解除する。
 指定できる値は `legacy` と `tree-sitter-ng` で、ほかの値は起動時にエラーになる。
+Tree-sitter 版 V1 の動作保証対象は Windows x64。ARM64 では `tree-sitter-ng` の明示設定を
+ネイティブライブラリのロード前に起動エラーとして扱い、設定を削除するか `legacy` を選んで
+Backend を再起動するよう案内する。環境変数による新方式の指定も解除する。ARM64 で従来方式を
+使う場合は、設定なしまたは `legacy` で起動する。
 新方式の解析失敗は途中結果の警告として返される。従来方式への自動切り替えは行わない。
 
 `rei.repository-map.persistent-index-enabled`（既定false）は Java のメタデータを永続化する。

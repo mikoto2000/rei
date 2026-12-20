@@ -3,6 +3,7 @@ package dev.mikoto2000.rei.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.Plugin;
@@ -25,6 +26,9 @@ class RepositoryMapCompilerIsolationTest {
   @ParameterizedTest
   @EnumSource(TypeScriptParserMode.class)
   void typeScriptScanDoesNotOpenAJavaFileManager(TypeScriptParserMode mode) throws Exception {
+    assumeFalse(
+        mode == TypeScriptParserMode.TREE_SITTER_NG
+            && System.getProperty("os.arch", "").matches("(?i)aarch64|arm64"));
     Files.writeString(root.resolve("app.ts"), "export function listen() {}");
     var compiler = org.mockito.Mockito.mock(javax.tools.JavaCompiler.class);
     var maps = new RepositoryMapService(path -> List.of("app.ts"), compiler, mode);

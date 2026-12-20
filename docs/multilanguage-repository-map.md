@@ -78,7 +78,11 @@ Both tools use the original TypeScript index when the setting is omitted. To opt
 `rei.repository-map.typescript-parser` to `tree-sitter-ng` and restart the Backend. The same JAR
 supports switching back by removing the setting or selecting `legacy` and restarting. Clear
 `REI_REPOSITORY_MAP_TYPESCRIPT_PARSER` if you used it to opt in. Legacy runs leave both native
-libraries unloaded. With the new parser selected, the first eligible scan loads them.
+libraries unloaded. With the new parser selected on a supported platform, the first eligible scan loads them.
+Windows x64 is the qualified platform for the V1 Tree-sitter option. On ARM64, the Backend rejects
+an explicit `tree-sitter-ng` setting before loading either native library. To start with the legacy
+parser, remove the setting or select `legacy`, clear any environment override that enables Tree-sitter,
+and restart the Backend.
 Native parse failures yield partial results with warnings. The selected parser remains in use for later scans.
 See [Backend configuration](configuration.md#repository-map--changetest-impact).
 
@@ -95,9 +99,10 @@ A stuck native call cannot be forcibly stopped safely inside the JVM.
 
 Packaged Backend verification covers Windows 11 x64 on Oracle JDK 25. It exercises both READ tools,
 legacy by default, lazy native loading on opt-in, same-JAR rollback by removing the setting and restarting,
-and cancellation recovery. Linux ARM64 still requires packaged startup, tool execution, native-load
-observation, and cancellation verification. Switching the default is a separate decision and retains
-the cold-scan performance gate.
+and cancellation recovery. Automated tests simulate Java's aarch64 and arm64 architecture names
+and check startup with the legacy parser and the refusal of an explicit Tree-sitter opt-in.
+ARM64 hardware testing is outside the V1 Tree-sitter qualification. Switching the default is a
+separate decision and retains the cold-scan performance gate.
 
 Fixtures cover all five language families, declarations/methods, local import chains and reverse Impact,
 comments/strings, ambiguity, secret redaction, bounds, Python scope, module identity/version changes,

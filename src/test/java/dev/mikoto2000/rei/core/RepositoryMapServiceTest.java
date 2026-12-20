@@ -15,6 +15,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 /** 保存と検索の窓口対応表サービスの結果と状態の契約を検証するテスト。 */
 class RepositoryMapServiceTest {
@@ -26,6 +28,36 @@ class RepositoryMapServiceTest {
     var target = root.resolve(path);
     Files.createDirectories(target.getParent());
     Files.writeString(target, content);
+  }
+
+  @Test
+  @ResourceLock(Resources.SYSTEM_PROPERTIES)
+  void arm64DirectConstructionAllowsLegacyButRejectsTreeSitter() throws Exception {
+    var originalArchitecture = System.getProperty("os.arch");
+    try {
+      System.setProperty("os.arch", "ARM64");
+      write("app.ts", "export function shared() {}\nexport const newer =\n  () => 1;\n");
+      RepositoryMapService.Inventory files = path -> List.of("app.ts");
+      var defaultView = new RepositoryMapService(files).map(root, "", 20);
+      var legacyView =
+          new RepositoryMapService(files, null, TypeScriptParserMode.LEGACY).map(root, "", 20);
+      assertEquals(defaultView.items(), legacyView.items());
+      assertEquals(
+          List.of("app.shared"),
+          legacyView.items().getFirst().symbols().stream()
+              .map(RepositoryMapService.Symbol::name)
+              .toList());
+
+      var error =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> new RepositoryMapService(files, null, TypeScriptParserMode.TREE_SITTER_NG));
+      assertTrue(error.getMessage().contains("ARM64"));
+      assertTrue(error.getMessage().contains("legacy"));
+    } finally {
+      if (originalArchitecture == null) System.clearProperty("os.arch");
+      else System.setProperty("os.arch", originalArchitecture);
+    }
   }
 
   /** 共通の実行基盤で、実施してはいけない操作や影響が、指定された条件で発生しないことを確認する。 */

@@ -265,6 +265,7 @@ Shell と Native Client は同じ Backend の Session History を利用します
 Repository Map と Change Test Impact は、既定で従来の TypeScript 索引を使います。
 `.ts`（`.d.ts` を含む）の新方式を試すには、外部 `application.yaml` で
 `rei.repository-map.typescript-parser: tree-sitter-ng` を設定して Backend を再起動します。
+Tree-sitter 版 V1 の動作保証対象は Windows x64 です。ARM64 では従来方式を使ってください。
 設定を削除して Backend を再起動すると従来方式に戻ります。[設定ガイド](docs/configuration.md#repository-map--changetest-impact)
 
 Slack で会話する場合は [Slack Bot ガイド](docs/slack-bot.md)を参照してください。
