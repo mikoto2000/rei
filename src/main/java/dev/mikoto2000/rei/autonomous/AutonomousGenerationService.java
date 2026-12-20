@@ -1,7 +1,6 @@
 package dev.mikoto2000.rei.autonomous;
 
-import dev.mikoto2000.rei.event.CredentialRedactor;
-import dev.mikoto2000.rei.llm.LlmFeature;
+import dev.mikoto2000.rei.toolcontract.CredentialMask;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -17,6 +16,7 @@ import org.springframework.stereotype.Service;
     havingValue = "true")
 public final class AutonomousGenerationService {
   private static final Logger log = LoggerFactory.getLogger(AutonomousGenerationService.class);
+  private static final String LOG_FEATURE = "autonomous-bluesky";
 
   public enum Status {
     SKIPPED,
@@ -137,8 +137,8 @@ public final class AutonomousGenerationService {
         drafts.skip(claim, skip.reason());
         log.info(
             "[{}] decision=SKIP reason={}",
-            LlmFeature.AUTONOMOUS_BLUESKY,
-            CredentialRedactor.redact(skip.reason()).replaceAll("\\R", " "));
+            LOG_FEATURE,
+            CredentialMask.redact(skip.reason()).replaceAll("\\R", " "));
         return skipped(skip.reason());
       }
       var content = ((AutonomousPostResponse.Proposal) decision).content();
@@ -150,16 +150,12 @@ public final class AutonomousGenerationService {
       if (saved.isEmpty()) return skipped("consideration_aborted");
       var draft = saved.get();
       var status = regeneration ? Status.DRAFT_REGENERATED : Status.DRAFT_CREATED;
-      log.info(
-          "[{}] decision=PROPOSE_POST status={} draftId={}",
-          LlmFeature.AUTONOMOUS_BLUESKY,
-          status,
-          draft.id());
+      log.info("[{}] decision=PROPOSE_POST status={} draftId={}", LOG_FEATURE, status, draft.id());
       return new Result(status, "pending_review", draft.id(), draft);
     } catch (RuntimeException failed) {
       // Never copy provider errors, response fragments or stack traces into UI/audit messages.
       drafts.fail(claim);
-      log.warn("[{}] draft generation failed", LlmFeature.AUTONOMOUS_BLUESKY);
+      log.warn("[{}] draft generation failed", LOG_FEATURE);
       return new Result(Status.FAILED, "generation_failed", null);
     }
   }

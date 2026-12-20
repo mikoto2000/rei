@@ -11,7 +11,6 @@ import dev.mikoto2000.rei.autonomous.AutonomousActionProperties;
 import dev.mikoto2000.rei.checkpoint.CheckpointException;
 import dev.mikoto2000.rei.checkpoint.PersistentCheckpointService;
 import dev.mikoto2000.rei.conversation.ConversationTurnStore;
-import dev.mikoto2000.rei.core.configuration.SystemPromptService;
 import dev.mikoto2000.rei.core.service.CommandCancellationService;
 import dev.mikoto2000.rei.core.service.ModelHolderService;
 import dev.mikoto2000.rei.event.AgentEvent;
@@ -119,14 +118,12 @@ class ChatExecutionCheckpointCapacityTest {
   void cancelledDraftSavesOnlyTheRequestAndSendsPersonaAsSystemGuidance(
       dev.mikoto2000.rei.context.ToolScope toolScope) {
     var draftOwner = owner.asReadOnly().withToolScope(toolScope);
-    var system = mock(SystemPromptService.class);
     var settings = new AutonomousActionProperties(true, null);
     String persona = "classpath:/system-prompt.md\n\n## キャラクター";
-    when(system.systemPrompt()).thenReturn(persona);
     when(checkpoints.modelHandoff(draftOwner.runId()))
         .thenReturn(new PersistentCheckpointService.ModelHandoff("", false));
     var service = service(Flux.error(new java.util.concurrent.CancellationException()));
-    service.setDraftSystemPrompt(system, settings);
+    service.setDraftSystemPrompt(() -> persona + "\n" + settings.bluesky().systemPrompt());
     String request = "今回は Bluesky の投稿案を考えてください。\n話題は開発環境です。";
 
     var result = service.execute(draftOwner, request, new UserInterventionQueue());

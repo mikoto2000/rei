@@ -1,12 +1,10 @@
 package dev.mikoto2000.rei.core.chat;
 
-import dev.mikoto2000.rei.autonomous.AutonomousActionProperties;
 import dev.mikoto2000.rei.chatmemory.ConversationMemory;
 import dev.mikoto2000.rei.conversation.ConversationLogStore;
 import dev.mikoto2000.rei.conversation.ConversationTurnStore;
 import dev.mikoto2000.rei.core.actionplan.ActionPlan;
 import dev.mikoto2000.rei.core.command.InlineFileAttachmentResolver;
-import dev.mikoto2000.rei.core.configuration.SystemPromptService;
 import dev.mikoto2000.rei.core.diagnostic.FailureDiagnostics;
 import dev.mikoto2000.rei.core.project.ProjectService;
 import dev.mikoto2000.rei.core.service.CommandCancellationService;
@@ -72,8 +70,10 @@ public class ChatExecutionService implements ChatRunAdmission {
   private Supplier<String> draftSystemPrompt;
 
   @Autowired(required = false)
-  void setDraftSystemPrompt(SystemPromptService system, AutonomousActionProperties settings) {
-    draftSystemPrompt = () -> system.systemPrompt() + "\n" + settings.bluesky().systemPrompt();
+  void setDraftSystemPrompt(
+      @org.springframework.beans.factory.annotation.Qualifier("draftSystemPrompt")
+          Supplier<String> prompt) {
+    draftSystemPrompt = prompt;
   }
 
   private dev.mikoto2000.rei.llm.ChatConnectionService chatConnections;

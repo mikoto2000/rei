@@ -8,4 +8,10 @@ import org.springframework.context.annotation.Import;
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(AutonomousActionProperties.class)
 @Import(AutonomousGenerationService.class)
-public class AutonomousActionConfiguration {}
+public class AutonomousActionConfiguration {
+  @org.springframework.context.annotation.Bean("autonomousDraftPersona")
+  public java.util.function.Supplier<String> autonomousDraftPersona(
+      AutonomousActionProperties settings) {
+    return () -> settings.bluesky().systemPrompt();
+  }
+}
