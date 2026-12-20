@@ -1,6 +1,6 @@
 # Phase 9 実装依頼書 — 新規受付切替と旧データ保全
 
-**R111**　本書を上位要求として維持する。[9-A〜E の正式ロードマップと個別依頼書](../phase-09-roadmap.md)を順に適用する。[9-A](phase-09-a.md) の[診断・比較結果](../../implementation-progress/phase-09-a-inventory.md)を追加した。9-B は独立 GO と main 統合後に着手を再判定する。以下の同等性・復元実証は切替に必須であり、棚卸しと隔離演習で検証する。
+**R111**　本書を上位要求として維持する。[9-A〜E の正式ロードマップと個別依頼書](../phase-09-roadmap.md)を順に適用する。[9-A](phase-09-a.md) の[診断・比較結果](../../implementation-progress/phase-09-a-inventory.md)を追加した。9-A の独立 GO と main 統合後に [9-B の復元演習](../../implementation-progress/phase-09-b.md)を実施。以下の同等性・復元実証は切替に必須であり、棚卸しと隔離演習で検証する。
 
 [8-E の移行条件](../../../agent-delegation-phase8/implementation-progress/review-r98-r102.md) として、旧 ID・解消・評価・受領の記録を保全し、根拠不足は未確認のままにする。旧形式の参照可能性と現在の利用許可を別に判定する。系列・固定 manifest・実 digest・検査範囲と未実施事項を parity 比較の単位とし、宣言 Git SHA（未検証）から同一性を推定しない。旧 writer 排除、片側復元、継続 claim と切り戻しも確認する。
 

@@ -1,6 +1,6 @@
 # Phase 9-B 正式実装依頼書　移行・復元リハーサル
 
-[Phase 9 上位依頼書](phase-09.md)と[共通手順・段階ゲート](../phase-09-roadmap.md)を全て適用する。今回の分割時点では未着手。後続の個別依頼で次を実施する。
+[Phase 9 上位依頼書](phase-09.md)と[共通手順・段階ゲート](../phase-09-roadmap.md)を全て適用する。分割時の要件を以下に保持する。実施内容は[復元点の設計](../../implementation-progress/phase-09-b.md)と[検証記録](../../implementation-progress/phase-09-b-verification.md)を参照。
 
 ## 着手条件
 
