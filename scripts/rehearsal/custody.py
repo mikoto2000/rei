@@ -57,7 +57,14 @@ def files(root):
             else:
                 require(info.st_nlink == 1, 'shared entry')
             require(not key.endswith(('-journal', '-shm', '-wal', '.lock.tmp')), 'sidecar')
-            result[key] = [info.st_size, digest(p.read_bytes() if info.st_size else b"")]
+            checksum = hashlib.sha256()
+            # Avoid reading empty lock files, which may be locked past EOF on Windows.
+            if info.st_size:
+                buffer = bytearray(min(max(info.st_size, 8 * 1024), 256 * 1024))
+                with p.open('rb') as handle, memoryview(buffer) as chunk:
+                    while count := handle.readinto(chunk):
+                        checksum.update(chunk[:count])
+            result[key] = [info.st_size, checksum.hexdigest()]
     visit(root)
     if 'independent/ownership-v1' in result or OWNER in result or IDENTITY in result:
         require(all(k in result for k in (OWNER, IDENTITY, 'independent/ownership-v1',
