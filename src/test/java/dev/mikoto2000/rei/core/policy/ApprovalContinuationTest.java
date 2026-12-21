@@ -30,6 +30,7 @@ import dev.mikoto2000.rei.core.chat.RunContinuation;
 import dev.mikoto2000.rei.core.chat.RunWaitingException;
 import dev.mikoto2000.rei.core.project.ProjectContext;
 import dev.mikoto2000.rei.core.project.ProjectRegistry;
+import dev.mikoto2000.rei.core.project.ProjectService;
 import dev.mikoto2000.rei.core.service.CommandCancellationService;
 import dev.mikoto2000.rei.core.stagnation.ProgressEvaluator;
 import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
@@ -39,6 +40,11 @@ import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
 import dev.mikoto2000.rei.llm.OutputLimitRunBudget;
 import dev.mikoto2000.rei.modelmessage.HistoricalConversationQuote;
 import dev.mikoto2000.rei.modeloptions.WorkContextInput;
+import dev.mikoto2000.rei.workcontext.WorkContextAdvisor;
+import dev.mikoto2000.rei.workcontext.WorkContextGit;
+import dev.mikoto2000.rei.workcontext.WorkContextProperties;
+import dev.mikoto2000.rei.workcontext.WorkContextRepository;
+import dev.mikoto2000.rei.workcontext.WorkContextService;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -57,6 +63,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.chat.client.ChatClientRequest;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
@@ -349,7 +356,9 @@ class ApprovalContinuationTest {
     ADDED("", "CHANGED WORK CONTEXT"),
     SAME("APPROVED WORK CONTEXT", "APPROVED WORK CONTEXT"),
     REPLACED("APPROVED WORK CONTEXT", "CHANGED WORK CONTEXT"),
-    REMOVED("APPROVED WORK CONTEXT", "");
+    REMOVED("APPROVED WORK CONTEXT", ""),
+    MISSING_WITH_CONTEXT("APPROVED WORK CONTEXT", ""),
+    MISSING_WITHOUT_CONTEXT("", "");
 
     private final String approved;
     private final String current;
@@ -542,10 +551,24 @@ class ApprovalContinuationTest {
                 .build(),
             HistoricalConversationQuote.create("turn:20:user", "user", "", "unapproved evidence"),
             request);
+    if (work == WorkChange.MISSING_WITH_CONTEXT || work == WorkChange.MISSING_WITHOUT_CONTEXT) {
+      var incomplete =
+          observeStoredWorkContext(new Prompt(currentInput, resumed.modelOptions()), true);
+      var stopped =
+          assertThrows(IllegalStateException.class, () -> loop.stream(incomplete).blockLast());
+      assertEquals(
+          "Current work context could not be verified for inference approval",
+          stopped.getMessage());
+      assertEquals(0, calls.get());
+      assertEquals(1, approvalCount());
+      return;
+    }
     if (changedContext) {
+      var prompt = new Prompt(currentInput, resumed.modelOptions());
       var changedPrompt =
-          WorkContextInput.observed(
-              new Prompt(currentInput, resumed.modelOptions()), owner, work.current);
+          work == WorkChange.REMOVED
+              ? observeStoredWorkContext(prompt, false)
+              : WorkContextInput.observed(prompt, owner, work.current);
       assertThrows(RunWaitingException.class, () -> loop.stream(changedPrompt).blockLast());
       assertEquals(0, calls.get());
       var replacement = approvals.list(owner.projectId()).getFirst();
@@ -579,9 +602,11 @@ class ApprovalContinuationTest {
           options.mutate().toolContext(null).toolContext(updatedContext).build());
       approval = replacement;
     }
+    var prompt = new Prompt(currentInput, finalExecution.modelOptions());
     var finalPrompt =
-        WorkContextInput.observed(
-            new Prompt(currentInput, finalExecution.modelOptions()), owner, work.current);
+        work == WorkChange.REMOVED
+            ? observeStoredWorkContext(prompt, false)
+            : WorkContextInput.observed(prompt, owner, work.current);
     org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> loop.stream(finalPrompt).blockLast());
     assertEquals(1, calls.get());
     assertEquals(
@@ -590,13 +615,7 @@ class ApprovalContinuationTest {
             .getToolCallbacks().stream()
                 .map(callback -> callback.getToolDefinition().name())
                 .toList());
-    assertEquals(
-        changedContext ? 2 : 1,
-        org.springframework.jdbc.core.simple.JdbcClient.create(source)
-            .sql("SELECT COUNT(*) FROM tool_approvals WHERE project=?")
-            .param(owner.projectId())
-            .query(Integer.class)
-            .single());
+    assertEquals(changedContext ? 2 : 1, approvalCount());
     assertTrue(approvals.list(owner.projectId()).isEmpty());
     assertEquals("CONSUMED", approvals.get(owner.projectId(), approval.id()).status());
     assertEquals(1, finalExecution.budgetSnapshot().llmCalls());
@@ -609,6 +628,44 @@ class ApprovalContinuationTest {
     for (int i = 0; i < expected.size(); i++)
       org.junit.jupiter.api.Assertions.assertArrayEquals(
           codec.encode(expected.get(i)), codec.encode(sent.get().getInstructions().get(i)));
+  }
+
+  private Prompt observeStoredWorkContext(Prompt prompt, boolean missingRevision) {
+    when(projects.list())
+        .thenReturn(List.of(new ProjectContext(owner.projectId(), "project", directory)));
+    var repository = new WorkContextRepository(source);
+    if (missingRevision)
+      org.springframework.jdbc.core.simple.JdbcClient.create(source)
+          .sql("INSERT INTO work_context_heads(project_id,revision) VALUES (?,1)")
+          .param(owner.projectId())
+          .update();
+    var properties = new WorkContextProperties(false, true, 1200, 12000, 2, 20);
+    var git = new WorkContextGit();
+    var workContext =
+        new WorkContextService(
+            repository,
+            null,
+            new ProjectService(directory, projects),
+            null,
+            null,
+            null,
+            git,
+            properties,
+            clock);
+    var request =
+        ChatClientRequest.builder()
+            .prompt(prompt)
+            .context(Map.of(AgentRunContext.class.getName(), owner))
+            .build();
+    return new WorkContextAdvisor(workContext, properties, git).before(request, null).prompt();
+  }
+
+  private int approvalCount() {
+    return org.springframework.jdbc.core.simple.JdbcClient.create(source)
+        .sql("SELECT COUNT(*) FROM tool_approvals WHERE project=?")
+        .param(owner.projectId())
+        .query(Integer.class)
+        .single();
   }
 
   private static List<String> nonWorkInput(List<Message> messages) {

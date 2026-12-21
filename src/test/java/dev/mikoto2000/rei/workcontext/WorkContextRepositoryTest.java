@@ -43,6 +43,27 @@ class WorkContextRepositoryTest {
         List.of(2L, 1L), open().history("A", 20).stream().map(WorkContext::revision).toList());
   }
 
+  @Test
+  void aMissingReferencedRevisionIsUnavailableEvenWithOlderSnapshots() throws Exception {
+    var repo = open();
+    repo.save(snapshot("A", 1), 0);
+    repo.save(snapshot("A", 2), 1);
+    repo.save(snapshot("B", 1), 0);
+    repo.save(snapshot("B", 2), 1);
+    try (var connection =
+            java.sql.DriverManager.getConnection("jdbc:sqlite:" + directory.resolve("work.db"));
+        var statement = connection.createStatement()) {
+      statement.executeUpdate(
+          "DELETE FROM work_context_revisions WHERE project_id='A' AND revision=2");
+      assertThrows(IllegalStateException.class, () -> repo.current("A"));
+      statement.executeUpdate(
+          "INSERT INTO work_context_revisions(project_id, revision, snapshot) VALUES ('A', 2, 'null')");
+      assertThrows(IllegalStateException.class, () -> repo.current("A"));
+    }
+    assertEquals(2, repo.current("B").orElseThrow().revision());
+    assertTrue(repo.current("C").isEmpty());
+  }
+
   /** 作業文脈の引き継ぎで、実施してはいけない操作や影響が、指定された条件で発生しないことを確認する。 */
   @Test
   void staleWriterCannotLosePreviousState() {

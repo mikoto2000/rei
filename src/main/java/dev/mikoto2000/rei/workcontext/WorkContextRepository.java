@@ -43,11 +43,16 @@ public class WorkContextRepository {
   /** 作業文脈の引き継ぎで用いる現在を返す。 */
   public Optional<WorkContext> current(String project) {
     return db.sql(
-            "SELECT r.snapshot FROM work_context_revisions r JOIN work_context_heads h ON r.project_id=h.project_id AND r.revision=h.revision WHERE r.project_id=?")
+            "SELECT r.snapshot FROM work_context_heads h LEFT JOIN work_context_revisions r ON r.project_id=h.project_id AND r.revision=h.revision WHERE h.project_id=?")
         .param(project)
-        .query(String.class)
-        .optional()
-        .map(this::decode);
+        .query((row, number) -> {
+          var snapshot = row.getString(1);
+          var context = snapshot == null ? null : decode(snapshot);
+          if (context == null)
+            throw new IllegalStateException("Current Work Context snapshot is unavailable");
+          return context;
+        })
+        .optional();
   }
 
   /** 過去の記録を、条件に従って参照できる形で返す。 */
