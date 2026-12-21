@@ -391,7 +391,6 @@ public final class ResponsesOperationalLiveAcceptance implements AutoCloseable {
               estimator,
               summaries,
               raw,
-              beans.getBeanProvider(LlmModelProvider.class),
               events,
               publisher,
               working,

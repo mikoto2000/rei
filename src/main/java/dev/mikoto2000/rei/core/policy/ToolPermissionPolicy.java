@@ -102,6 +102,8 @@ public class ToolPermissionPolicy implements dev.mikoto2000.rei.secretary.Secret
           "readMultiFile",
           "readSkillResource",
           "readRawToolResult",
+          "searchEarlierConversation",
+          "readEarlierConversation",
           "grepMultiQuery",
           "readPdfFile",
           "searchAndRead",

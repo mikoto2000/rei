@@ -45,6 +45,8 @@ class ToolDiscoveryCompatibilityTest {
     var request =
         new Prompt(
             new UserMessage("fixture"), options.mutate().toolCallbacks(callbacks(129)).build());
+    assertThat(discovery(false).registrationLimit(request)).isEqualTo(256);
+    assertThat(discovery(true).registrationLimit(request)).isEqualTo(Integer.MAX_VALUE);
     assertThatCode(() -> discovery(false).validateOutbound(request)).doesNotThrowAnyException();
     assertThatThrownBy(() -> discovery(true).validateOutbound(request))
         .isInstanceOf(IllegalStateException.class)

@@ -38,6 +38,8 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
   /** やり取り一覧。 */
   private final Function<String, List<ConversationTurnStore.Turn>> readTurns;
 
+  private final Function<String, List<ConversationTurnStore.Turn>> readOriginals;
+
   /** 記憶。 */
   private final Function<String, List<Message>> readLegacyMemory;
 
@@ -86,6 +88,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
                   : null;
           return positioned == null || positioned.isEmpty() ? turns.read(conversation) : positioned;
         };
+    this.readOriginals = turns::readOriginals;
     this.readLegacyMemory = id -> memory.get(id);
     this.rememberInput = (id, messages) -> memory.add(id, messages);
     this.rememberOutput = (id, message) -> memory.add(id, message);
@@ -100,6 +103,62 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
               dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore>
           payloads) {
     this.payloads = payloads::getObject;
+  }
+
+  private RecentConversationHistory recent;
+  private java.util.function.IntSupplier recentTokens;
+
+  void useRecentHistory(RecentConversationHistory recent, java.util.function.IntSupplier tokens) {
+    this.recent = recent;
+    this.recentTokens = tokens;
+  }
+
+  private ChatClientRequest beforeRecent(
+      ChatClientRequest request, String id, AgentRunContext owner) {
+    var prompt = request.prompt();
+    var history = readOriginals.apply(id);
+    var cancelled = ConversationTurnStore.promptHistoryFor(history);
+    var context = new HashMap<>(request.context());
+    context.put("rei.contextProjection", true);
+    context.put(dev.mikoto2000.rei.context.CancelledTaskHistory.KEY, cancelled);
+    var messages = new ArrayList<Message>();
+    prompt.getInstructions().stream()
+        .filter(SystemMessage.class::isInstance)
+        .forEach(messages::add);
+    if (!cancelled.generation().isEmpty())
+      messages.add(
+          SystemMessage.builder()
+              .text(
+                  "Cancelled and failed task history is archived. Answer only the current user"
+                      + " request; retrieve archived attempts only at the user's explicit request.")
+              .metadata(
+                  Map.of(
+                      dev.mikoto2000.rei.context.CancelledTaskHistory.GENERATION,
+                      cancelled.generation()))
+              .build());
+    var options = prompt.getOptions();
+    var session = recent.bind(owner, id, history, recent.logs(id));
+    if (session != null) {
+      if (options instanceof org.springframework.ai.model.tool.ToolCallingChatOptions tools) {
+        var toolContext = new HashMap<String, Object>();
+        if (tools.getToolContext() != null) toolContext.putAll(tools.getToolContext());
+        session = recent.reuse(session, toolContext);
+        toolContext.put(RecentConversationHistory.KEY, session);
+        options = tools.mutate().toolContext(toolContext).build();
+      }
+      messages.addAll(session.recent(recentTokens.getAsInt()));
+    } else if (owner == null && history.isEmpty()) {
+      readLegacyMemory.apply(id).stream()
+          .filter(m -> m instanceof UserMessage || m instanceof AssistantMessage)
+          .map(RecentConversationHistory::legacy)
+          .forEach(messages::add);
+    }
+    prompt.getInstructions().stream()
+        .filter(m -> !(m instanceof SystemMessage))
+        .forEach(messages::add);
+    rememberInput.accept(
+        id, prompt.getInstructions().stream().filter(UserMessage.class::isInstance).toList());
+    return request.mutate().context(context).prompt(new Prompt(messages, options)).build();
   }
 
   /** 他の補助処理と組み合わせる際の適用順序を返す。 */
@@ -118,6 +177,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
                 .get(org.springframework.ai.chat.client.advisor.api.MemoryAdvisor.CONVERSATION_ID),
             "default");
     var owner = (AgentRunContext) request.context().get(AgentRunContext.class.getName());
+    if (recent != null) return beforeRecent(request, id, owner);
     List<Message> messages = new ArrayList<>();
     request.prompt().getInstructions().stream()
         .filter(m -> m instanceof SystemMessage)

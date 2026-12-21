@@ -1115,7 +1115,8 @@ public class ChatExecutionService implements ChatRunAdmission {
             speaker,
             content,
             Map.of("rei.modelMessage.run", owner.runId()));
-      else conversationLogStore.append(owner.conversationId(), speaker, content);
+      else
+        conversationLogStore.appendOwned(owner.conversationId(), speaker, content, owner.runId());
     }
   }
 

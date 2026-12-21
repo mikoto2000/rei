@@ -42,10 +42,13 @@ public final class StagnationChatModel implements ChatModel {
           Prompt, RunExecutionContext, dev.mikoto2000.rei.llm.discovery.ToolDiscovery.Session>
       discoveryStart;
   private java.util.function.Consumer<Prompt> outboundToolValidator;
+  private java.util.function.ToIntFunction<Prompt> toolRegistrationLimit =
+      ignored -> Integer.MAX_VALUE;
 
   public StagnationChatModel withToolDiscovery(
       dev.mikoto2000.rei.llm.discovery.ToolDiscovery value) {
     outboundToolValidator = value == null ? null : value::validateOutbound;
+    toolRegistrationLimit = value == null ? ignored -> Integer.MAX_VALUE : value::registrationLimit;
     discoveryStart =
         value == null
             ? null
@@ -75,6 +78,8 @@ public final class StagnationChatModel implements ChatModel {
 
   /** 文脈の組み立て。 */
   private final java.util.function.BiFunction<Prompt, Assembly, Prompt> assemblePrompt;
+
+  private final java.util.function.ToLongBiFunction<Prompt, Long> reserveContextOffset;
 
   private final java.util.function.BiConsumer<Prompt, dev.mikoto2000.rei.core.chat.AgentRunContext>
       confirmDelivery;
@@ -120,6 +125,8 @@ public final class StagnationChatModel implements ChatModel {
             ? null
             : (prompt, input) ->
                 assembler.assemble(prompt, input.conversation(), input.run(), input.checkActive());
+    this.reserveContextOffset =
+        assembler == null ? (prompt, offset) -> offset : assembler::reserveContextOffset;
     this.confirmDelivery = (prompt, owner) -> assembler.confirmedDelivery(prompt, owner);
     this.preserveDeliveredResults =
         (history, owner) ->
@@ -752,7 +759,9 @@ public final class StagnationChatModel implements ChatModel {
     var configuredContext = options.getToolContext();
     var toolContext = new HashMap<String, Object>();
     if (configuredContext != null) toolContext.putAll(configuredContext);
-    toolContext.put("rei.contextSequenceOffset", context.nextContextSegment());
+    toolContext.put(
+        "rei.contextSequenceOffset",
+        reserveContextOffset.applyAsLong(prompt, context.nextContextSegment()));
     List<ToolCallback> callbacks = new ArrayList<>();
     var configuredCallbacks = options.getToolCallbacks();
     var owner = context.runContext();
@@ -772,6 +781,17 @@ public final class StagnationChatModel implements ChatModel {
     boolean fullInput = context.restoresModelInput();
     boolean pendingInference = fullInput && context.hasPendingInferenceInput();
     var resumed = context.takeResumeMessages(fingerprint);
+    boolean recentHistory =
+        dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory.usesRecentHistory(
+            toolContext);
+    if (pendingInference
+        && recentHistory
+        && dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory.hasOldProjection(
+            resumed)) {
+      // A changed outbound snapshot goes through inference authorization again.
+      context.takePendingInferenceInput();
+      pendingInference = false;
+    }
     var instructions = new ArrayList<Message>();
     if (resumed.isEmpty()) instructions.addAll(prompt.getInstructions());
     else {
@@ -790,6 +810,17 @@ public final class StagnationChatModel implements ChatModel {
                           && existing.getMetadata().equals(current.getMetadata())))
             instructions.add(current);
     }
+    if (!resumed.isEmpty() && !pendingInference && recentHistory)
+      dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory.refreshSavedProjection(
+          instructions, prompt.getInstructions());
+    if (!pendingInference
+        || dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory.hasGuidance(resumed))
+      dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory.install(
+          toolContext,
+          callbacks,
+          owner,
+          toolRegistrationLimit.applyAsInt(prompt),
+          callback -> observe(callback, context));
     Prompt prepared =
         new Prompt(
             pendingInference ? instructions : withoutResumeWorkReminder(instructions),

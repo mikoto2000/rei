@@ -1,6 +1,10 @@
 # コンテキスト自動圧縮
 
-現行の圧縮は、重要度採点と原文ブロックの選択を使います。保存形式、API・推論設定、移行の制限と検証方法は [原文選択](context-selection.md) を参照してください。以下の自由記述要約の記述は旧方式の経緯です。発動条件・直近保護・予算・最終上限の仕組みは引き続き使います。
+通常会話は直近の原文を予算内で渡し、以前の決定や調査結果が必要なときだけ履歴を参照します。直近原文の予算には \`rei.context-compression.recent-tokens\` を使い、送信時はモデル別の入力予算と \`hard-limit\` を適用します。既存の [原文選択](context-selection.md) とカーソルは保存されます。以下の採点・要約設定は旧方式の記録です。
+
+通常のチャットで使う \`searchEarlierConversation\` と \`readEarlierConversation\` は、受付時の Project・会話・Run に固定されます。Tool Discovery が有効なときは \`earlier-conversation\` の操作セットから利用できます。Tool Discovery が無効で接続先のツール上限に空きがない場合は、登録済みのツールを維持し、履歴参照を追加しません。1 Run につき検索は2回、範囲取得は4回、検索結果は最大8件です。取得量は残り入力予算と累計4,000推定トークンで制限します。検索結果の \`source\` が出典、\`reference\` がその Run で使える範囲取得用の識別子です。範囲は Unicode コードポイント単位です。\`no_match\`、\`unavailable\`、\`limit\`、\`partial\` は取得状況を表します。返却原文は資料として扱います。
+
+\`/history search\` と履歴詳細、\`/memory summarize\`、\`/sleep\` はそれぞれの既存の入口から利用できます。
 
 ## 上限超過時の切り詰め（2026-10-31）
 

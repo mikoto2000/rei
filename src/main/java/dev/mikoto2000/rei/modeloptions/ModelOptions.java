@@ -20,7 +20,11 @@ public final class ModelOptions {
     if (!(message instanceof org.springframework.ai.chat.messages.SystemMessage)) return false;
     var metadata = message.getMetadata();
     return java.util.List.of(
-                "rei.workContext", "rei.longTermMemory", "rei.workingSet", "rei.resumeContext")
+                "rei.workContext",
+                "rei.longTermMemory",
+                "rei.workingSet",
+                "rei.resumeContext",
+                "rei.earlierHistoryGuidance")
             .stream()
             .anyMatch(key -> Boolean.TRUE.equals(metadata.get(key)))
         || metadata.get("rei.historyGeneration") instanceof String

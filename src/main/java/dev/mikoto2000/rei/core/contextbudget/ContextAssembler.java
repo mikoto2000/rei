@@ -232,8 +232,121 @@ public class ContextAssembler {
             dev.mikoto2000.rei.core.chat.AgentRunScope.current(), prompt);
   }
 
+  private IntSupplier recentTokens;
+
+  void useRecentHistory(IntSupplier recentTokens) {
+    this.recentTokens = recentTokens;
+  }
+
+  /** Keep a resumed Run's new source writes beyond its legacy position namespace. */
+  public long reserveContextOffset(Prompt prompt, long offset) {
+    var execution = execution(prompt);
+    if (recentTokens == null
+        || offset <= 0
+        || execution == null
+        || !execution.isResumedContext()
+        || !(summaries instanceof SelectionHistoryRepository selected)) return offset;
+    var owner = execution.runContext();
+    if (owner == null
+        || !(toolContext(prompt)
+                .get(dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.EXCHANGE_CONTEXT_KEY)
+            instanceof dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Exchange exchange)
+        || !owner.runId().equals(exchange.run())
+        || !dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.Scope.forOwner(owner)
+            .equals(exchange.scope())) return offset;
+    long floor =
+        selected.legacySequenceFloor(
+            ConversationSummaryRepository.runKey(owner.conversationId(), owner.runId()));
+    if (floor == Long.MAX_VALUE || offset > floor) return offset;
+    long segmentSize = 1_000_000_000L;
+    long segment =
+        exchange
+            .store()
+            .ensureContextSegmentAfter(
+                exchange.scope(), exchange.run(), offset / segmentSize, floor / segmentSize);
+    return Math.multiplyExact(segment, segmentSize);
+  }
+
+  private Prompt assembleRecent(Prompt raw, String conversation, String run, Runnable check) {
+    check.run();
+    var owner = execution(raw);
+    var session = toolContext(raw).get(RecentConversationHistory.KEY);
+    var restored = restoreSuppressed(raw);
+    var messages = new ArrayList<Message>();
+    if (session instanceof RecentConversationHistory.Session
+        && restored.getInstructions().stream().noneMatch(RecentConversationHistory::isGuidance))
+      messages.add(RecentConversationHistory.guidance(toolContext(raw)));
+    long sequence = sequenceOffset(raw);
+    for (var message : restored.getInstructions()) {
+      if (RecentConversationHistory.oldProjection(message)) continue;
+      if (!(message instanceof SystemMessage)
+          && !(message instanceof UserMessage)
+          && !RecentConversationHistory.isRecent(message)) sequence++;
+      messages.add(
+          RecentConversationHistory.isRecent(message)
+              ? message
+              : compactProjection(message, conversation, run));
+    }
+    var options = raw.getOptions();
+    if (sequenceOffset(raw) > 0 && options instanceof ToolCallingChatOptions tools) {
+      var context = new HashMap<>(toolContext(raw));
+      context.put("rei.contextSequenceThrough", sequence);
+      options = tools.mutate().toolContext(null).toolContext(context).build();
+    }
+    var prompt = withWorkingSetSnapshot(new Prompt(messages, options), captureWorkingSet(restored));
+    var history = new ArrayList<Message>();
+    var active = new ArrayList<Message>();
+    long used = 0;
+    long historical = 0;
+    for (var message : prompt.getInstructions()) {
+      long weight = estimator.message(message);
+      used += weight;
+      if (RecentConversationHistory.isRecent(message)) {
+        history.add(message);
+        historical += weight;
+      } else if (!(message instanceof SystemMessage) && !(message instanceof UserMessage)) {
+        active.add(message);
+      }
+    }
+    int hard = hardLimit(prompt);
+    var remove = Collections.newSetFromMap(new IdentityHashMap<Message, Boolean>());
+    for (var item : history) {
+      if (used <= hard && historical <= recentTokens.getAsInt()) break;
+      check.run();
+      long weight = estimator.message(item);
+      remove.add(item);
+      used -= weight;
+      historical -= weight;
+    }
+    int start = 0;
+    for (int end : CompressionPolicy.completePrefixes(active)) {
+      if (used <= hard || end == active.size()) break;
+      check.run();
+      for (int i = start; i < end; i++) {
+        var item = active.get(i);
+        remove.add(item);
+        used -= estimator.message(item);
+      }
+      start = end;
+    }
+    var retained = prompt.getInstructions().stream().filter(m -> !remove.contains(m)).toList();
+    var projected =
+        fitToolResults.apply(new Prompt(retained, prompt.getOptions()), conversation, run, hard);
+    long estimated = estimate(projected);
+    if (estimated > hard)
+      throw new dev.mikoto2000.rei.core.stagnation.ExecutionStoppedException(
+          dev.mikoto2000.rei.core.stagnation.ExecutionStoppedException.Reason.CONTEXT_HARD_LIMIT);
+    if (session instanceof RecentConversationHistory.Session retrieval)
+      retrieval.outbound(projected.getInstructions(), hard - estimated);
+    if (owner != null)
+      dev.mikoto2000.rei.tooldelivery.ReadingMetrics.add(
+          owner.runContext(), "recentHistoryEstimatedInputTokens", estimated);
+    return projected;
+  }
+
   /** モデルへ渡す文脈の管理で用いるassembleを返す。 */
   public Prompt assemble(Prompt raw, String conversation, String run, Runnable checkActive) {
+    if (recentTokens != null) return assembleRecent(raw, conversation, run, checkActive);
     if (!compressionEnabled.getAsBoolean() && !(summaries instanceof SelectionHistoryRepository)) {
       checkActive.run();
       var messages =

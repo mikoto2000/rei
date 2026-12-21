@@ -12,7 +12,6 @@ import dev.mikoto2000.rei.core.contextbudget.ContextHistoryAdvisor;
 import dev.mikoto2000.rei.core.contextbudget.RawToolResultStore;
 import dev.mikoto2000.rei.core.contextbudget.SelectionHistoryRepository;
 import dev.mikoto2000.rei.core.contextbudget.TokenEstimator;
-import dev.mikoto2000.rei.core.contextbudget.ToolResultDeliveryProperties;
 import dev.mikoto2000.rei.modeloptions.AuxiliaryChatRequest;
 import dev.mikoto2000.rei.storage.StorageMigrationCoordinator;
 import java.nio.file.Path;
@@ -112,24 +111,40 @@ class PlanImportanceBudgetTest {
       properties.setSummaryGenerationReserve(0);
       properties.setSummaryInputTokens(2048);
       properties.setMinimumCompressionGain(0.01);
+      var events = new java.util.ArrayList<dev.mikoto2000.rei.event.AgentEvent>();
+      var estimator = TokenEstimator.conservative();
+      var delivery =
+          new dev.mikoto2000.rei.core.contextbudget.ToolResultCompressor(
+              new RawToolResultStore(root),
+              estimator,
+              properties.getToolResultThreshold(),
+              properties.getToolResultTokens());
       var beans =
           new org.springframework.beans.factory.support.StaticListableBeanFactory(
               Map.of("provider", provider));
-      var empty = new org.springframework.beans.factory.support.StaticListableBeanFactory();
-      var events = new java.util.ArrayList<dev.mikoto2000.rei.event.AgentEvent>();
-      ContextAssembler assembler =
-          configuration.contextAssembler(
+      var constructor =
+          dev.mikoto2000.rei.core.contextbudget.LlmConversationCompressor.class
+              .getDeclaredConstructor(
+                  org.springframework.beans.factory.ObjectProvider.class,
+                  ContextCompressionProperties.class,
+                  boolean.class);
+      constructor.setAccessible(true);
+      var transport =
+          constructor.newInstance(beans.getBeanProvider(LlmModelProvider.class), properties, true);
+      var assembler =
+          new ContextAssembler(
               properties,
-              TokenEstimator.conservative(),
+              estimator,
               repo,
-              new RawToolResultStore(root),
-              beans.getBeanProvider(LlmModelProvider.class),
+              delivery,
+              transport,
               new dev.mikoto2000.rei.event.AgentEventFactory(java.time.Clock.systemUTC()),
-              events::add,
-              empty.getBeanProvider(dev.mikoto2000.rei.core.working.WorkingSet.class),
-              empty.getBeanProvider(dev.mikoto2000.rei.review.ReviewTools.class),
-              new ToolResultDeliveryProperties(),
-              null);
+              events::add);
+      assembler.setOriginalSelector(
+          new dev.mikoto2000.rei.core.contextbudget.OriginalHistorySelector(
+              org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                  transport, "scorer", estimator),
+              estimator));
       var execution = mock(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.class);
       when(execution.userRequest()).thenReturn("current");
       var parentContext = new java.util.HashMap<>(options.getToolContext());
