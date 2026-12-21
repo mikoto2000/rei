@@ -49,6 +49,13 @@ def metadata(path):
     return info
 
 
+def database_metadata(path, category):
+    info = metadata(path)
+    if not stat.S_ISREG(info.st_mode):
+        raise Hold("DB_MEDIA_NOT_REGULAR", categories=[category])
+    return info
+
+
 @dataclass(frozen=True)
 class File:
     category: str
@@ -82,17 +89,18 @@ def inventory(databases, media):
 
     for category in DATABASES:
         path = checked_path(databases[category])
-        info = metadata(path)
+        info = database_metadata(path, category)
         if info.st_size > MAX_DB_BYTES:
             raise Hold("DB_SIZE_LIMIT")
         record(path, info, category)
         for suffix in SIDECARS:
+            sidecar_category = f"{category}_{suffix}"
             sidecar = path.with_name(f"{path.name}-{suffix}")
             try:
-                info = metadata(sidecar)
+                info = database_metadata(sidecar, sidecar_category)
             except FileNotFoundError:
                 continue
-            record(sidecar, info, f"{category}_{suffix}")
+            record(sidecar, info, sidecar_category)
 
     for category in MEDIA:
         roots = media[category]
@@ -209,7 +217,9 @@ def validated_allocations(files, allocations):
             raise Hold("INVALID_PLAN")
         kind = item["kind"]
         common = {"from", "through", "destination", "kind"}
-        if kind == "copy" and set(item) == common | {"categories"}:
+        directory_sizes = []
+        directory_budget = None
+        if kind == "copy" and set(item) - {"directory_bytes_per_entry"} == common | {"categories"}:
             selected = item["categories"]
             if not isinstance(selected, list) or not set(selected) <= set(CATEGORIES) - OCCUPANCY_ONLY:
                 raise Hold("INVALID_PLAN")
@@ -224,8 +234,13 @@ def validated_allocations(files, allocations):
                 raise Hold("COPY_MEDIA_UNOBSERVED", stage=start, categories=sorted(categories - required))
             copies.add(start)
             sizes = [entry.size for entry in files if not entry.directory and entry.category in categories]
-            # One new copy root and one inode for each copied file name or observed directory.
-            inodes = 1 + sum(entry.category in categories for entry in files)
+            # The new copy root has no source entry. It still takes a directory slot and blocks.
+            directory_sizes = [0, *(max(entry.size, entry.allocated or 0) for entry in files
+                                    if entry.directory and entry.category in categories)]
+            inodes = len(sizes) + len(directory_sizes)
+            directory_budget = item.get("directory_bytes_per_entry")
+            if directory_budget is not None and (type(directory_budget) is not int or directory_budget <= 0):
+                raise Hold("INVALID_PLAN")
         elif kind in ("scratch", "reserve") and set(item) == common | {"bytes", "inodes"}:
             byte_count, inodes = item["bytes"], item["inodes"]
             if type(byte_count) is not int or byte_count <= 0 or type(inodes) is not int or inodes < 0:
@@ -234,7 +249,8 @@ def validated_allocations(files, allocations):
             sizes = [byte_count]
         else:
             raise Hold("INVALID_PLAN")
-        jobs.append((active, kind, item["destination"], categories, sizes, inodes))
+        jobs.append((active, kind, item["destination"], categories, sizes, inodes,
+                     directory_sizes, directory_budget))
 
     for stage in STAGES[:2]:
         if stage not in copies:
@@ -244,15 +260,17 @@ def validated_allocations(files, allocations):
 
 def estimate(files, allocations, volume_probe):
     jobs = validated_allocations(files, allocations)
+    reserves = {(stage, destination) for active, kind, destination, *_ in jobs
+                if kind == "reserve" and isinstance(destination, str) for stage in active}
     samples = {}
     volumes = defaultdict(list)
     destination_issues = defaultdict(set)
     peaks = defaultdict(Counter)
     copy_categories = defaultdict(set)
     inode_peaks = Counter()
-    unknown_unit = set()
+    estimate_issues = defaultdict(set)
 
-    for active, kind, destination, categories, sizes, inodes in jobs:
+    for active, kind, destination, categories, sizes, inodes, directory_sizes, directory_budget in jobs:
         if not isinstance(destination, str):
             for stage in active:
                 destination_issues[stage].add("INVALID_DESTINATION")
@@ -274,15 +292,26 @@ def estimate(files, allocations, volume_probe):
             copy_categories[key].update(categories)
             inode_peaks[key] += inodes
             if volume.unit is None or volume.unit <= 0:
-                unknown_unit.add(key)
+                estimate_issues[key].add("ALLOCATION_UNIT_UNAVAILABLE")
                 peaks[key][kind] += 0
             else:
                 peaks[key][kind] += sum(rounded(size, volume.unit) for size in sizes)
+            if kind != "copy":
+                continue
+            if (stage, destination) not in reserves:
+                estimate_issues[key].add("RESERVE_MISSING")
+            if directory_budget is None:
+                estimate_issues[key].add("DIRECTORY_BUDGET_UNCONFIRMED")
+            elif volume.unit is not None and volume.unit > 0:
+                if directory_budget < max(volume.unit, *directory_sizes):
+                    estimate_issues[key].add("DIRECTORY_BUDGET_TOO_SMALL")
+                else:
+                    peaks[key]["directories"] += len(directory_sizes) * rounded(directory_budget, volume.unit)
     for volume in samples.values():
         if isinstance(volume, Volume):
             volumes[volume.device].append(volume)
 
-    return peaks, volumes, copy_categories, inode_peaks, unknown_unit, destination_issues
+    return peaks, volumes, copy_categories, inode_peaks, estimate_issues, destination_issues
 
 
 def minimum_available(values):
@@ -296,7 +325,7 @@ def inspect(plan, *, volume_probe=destination_volume):
         if set(plan) != {"databases", "media", "allocations"}:
             raise Hold("INVALID_PLAN")
         files = inventory(plan["databases"], plan["media"])
-        peaks, volumes, copy_categories, inode_peaks, unknown_unit, destination_issues = estimate(
+        peaks, volumes, copy_categories, inode_peaks, estimate_issues, destination_issues = estimate(
             files, plan["allocations"], volume_probe,
         )
     except Hold as failure:
@@ -316,7 +345,8 @@ def inspect(plan, *, volume_probe=destination_volume):
                 continue
             samples = volumes[device]
             available = minimum_available(sample.available for sample in samples)
-            components = None if key in unknown_unit else dict(peaks[key])
+            issues = estimate_issues[key]
+            components = None if issues else dict(peaks[key])
             required = None if components is None else sum(components.values())
             linux = any(sample.inode_mode == "LINUX" for sample in samples)
             available_inodes = minimum_available(sample.available_inodes for sample in samples)
@@ -327,7 +357,13 @@ def inspect(plan, *, volume_probe=destination_volume):
             else:
                 inode_check, inode_reason = availability("inodes", None, None)
                 inode_reason, inode_status = None, "NOT_APPLICABLE"
-            reasons = [reason for reason in (bytes_reason, inode_reason) if reason]
+            reasons = sorted(issues)
+            if components is not None and bytes_reason:
+                reasons.append(bytes_reason)
+            elif components is None and available is None:
+                reasons.append("FREE_SPACE_UNAVAILABLE")
+            if inode_reason:
+                reasons.append(inode_reason)
             checks.append({
                 "stage": stage, "volume": labels[device],
                 **bytes_check, **inode_check, "inode_status": inode_status,

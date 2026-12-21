@@ -40,11 +40,14 @@ class CapacityTest(unittest.TestCase):
                 self.allocation("scratch", "restore", "restore", 1, bytes=1025, inodes=1),
                 self.allocation("scratch", "verify", "verify", 2, bytes=1, inodes=1),
                 self.allocation("reserve", "backup", "verify", 0, bytes=1, inodes=0),
+                self.allocation("reserve", "restore", "verify", 1, bytes=1, inodes=0),
             ],
         }
         self.add("witness", 1)
 
     def allocation(self, kind, start, end, destination, **size):
+        if kind == "copy":
+            size.setdefault("directory_bytes_per_entry", 4096)
         return {"from": start, "through": end, "kind": kind,
                 "destination": str(self.destinations[destination]), **size}
 
@@ -122,44 +125,44 @@ class CapacityTest(unittest.TestCase):
 
     def test_stage_lifetimes_and_existing_occupancy(self):
         self.add("backup", 13_000)
-        report = capacity.inspect(self.plan, volume_probe=self.probe(54_272))
+        report = capacity.inspect(self.plan, volume_probe=self.probe(63_488))
         self.assertEqual("CAPACITY_OK", report["status"])
-        self.assertEqual([26624, 54272, 53248], [row["required_bytes"] for row in report["stages"]])
+        self.assertEqual([30720, 63488, 62464], [row["required_bytes"] for row in report["stages"]])
         self.assertEqual([0, 0, 0], [row["shortfall_bytes"] for row in report["stages"]])
-        self.assertEqual({"copy": 51200, "scratch": 2048, "reserve": 1024},
+        self.assertEqual({"copy": 51200, "directories": 8192, "scratch": 2048, "reserve": 2048},
                          report["stages"][1]["components_bytes"])
 
     def test_limited_space_keeps_media_and_reports_the_exact_shortfall(self):
         before = self.snapshot()
-        for free, expected in ((54_273, 0), (54_272, 0), (54_271, 1), (0, 54_272)):
+        for free, expected in ((63_489, 0), (63_488, 0), (63_487, 1), (0, 63_488)):
             with self.subTest(free=free):
                 report = capacity.inspect(self.plan, volume_probe=self.probe(free))
                 self.assertEqual("HOLD" if expected else "CAPACITY_OK", report["status"])
                 restore = report["stages"][1]
-                self.assertEqual(("restore", free, 54272, expected),
+                self.assertEqual(("restore", free, 63488, expected),
                                  tuple(restore[key] for key in ("stage", "available_bytes",
                                                                 "required_bytes", "shortfall_bytes")))
                 self.assertEqual("INSUFFICIENT_SPACE" if expected else None, restore["reason"])
-                self.assertEqual(max(0, free - 54_272), restore["remaining_bytes"])
+                self.assertEqual(max(0, free - 63_488), restore["remaining_bytes"])
         self.assertEqual(before, self.snapshot())
 
     def test_distinct_destinations_and_existing_backup_occupancy(self):
         self.add("backup", 5121)
         probe = {
             str(self.destinations[0]): capacity.Volume(1, 512, 40_000),
-            str(self.destinations[1]): capacity.Volume(2, 4096, 32_767),
+            str(self.destinations[1]): capacity.Volume(2, 4096, 40_959),
             str(self.destinations[2]): capacity.Volume(1, 512, 39_999),
         }
         report = capacity.inspect(self.plan, volume_probe=probe.__getitem__)
         self.assertEqual("HOLD", report["status"])
-        self.assertEqual([25600, 25600, 32768, 26112, 28672],
+        self.assertEqual([29696, 29696, 40960, 30208, 36864],
                          [row["required_bytes"] for row in report["stages"]])
         self.assertEqual([0, 0, 1, 0, 0], [row["shortfall_bytes"] for row in report["stages"]])
         self.assertEqual(39_999, report["stages"][0]["available_bytes"])
 
     def test_unknown_free_space_allocation_unit_and_destination(self):
         cases = (
-            (capacity.Volume(100, 1024, None), "FREE_SPACE_UNAVAILABLE", 54272),
+            (capacity.Volume(100, 1024, None), "FREE_SPACE_UNAVAILABLE", 63488),
             (capacity.Volume(100, None, 100_000), "ALLOCATION_UNIT_UNAVAILABLE", None),
         )
         for volume, reason, required in cases:
@@ -232,12 +235,15 @@ class CapacityTest(unittest.TestCase):
 
     def test_review_witness_omission_and_scratch_only_hold(self):
         self.compact_databases()
-        self.plan["allocations"] = self.plan["allocations"][:2]
+        self.plan["allocations"] = self.plan["allocations"][:2] + self.plan["allocations"][-2:]
+        for copy in self.plan["allocations"][:2]:
+            copy["directory_bytes_per_entry"] = 1024
         before = self.snapshot()
         complete = capacity.inspect(self.plan, volume_probe=self.probe(7168))
         self.assertEqual("HOLD", complete["status"])
         restore = complete["stages"][1]
-        self.assertEqual((8192, 7168, 1024), tuple(restore[key] for key in
+        self.assertEqual(8192, restore["components_bytes"]["copy"])
+        self.assertEqual((12288, 7168, 5120), tuple(restore[key] for key in
                          ("required_bytes", "available_bytes", "shortfall_bytes")))
 
         self.plan["allocations"][0]["categories"].remove("witness")
@@ -263,6 +269,65 @@ class CapacityTest(unittest.TestCase):
         self.media["witness"].clear()
         self.assertEqual({"status": "HOLD", "reason": "REQUIRED_MEDIA_MISSING", "categories": ["witness"]},
                          capacity.inspect(self.plan))
+
+    def test_database_and_sidecar_directories_hold_without_mutation(self):
+        self.databases["S"].rename(self.root / "saved-source")
+        self.databases["S"].mkdir()
+        before = self.snapshot()
+        self.assertEqual({"status": "HOLD", "reason": "DB_MEDIA_NOT_REGULAR", "categories": ["S"]},
+                         capacity.inspect(self.plan))
+        self.assertEqual(before, self.snapshot())
+        self.databases["S"].rmdir()
+        (self.root / "saved-source").rename(self.databases["S"])
+        for suffix in capacity.SIDECARS:
+            with self.subTest(suffix=suffix):
+                path = self.databases["S"].with_name(f"S.db-{suffix}")
+                path.mkdir()
+                before = self.snapshot()
+                self.assertEqual({"status": "HOLD", "reason": "DB_MEDIA_NOT_REGULAR",
+                                  "categories": [f"S_{suffix}"]}, capacity.inspect(self.plan))
+                self.assertEqual(before, self.snapshot())
+                path.rmdir()
+
+    def test_directory_blocks_and_reserve_are_required_through_verification(self):
+        tree = self.root / "evidence-tree"
+        tree.mkdir()
+        (tree / "empty").mkdir()
+        self.media["evidence"].append(str(tree))
+        self.include("evidence")
+        before = self.snapshot()
+        # Two copies, each with one new root and two observed directories.
+        report = capacity.inspect(self.plan, volume_probe=self.probe(79_871))
+        restore = report["stages"][1]
+        self.assertEqual((79_872, 24_576, 1), (restore["required_bytes"],
+                         restore["components_bytes"]["directories"], restore["shortfall_bytes"]))
+        self.assertEqual("HOLD", report["status"])
+        backup = self.plan["allocations"][0]
+        backup.pop("directory_bytes_per_entry")
+        report = capacity.inspect(self.plan, volume_probe=self.probe(100_000))
+        self.assertEqual("DIRECTORY_BUDGET_UNCONFIRMED", report["stages"][0]["reason"])
+        self.assertIsNone(report["stages"][0]["required_bytes"])
+        backup["directory_bytes_per_entry"] = 1023
+        report = capacity.inspect(self.plan, volume_probe=self.probe(100_000))
+        self.assertEqual("DIRECTORY_BUDGET_TOO_SMALL", report["stages"][0]["reason"])
+        backup["directory_bytes_per_entry"] = 4096
+        with patch.object(capacity, "inventory", return_value=[
+            *capacity.inventory(self.plan["databases"], self.media),
+            capacity.File("evidence", 200, 77, 1024, 8192, directory=True),
+        ]):
+            report = capacity.inspect(self.plan, volume_probe=self.probe(100_000))
+            self.assertEqual("DIRECTORY_BUDGET_TOO_SMALL", report["stages"][0]["reason"])
+        reserve = self.plan["allocations"].pop()
+        report = capacity.inspect(self.plan, volume_probe=self.probe(100_000))
+        self.assertEqual("RESERVE_MISSING", report["stages"][1]["reason"])
+        self.plan["allocations"].append(reserve)
+        self.plan["allocations"][-1]["through"] = "restore"
+        report = capacity.inspect(self.plan, volume_probe=self.probe(100_000))
+        self.assertEqual("RESERVE_MISSING", report["stages"][2]["reason"])
+        self.assertIsNone(report["stages"][2]["required_bytes"])
+        reserve["through"] = "verify"
+        self.assertEqual("CAPACITY_OK", capacity.inspect(self.plan, volume_probe=self.probe(100_000))["status"])
+        self.assertEqual(before, self.snapshot())
 
     def test_linux_inode_capacity_counts_new_files_directories_and_temporary_outputs(self):
         tree = self.root / "evidence-tree"
