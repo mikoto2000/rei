@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.util.ReflectionTestUtils.invokeMethod;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
@@ -21,6 +22,7 @@ import java.time.Clock;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -34,6 +36,19 @@ import org.springframework.context.annotation.Import;
 class GoalHttpTest {
   /** 保存や復元を既存データから独立して検証するための一時ディレクトリ。 */
   @TempDir Path dir;
+
+  private GoalLoopService standaloneLoop;
+  private GoalLoopService reopenedStandaloneLoop;
+
+  @AfterEach
+  void closeStandaloneLoops() {
+    try {
+      if (reopenedStandaloneLoop != null)
+        invokeMethod(reopenedStandaloneLoop, "closeStopConfirmations");
+    } finally {
+      if (standaloneLoop != null) invokeMethod(standaloneLoop, "closeStopConfirmations");
+    }
+  }
 
   /** 検証条件を再現するための受付窓口。 */
   static class Gateway implements GoalLoopService.Gateway {
@@ -79,9 +94,10 @@ class GoalHttpTest {
       throws Exception {
     var repo = new Config().goals(dir.toString());
     var gateway = new Gateway();
+    standaloneLoop = new Config().loop(repo, gateway, new FileGoalVerifier());
     var api =
         org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
-                new GoalController(repo, new Config().loop(repo, gateway, new FileGoalVerifier())))
+                new GoalController(repo, standaloneLoop))
             .build();
     var goal =
         repo.create(
@@ -118,10 +134,10 @@ class GoalHttpTest {
     assertEquals("ACCEPTED", view.path("stop").path("acceptance").asString());
     assertEquals("UNKNOWN", view.path("stop").path("externalState").asString());
     var reopened = new Config().goals(dir.toString());
+    reopenedStandaloneLoop = new Config().loop(reopened, gateway, new FileGoalVerifier());
     var reopenedApi =
         org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
-                new GoalController(
-                    reopened, new Config().loop(reopened, gateway, new FileGoalVerifier())))
+                new GoalController(reopened, reopenedStandaloneLoop))
             .build();
     var restored =
         mapper
