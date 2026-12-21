@@ -32,6 +32,13 @@ SIZE_BYTES = 32 * 1024 * 1024
 DRIVE_FLOOR_BYTES = 20 * 1024**3
 POLL_SECONDS = 0.5
 ARMS = ("outer", "coarse")
+HISTORY_PROFILE = "history733"
+HISTORY_CELLS = {
+    "thin": (0, 0, 192), "terminal": (24, 0, 192),
+    "possible": (24, 8, 192), "long-witness": (24, 8, 272),
+}
+HISTORY_WARMUPS = 2
+HISTORY_SAMPLES = 8
 
 
 def require(condition, message):
@@ -76,9 +83,9 @@ def wrap_method(source, signature, next_comment, update):
     return source[:start] + update(source[start:stop]) + source[stop:]
 
 
-def timed(lines, indent, part, declare=False):
+def timed(lines, indent, part, declare=False, selector="active"):
     body = "".join("  " + line if line.strip() else line for line in lines.splitlines(keepends=True))
-    local = f"{indent}var claimTiming = ClaimTiming.active();\n" if declare else ""
+    local = f"{indent}var claimTiming = ClaimTiming.{selector}();\n" if declare else ""
     return (local + f"{indent}long timingStart = claimTiming == null ? 0 : System.nanoTime();\n"
             f"{indent}try {{\n{body}{indent}}} finally {{\n"
             f"{indent}  if (claimTiming != null)\n"
@@ -120,6 +127,29 @@ def instrument_grants(source):
 
         source = wrap_method(source, f"  static void {method}(", next_method, update)
     return source
+
+
+def instrument_exposure(source):
+    def update(method):
+        start = method.index("          try (var sql =")
+        end = method.index("          try (var actions", start)
+        block = method[start:end]
+        require(block.count("SELECT count(*) - CASE WHEN EXISTS (") == 1,
+                "managed exposure query anchor differs")
+        return method[:start] + timed(block, "          ", "EXPOSURE", True, "history") + method[end:]
+
+    return wrap_method(source, "  private Operation claimHeld(", "  /**", update)
+
+
+def instrument_witness(source):
+    source = wrap_method(source, "  void verifyGrants(", "  void requireIssued", lambda method:
+                         replace_once(method, "GrantProof.projection(c, scope)",
+                                      "timedVerifyProjection(c, scope)"))
+    body = timed("    return GrantProof.projection(c, scope);\n", "    ", "VERIFY_PROJECTION",
+                 True, "history")
+    declaration = ("  private static String timedVerifyProjection(Connection c, String scope)"
+                   " throws SQLException {\n" + body + "  }\n\n")
+    return replace_once(source, "  void requireIssued", declaration + "  void requireIssued")
 
 
 def tree_hash(path):
@@ -230,7 +260,11 @@ def build(maven):
         wrap_method(writer, "  <T> T transactionGuarded(", "  /**", instrument_writer),
         encoding="utf-8", newline="\n")
     (source_dir / "GrantBook.java").write_text(instrument_grants(grants), encoding="utf-8", newline="\n")
-    for name in ("ClaimTiming.java", "ManagedClaim735.java"):
+    for name, instrument in (("SqliteDelegationLedger.java", instrument_exposure),
+                             ("PlanRouteWitness.java", instrument_witness)):
+        (source_dir / name).write_text(instrument((product / name).read_text(encoding="utf-8")),
+                                       encoding="utf-8", newline="\n")
+    for name in ("ClaimTiming.java", "ManagedClaim735.java", "HistoryClaim733.java"):
         shutil.copyfile(HERE / name, source_dir / name)
 
     classpath = os.pathsep.join(path.as_posix() for path in (baseline, *dependencies))
@@ -253,7 +287,7 @@ def build(maven):
     print(json.dumps({key: value for key, value in manifest.items() if key != "classpath"}, indent=2))
 
 
-def planned(run_id):
+def planned(run_id, profile="smoke"):
     require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", run_id), "invalid run ID")
     commit = checkout_commit()
     root = TARGET / "runs" / run_id
@@ -261,9 +295,10 @@ def planned(run_id):
     manifest_path = TARGET / "build.json"
     build_manifest = load_json(manifest_path.read_bytes()) if manifest_path.is_file() else {}
     build_present = build_manifest.get("base") == commit
+    history = profile == HISTORY_PROFILE
     paths = {arm: {kind: str(root / arm / kind) for kind in ("storage", "independent")}
-             for arm in ARMS}
-    return root, build_manifest, {
+             for arm in (HISTORY_CELLS if history else ARMS)}
+    plan = {
         "base": commit, "build": build_manifest.get("directory") if build_present else None,
         "root": str(root), "rootAvailable": not root.exists(), "paths": paths,
         "sequence": list(ARMS), "writerThreads": 1, "claimsPerArm": 1, "seedClaims": 0,
@@ -276,6 +311,16 @@ def planned(run_id):
         "originals": ["plan.json", "events.jsonl", "capacity.jsonl", "stdout.log", "stderr.log",
                       "outer-wave.json", "coarse-wave.json", "result.json"],
     }
+    if history:
+        plan.update({"profile": HISTORY_PROFILE, "sequence": list(HISTORY_CELLS),
+                     "warmups": HISTORY_WARMUPS, "samples": HISTORY_SAMPLES,
+                     "conditions": {name: list(cell) for name, cell in HISTORY_CELLS.items()},
+                     "originals": ["plan.json", "events.jsonl", "capacity.jsonl", "stdout.log",
+                                   "stderr.log", "history-wave.json", "result.json"]})
+        for key in ("claimsPerArm", "seedClaims", "initialAttemptsPerArm", "initialOperationsPerArm",
+                    "initialPossiblePerArm", "initialDebitsPerArm", "fingerprint"):
+            del plan[key]
+    return root, build_manifest, plan
 
 
 def size_of(root):
@@ -313,9 +358,9 @@ def supervise(process, root, launched):
             time.sleep(min(POLL_SECONDS, WALL_SECONDS - elapsed))
 
 
-def run(run_id):
+def run(run_id, profile="smoke"):
     require_committed_inputs()
-    root, manifest, plan = planned(run_id)
+    root, manifest, plan = planned(run_id, profile)
     require(plan["rootAvailable"], "choose a new run ID")
     require(plan["build"] is not None, "build this commit before running")
     compiled = Path(plan["build"])
@@ -339,7 +384,8 @@ def run(run_id):
     java_args(args, ["--enable-native-access=ALL-UNNAMED", "-Xshare:off",
                      f"-Duser.home={(root / 'home').as_posix()}",
                      f"-Djava.io.tmpdir={(root / 'tmp').as_posix()}",
-                     "-cp", classpath, MAIN, root.as_posix()])
+                     "-cp", classpath, MAIN, root.as_posix(),
+                     *([HISTORY_PROFILE] if profile == HISTORY_PROFILE else [])])
     env = {key: value for key, value in os.environ.items()
            if key.upper() in {"SYSTEMROOT", "WINDIR", "PATH", "LANG", "LC_ALL"}}
     now = datetime.now(timezone.utc)
@@ -368,7 +414,11 @@ def run(run_id):
         write_json(root / "result.json", status)
     require(status["cutoff"] is None and status["jvmReturnCode"] == 0, f"pair unresolved: {root}")
     try:
-        results = {arm: report_wave(load_json((root / f"{arm}-wave.json").read_bytes())) for arm in ARMS}
+        if profile == HISTORY_PROFILE:
+            from summarize_history import validate_run
+            results = {"history": validate_run(root, result=status)}
+        else:
+            results = {arm: report_wave(load_json((root / f"{arm}-wave.json").read_bytes())) for arm in ARMS}
     except Exception as error:
         status["error"] = f"{type(error).__name__}: {error}"
         write_json(root / "result.json", status)
@@ -382,17 +432,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action")
     actions.add_parser("build").add_argument("--maven", default="mvn", help="installed Maven executable")
-    actions.add_parser("plan").add_argument("run_id", nargs="?", default="smoke")
+    plan = actions.add_parser("plan")
+    plan.add_argument("run_id", nargs="?", default="smoke")
     execute = actions.add_parser("run")
     execute.add_argument("run_id")
     execute.add_argument("--execute", action="store_true", required=True, help="start the isolated JVM")
+    for action in (plan, execute):
+        action.add_argument("--profile", choices=("smoke", HISTORY_PROFILE), default="smoke")
     args = parser.parse_args()
     if args.action == "build":
         build(args.maven)
     elif args.action == "run":
-        run(args.run_id)
+        run(args.run_id, args.profile)
     else:
-        print(json.dumps(planned(getattr(args, "run_id", "smoke"))[2], indent=2))
+        print(json.dumps(planned(getattr(args, "run_id", "smoke"), getattr(args, "profile", "smoke"))[2], indent=2))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,8 @@ import java.util.List;
 final class ClaimTiming implements AutoCloseable {
   enum Part {
     WAIT("S.writer.wait"), HOLD("S.writer.hold"),
-    VERIFY("grant.verify"), SEAL("grant.seal"), COMMIT("S.commit");
+    VERIFY("grant.verify"), SEAL("grant.seal"), COMMIT("S.commit"),
+    EXPOSURE("exposure.sql"), VERIFY_PROJECTION("grant.verify.projection");
 
     final String label;
 
@@ -21,15 +22,34 @@ final class ClaimTiming implements AutoCloseable {
   private final long[] ends = new long[Part.values().length];
   private final int[] counts = new int[Part.values().length];
 
+  private final boolean history;
+
+  private ClaimTiming(boolean history) {
+    this.history = history;
+  }
+
   static ClaimTiming begin() {
+    return begin(false);
+  }
+
+  static ClaimTiming beginHistory() {
+    return begin(true);
+  }
+
+  private static ClaimTiming begin(boolean history) {
     if (active() != null) throw new IllegalStateException("Nested claim timing");
-    var timing = new ClaimTiming();
+    var timing = new ClaimTiming(history);
     ACTIVE.set(timing);
     return timing;
   }
 
   static ClaimTiming active() {
     return ACTIVE.get();
+  }
+
+  static ClaimTiming history() {
+    var active = active();
+    return active != null && active.history ? active : null;
   }
 
   void record(Part part, long start, long end) {
@@ -42,7 +62,10 @@ final class ClaimTiming implements AutoCloseable {
 
   int missing() {
     int missing = 0;
-    for (int count : counts) if (count == 0) missing++;
+    for (var part : Part.values()) {
+      if (!history && (part == Part.EXPOSURE || part == Part.VERIFY_PROJECTION)) continue;
+      if (counts[part.ordinal()] == 0) missing++;
+    }
     return missing;
   }
 
@@ -54,9 +77,12 @@ final class ClaimTiming implements AutoCloseable {
 
   List<Object> spans(long origin) {
     if (missing() != 0 || dropped() != 0) return List.of();
-    var children = List.of(
-        span(Part.VERIFY, origin, List.of()), span(Part.SEAL, origin, List.of()),
-        span(Part.COMMIT, origin, List.of()));
+    var verify = span(Part.VERIFY, origin,
+        history ? List.of(span(Part.VERIFY_PROJECTION, origin, List.of())) : List.of());
+    var seal = span(Part.SEAL, origin, List.of());
+    var commit = span(Part.COMMIT, origin, List.of());
+    var children = history ? List.of(verify, span(Part.EXPOSURE, origin, List.of()), seal, commit)
+        : List.of(verify, seal, commit);
     return List.of(span(Part.WAIT, origin, List.of()), span(Part.HOLD, origin, children));
   }
 

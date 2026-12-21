@@ -57,6 +57,23 @@ python -B scripts/perf735/summarize_smoke.py target/perf735-claim/runs/reproduce
 - 監視器は120秒で打切りを開始し、約0.5秒ごとに観測した合計ファイル容量が32 MiBに達した場合と、ドライブの空きが保全用の20 GiBを下回った場合にも打ち切る。開始前には32 MiB の試験予算と追加の32 MiB をその空きに加えて確保する。記録されるのは観測点の容量。瞬間ピーク、累計の物理書込み、厳密なプロセス終了時刻の保証は実測範囲外。
 - 正常終了と両 wave の受理を確認し、失敗・打切り・不一致は未確定で保存する。再使用を避けるため、試験ルートと途中までの原本を保持する。運用データや外部サービスへの接続は試験に含まれない。実行原本は `target` 配下で保全する。
 
+## #733 履歴・独立証跡の反復比較
+
+親なしの製品 Standing Grant claim で、履歴なし／終端24件／同じ24件のうち POSSIBLE 8件／同じ状態に独立証跡80件追加の4条件を比較する。測定前にすべての予約を取り、通常の Grant 管理経路で同じ上限値を再記録して証跡長を揃える。各条件2回を準備、8回を測定とし、周回ごとに順序を回す。既存の計装に曝露 SQL と Grant 照合内の現在投影を追加した。現在投影は照合の子区間で、排他的な照合時間から差し引く。通常のスモークと製品ビルドは既存のまま。
+
+ビルドと120秒・32 MiBの監視は既存手順と共通。以下のうち plan と集計は読み取り専用。run は明示した場合に限り合成 JVM を起動する。打切り、欠測・重複、会計や証跡の異常のある実行は成功集計に入らない。
+
+```powershell
+python -B scripts/perf735/managed_claim.py plan history733-01 --profile history733
+python -B scripts/perf735/managed_claim.py run history733-01 --profile history733 --execute
+python -B scripts/perf735/summarize_history.py run target/perf735-claim/runs/history733-01
+python -B scripts/perf735/test_history.py
+```
+
+[保存済みパイロットの検証済み集計](history733-summary.json)は、旧製品 SHA における Windows x64・親なし・単独 writer・最大34 Attempt の結果。証跡80件追加時の同周差は、実 claim の中央値 +71.981 ms、照合 +74.952 ms、曝露 SQL +0.002 ms。p95 は8標本の最大値。長さを揃えた履歴でもイベント構成は異なる。元の実行では約118秒を観測したが、この追加モードで120秒と32 MiBの既存枠を守って完走できるかは未検証。性能改善の候補・生ログ・DB・独立証跡は公開集計に含めない。
+
+手元に保全原本がある場合は `python -B scripts/perf735/summarize_history.py archive <パイロットZIP> <パイロット生ログ>` で、ZIPのマニフェスト、履歴・会計、準備8件と測定32件の周回、区間の包含、公開項目を再照合する。
+
 ## 残る範囲
 
 今回の取り込みでは、Local の実際の `ParentBoot` 所有権ゲート、親保持中の writer 内訳、1/2/4/8/16投入の M03/M07/M08/M10、Windows と WSL2 の追加対照、起動時検査、保留・停止・復元の定量評価を扱っていない。既存の Windows 隔離先では owner identity のハードリンク作成拒否が記録されている。親付き経路の固定トレースは集計器の検証に使用した。
