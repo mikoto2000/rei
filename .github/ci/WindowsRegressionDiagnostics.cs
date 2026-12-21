@@ -242,6 +242,17 @@ public sealed class WindowsRegressionDiagnostics
             }
             catch (Exception) { }
         }
+        else if (shard == "B" && sample.Phase == "finished" && sample.ExitCode is int result && result != 0)
+        {
+            try
+            {
+                var counts = SurefireFailureSummary.CollectReportCounts(repository, startedUtc, sample.Cleanup == "verified");
+                var final = JsonNode.Parse(json).AsObject();
+                final["surefireReportCounts"] = JsonSerializer.SerializeToNode(counts, SummaryJson);
+                json = final.ToJsonString();
+            }
+            catch (Exception) { }
+        }
         try
         {
             File.AppendAllText(path, json + Environment.NewLine);
