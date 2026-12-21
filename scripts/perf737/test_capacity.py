@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -34,13 +35,14 @@ class CapacityTest(unittest.TestCase):
             "databases": {category: str(path) for category, path in self.databases.items()},
             "media": self.media,
             "allocations": [
-                self.allocation("copy", "backup", "verify", 0, categories=["S"]),
-                self.allocation("copy", "restore", "verify", 1, categories=["S"]),
-                self.allocation("scratch", "restore", "restore", 1, bytes=1025),
-                self.allocation("scratch", "verify", "verify", 2, bytes=1),
-                self.allocation("reserve", "backup", "verify", 0, bytes=1),
+                self.allocation("copy", "backup", "verify", 0, categories=list(capacity.REQUIRED_MEDIA)),
+                self.allocation("copy", "restore", "verify", 1, categories=list(capacity.REQUIRED_MEDIA)),
+                self.allocation("scratch", "restore", "restore", 1, bytes=1025, inodes=1),
+                self.allocation("scratch", "verify", "verify", 2, bytes=1, inodes=1),
+                self.allocation("reserve", "backup", "verify", 0, bytes=1, inodes=0),
             ],
         }
+        self.add("witness", 1)
 
     def allocation(self, kind, start, end, destination, **size):
         return {"from": start, "through": end, "kind": kind,
@@ -51,6 +53,17 @@ class CapacityTest(unittest.TestCase):
         path.write_bytes(b"x" * size)
         self.media[category].append(str(path))
         return path
+
+    def include(self, *categories):
+        for copy in self.plan["allocations"][:2]:
+            copy["categories"].extend(categories)
+
+    def compact_databases(self):
+        for path in self.databases.values():
+            with closing(sqlite3.connect(path)) as connection:
+                connection.execute("PRAGMA page_size = 512")
+                connection.execute("VACUUM")
+            self.assertEqual(1024, path.stat().st_size)
 
     def snapshot(self):
         return {
@@ -65,19 +78,19 @@ class CapacityTest(unittest.TestCase):
     def test_inventory_and_growth_with_closed_databases(self):
         self.add("backup", 21)
         self.add("evidence", 22)
-        self.add("witness", 23)
         self.add("protected", 24)
         self.add("artifacts", 25)
         self.add("git", 26)
         self.add("temporary", 27)
         for suffix, size in zip(capacity.SIDECARS, (3, 5, 7), strict=True):
             self.databases["S"].with_name(f"S.db-{suffix}").write_bytes(b"x" * size)
+        self.include("S_wal", "S_shm", "S_journal", "evidence", "protected", "artifacts", "git")
         before = self.snapshot()
         report = capacity.inspect(self.plan, volume_probe=self.probe(100_000))
         self.assertEqual("CAPACITY_OK", report["status"])
         categories = report["inventory"]["categories"]
         expected = {"S": 8192, "C": 8192, "M": 8192, "S_wal": 3, "S_shm": 5,
-                    "S_journal": 7, "backup": 21, "evidence": 22, "witness": 23,
+                    "S_journal": 7, "backup": 21, "evidence": 22, "witness": 1,
                     "protected": 24, "artifacts": 25, "git": 26, "temporary": 27}
         self.assertEqual(expected, {name: item["logical_bytes"] for name, item in categories.items()
                                     if item["file_names"]})
@@ -89,7 +102,10 @@ class CapacityTest(unittest.TestCase):
         grown = capacity.inspect(self.plan, volume_probe=self.probe(100_000))
         self.assertEqual(2072, grown["inventory"]["categories"]["protected"]["logical_bytes"])
         self.assertEqual(4121, grown["inventory"]["categories"]["artifacts"]["logical_bytes"])
-        self.assertEqual(report["stages"], grown["stages"])
+        self.assertEqual([6144, 12288, 12288], [
+            after["required_bytes"] - prior["required_bytes"]
+            for prior, after in zip(report["stages"], grown["stages"], strict=True)
+        ])
 
     def test_history_growth_changes_the_selected_database_estimate(self):
         before = capacity.inspect(self.plan, volume_probe=self.probe(100_000))
@@ -106,46 +122,44 @@ class CapacityTest(unittest.TestCase):
 
     def test_stage_lifetimes_and_existing_occupancy(self):
         self.add("backup", 13_000)
-        report = capacity.inspect(self.plan, volume_probe=self.probe(19_456))
+        report = capacity.inspect(self.plan, volume_probe=self.probe(54_272))
         self.assertEqual("CAPACITY_OK", report["status"])
-        self.assertEqual([9216, 19456, 18432], [row["required_bytes"] for row in report["stages"]])
+        self.assertEqual([26624, 54272, 53248], [row["required_bytes"] for row in report["stages"]])
         self.assertEqual([0, 0, 0], [row["shortfall_bytes"] for row in report["stages"]])
-        self.assertEqual({"copy": 16384, "scratch": 2048, "reserve": 1024},
+        self.assertEqual({"copy": 51200, "scratch": 2048, "reserve": 1024},
                          report["stages"][1]["components_bytes"])
 
     def test_limited_space_keeps_media_and_reports_the_exact_shortfall(self):
         before = self.snapshot()
-        for free, expected in ((19_457, 0), (19_456, 0), (19_455, 1), (0, 19_456)):
+        for free, expected in ((54_273, 0), (54_272, 0), (54_271, 1), (0, 54_272)):
             with self.subTest(free=free):
                 report = capacity.inspect(self.plan, volume_probe=self.probe(free))
                 self.assertEqual("HOLD" if expected else "CAPACITY_OK", report["status"])
                 restore = report["stages"][1]
-                self.assertEqual(("restore", free, 19456, expected),
+                self.assertEqual(("restore", free, 54272, expected),
                                  tuple(restore[key] for key in ("stage", "available_bytes",
                                                                 "required_bytes", "shortfall_bytes")))
                 self.assertEqual("INSUFFICIENT_SPACE" if expected else None, restore["reason"])
+                self.assertEqual(max(0, free - 54_272), restore["remaining_bytes"])
         self.assertEqual(before, self.snapshot())
 
-    def test_distinct_destinations_and_existing_backup_as_copy_source(self):
+    def test_distinct_destinations_and_existing_backup_occupancy(self):
         self.add("backup", 5121)
-        self.plan["allocations"] = [
-            self.allocation("copy", "restore", "verify", 1, categories=["backup"]),
-            self.allocation("scratch", "backup", "backup", 0, bytes=1),
-            self.allocation("scratch", "verify", "verify", 2, bytes=1),
-        ]
         probe = {
-            str(self.destinations[0]): capacity.Volume(1, 512, 10_000),
-            str(self.destinations[1]): capacity.Volume(2, 4096, 8191),
-            str(self.destinations[2]): capacity.Volume(1, 512, 10_000),
+            str(self.destinations[0]): capacity.Volume(1, 512, 40_000),
+            str(self.destinations[1]): capacity.Volume(2, 4096, 32_767),
+            str(self.destinations[2]): capacity.Volume(1, 512, 39_999),
         }
         report = capacity.inspect(self.plan, volume_probe=probe.__getitem__)
         self.assertEqual("HOLD", report["status"])
-        self.assertEqual([512, 8192, 512, 8192], [row["required_bytes"] for row in report["stages"]])
-        self.assertEqual([0, 1, 0, 1], [row["shortfall_bytes"] for row in report["stages"]])
+        self.assertEqual([25600, 25600, 32768, 26112, 28672],
+                         [row["required_bytes"] for row in report["stages"]])
+        self.assertEqual([0, 0, 1, 0, 0], [row["shortfall_bytes"] for row in report["stages"]])
+        self.assertEqual(39_999, report["stages"][0]["available_bytes"])
 
     def test_unknown_free_space_allocation_unit_and_destination(self):
         cases = (
-            (capacity.Volume(100, 1024, None), "FREE_SPACE_UNAVAILABLE", 19456),
+            (capacity.Volume(100, 1024, None), "FREE_SPACE_UNAVAILABLE", 54272),
             (capacity.Volume(100, None, 100_000), "ALLOCATION_UNIT_UNAVAILABLE", None),
         )
         for volume, reason, required in cases:
@@ -159,6 +173,11 @@ class CapacityTest(unittest.TestCase):
         report = capacity.inspect(self.plan)
         self.assertEqual("HOLD", report["status"])
         self.assertIn("DESTINATION_UNAVAILABLE", [row["reason"] for row in report["stages"]])
+        self.plan["allocations"][1]["destination"] = "relative-private-path"
+        report = capacity.inspect(self.plan)
+        self.assertEqual("HOLD", report["status"])
+        self.assertIn("INVALID_DESTINATION", [row["reason"] for row in report["stages"]])
+        self.assertNotIn("relative-private-path", json.dumps(report))
 
     def test_hardlink_aliases_use_one_existing_file_and_two_copy_allocations(self):
         original = self.add("evidence", 1025)
@@ -170,12 +189,12 @@ class CapacityTest(unittest.TestCase):
                 raise
             self.skipTest(f"synthetic hardlink unavailable (errno={error.errno})")
         self.media["artifacts"].append(str(alias))
-        self.plan["allocations"][0]["categories"] = ["evidence", "artifacts"]
+        self.include("evidence", "artifacts")
         report = capacity.inspect(self.plan, volume_probe=self.probe(100_000))
         existing = [entry for entry in report["inventory"]["volumes"].values() if entry["file_names"]]
-        self.assertEqual((5, 4, 25_601), tuple(existing[0][key] for key in
+        self.assertEqual((6, 5, 25_602), tuple(existing[0][key] for key in
                          ("file_names", "unique_files", "logical_bytes")))
-        self.assertEqual(4096, report["stages"][0]["components_bytes"]["copy"])
+        self.assertEqual(29696, report["stages"][0]["components_bytes"]["copy"])
 
     def test_inode_dedup_is_device_local(self):
         entries = [
@@ -183,12 +202,17 @@ class CapacityTest(unittest.TestCase):
             capacity.File("artifacts", 1, 7, 5, 4096),
             capacity.File("backup", 2, 7, 5, 4096),
         ]
-        self.assertEqual({"file_names": 3, "unique_files": 2, "logical_bytes": 10,
+        self.assertEqual({"file_names": 3, "unique_files": 2, "directories": 0, "logical_bytes": 10,
                           "allocated_file_bytes": 8192}, capacity.usage(entries))
-        copies = [self.allocation("copy", "backup", "verify", 0, categories=["git", "artifacts"])]
-        peaks, _, categories, _, _ = capacity.estimate(entries, copies, self.probe(100_000))
-        self.assertEqual(2048, peaks["backup", 100]["copy"])
-        self.assertEqual({"git", "artifacts"}, categories["backup", 100])
+        entries.extend(capacity.File(role, 1, index, 1, 4096)
+                       for index, role in enumerate(capacity.REQUIRED_MEDIA, 20))
+        self.include("git", "artifacts")
+        peaks, _, categories, inodes, _, _ = capacity.estimate(
+            entries, self.plan["allocations"], self.probe(100_000),
+        )
+        self.assertEqual(6144, peaks["backup", 100]["copy"])
+        self.assertEqual({*capacity.REQUIRED_MEDIA, "git", "artifacts"}, categories["backup", 100])
+        self.assertEqual(7, inodes["backup", 100])
 
     def test_unobservable_media_and_unsupported_size_return_fixed_reasons(self):
         with patch.object(capacity, "MAX_DB_BYTES", 8192):
@@ -206,8 +230,81 @@ class CapacityTest(unittest.TestCase):
         self.plan["allocations"].clear()
         self.assertEqual({"status": "HOLD", "reason": "INVALID_PLAN"}, capacity.inspect(self.plan))
 
+    def test_review_witness_omission_and_scratch_only_hold(self):
+        self.compact_databases()
+        self.plan["allocations"] = self.plan["allocations"][:2]
+        before = self.snapshot()
+        complete = capacity.inspect(self.plan, volume_probe=self.probe(7168))
+        self.assertEqual("HOLD", complete["status"])
+        restore = complete["stages"][1]
+        self.assertEqual((8192, 7168, 1024), tuple(restore[key] for key in
+                         ("required_bytes", "available_bytes", "shortfall_bytes")))
+
+        self.plan["allocations"][0]["categories"].remove("witness")
+        omitted = capacity.inspect(self.plan, volume_probe=self.probe(7168))
+        self.assertEqual({"status": "HOLD", "reason": "COPY_MEDIA_MISSING", "stage": "backup",
+                          "categories": ["witness"]}, omitted)
+        self.plan["allocations"] = [self.allocation("scratch", "backup", "verify", 0, bytes=1, inodes=1)]
+        scratch = capacity.inspect(self.plan, volume_probe=self.probe(7168))
+        self.assertEqual({"status": "HOLD", "reason": "REQUIRED_COPY_MISSING", "stage": "backup"}, scratch)
+        self.assertEqual(before, self.snapshot())
+
+    def test_retention_and_unobserved_media_hold(self):
+        backup, restore = self.plan["allocations"][:2]
+        for copy in (backup, restore):
+            copy["through"] = "restore"
+            self.assertEqual({"status": "HOLD", "reason": "COPY_RETENTION_INCOMPLETE", "stage": copy["from"]},
+                             capacity.inspect(self.plan, volume_probe=self.probe(100_000)))
+            copy["through"] = "verify"
+        backup["categories"].append("evidence")
+        self.assertEqual({"status": "HOLD", "reason": "COPY_MEDIA_UNOBSERVED", "stage": "backup",
+                          "categories": ["evidence"]}, capacity.inspect(self.plan))
+        backup["categories"].remove("evidence")
+        self.media["witness"].clear()
+        self.assertEqual({"status": "HOLD", "reason": "REQUIRED_MEDIA_MISSING", "categories": ["witness"]},
+                         capacity.inspect(self.plan))
+
+    def test_linux_inode_capacity_counts_new_files_directories_and_temporary_outputs(self):
+        tree = self.root / "evidence-tree"
+        tree.mkdir()
+        (tree / "empty-subdir").mkdir()
+        (tree / "proof").write_bytes(b"synthetic")
+        self.media["evidence"].append(str(tree))
+        self.include("evidence")
+        before = self.snapshot()
+        linux_cases = ((0, 100, "INSUFFICIENT_INODES", 17, 0),
+                       (17, 100, None, 0, 0),
+                       (18, 100, None, 0, 1),
+                       (0, 0, "INODE_CAPACITY_UNAVAILABLE", None, None))
+        for free, total, expected, shortfall, remaining in linux_cases:
+            with self.subTest(free=free, total=total):
+                linux = SimpleNamespace(f_flag=0, f_bavail=100, f_frsize=1024, f_favail=free, f_files=total)
+                with patch.object(capacity.os, "name", "posix"), patch.object(capacity.sys, "platform", "linux"), \
+                     patch.object(capacity.os, "ST_RDONLY", 1, create=True), \
+                     patch.object(capacity.os, "statvfs", return_value=linux, create=True):
+                    volume = capacity.Volume(100, *capacity.disk_space(None))
+                result = capacity.inspect(self.plan, volume_probe=lambda _path: volume)
+                self.assertEqual("HOLD" if expected else "CAPACITY_OK", result["status"])
+                self.assertEqual(2, result["inventory"]["categories"]["evidence"]["directories"])
+                restore = result["stages"][1]
+                self.assertEqual((17, shortfall, remaining, expected), tuple(restore[key] for key in
+                                 ("required_inodes", "shortfall_inodes", "remaining_inodes", "reason")))
+                self.assertEqual(102_400, restore["available_bytes"])
+        self.assertEqual(before, self.snapshot())
+
+    def test_unmodelled_destination_and_windows_entry_counters(self):
+        with patch.object(capacity.os, "name", "posix"), patch.object(capacity.sys, "platform", "darwin"):
+            with self.assertRaisesRegex(capacity.Hold, "^DESTINATION_FILESYSTEM_UNSUPPORTED$"):
+                capacity.disk_space(None)
+        result = capacity.inspect(self.plan, volume_probe=self.probe(100_000))
+        for row in result["stages"]:
+            self.assertEqual("NOT_APPLICABLE", row["inode_status"])
+            self.assertIsNone(row["available_inodes"])
+            self.assertIsNone(row["required_inodes"])
+
     def test_native_probe_cli_and_no_sensitive_diagnostics(self):
         self.add("protected", 79)
+        self.include("protected")
         before = self.snapshot()
         script = Path(capacity.__file__)
         success = subprocess.run([sys.executable, "-B", str(script)], input=json.dumps(self.plan),
@@ -217,6 +314,8 @@ class CapacityTest(unittest.TestCase):
         report = json.loads(success.stdout)
         self.assertEqual("CAPACITY_OK", report["status"])
         self.assertEqual(1, len({row["volume"] for row in report["stages"]}))
+        expected_inode_status = "NOT_APPLICABLE" if os.name == "nt" else "OBSERVED"
+        self.assertEqual({expected_inode_status}, {row["inode_status"] for row in report["stages"]})
         self.assertEqual(79, report["inventory"]["categories"]["protected"]["logical_bytes"])
         self.assertNotIn(self.root.name, success.stdout)
         self.assertEqual(before, self.snapshot())

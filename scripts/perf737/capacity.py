@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import errno
 import json
 import os
 from pathlib import Path
@@ -14,14 +15,22 @@ SIDECARS = ("wal", "shm", "journal")
 MEDIA = ("witness", "evidence", "protected", "artifacts", "git", "backup", "temporary")
 CATEGORIES = (*DATABASES, *(f"{db}_{kind}" for db in DATABASES for kind in SIDECARS), *MEDIA)
 STAGES = ("backup", "restore", "verify")
+REQUIRED_MEDIA = (*DATABASES, "witness")
+OCCUPANCY_ONLY = {"backup", "temporary"}
 MAX_DB_BYTES = 64 * 1024**2
 
 
 class Hold(Exception):
     """A fixed diagnostic code. Paths and exception details stay local."""
 
+    def __init__(self, reason, **details):
+        super().__init__(reason)
+        self.details = details
+
 
 def checked_path(value):
+    if not isinstance(value, str) or "\0" in value:
+        raise Hold("UNSUPPORTED_PATH")
     path = Path(value)
     if not path.is_absolute() or ".." in path.parts:
         raise Hold("UNSUPPORTED_PATH")
@@ -47,6 +56,7 @@ class File:
     inode: int
     size: int
     allocated: int | None
+    directory: bool = False
 
 
 def inventory(databases, media):
@@ -56,10 +66,12 @@ def inventory(databases, media):
     identities = {}
 
     def record(path, info, category):
-        if not stat.S_ISREG(info.st_mode) or not info.st_ino or info.st_nlink < 1:
+        directory = stat.S_ISDIR(info.st_mode)
+        if not (directory or stat.S_ISREG(info.st_mode)) or not info.st_ino or info.st_nlink < 1:
             raise Hold("FILE_METADATA_UNAVAILABLE")
         blocks = getattr(info, "st_blocks", None)
-        entry = File(category, info.st_dev, info.st_ino, info.st_size, None if blocks is None else blocks * 512)
+        entry = File(category, info.st_dev, info.st_ino, info.st_size, None if blocks is None else blocks * 512,
+                     directory)
         if path in files and files[path] != entry:
             raise Hold("OVERLAPPING_OR_CHANGED_INPUT")
         identity = (entry.device, entry.inode)
@@ -93,14 +105,13 @@ def inventory(databases, media):
             while pending:
                 path = pending.pop()
                 info = metadata(path)
+                record(path, info, category)
                 if stat.S_ISDIR(info.st_mode):
                     identity = (info.st_dev, info.st_ino)
                     if not info.st_ino or identity in visited_dirs:
                         raise Hold("OVERLAPPING_OR_CHANGED_INPUT")
                     visited_dirs.add(identity)
                     pending.extend(path.iterdir())
-                else:
-                    record(path, info, category)
     return tuple(files.values())
 
 
@@ -109,15 +120,21 @@ class Volume:
     device: int
     unit: int | None
     available: int | None
+    inode_mode: str = "NOT_APPLICABLE"
+    available_inodes: int | None = None
 
 
 def destination_volume(value):
-    path = checked_path(value)
-    info = metadata(path)
-    if not stat.S_ISDIR(info.st_mode) or not info.st_ino:
+    try:
+        path = checked_path(value)
+        info = metadata(path)
+    except (Hold, NotADirectoryError):
+        raise Hold("INVALID_DESTINATION") from None
+    if not stat.S_ISDIR(info.st_mode):
+        raise Hold("INVALID_DESTINATION")
+    if not info.st_ino:
         raise Hold("DESTINATION_UNAVAILABLE")
-    available, unit = disk_space(path)
-    return Volume(info.st_dev, unit, available)
+    return Volume(info.st_dev, *disk_space(path))
 
 
 def disk_space(path):
@@ -128,7 +145,7 @@ def disk_space(path):
         # Input ancestors have already been checked for reparse points.
         kernel = ctypes.windll.kernel32
         if kernel.GetDriveTypeW(path.anchor) != 3:  # DRIVE_FIXED
-            return None, None
+            raise Hold("DESTINATION_FILESYSTEM_UNSUPPORTED")
         free = ctypes.c_ulonglong()
         has_free = kernel.GetDiskFreeSpaceExW(str(path), ctypes.byref(free), None, None)
         sectors, sector_size, unused_free, unused_total = (wintypes.DWORD() for _ in range(4))
@@ -136,13 +153,23 @@ def disk_space(path):
             path.anchor, ctypes.byref(sectors), ctypes.byref(sector_size),
             ctypes.byref(unused_free), ctypes.byref(unused_total),
         )
-        return free.value if has_free else None, sectors.value * sector_size.value if has_unit else None
+        unit = sectors.value * sector_size.value if has_unit else None
+        return unit, free.value if has_free else None, "NOT_APPLICABLE", None
+    if sys.platform != "linux":
+        raise Hold("DESTINATION_FILESYSTEM_UNSUPPORTED")
     try:
         usage = os.statvfs(path)
-    except OSError:
-        return None, None
-    available = None if usage.f_flag & os.ST_RDONLY else usage.f_bavail * usage.f_frsize
-    return available, usage.f_frsize
+    except OSError as failure:
+        if failure.errno in (errno.ENOSYS, errno.ENOTSUP):
+            raise Hold("DESTINATION_FILESYSTEM_UNSUPPORTED") from None
+        return None, None, "LINUX", None
+    if usage.f_flag & os.ST_RDONLY:
+        raise Hold("DESTINATION_READ_ONLY")
+    total_inodes = getattr(usage, "f_files", 0)
+    inodes = getattr(usage, "f_favail", -1)
+    if not (0 < total_inodes < 2**64 - 1 and 0 <= inodes <= total_inodes):
+        inodes = None
+    return usage.f_frsize, usage.f_bavail * usage.f_frsize, "LINUX", inodes
 
 
 def rounded(size, unit):
@@ -150,10 +177,13 @@ def rounded(size, unit):
 
 
 def usage(entries):
+    directories = sum(entry.directory for entry in entries)
+    entries = [entry for entry in entries if not entry.directory]
     unique = {(entry.device, entry.inode): entry for entry in entries}
     return {
         "file_names": len(entries),
         "unique_files": len(unique),
+        "directories": directories,
         "logical_bytes": sum(entry.size for entry in unique.values()),
         "allocated_file_bytes": (
             sum(entry.allocated for entry in unique.values())
@@ -162,66 +192,102 @@ def usage(entries):
     }
 
 
-def estimate(files, allocations, volume_probe):
+def validated_allocations(files, allocations):
     if not isinstance(allocations, list) or not allocations:
         raise Hold("INVALID_PLAN")
-    volumes = {}
-    samples = {}
-    unknown_destinations = set()
-    covered = set()
-    peaks = defaultdict(Counter)
-    copy_categories = defaultdict(set)
-    unknown_unit = set()
-
+    present = {entry.category for entry in files if not entry.directory}
+    missing = set(REQUIRED_MEDIA) - present
+    if missing:
+        raise Hold("REQUIRED_MEDIA_MISSING", categories=sorted(missing))
+    required = {entry.category for entry in files} - OCCUPANCY_ONLY
+    copies = set()
+    jobs = []
     for item in allocations:
-        first = STAGES.index(item["from"])
-        last = STAGES.index(item["through"])
-        active = STAGES[first:last + 1]
+        start, end = item["from"], item["through"]
+        active = STAGES[STAGES.index(start):STAGES.index(end) + 1]
         if not active:
             raise Hold("INVALID_PLAN")
-        covered.update(active)
         kind = item["kind"]
         common = {"from", "through", "destination", "kind"}
         if kind == "copy" and set(item) == common | {"categories"}:
             selected = item["categories"]
-            if not isinstance(selected, list) or not selected or not set(selected) <= set(CATEGORIES):
+            if not isinstance(selected, list) or not set(selected) <= set(CATEGORIES) - OCCUPANCY_ONLY:
                 raise Hold("INVALID_PLAN")
-            selected = set(selected)
-            sizes = [entry.size for entry in files if entry.category in selected]
-            if not sizes:
+            if start not in STAGES[:2] or start in copies:
+                raise Hold("COPY_SCHEDULE_INVALID", stage=start)
+            if end != "verify":
+                raise Hold("COPY_RETENTION_INCOMPLETE", stage=start)
+            categories = set(selected)
+            if required - categories:
+                raise Hold("COPY_MEDIA_MISSING", stage=start, categories=sorted(required - categories))
+            if categories - required:
+                raise Hold("COPY_MEDIA_UNOBSERVED", stage=start, categories=sorted(categories - required))
+            copies.add(start)
+            sizes = [entry.size for entry in files if not entry.directory and entry.category in categories]
+            # One new copy root and one inode for each copied file name or observed directory.
+            inodes = 1 + sum(entry.category in categories for entry in files)
+        elif kind in ("scratch", "reserve") and set(item) == common | {"bytes", "inodes"}:
+            byte_count, inodes = item["bytes"], item["inodes"]
+            if type(byte_count) is not int or byte_count <= 0 or type(inodes) is not int or inodes < 0:
                 raise Hold("INVALID_PLAN")
-        elif kind in ("scratch", "reserve") and set(item) == common | {"bytes"}:
-            if type(item["bytes"]) is not int or item["bytes"] <= 0:
-                raise Hold("INVALID_PLAN")
-            sizes = [item["bytes"]]
+            categories = set()
+            sizes = [byte_count]
         else:
             raise Hold("INVALID_PLAN")
+        jobs.append((active, kind, item["destination"], categories, sizes, inodes))
 
-        destination = item["destination"]
+    for stage in STAGES[:2]:
+        if stage not in copies:
+            raise Hold("REQUIRED_COPY_MISSING", stage=stage)
+    return jobs
+
+
+def estimate(files, allocations, volume_probe):
+    jobs = validated_allocations(files, allocations)
+    samples = {}
+    volumes = defaultdict(list)
+    destination_issues = defaultdict(set)
+    peaks = defaultdict(Counter)
+    copy_categories = defaultdict(set)
+    inode_peaks = Counter()
+    unknown_unit = set()
+
+    for active, kind, destination, categories, sizes, inodes in jobs:
+        if not isinstance(destination, str):
+            for stage in active:
+                destination_issues[stage].add("INVALID_DESTINATION")
+            continue
         if destination not in samples:
             try:
                 samples[destination] = volume_probe(destination)
-            except (Hold, OSError):
-                samples[destination] = None
+            except Hold as failure:
+                samples[destination] = str(failure)
+            except OSError:
+                samples[destination] = "DESTINATION_UNAVAILABLE"
         volume = samples[destination]
-        if volume is None:
-            unknown_destinations.update(active)
+        if isinstance(volume, str):
+            for stage in active:
+                destination_issues[stage].add(volume)
             continue
-        volumes.setdefault(volume.device, []).append(volume.available)
         for stage in active:
             key = (stage, volume.device)
-            if kind == "copy":
-                copy_categories[key].update(selected)
-            if volume.unit:
-                peaks[key][kind] += sum(rounded(size, volume.unit) for size in sizes)
-            else:
-                peaks[key][kind] += 0
+            copy_categories[key].update(categories)
+            inode_peaks[key] += inodes
+            if volume.unit is None or volume.unit <= 0:
                 unknown_unit.add(key)
+                peaks[key][kind] += 0
+            else:
+                peaks[key][kind] += sum(rounded(size, volume.unit) for size in sizes)
+    for volume in samples.values():
+        if isinstance(volume, Volume):
+            volumes[volume.device].append(volume)
 
-    if covered != set(STAGES):
-        raise Hold("INVALID_PLAN")
+    return peaks, volumes, copy_categories, inode_peaks, unknown_unit, destination_issues
 
-    return peaks, volumes, copy_categories, unknown_unit, unknown_destinations
+
+def minimum_available(values):
+    values = tuple(values)
+    return min(values) if all(value is not None and value >= 0 for value in values) else None
 
 
 def inspect(plan, *, volume_probe=destination_volume):
@@ -230,17 +296,17 @@ def inspect(plan, *, volume_probe=destination_volume):
         if set(plan) != {"databases", "media", "allocations"}:
             raise Hold("INVALID_PLAN")
         files = inventory(plan["databases"], plan["media"])
-        peaks, capacity, copy_categories, unknown_unit, unknown_destinations = estimate(
+        peaks, volumes, copy_categories, inode_peaks, unknown_unit, destination_issues = estimate(
             files, plan["allocations"], volume_probe,
         )
     except Hold as failure:
-        return {"status": "HOLD", "reason": str(failure)}
+        return {"status": "HOLD", "reason": str(failure), **failure.details}
     except OSError:
         return {"status": "HOLD", "reason": "INVENTORY_UNAVAILABLE"}
     except (ValueError, TypeError, KeyError, AttributeError):
         return {"status": "HOLD", "reason": "INVALID_PLAN"}
 
-    devices = sorted({entry.device for entry in files} | set(capacity))
+    devices = sorted({entry.device for entry in files} | set(volumes))
     labels = {device: f"volume_{index}" for index, device in enumerate(devices, 1)}
     checks = []
     for stage in STAGES:
@@ -248,15 +314,31 @@ def inspect(plan, *, volume_probe=destination_volume):
             key = (stage, device)
             if key not in peaks:
                 continue
-            samples = capacity[device]
-            available = min(samples) if all(value is not None and value >= 0 for value in samples) else None
+            samples = volumes[device]
+            available = minimum_available(sample.available for sample in samples)
             components = None if key in unknown_unit else dict(peaks[key])
             required = None if components is None else sum(components.values())
-            check = diagnosis(stage, labels[device], required, available)
-            checks.append({**check, "components_bytes": components,
-                           "copy_categories": sorted(copy_categories[key])})
-        if stage in unknown_destinations:
-            checks.append(diagnosis(stage, None, None, None))
+            linux = any(sample.inode_mode == "LINUX" for sample in samples)
+            available_inodes = minimum_available(sample.available_inodes for sample in samples)
+            bytes_check, bytes_reason = availability("bytes", required, available)
+            if linux:
+                inode_check, inode_reason = availability("inodes", inode_peaks[key], available_inodes)
+                inode_status = "OBSERVED" if available_inodes is not None else "UNOBSERVED"
+            else:
+                inode_check, inode_reason = availability("inodes", None, None)
+                inode_reason, inode_status = None, "NOT_APPLICABLE"
+            reasons = [reason for reason in (bytes_reason, inode_reason) if reason]
+            checks.append({
+                "stage": stage, "volume": labels[device],
+                **bytes_check, **inode_check, "inode_status": inode_status,
+                "reason": reasons[0] if reasons else None, "reasons": reasons,
+                "components_bytes": components, "copy_categories": sorted(copy_categories[key]),
+            })
+        for reason in sorted(destination_issues[stage]):
+            bytes_check, _ = availability("bytes", None, None)
+            inode_check, _ = availability("inodes", None, None)
+            checks.append({"stage": stage, "volume": None, **bytes_check, **inode_check,
+                           "inode_status": "UNOBSERVED", "reason": reason, "reasons": [reason]})
 
     by_volume = defaultdict(list)
     by_category = defaultdict(list)
@@ -273,20 +355,25 @@ def inspect(plan, *, volume_probe=destination_volume):
     }
 
 
-def diagnosis(stage, volume, required, available):
-    shortfall = None if required is None or available is None else max(0, required - available)
-    if volume is None:
-        reason = "DESTINATION_UNAVAILABLE"
-    elif required is None:
-        reason = "ALLOCATION_UNIT_UNAVAILABLE"
-    elif available is None:
-        reason = "FREE_SPACE_UNAVAILABLE"
-    else:
-        reason = "INSUFFICIENT_SPACE" if shortfall else None
+def availability(unit, required, available):
+    difference = None if required is None or available is None else available - required
+    reason = None
+    if unit == "bytes":
+        if required is None:
+            reason = "ALLOCATION_UNIT_UNAVAILABLE"
+        elif available is None:
+            reason = "FREE_SPACE_UNAVAILABLE"
+        elif difference < 0:
+            reason = "INSUFFICIENT_SPACE"
+    elif required and available is None:
+        reason = "INODE_CAPACITY_UNAVAILABLE"
+    elif difference is not None and difference < 0:
+        reason = "INSUFFICIENT_INODES"
     return {
-        "stage": stage, "volume": volume, "required_bytes": required,
-        "available_bytes": available, "shortfall_bytes": shortfall, "reason": reason,
-    }
+        f"required_{unit}": required, f"available_{unit}": available,
+        f"shortfall_{unit}": None if difference is None else max(0, -difference),
+        f"remaining_{unit}": None if difference is None else max(0, difference),
+    }, reason
 
 
 def main():
