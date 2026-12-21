@@ -7,9 +7,6 @@ import org.springframework.context.annotation.Configuration;
 @Configuration(proxyBeanMethods = false)
 public class ContextBudgetConfiguration {
 
-  /** 既定モデルの文脈上限。 */
-  static final int DEFAULT_MODEL_CONTEXT_LIMIT = 128000;
-
   /** 既定回答用に確保する予算。 */
   static final int DEFAULT_OUTPUT_RESERVE = 8000;
 
@@ -20,6 +17,8 @@ public class ContextBudgetConfiguration {
   @Bean
   public ContextBudgetManager contextBudgetManager() {
     return new ContextBudgetManager(
-        DEFAULT_MODEL_CONTEXT_LIMIT, DEFAULT_OUTPUT_RESERVE, DEFAULT_SAFETY_MARGIN);
+        ContextCompressionProperties.DEFAULT_MODEL_CONTEXT_LIMIT,
+        DEFAULT_OUTPUT_RESERVE,
+        DEFAULT_SAFETY_MARGIN);
   }
 }

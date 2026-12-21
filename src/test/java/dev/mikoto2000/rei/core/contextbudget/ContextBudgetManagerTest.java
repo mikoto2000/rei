@@ -2,6 +2,8 @@ package dev.mikoto2000.rei.core.contextbudget;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventFactory;
@@ -11,9 +13,30 @@ import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.openai.OpenAiChatOptions;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
 
 /** 文脈に使える予算管理の結果と状態の契約を検証するテスト。 */
 class ContextBudgetManagerTest {
+  @Test
+  void defaultHardLimitYieldsToLargerOutputAndSchemaReservations() {
+    var properties = new ContextCompressionProperties();
+    var estimator = TokenEstimator.conservative();
+    var plain = new Prompt("request");
+    assertEquals(950_000, ContextBudgetManager.inputLimit(properties, estimator, plain));
+
+    var callback = mock(ToolCallback.class);
+    when(callback.getToolDefinition())
+        .thenReturn(
+            ToolDefinition.builder().name("fixture").description("tool").inputSchema("{}").build());
+    TokenEstimator measuredSchema = text -> "{}".equals(text) ? 20_000 : estimator.text(text);
+    var options =
+        OpenAiChatOptions.builder().maxCompletionTokens(60_000).toolCallbacks(callback).build();
+    var prompt = new Prompt("request", options);
+    assertEquals(915_983, ContextBudgetManager.inputLimit(properties, measuredSchema, prompt));
+  }
 
   /** モデルへ渡す文脈の管理で、指定した条件に対する結果と状態の変化を確認する。 */
   @Test

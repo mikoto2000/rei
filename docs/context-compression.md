@@ -76,17 +76,17 @@ User / 完了済み Tool Result → StagnationChatModel の request 境界
 
 ## 発動条件・設定
 
-`rei.context-compression` で設定する。環境変数は `application.yaml` に定義している。
+`rei.context-compression` で設定する。
 
 | 設定 | 既定値 | 意味 |
 |---|---:|---|
 | `enabled` | true | 自動圧縮の有効化 |
-| `model-context-limit` | 128000 | モデルの context window |
+| `model-context-limit` | 1000000 | モデルの context window |
 | `completion-reserve` | 8192 | 出力予約。request の maxTokens が大きければそちらを使用 |
 | `tool-reserve` | 4096 | Tool schema 予約。実際の schema 推定が大きければそちらを使用 |
 | `safety-margin` | 4000 | 推定誤差への余裕 |
-| `threshold` | 70000 | 要約を検討する入力 token 数 |
-| `hard-limit` | 85000 | モデルに送信できる入力 token 数の上限 |
+| `threshold` | 900000 | 入力の推定 token 数がこの値を超えると要約を検討 |
+| `hard-limit` | 950000 | モデルに送信できる入力 token 数の上限 |
 | `recent-tokens` | 12000 | 会話 / Tool 往復それぞれの最近の原文を残す予算 |
 | `summary-tokens` | 12000 | 各 Summary の本文 token 上限（Java 単体の既定値は3000） |
 | `summary-generation-reserve` | 8192 | 本文とは別に、思考などに確保する生成 token 数。0または `summary-enable-thinking: false` で追加予約を無効化 |
@@ -97,8 +97,16 @@ User / 完了済み Tool Result → StagnationChatModel の request 境界
 | `retry-cooldown-seconds` | 120 | 同じ要約範囲の失敗後、再試行まで待つ基準秒数。1〜3600 |
 
 実効 hard limit は `min(hard-limit, model-context-limit - completion - tools - safety)`。
-threshold がその上限以上の場合は実効上限の直前に下げる。System Prompt 等は実際の Message として計測する。
-モデル別に設定する場合:
+threshold がその上限以上の場合は実効上限の直前に下げる。設定値の `hard-limit` は
+`threshold` 以上にする必要があるため、`hard-limit` を 900000 未満に設定する場合は
+`threshold` も合わせて設定する。System Prompt 等は実際の Message として計測する。
+従来の環境変数 `REI_CONTEXT_MODEL_LIMIT` と `REI_CONTEXT_HARD_LIMIT` は、外部 YAML
+などで対応する設定キーを明示していない場合に使われる。`REI_CONTEXT_COMPRESSION_THRESHOLD`
+は Spring が直接バインドするため、外部 YAML より優先される。コマンドライン引数で
+同じキーを明示した場合は、その値が優先される。
+
+コンテキストウィンドウが 1000000 token 未満のモデルを使う場合は、実際の上限を
+`model-context-limit` または `model-context-limits` で明示する。モデル別の設定例を示す。
 
 ```yaml
 rei:

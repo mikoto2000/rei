@@ -40,6 +40,7 @@ class FileReadContextTest {
   @Test
   void usesActualProjectionAndRestoresNestedScopesWithoutLeakingBudgets() {
     var properties = new ContextCompressionProperties();
+    properties.setModelContextLimits(java.util.Map.of("small", 128_000));
     var options = OpenAiChatOptions.builder().model("small").build();
     var raw = new Prompt("x".repeat(500000), options);
     var projected = new Prompt("current request", options);

@@ -68,10 +68,14 @@ public final class WebResultBudget {
 
   /** Web上の情報の調査で用いる既定値を返す。 */
   public static WebResultBudget defaults() {
+    var context = new ContextCompressionProperties();
     return new WebResultBudget(
         new WebSearchProperties(),
-        new ContextCompressionProperties(),
-        new ContextBudgetManager(128000, 8192, 4000));
+        context,
+        new ContextBudgetManager(
+            context.getModelContextLimit(),
+            context.getCompletionReserve(),
+            context.getSafetyMargin()));
   }
 
   /** Web上の情報の調査で用いるencodedを返す。 */

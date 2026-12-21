@@ -1,2 +1,4 @@
-org.springframework.boot.EnvironmentPostProcessor=dev.mikoto2000.rei.core.datasource.ReiDataDirectoryEnvironment
+org.springframework.boot.EnvironmentPostProcessor=\
+  dev.mikoto2000.rei.core.datasource.ReiDataDirectoryEnvironment,\
+  dev.mikoto2000.rei.core.contextbudget.ContextBudgetEnvironment
 org.springframework.context.ApplicationListener=dev.mikoto2000.rei.storage.StorageStartupFailureListener

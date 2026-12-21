@@ -23,6 +23,37 @@ import org.springframework.ai.chat.prompt.Prompt;
 /** 文脈文脈の組み立ての結果と状態の契約を検証するテスト。 */
 @org.junit.jupiter.api.Tag("integration")
 class ContextAssemblerTest {
+  @ParameterizedTest
+  @ValueSource(ints = {899_999, 900_000, 900_001})
+  void compressesOnlyAboveDefaultThreshold(int estimate) {
+    var oldUser = ContextHistoryAdvisor.historical(new UserMessage("old request"), 1);
+    var oldAnswer = ContextHistoryAdvisor.historical(new AssistantMessage("old answer"), 2);
+    TokenEstimator estimates =
+        value ->
+            switch (value) {
+              case "old request" -> 13_000;
+              case "current" -> estimate - 13_000 - 3 * 8 - estimator.text("old answer");
+              case null, default -> estimator.text(value);
+            };
+    var raw = new Prompt(List.of(oldUser, oldAnswer, new UserMessage("current")));
+    assertThat(ContextBudgetManager.estimateMessages(raw.getInstructions(), estimates))
+        .isEqualTo(estimate);
+    var assembler =
+        new ContextAssembler(
+            new ContextCompressionProperties(),
+            estimates,
+            new ConversationSummaryRepository(dir),
+            new ToolResultCompressor(new RawToolResultStore(dir), estimates, 8000, 2000),
+            (previous, messages, budget, request) -> {
+              calls.incrementAndGet();
+              return "compact facts";
+            },
+            null,
+            null);
+    assembler.assemble(raw, "chat", "run", () -> {});
+    assertThat(calls.get()).isEqualTo(estimate > 900_000 ? 1 : 0);
+  }
+
   @Test
   void hardLimitNeverDiscardsAnIncompleteMultiCallAndItsSuccessfulPrefix() {
     var call =

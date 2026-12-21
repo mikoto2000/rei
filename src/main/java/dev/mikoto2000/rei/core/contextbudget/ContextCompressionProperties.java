@@ -9,11 +9,14 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @Setter
 @ConfigurationProperties("rei.context-compression")
 public class ContextCompressionProperties {
+  /** モデル別の指定がない場合の文脈上限。 */
+  static final int DEFAULT_MODEL_CONTEXT_LIMIT = 1_000_000;
+
   /** 有効状態。 */
   private boolean enabled = true;
 
   /** モデルの文脈上限。 */
-  private int modelContextLimit = 128000;
+  private int modelContextLimit = DEFAULT_MODEL_CONTEXT_LIMIT;
 
   /** モデル文脈上限一覧。 */
   private java.util.Map<String, Integer> modelContextLimits = new java.util.HashMap<>();
@@ -35,10 +38,10 @@ public class ContextCompressionProperties {
   private int safetyMargin = 4000;
 
   /** 判定の境界値。 */
-  private int threshold = 70000;
+  private int threshold = 900_000;
 
   /** 厳しい条件上限。 */
-  private int hardLimit = 85000;
+  private int hardLimit = 950_000;
 
   /** 直近トークン数。 */
   private int recentTokens = 12000;

@@ -163,12 +163,9 @@ rei:
       require-coverage: ${REI_REVIEW_REQUIRE_COVERAGE:true}
   context-compression:
     enabled: ${REI_CONTEXT_COMPRESSION_ENABLED:true}
-    model-context-limit: ${REI_CONTEXT_MODEL_LIMIT:128000}
     completion-reserve: ${REI_CONTEXT_COMPLETION_RESERVE:8192}
     tool-reserve: ${REI_CONTEXT_TOOL_RESERVE:4096}
     safety-margin: ${REI_CONTEXT_SAFETY_MARGIN:4000}
-    threshold: ${REI_CONTEXT_COMPRESSION_THRESHOLD:70000}
-    hard-limit: ${REI_CONTEXT_HARD_LIMIT:85000}
     recent-tokens: ${REI_CONTEXT_RECENT_TOKENS:12000}
     summary-tokens: ${REI_CONTEXT_SUMMARY_TOKENS:12000}
     summary-input-tokens: ${REI_CONTEXT_SUMMARY_INPUT_TOKENS:24000}
