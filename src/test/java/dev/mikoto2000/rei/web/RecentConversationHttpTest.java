@@ -171,6 +171,7 @@ class RecentConversationHttpTest {
     final AtomicInteger largeCalls = new AtomicInteger();
     final AtomicInteger ids = new AtomicInteger();
     volatile String issued;
+    Runnable beforeHistorySearch = () -> {};
 
     @Tool(description = "Returns a large synthetic observation")
     public String fixtureLarge() {
@@ -213,7 +214,10 @@ class RecentConversationHttpTest {
         return response(new AssistantMessage("standalone answer"));
       }
       if (request.equals("find the earlier decision")) {
-        if (last == null) return tool(options, SEARCH, Map.of("query", KEYWORD));
+        if (last == null) {
+          beforeHistorySearch.run();
+          return tool(options, SEARCH, Map.of("query", KEYWORD));
+        }
         var body = parse(last.responseData());
         if (last.name().equals(SEARCH)) {
           assertThat(body.path("status").asText()).isEqualTo("ok");
@@ -454,6 +458,105 @@ class RecentConversationHttpTest {
       assertThat(unavailable)
           .contains("Saved observation unavailable")
           .doesNotContain("saved-tool-marker");
+    }
+  }
+
+  @Test
+  void shellChatKeepsTheAcceptedConversationAfterTheInteractiveProjectChanges() throws Exception {
+    try (var server = start()) {
+      var registry = server.getBean(ProjectRegistry.class);
+      var projects = new dev.mikoto2000.rei.core.project.ProjectService(root, registry);
+      var shellClient = projects.newClient();
+      var home = registry.resolve(root);
+      var otherRoot = java.nio.file.Files.createDirectory(root.resolve("another-project"));
+      var other = registry.resolve(otherRoot);
+      var lifecycle = server.getBean(dev.mikoto2000.rei.application.session.SessionLifecycle.class);
+      var router = server.getBean(ConversationInputRouter.class);
+      var submitted = new java.util.concurrent.atomic.AtomicReference<AgentRunContext>();
+      var shell =
+          new dev.mikoto2000.rei.application.session.ShellConversationService(
+              projects,
+              lifecycle,
+              (owner, text) -> {
+                submitted.set(owner);
+                router.submit(owner, text);
+              });
+      var command =
+          new dev.mikoto2000.rei.ui.shell.ChatCommand(
+              org.mockito.Mockito.mock(ChatExecutionService.class), null);
+      command.setShellConversations(shell);
+      var fixture = server.getBean(Fixture.class);
+      var waiting = new java.util.concurrent.CountDownLatch(1);
+      var switched = new java.util.concurrent.CountDownLatch(1);
+      fixture.beforeHistorySearch =
+          () -> {
+            try {
+              assertThat(fixture.inputs.getLast().getContents().contains(DECISION))
+                  .as("older evidence is outside the first model request")
+                  .isFalse();
+            } finally {
+              waiting.countDown();
+            }
+            try {
+              assertThat(switched.await(8, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException interrupted) {
+              Thread.currentThread().interrupt();
+              throw new AssertionError(interrupted);
+            }
+          };
+      try (var selected = shellClient.open()) {
+        var session = lifecycle.create(home, "retained shell history");
+        projects.selectSession(session.sessionId());
+        var old = new AgentRunContext("old-shell", session.sessionId(), root, home.id());
+        var turns = server.getBean(ConversationTurnStore.class);
+        turns.start(
+            old,
+            KEYWORD
+                + " "
+                + DECISION
+                + " "
+                + "padding ".repeat(90)
+                + CONDITION
+                + " "
+                + FIXTURE_SECRET
+                + " tail"
+                    .repeat(server.getBean(ContextCompressionProperties.class).getRecentTokens()),
+            Instant.parse("2026-01-01T00:00:00Z"));
+        turns.finish(old, ConversationTurnStore.Status.COMPLETED, "accepted earlier decision");
+        assertThat(turns.readOriginals(session.sessionId()))
+            .anyMatch(turn ->
+                turn.runId().equals(old.runId())
+                    && turn.completed()
+                    && turn.request().contains(KEYWORD));
+
+        var decoy = new AgentRunContext("other-shell", other, "chat:foreign");
+        turns.start(decoy, KEYWORD + " DECOY", Instant.parse("2026-01-01T00:00:01Z"));
+        turns.finish(decoy, ConversationTurnStore.Status.COMPLETED, "other project answer");
+        assertThat(
+                new picocli.CommandLine(command)
+                    .execute("--mode", "EXCLUSIVE", "find the earlier decision"))
+            .isZero();
+        try {
+          assertThat(waiting.await(8, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+          projects.cd(otherRoot.toString());
+          projects.selectSession(decoy.conversationId());
+        } finally {
+          switched.countDown();
+        }
+        var owner = submitted.get();
+        assertThat(owner.requestSource()).isEqualTo(AgentRunContext.RequestSource.SHELL);
+        assertThat(owner.conversationId()).isEqualTo(session.sessionId());
+        var deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
+        ConversationTurnStore.Turn row;
+        do {
+          row = turns.findRun(owner.conversationId(), owner.runId()).orElseThrow();
+          if (row.status() != ConversationTurnStore.Status.RUNNING) break;
+          Thread.sleep(20);
+        } while (System.nanoTime() < deadline);
+        assertThat(row.completed()).isTrue();
+        assertThat(row.assistantMessage()).contains("Decision and follow-up verified at turn:");
+        assertThat(fixture.inputs).hasSize(3);
+      }
     }
   }
 

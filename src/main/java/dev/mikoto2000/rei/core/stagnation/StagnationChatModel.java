@@ -80,6 +80,7 @@ public final class StagnationChatModel implements ChatModel {
   private final java.util.function.BiFunction<Prompt, Assembly, Prompt> assemblePrompt;
 
   private final java.util.function.ToLongBiFunction<Prompt, Long> reserveContextOffset;
+  private final java.util.function.Consumer<Prompt> accountOutbound;
 
   private final java.util.function.BiConsumer<Prompt, dev.mikoto2000.rei.core.chat.AgentRunContext>
       confirmDelivery;
@@ -127,6 +128,7 @@ public final class StagnationChatModel implements ChatModel {
                 assembler.assemble(prompt, input.conversation(), input.run(), input.checkActive());
     this.reserveContextOffset =
         assembler == null ? (prompt, offset) -> offset : assembler::reserveContextOffset;
+    this.accountOutbound = assembler == null ? prompt -> {} : assembler::accountOutbound;
     this.confirmDelivery = (prompt, owner) -> assembler.confirmedDelivery(prompt, owner);
     this.preserveDeliveredResults =
         (history, owner) ->
@@ -375,6 +377,7 @@ public final class StagnationChatModel implements ChatModel {
               ? Flux.defer(() -> {
                 context.checkModelTokenBudget();
                 var outbound = context.prepareInference(projectTools(invocationPrompt, context));
+                accountOutbound.accept(outbound);
                 context.captureModelInput(outbound);
                 context.beforeParentModel();
                 invoked.set(true);
@@ -411,6 +414,7 @@ public final class StagnationChatModel implements ChatModel {
                     context.checkActive();
                     context.checkModelTokenBudget();
                     var outbound = context.prepareInference(projectTools(projected, context));
+                    accountOutbound.accept(outbound);
                     context.captureModelInput(outbound);
                     context.beforeParentModel();
                     invoked.set(true);
@@ -784,14 +788,6 @@ public final class StagnationChatModel implements ChatModel {
     boolean recentHistory =
         dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory.usesRecentHistory(
             toolContext);
-    if (pendingInference
-        && recentHistory
-        && dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory.hasOldProjection(
-            resumed)) {
-      // A changed outbound snapshot goes through inference authorization again.
-      context.takePendingInferenceInput();
-      pendingInference = false;
-    }
     var instructions = new ArrayList<Message>();
     if (resumed.isEmpty()) instructions.addAll(prompt.getInstructions());
     else {
@@ -800,7 +796,7 @@ public final class StagnationChatModel implements ChatModel {
             .filter(m -> m instanceof SystemMessage)
             .forEach(instructions::add);
       instructions.addAll(resumed);
-      if (fullInput)
+      if (fullInput && !pendingInference)
         for (var current : prompt.getInstructions())
           if (dev.mikoto2000.rei.modeloptions.ModelOptions.isContextData(current)
               && instructions.stream()

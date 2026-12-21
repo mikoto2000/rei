@@ -46,7 +46,7 @@ public final class ModelMessageCodec {
           "rei.llm.replay-origin-owner",
           "rei.llm.replay-origin-endpoint",
           "rei.historySequence",
-          "rei.recentHistorySources",
+          HistoricalConversationQuote.SOURCE_METADATA,
           "rei.earlierHistoryGuidance",
           "JdbcChatMemoryRepository_message_timestamp",
           "rei.reviewGuidance",
@@ -347,7 +347,7 @@ public final class ModelMessageCodec {
           "rei.llm.chat-native",
           "rei.resumeRunId",
           "rei.historyGeneration",
-          "rei.recentHistorySources" -> {
+          HistoricalConversationQuote.SOURCE_METADATA -> {
         if (!value.isTextual()) throw invalid();
         yield value.textValue();
       }

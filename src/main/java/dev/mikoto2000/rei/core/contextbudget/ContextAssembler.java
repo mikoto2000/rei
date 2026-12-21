@@ -269,7 +269,6 @@ public class ContextAssembler {
 
   private Prompt assembleRecent(Prompt raw, String conversation, String run, Runnable check) {
     check.run();
-    var owner = execution(raw);
     var session = toolContext(raw).get(RecentConversationHistory.KEY);
     var restored = restoreSuppressed(raw);
     var messages = new ArrayList<Message>();
@@ -332,16 +331,29 @@ public class ContextAssembler {
     var retained = prompt.getInstructions().stream().filter(m -> !remove.contains(m)).toList();
     var projected =
         fitToolResults.apply(new Prompt(retained, prompt.getOptions()), conversation, run, hard);
-    long estimated = estimate(projected);
+    checkHardLimit(estimate(projected), hard);
+    return projected;
+  }
+
+  /** Account for the actual authorized input without changing its instructions or definitions. */
+  public void accountOutbound(Prompt outbound) {
+    if (recentTokens == null) return;
+    var owner = execution(outbound);
+    if (owner == null || owner.runContext() == null) return;
+    int hard = hardLimit(outbound);
+    long estimated = estimate(outbound);
+    checkHardLimit(estimated, hard);
+    if (toolContext(outbound).get(RecentConversationHistory.KEY)
+        instanceof RecentConversationHistory.Session retrieval)
+      retrieval.outbound(outbound.getInstructions(), hard - estimated);
+    dev.mikoto2000.rei.tooldelivery.ReadingMetrics.add(
+        owner.runContext(), "recentHistoryEstimatedInputTokens", estimated);
+  }
+
+  private static void checkHardLimit(long estimated, int hard) {
     if (estimated > hard)
       throw new dev.mikoto2000.rei.core.stagnation.ExecutionStoppedException(
           dev.mikoto2000.rei.core.stagnation.ExecutionStoppedException.Reason.CONTEXT_HARD_LIMIT);
-    if (session instanceof RecentConversationHistory.Session retrieval)
-      retrieval.outbound(projected.getInstructions(), hard - estimated);
-    if (owner != null)
-      dev.mikoto2000.rei.tooldelivery.ReadingMetrics.add(
-          owner.runContext(), "recentHistoryEstimatedInputTokens", estimated);
-    return projected;
   }
 
   /** モデルへ渡す文脈の管理で用いるassembleを返す。 */
