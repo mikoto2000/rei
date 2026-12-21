@@ -70,6 +70,11 @@ if ($mode -like 'summary-*' -and $mode -ne 'summary-missing') {
                 '<testcase classname="' + $class + '"><failure type="java.lang.AssertionError"/></testcase></testsuite>'
             Set-Content -LiteralPath (Join-Path $reports "TEST-$class.xml") -Value $xml -Encoding utf8
         }
+    } elseif ($mode -eq 'summary-counts-limit') {
+        $xml = '<testsuite failures="0" errors="0"><!--' + ('x' * (510 * 1024)) + '--></testsuite>'
+        foreach ($i in 1..17) {
+            [IO.File]::WriteAllText((Join-Path $reports "TEST-report-$i.xml"), $xml)
+        }
     }
 }
 if ($mode -eq 'failure' -or $mode -like 'summary-*') {
@@ -77,7 +82,11 @@ if ($mode -eq 'failure' -or $mode -like 'summary-*') {
     exit 7
 }
 [Console]::WriteLine('[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.12 s -- in dev.fixture.ExampleTest')
-if ($mode -eq 'timeout') { Start-Sleep -Seconds 30 }
+if ($mode -eq 'timeout') {
+    New-Item -ItemType Directory -Force -Path target/surefire-reports | Out-Null
+    Set-Content -LiteralPath target/surefire-reports/TEST-before-deadline.xml '<testsuite failures="0" errors="0"/>'
+    Start-Sleep -Seconds 30
+}
 '@
 $child = @'
 $PID | Set-Content child.pid
@@ -129,19 +138,23 @@ function Add-FixtureFault($Case, [string]$Root) {
         'init' { 'using var identity = WindowsIdentity.GetCurrent();' }
         { $_ -in 'read', 'final-read' } { 'progress.Sample();' }
         'log-write' { 'file.Write(chunk.Bytes);' }
-        'summary' { 'var allowlist = ReadClassAllowlist(repository);' }
+        'summary' { 'var allowlist = countOnly ? null : ReadClassAllowlist(repository);' }
         default { 'File.AppendAllText(path, json + Environment.NewLine);' }
     }
     $condition = switch ($Case.stage) {
-        'checkpoint' { 'sample.Phase == "before-deadline"' }
-        { $_ -in 'final', 'final-read' } { 'sample.Phase == "finished"' }
+        'checkpoint' { 'json.Contains("\"phase\":\"before-deadline\"")' }
+        'final' { 'json.Contains("\"phase\":\"finished\"")' }
+        'final-read' { 'sample.Phase == "finished"' }
         default { 'File.Exists("fault-trigger.txt") && !File.Exists("fault-hit.txt")' }
     }
-    $fault = if ($Case.slow) { 'System.Threading.Thread.Sleep(15000);' } else { 'throw new IOException("synthetic diagnostic failure");' }
+    $fault = if ($Case.delayMs) { "System.Threading.Thread.Sleep($($Case.delayMs));" }
+        elseif ($Case.slow) { 'System.Threading.Thread.Sleep(15000);' }
+        else { 'throw new IOException("synthetic diagnostic failure");' }
     Require ($source.IndexOf($anchor) -ge 0 -and $source.IndexOf($anchor) -eq $source.LastIndexOf($anchor)) 'Expected exactly one fault injection point'
-    $injection = "if ($condition) { File.WriteAllText(" + '"fault-hit.txt", "hit"); ' + "$fault } "
+    $marker = if ($Case.marker) { $Case.marker } else { 'fault-hit.txt' }
+    $injection = "if ($condition) { File.WriteAllText(" + '"' + $marker + '", "hit"); ' + "$fault } "
     Set-Content -LiteralPath $path ($source.Replace($anchor, $injection + $anchor))
-    New-Item -ItemType File -Path (Join-Path $Root 'fault-trigger.txt') | Out-Null
+    New-Item -ItemType File -Path (Join-Path $Root 'fault-trigger.txt') -Force | Out-Null
 }
 
 function Get-Artifacts([string]$OutputFile) {
@@ -186,6 +199,11 @@ function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
 }
 
 foreach ($case in @(
+    @{ name = 'b-finished-before-delayed-counts'; mode = 'summary-missing'; code = 7; shard = 'B'; stage = 'summary'; slow = $true; compound = $true }
+    @{ name = 'b-report-counts'; mode = 'summary-mixed'; code = 7; shard = 'B'; counts = 'failure_reports'; seen = 7; read = 3; failed = 3; errored = 3 }
+    @{ name = 'b-empty-reports'; mode = 'summary-empty'; code = 7; shard = 'B'; counts = 'no_report_xml'; seen = 0; read = 0; failed = 0; errored = 0 }
+    @{ name = 'b-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 16; read = 16; failed = 0; errored = 0 }
+    @{ name = 'b-report-delay'; mode = 'summary-missing'; code = 7; shard = 'B'; counts = 'time_limit'; seen = 0; read = 0; failed = 0; errored = 0; stage = 'summary'; slow = $true }
     @{ name = 'summary-boundaries'; mode = 'summary-boundaries'; code = 7; shard = 'A'; summary = 'failure_reports' }
     @{ name = 'summary-mixed'; mode = 'summary-mixed'; code = 7; shard = 'A'; summary = 'failure_reports' }
     @{ name = 'summary-missing'; mode = 'summary-missing'; code = 7; shard = 'A'; summary = 'reports_missing' }
@@ -194,10 +212,11 @@ foreach ($case in @(
     @{ name = 'summary-delay'; mode = 'summary-missing'; code = 7; shard = 'A'; summary = 'time_limit'; stage = 'summary'; slow = $true }
     @{ name = 'summary-deadline'; mode = 'timeout'; code = 124; shard = 'A' }
     @{ name = 'success'; mode = 'success'; code = 0; shard = 'A' }
-    @{ name = 'failure'; mode = 'failure'; code = 7; shard = 'B' }
+    @{ name = 'failure'; mode = 'failure'; code = 7; shard = 'B'; counts = 'reports_missing'; seen = 0; read = 0; failed = 0; errored = 0 }
+    @{ name = 'c-failure'; mode = 'failure'; code = 7; shard = 'C' }
     @{ name = 'volume'; mode = 'volume'; code = 0; shard = 'C' }
     @{ name = 'orphan'; mode = 'orphan'; code = 0; shard = 'B' }
-    @{ name = 'timeout'; mode = 'timeout'; code = 124; shard = 'B' }
+    @{ name = 'timeout'; mode = 'timeout'; code = 124; shard = 'B'; counts = 'no_failed_test_observed'; seen = 1; read = 1; failed = 0; errored = 0 }
     @{ name = 'init-error'; mode = 'orphan'; code = 0; shard = 'B'; stage = 'init' }
     @{ name = 'artifact-init-error'; mode = 'failure'; code = 7; shard = 'B'; stage = 'artifact-init' }
     @{ name = 'read-error'; mode = 'failure'; code = 7; shard = 'B'; stage = 'read' }
@@ -217,6 +236,9 @@ foreach ($case in @(
         Set-Content (Join-Path $root 'target/ci-full-diagnostics') 'synthetic non-directory'
     } elseif ($case.stage) {
         Add-FixtureFault $case $root
+    }
+    if ($case.compound) {
+        Add-FixtureFault @{ stage = 'final-read'; delayMs = 650; marker = 'progress-hit.txt' } $root
     }
     $fixtureTemp = (New-Item -ItemType Directory -Path (Join-Path $root "tmp $secret")).FullName
     Push-Location $root
@@ -248,13 +270,58 @@ foreach ($case in @(
         Require (!$console.Contains($secret) -and !$console.Contains('mvnw.cmd') -and
             !$console.Contains('-Djava.io.tmpdir=') -and !$console.Contains('REI_FIXTURE_SECRET')) "$name leaked credentials, arguments or the command"
         $records = @(Get-Content console.log | ConvertFrom-Json)
+        $final = $records | Where-Object phase -CEQ 'finished' | Select-Object -Last 1
+        $reports = @($records | Where-Object phase -CEQ 'surefire-report-counts')
+        Require (!$final.surefireReportCounts) "$name changed the existing finished record schema"
+        if ($reports.Count) {
+            Require ($null -ne $final -and $reports.Count -eq 1 -and $records[-2].phase -ceq 'finished' -and
+                $records[-1].phase -ceq 'surefire-report-counts') "$name did not save finished before adding counts"
+            $fields = ($reports[0].PSObject.Properties.Name | Sort-Object) -join ','
+            Require ($fields -ceq 'phase,shard,surefireReportCounts,timestampUtc') "$name added unexpected fields to the counts record"
+        }
+        if ($case.compound) {
+            Require ((Test-Path progress-hit.txt) -and (Test-Path fault-hit.txt)) "$name did not exercise both delays"
+            $artifact = Get-Artifacts $env:GITHUB_OUTPUT
+            $published = @(Get-Content -LiteralPath $artifact.Path | ConvertFrom-Json)
+            foreach ($stream in @(@{ records = $records; name = 'console' }, @{ records = $published; name = 'artifact' })) {
+                $finished = @($stream.records | Where-Object phase -ceq 'finished')
+                Require ($finished.Count -eq 1) "$name lost the finished record on $($stream.name)"
+                Require ($finished[0].mavenExitCode -eq 7 -and $finished[0].exitCode -eq 7 -and
+                    $finished[0].cleanup -eq 'verified' -and $finished[0].activeProcesses -eq 0 -and
+                    $finished[0].completedTests -eq 4) "$name changed the finished record on $($stream.name)"
+                $supplement = @($stream.records | Where-Object phase -CEQ 'surefire-report-counts')
+                Require (!$supplement.Count -or ($supplement.Count -eq 1 -and
+                    $supplement[0].surefireReportCounts.status -ceq 'time_limit')) "$name published unverified counts after the delay"
+            }
+            Require ($console.TrimEnd() -ceq (Get-Content -LiteralPath $artifact.Path -Raw).TrimEnd()) "$name saved different console and artifact records"
+        }
         if (!$case.slow) {
-            $final = $records[-1]
             Require ($final.phase -eq 'finished' -and $final.exitCode -eq $case.code) "$name has an incorrect final record"
             Require ($final.cleanup -eq 'verified' -and $final.activeProcesses -eq 0) "$name left work in its job"
         }
+        if ($case.counts) {
+            $counts = $reports[0].surefireReportCounts
+            Require ($null -ne $counts -and $counts.status -ceq $case.counts) "$name did not report bounded Surefire counts"
+            $fields = ($counts.PSObject.Properties.Name | Sort-Object) -join ','
+            Require ($fields -ceq 'readReports,reportsWithErrors,reportsWithFailures,seenReports,status') "$name published unexpected report information"
+            Require ($counts.seenReports -eq $case.seen -and $counts.readReports -eq $case.read -and
+                $counts.reportsWithFailures -eq $case.failed -and $counts.reportsWithErrors -eq $case.errored) "$name has incorrect XML report counts"
+            Require ($final.phase -eq 'finished' -and $final.exitCode -eq $case.code -and
+                $final.cleanup -eq 'verified' -and $final.activeProcesses -eq 0 -and
+                $final.mavenMs -gt 0 -and $final.elapsedMs -ge $final.mavenMs) "$name changed termination diagnostics"
+            if ($case.code -eq 124) {
+                Require ($null -eq $final.mavenExitCode) "$name invented a Maven exit code after its deadline"
+            } else {
+                Require ($final.mavenExitCode -eq $case.code) "$name did not report the Maven failure code"
+            }
+            $published = Get-Artifacts $env:GITHUB_OUTPUT
+            $publishedCounts = Get-Content -LiteralPath $published.Path | ConvertFrom-Json | Where-Object phase -CEQ 'surefire-report-counts'
+            Require (($publishedCounts.surefireReportCounts | ConvertTo-Json -Compress) -ceq
+                ($counts | ConvertTo-Json -Compress)) "$name did not preserve the counts in the artifact"
+        } elseif ($case.shard -ne 'B' -or $case.code -eq 0) {
+            Require (!($records | Where-Object { $_.PSObject.Properties.Name -contains 'surefireReportCounts' })) "$name gained B counts"
+        }
         if ($case.summary) {
-            $final = $records[-1]
             $summary = $final.failureSummary
             Require ($final.phase -eq 'finished' -and $final.mavenExitCode -eq 7 -and
                 $final.exitCode -eq 7 -and $final.cleanup -eq 'verified' -and $final.activeProcesses -eq 0) "$name did not preserve the original failure and cleanup"
@@ -282,10 +349,10 @@ foreach ($case in @(
                     $summary.unlistedReports -eq 2) "$name did not distinguish unsafe or stale XML reports"
                 Require ($summary.entries.Count -eq 2) "$name did not publish exactly the two safe XML failure entries"
                 $failure = $summary.entries | Where-Object kind -eq 'failure'
-                $error = $summary.entries | Where-Object kind -eq 'error'
+                $errorEntry = $summary.entries | Where-Object kind -eq 'error'
                 Require ($failure.testClass -ceq 'dev.fixture.ExampleTest' -and ($failure.PSObject.Properties.Name -notcontains 'method') -and
                     $failure.exceptionType -ceq 'org.opentest4j.AssertionFailedError' -and $failure.source -ceq 'xml') "$name did not identify the approved test and failure type"
-                Require ($error.testClass -ceq 'dev.fixture.ExampleTest' -and ($error.PSObject.Properties.Name -notcontains 'method') -and !$error.exceptionType) "$name included unlisted XML fields"
+                Require ($errorEntry.testClass -ceq 'dev.fixture.ExampleTest' -and ($errorEntry.PSObject.Properties.Name -notcontains 'method') -and !$errorEntry.exceptionType) "$name included unlisted XML fields"
             } elseif ($name -eq 'summary-output') {
                 Require ($summary.entries.Count -eq 8 -and $summary.entriesLimited) "$name did not enforce the failure entry limit"
             } elseif ($name -eq 'summary-delay') {

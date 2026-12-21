@@ -11,6 +11,8 @@ using System.Threading;
 public sealed class WindowsRegressionDiagnostics
 {
     private const int ChunkSize = 64 * 1024;
+    // Leave time for output within the supervisor's existing 1,000 ms final-record flush window.
+    private const int ReportCountsWindowMilliseconds = 900;
     private static readonly JsonSerializerOptions SummaryJson = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly BlockingCollection<Chunk> chunks = new BlockingCollection<Chunk>(256);
     private readonly ConcurrentQueue<Snapshot> snapshots = new ConcurrentQueue<Snapshot>();
@@ -46,7 +48,7 @@ public sealed class WindowsRegressionDiagnostics
     public void Post(string phase, long elapsedMs, long mavenMs, WindowsRegressionJob.Accounting? stats,
         uint? finalActiveProcesses, int? mavenExitCode, string cleanup, int? exitCode)
     {
-        snapshots.Enqueue(new Snapshot(DateTimeOffset.UtcNow, phase, elapsedMs, mavenMs, stats,
+        snapshots.Enqueue(new Snapshot(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), phase, elapsedMs, mavenMs, stats,
             finalActiveProcesses, mavenExitCode, cleanup, exitCode));
         pending.Set();
     }
@@ -122,7 +124,8 @@ public sealed class WindowsRegressionDiagnostics
                 }
                 if (final != null && Volatile.Read(ref readers) == 0 && chunks.Count == 0)
                 {
-                    Report(artifactPath, final, progress);
+                    if (Report(artifactPath, final, progress) && shard == "B" && final.ExitCode is int code && code != 0)
+                        ReportCounts(artifactPath, final);
                     return;
                 }
                 if (written == 0)
@@ -192,7 +195,7 @@ public sealed class WindowsRegressionDiagnostics
             Interlocked.Add(ref droppedStdout, length);
     }
 
-    private void Report(string path, Snapshot sample, SurefireProgress progress)
+    private bool Report(string path, Snapshot sample, SurefireProgress progress)
     {
         bool? readable = null;
         if (progress != null)
@@ -242,9 +245,37 @@ public sealed class WindowsRegressionDiagnostics
             }
             catch (Exception) { }
         }
+        return WriteRecord(path, json);
+    }
+
+    private void ReportCounts(string path, Snapshot sample)
+    {
+        int remaining = (int)(ReportCountsWindowMilliseconds - Stopwatch.GetElapsedTime(sample.PostedAt).TotalMilliseconds);
+        if (remaining <= 0)
+            return;
+        try
+        {
+            var counts = SurefireFailureSummary.CollectReportCounts(repository, startedUtc, sample.Cleanup == "verified", remaining);
+            string json = JsonSerializer.Serialize(new
+            {
+                timestampUtc = DateTimeOffset.UtcNow.ToString("o"),
+                shard,
+                phase = "surefire-report-counts",
+                surefireReportCounts = counts
+            }, SummaryJson);
+            if (Stopwatch.GetElapsedTime(sample.PostedAt).TotalMilliseconds < ReportCountsWindowMilliseconds)
+                WriteRecord(path, json);
+        }
+        catch (Exception) { }
+    }
+
+    private bool WriteRecord(string path, string json)
+    {
+        bool artifactWritten = false;
         try
         {
             File.AppendAllText(path, json + Environment.NewLine);
+            artifactWritten = true;
             if (!publishedArtifact && !string.IsNullOrEmpty(stepOutput))
             {
                 File.AppendAllText(stepOutput, $"diagnostics-path={artifact}{Environment.NewLine}");
@@ -252,8 +283,12 @@ public sealed class WindowsRegressionDiagnostics
             }
         }
         catch (Exception) { }
-        try { Console.WriteLine(json); }
-        catch (Exception) { }
+        try
+        {
+            Console.WriteLine(json);
+            return artifactWritten;
+        }
+        catch (Exception) { return false; }
     }
 
     private static T Optional<T>(Func<T> action) where T : class
@@ -263,7 +298,7 @@ public sealed class WindowsRegressionDiagnostics
     }
 
     private sealed record Chunk(bool Stderr, byte[] Bytes);
-    private sealed record Snapshot(DateTimeOffset TimestampUtc, string Phase, long ElapsedMs, long MavenMs,
+    private sealed record Snapshot(DateTimeOffset TimestampUtc, long PostedAt, string Phase, long ElapsedMs, long MavenMs,
         WindowsRegressionJob.Accounting? Stats, uint? FinalActiveProcesses, int? MavenExitCode,
         string Cleanup, int? ExitCode);
 }
