@@ -250,7 +250,6 @@ dev.mikoto2000.rei.core.contextbudget.ContextCompressionConfiguration -> dev.mik
 dev.mikoto2000.rei.core.contextbudget.ContextCompressionConfiguration -> dev.mikoto2000.rei.goal.FileGoalVerifier
 dev.mikoto2000.rei.core.contextbudget.ContextCompressionConfiguration -> dev.mikoto2000.rei.goal.GoalRepository
 dev.mikoto2000.rei.core.contextbudget.ContextCompressionConfiguration -> dev.mikoto2000.rei.goal.GoalRepository$Goal
-dev.mikoto2000.rei.core.contextbudget.ContextCompressionConfiguration -> dev.mikoto2000.rei.llm.LlmModelProvider
 dev.mikoto2000.rei.core.contextbudget.ContextCompressionConfiguration -> dev.mikoto2000.rei.review.ReviewCoverageLedger
 dev.mikoto2000.rei.core.contextbudget.ContextCompressionConfiguration -> dev.mikoto2000.rei.review.ReviewTools
 dev.mikoto2000.rei.core.contextbudget.ContextCompressionConfiguration -> dev.mikoto2000.rei.storage.StorageDatabase

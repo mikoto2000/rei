@@ -1999,7 +1999,10 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
 
   /** 実行結果を後続の処理へ引き渡すため、永続化されたツールを完了させる。 */
   public void completeDurableTool(String call, String name, String result) {
-    String summary = CredentialRedactor.redact(result == null ? "" : result);
+    String summary =
+        dev.mikoto2000.rei.core.policy.ToolPermissionPolicy.isEarlierHistoryTool(name)
+            ? "Historical evidence delivered"
+            : CredentialRedactor.redact(result == null ? "" : result);
     // 扱える量を超える要求を検出し、上限に応じた扱いを選ぶ。
     if (summary.length() > 1000) summary = summary.substring(0, 1000);
     publisher.publishBoundary(

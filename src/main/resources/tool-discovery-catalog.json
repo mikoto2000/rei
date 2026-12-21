@@ -1,5 +1,19 @@
 [
   {
+    "name": "searchEarlierConversation",
+    "basic": false,
+    "set": "earlier-conversation",
+    "aliases": "earlier conversation history decisions 過去の会話 履歴 決定",
+    "dependencies": []
+  },
+  {
+    "name": "readEarlierConversation",
+    "basic": false,
+    "set": "earlier-conversation",
+    "aliases": "earlier conversation history source 原文 出典",
+    "dependencies": []
+  },
+  {
     "name": "activityBetween",
     "basic": false,
     "set": "activityBetween",

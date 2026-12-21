@@ -42,10 +42,13 @@ public final class StagnationChatModel implements ChatModel {
           Prompt, RunExecutionContext, dev.mikoto2000.rei.llm.discovery.ToolDiscovery.Session>
       discoveryStart;
   private java.util.function.Consumer<Prompt> outboundToolValidator;
+  private java.util.function.ToIntFunction<Prompt> toolRegistrationLimit =
+      ignored -> Integer.MAX_VALUE;
 
   public StagnationChatModel withToolDiscovery(
       dev.mikoto2000.rei.llm.discovery.ToolDiscovery value) {
     outboundToolValidator = value == null ? null : value::validateOutbound;
+    toolRegistrationLimit = value == null ? ignored -> Integer.MAX_VALUE : value::registrationLimit;
     discoveryStart =
         value == null
             ? null
@@ -75,6 +78,9 @@ public final class StagnationChatModel implements ChatModel {
 
   /** 文脈の組み立て。 */
   private final java.util.function.BiFunction<Prompt, Assembly, Prompt> assemblePrompt;
+
+  private final java.util.function.ToLongBiFunction<Prompt, Long> reserveContextOffset;
+  private final java.util.function.Consumer<Prompt> accountOutbound;
 
   private final java.util.function.BiConsumer<Prompt, dev.mikoto2000.rei.core.chat.AgentRunContext>
       confirmDelivery;
@@ -120,6 +126,9 @@ public final class StagnationChatModel implements ChatModel {
             ? null
             : (prompt, input) ->
                 assembler.assemble(prompt, input.conversation(), input.run(), input.checkActive());
+    this.reserveContextOffset =
+        assembler == null ? (prompt, offset) -> offset : assembler::reserveContextOffset;
+    this.accountOutbound = assembler == null ? prompt -> {} : assembler::accountOutbound;
     this.confirmDelivery = (prompt, owner) -> assembler.confirmedDelivery(prompt, owner);
     this.preserveDeliveredResults =
         (history, owner) ->
@@ -368,6 +377,7 @@ public final class StagnationChatModel implements ChatModel {
               ? Flux.defer(() -> {
                 context.checkModelTokenBudget();
                 var outbound = context.prepareInference(projectTools(invocationPrompt, context));
+                accountOutbound.accept(outbound);
                 context.captureModelInput(outbound);
                 context.beforeParentModel();
                 invoked.set(true);
@@ -404,6 +414,7 @@ public final class StagnationChatModel implements ChatModel {
                     context.checkActive();
                     context.checkModelTokenBudget();
                     var outbound = context.prepareInference(projectTools(projected, context));
+                    accountOutbound.accept(outbound);
                     context.captureModelInput(outbound);
                     context.beforeParentModel();
                     invoked.set(true);
@@ -752,7 +763,9 @@ public final class StagnationChatModel implements ChatModel {
     var configuredContext = options.getToolContext();
     var toolContext = new HashMap<String, Object>();
     if (configuredContext != null) toolContext.putAll(configuredContext);
-    toolContext.put("rei.contextSequenceOffset", context.nextContextSegment());
+    toolContext.put(
+        "rei.contextSequenceOffset",
+        reserveContextOffset.applyAsLong(prompt, context.nextContextSegment()));
     List<ToolCallback> callbacks = new ArrayList<>();
     var configuredCallbacks = options.getToolCallbacks();
     var owner = context.runContext();
@@ -772,15 +785,23 @@ public final class StagnationChatModel implements ChatModel {
     boolean fullInput = context.restoresModelInput();
     boolean pendingInference = fullInput && context.hasPendingInferenceInput();
     var resumed = context.takeResumeMessages(fingerprint);
+    boolean recentHistory =
+        dev.mikoto2000.rei.core.contextbudget.ContextAssembler.usesRecentHistory(toolContext);
     var instructions = new ArrayList<Message>();
-    if (resumed.isEmpty()) instructions.addAll(prompt.getInstructions());
-    else {
+    if (resumed.isEmpty()) {
+      if (pendingInference)
+        throw new IllegalStateException("Approved inference input is unavailable");
+      instructions.addAll(prompt.getInstructions());
+    } else {
       if (!fullInput)
         prompt.getInstructions().stream()
             .filter(m -> m instanceof SystemMessage)
             .forEach(instructions::add);
-      instructions.addAll(resumed);
-      if (fullInput)
+      instructions.addAll(
+          pendingInference
+              ? dev.mikoto2000.rei.modeloptions.WorkContextInput.forApproval(prompt, owner, resumed)
+              : resumed);
+      if (fullInput && !pendingInference)
         for (var current : prompt.getInstructions())
           if (dev.mikoto2000.rei.modeloptions.ModelOptions.isContextData(current)
               && instructions.stream()
@@ -790,11 +811,24 @@ public final class StagnationChatModel implements ChatModel {
                           && existing.getMetadata().equals(current.getMetadata())))
             instructions.add(current);
     }
+    dev.mikoto2000.rei.modeloptions.WorkContextInput.clearObservation(toolContext);
+    if (!resumed.isEmpty() && !pendingInference && recentHistory)
+      dev.mikoto2000.rei.core.contextbudget.ContextAssembler.refreshSavedProjection(
+          instructions, prompt.getInstructions());
+    if (!pendingInference
+        || dev.mikoto2000.rei.core.contextbudget.ContextAssembler.hasRecentHistoryGuidance(resumed))
+      dev.mikoto2000.rei.core.contextbudget.ContextAssembler.installRecentHistory(
+          toolContext,
+          callbacks,
+          owner,
+          toolRegistrationLimit.applyAsInt(prompt),
+          callback -> observe(callback, context));
     Prompt prepared =
         new Prompt(
             pendingInference ? instructions : withoutResumeWorkReminder(instructions),
             options
                 .mutate()
+                .toolContext(null)
                 .toolContext(toolContext)
                 .toolCallbacks(dev.mikoto2000.rei.llm.StableToolDefinitions.callbacks(callbacks))
                 .build());

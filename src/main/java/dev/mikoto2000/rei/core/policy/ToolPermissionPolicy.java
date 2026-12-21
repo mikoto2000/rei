@@ -102,6 +102,8 @@ public class ToolPermissionPolicy implements dev.mikoto2000.rei.secretary.Secret
           "readMultiFile",
           "readSkillResource",
           "readRawToolResult",
+          "searchEarlierConversation",
+          "readEarlierConversation",
           "grepMultiQuery",
           "readPdfFile",
           "searchAndRead",
@@ -257,6 +259,10 @@ public class ToolPermissionPolicy implements dev.mikoto2000.rei.secretary.Secret
   }
 
   /** ツール利用の権限制御を利用するため、指定を補って共通の初期化へ引き渡す。 */
+  public static boolean isEarlierHistoryTool(String name) {
+    return "searchEarlierConversation".equals(name) || "readEarlierConversation".equals(name);
+  }
+
   public ToolPermissionPolicy(ToolPermissionProperties properties) {
     this(properties, false);
   }

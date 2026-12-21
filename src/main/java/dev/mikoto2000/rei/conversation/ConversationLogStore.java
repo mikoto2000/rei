@@ -190,6 +190,11 @@ public class ConversationLogStore {
     append(conversationId, speaker, content, java.util.Map.copyOf(metadata), true);
   }
 
+  /** Record ownership of display-only chat rows without changing their durability contract. */
+  public void appendOwned(String conversation, String speaker, String content, String run) {
+    append(conversation, speaker, content, java.util.Map.of("rei.modelMessage.run", run), false);
+  }
+
   private void append(
       String conversationId,
       String speaker,

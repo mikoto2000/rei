@@ -223,6 +223,11 @@ public final class SelectionHistoryRepository extends ConversationSummaryReposit
     return next;
   }
 
+  /** The legacy sequence floor can be read without decoding any saved selection blocks. */
+  long legacySequenceFloor(String scope) {
+    return legacy.applyAsLong(legacyPath(scope));
+  }
+
   private String legacyPath(String scope) {
     return root.relativize(
             ContextFiles.directory(root, scope)

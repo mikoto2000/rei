@@ -89,6 +89,11 @@ public final class ToolDiscovery {
     return discoveryEnabled;
   }
 
+  /** Discovery caps the published view. Legacy clients publish every registered callback. */
+  public int registrationLimit(Prompt prompt) {
+    return enabled() ? Integer.MAX_VALUE : maximum(prompt);
+  }
+
   public void validateOutbound(Prompt prompt) {
     ToolRequestValidator.validate(prompt, maximum(prompt));
   }
