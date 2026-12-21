@@ -367,19 +367,6 @@ public class InMemoryAgentEventBus implements AgentEventBus, AgentEventPublisher
 
   /** 指定された発生順序を反映した情報を作成する。 */
   private AgentEvent withSequence(AgentEvent event) {
-    long next = sequence.incrementAndGet();
-    return new AgentEvent(
-        event.id(),
-        next,
-        event.timestamp(),
-        event.type(),
-        event.version(),
-        event.sessionId(),
-        event.turnId(),
-        event.runId(),
-        event.correlationId(),
-        event.parentEventId(),
-        event.payload(),
-        event.projectId());
+    return event.withSequence(sequence.incrementAndGet());
   }
 }

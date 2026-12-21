@@ -72,10 +72,24 @@ class AutonomousGenerationServiceTest {
     when(generator.generateScheduled(List.of()))
         .thenReturn("{\"decision\":\"SKIP\",\"reason\":\"話題なし\"}");
 
-    var result = service(generator).consider("scheduled-one", AutonomousDraft.Trigger.SCHEDULED);
-
-    assertThat(result.status()).isEqualTo(AutonomousGenerationService.Status.SKIPPED);
-    assertThat(result.reason()).isEqualTo("話題なし");
+    var logger =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(AutonomousGenerationService.class);
+    var logs =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    logs.start();
+    logger.addAppender(logs);
+    try {
+      var result = service(generator).consider("scheduled-one", AutonomousDraft.Trigger.SCHEDULED);
+      assertThat(result.status()).isEqualTo(AutonomousGenerationService.Status.SKIPPED);
+      assertThat(result.reason()).isEqualTo("話題なし");
+      assertThat(logs.list)
+          .extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+          .contains("[autonomous-bluesky] decision=SKIP reason=話題なし");
+    } finally {
+      logger.detachAppender(logs);
+      logs.stop();
+    }
   }
 
   @Test

@@ -157,7 +157,7 @@ public class ProjectShellActivity implements AgentEventListener {
   /** 通知に応じて状態や表示を更新するため、イベントを受け付ける。 */
   @Override
   public synchronized void onEvent(AgentEvent event) {
-    if (renderer == null) return;
+    if (renderer == null || event.autonomousDraft()) return;
     refreshSession();
     if (event.type() == AgentEventType.APPLICATION_SHUTDOWN_STARTED) renderer.finish();
     if (event.payload() instanceof BackgroundExecutionPayload payload) {

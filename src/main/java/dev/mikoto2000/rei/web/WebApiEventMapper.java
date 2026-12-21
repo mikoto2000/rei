@@ -202,7 +202,8 @@ public final class WebApiEventMapper {
         safeText(event.projectId(), apiKey),
         safeText(event.correlationId(), apiKey),
         safeText(event.parentEventId(), apiKey),
-        payload);
+        payload,
+        event.autonomousDraft());
   }
 
   /** 既知の停止理由は固定文で公開し、例外に含まれる任意のメッセージは公開しない。 */

@@ -81,7 +81,7 @@ public class ResumeCommand implements Callable<Integer> {
       description = "running, waiting, waiting_approval, completed, failed, cancelled, interrupted")
   String status;
 
-  @picocli.CommandLine.Option(names = "--all", description = "全プロジェクトの再開候補を表示")
+  @picocli.CommandLine.Option(names = "--all", description = "全プロジェクトの再開候補を下書き生成も含めて表示")
   boolean all;
 
   private java.util.function.Supplier<java.util.List<String>> registeredProjects;
@@ -260,7 +260,9 @@ public class ResumeCommand implements Callable<Integer> {
             ? registeredProjects.get().stream()
                 .flatMap(p -> listCheckpoints.apply(p).stream())
                 .toList()
-            : listCheckpoints.apply(project());
+            : listCheckpoints.apply(project()).stream()
+                .filter(checkpoint -> !checkpoint.autonomousDraft())
+                .toList();
     if (!all && selectedStatus == null) return candidates;
     return candidates.stream()
         .filter(c -> selectedStatus == null || c.status().equalsIgnoreCase(selectedStatus))
@@ -301,10 +303,14 @@ public class ResumeCommand implements Callable<Integer> {
     /** 親。 */
     @ParentCommand ResumeCommand parent;
 
+    @picocli.CommandLine.Option(names = "--all", description = "Bluesky の下書き生成も含めて表示")
+    boolean all;
+
     /** 作業の中断と再開の要求を実行し、呼び出し元へ結果を返す。 */
     public Integer call() {
       return parent.print(() ->
           parent.listCheckpoints.apply(parent.project()).stream()
+              .filter(checkpoint -> all || !checkpoint.autonomousDraft())
               .map(s ->
                   s.taskId()
                       + " ["

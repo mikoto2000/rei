@@ -69,19 +69,22 @@ class ContextualAutonomousPostGeneratorTest {
   }
 
   @Test
-  void ordinaryReiReceivesTheSelectedConversationPersonaAndResearchDirections() {
+  void theDraftRequestContainsResearchDirectionsForTheSelectedConversation() {
     var calls = new AtomicInteger();
     var generator =
         new ContextualAutonomousPostGenerator(
             this::owner,
-            () -> "れいの普段の設定",
             (context, prompt, budget) -> {
               calls.incrementAndGet();
               assertThat(context.conversationId()).isEqualTo("selected-session");
               assertThat(context.projectId()).isEqualTo("project");
               assertThat(context.mode()).isEqualTo(AgentRunContext.Mode.READ_ONLY);
+              assertThat(context.toolScope())
+                  .isEqualTo(dev.mikoto2000.rei.context.ToolScope.DRAFT_WITH_WEB_SEARCH);
               assertThat(context.toolScope().permits("webSearchAndRead")).isTrue();
-              assertThat(prompt).contains("れいの普段の設定", "IT ニュース", "会話", "活動", "検索", "公開しない", "個人情報");
+              assertThat(prompt)
+                  .startsWith("今回は Bluesky の投稿案を考え")
+                  .contains("IT ニュース", "会話", "活動", "検索", "公開しない", "個人情報");
               for (int index = 0; index < 8; index++) assertThat(budget.tryReserve()).isTrue();
               assertThat(budget.tryReserve()).isFalse();
               assertThat(budget.remaining()).isZero();
@@ -102,7 +105,6 @@ class ContextualAutonomousPostGeneratorTest {
     var generator =
         new ContextualAutonomousPostGenerator(
             this::owner,
-            () -> "れい",
             (context, prompt, budget) -> {
               calls.incrementAndGet();
               assertThat(prompt).contains("sourceIds", "[]");
@@ -123,7 +125,6 @@ class ContextualAutonomousPostGeneratorTest {
     var generator =
         new ContextualAutonomousPostGenerator(
             this::owner,
-            () -> "れい",
             (context, prompt, budget) -> ChatExecutionResult.failed("PRIVATE_PROVIDER_FRAGMENT"),
             Duration.ofSeconds(2));
     assertThatThrownBy(() -> generator.generate(List.of()))
@@ -138,7 +139,6 @@ class ContextualAutonomousPostGeneratorTest {
     var generator =
         new ContextualAutonomousPostGenerator(
             this::owner,
-            () -> "れい",
             (context, prompt, budget) -> {
               try {
                 new CountDownLatch(1).await();

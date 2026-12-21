@@ -103,20 +103,7 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
         next = rows.getLong(1);
       }
     }
-    var stored =
-        new AgentEvent(
-            event.id(),
-            next,
-            event.timestamp(),
-            event.type(),
-            event.version(),
-            event.sessionId(),
-            event.turnId(),
-            event.runId(),
-            event.correlationId(),
-            event.parentEventId(),
-            event.payload(),
-            event.projectId());
+    var stored = event.withSequence(next);
     String record = json.writeValueAsString(stored);
     put(db, stored, record, true, null, null);
     return stored;

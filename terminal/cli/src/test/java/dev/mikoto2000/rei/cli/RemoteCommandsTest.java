@@ -869,6 +869,9 @@ class RemoteCommandsTest {
         "/api/v1/projects/project/checkpoints/report/list",
         RemoteCommands.route(List.of("/resume", "list"), "project", null).path());
     assertEquals(
+        "/api/v1/projects/project/checkpoints/report/list?all=true",
+        RemoteCommands.route(List.of("/resume", "list", "--all"), "project", null).path());
+    assertEquals(
         "/api/v1/projects/project/checkpoints/task/report",
         RemoteCommands.route(List.of("/resume", "show", "task"), "project", null).path());
     assertEquals(

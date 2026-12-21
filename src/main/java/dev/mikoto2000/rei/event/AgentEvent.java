@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.event;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Instant;
 
 /**
@@ -19,6 +20,7 @@ import java.time.Instant;
  * @param parentEventId 親イベントの ID（任意）
  * @param payload イベント種別ごとのデータ
  * @param projectId 所属プロジェクトの識別子
+ * @param autonomousDraft Bluesky のドラフト生成に伴うイベントかどうか
  */
 public record AgentEvent(
     String id,
@@ -32,7 +34,37 @@ public record AgentEvent(
     String correlationId,
     String parentEventId,
     AgentEventPayload payload,
-    String projectId) {
+    String projectId,
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean autonomousDraft) {
+
+  public AgentEvent(
+      String id,
+      long sequence,
+      Instant timestamp,
+      AgentEventType type,
+      int version,
+      String sessionId,
+      String turnId,
+      String runId,
+      String correlationId,
+      String parentEventId,
+      AgentEventPayload payload,
+      String projectId) {
+    this(
+        id,
+        sequence,
+        timestamp,
+        type,
+        version,
+        sessionId,
+        turnId,
+        runId,
+        correlationId,
+        parentEventId,
+        payload,
+        projectId,
+        false);
+  }
 
   /** 実行状況の通知を利用するため、指定を補って共通の初期化へ引き渡す。 */
   public AgentEvent(
@@ -78,7 +110,8 @@ public record AgentEvent(
         correlationId,
         parentEventId,
         payload,
-        context.projectId());
+        context.projectId(),
+        autonomousDraft || context.autonomousDraft());
   }
 
   /** 指定された実行所有権を反映した情報を作成する。 */
@@ -97,7 +130,8 @@ public record AgentEvent(
         correlationId,
         parentEventId,
         payload,
-        execution.projectId());
+        execution.projectId(),
+        autonomousDraft);
   }
 
   /** 受け取った情報からAgentEventを作成する。 */
@@ -144,6 +178,24 @@ public record AgentEvent(
         correlationId,
         parentEventId,
         payload,
-        projectId);
+        projectId,
+        autonomousDraft);
+  }
+
+  AgentEvent withSequence(long sequence) {
+    return new AgentEvent(
+        id,
+        sequence,
+        timestamp,
+        type,
+        version,
+        sessionId,
+        turnId,
+        runId,
+        correlationId,
+        parentEventId,
+        payload,
+        projectId,
+        autonomousDraft);
   }
 }

@@ -325,8 +325,8 @@ public class PersistentCheckpointRepository {
         'resumedFromRunId','resumedFromRevision','request','instructions','acceptanceCriteria','plan','currentStep',
         'status','interruptionReason','nextAction','evidence','operations','files','git','processes','blockers','reconciliation','mode','voiceInput','progress','taskState','toolScope'))
       AND COALESCE(json_type(snapshot,'$.toolScope'),'null') IN ('null','text')
-      AND COALESCE(json_extract(snapshot,'$.toolScope'),'STANDARD') IN ('STANDARD','DRAFT_CONTEXT_ONLY')
       AND COALESCE(json_extract(snapshot,'$.mode'),'EXCLUSIVE') IN ('EXCLUSIVE','READ_ONLY','CONVERSATION')
+      AND COALESCE(json_extract(snapshot,'$.toolScope'),'STANDARD') IN ('STANDARD','DRAFT_CONTEXT_ONLY','DRAFT_WITH_WEB_SEARCH')
       AND COALESCE(json_type(snapshot,'$.nextAction'),'null') IN ('text','null')
       AND NOT EXISTS(SELECT 1 FROM json_each(snapshot,'$.instructions') WHERE type<>'text')
       AND NOT EXISTS(SELECT 1 FROM json_each(snapshot,'$.acceptanceCriteria') WHERE type<>'text')
@@ -400,6 +400,10 @@ public class PersistentCheckpointRepository {
               FROM restored
             ), candidates AS MATERIALIZED (
               SELECT * FROM projected WHERE status NOT IN ('ABANDONED','CANCELLED')
+                AND NOT (COALESCE(json_extract(state,'$.mode'),'EXCLUSIVE')='READ_ONLY'
+                  AND (COALESCE(json_extract(state,'$.toolScope'),'STANDARD') IN ('DRAFT_CONTEXT_ONLY','DRAFT_WITH_WEB_SEARCH')
+                    OR instr(char(10)||replace(replace(COALESCE(json_extract(state,'$.request'),''),char(13)||char(10),char(10)),char(13),char(10))||char(10),
+                      char(10)||:draftRequest||char(10))>0))
                 AND (status IN ('INTERRUPTED','WAITING','WAITING_APPROVAL','UNAVAILABLE') OR unknown OR fallback
                   OR (status='FAILED' AND saved_sort>=:cutoff)
                   OR (status='RUNNING' AND NOT EXISTS(SELECT 1 FROM json_each(:live) WHERE value=owner)))
@@ -424,6 +428,7 @@ public class PersistentCheckpointRepository {
       return db.sql((explain ? "EXPLAIN QUERY PLAN " : "") + sql)
           .param("project", project)
           .param("cutoff", cutoff)
+          .param("draftRequest", dev.mikoto2000.rei.autonomous.DraftRequest.INSTRUCTION)
           .param(
               "retryableReads",
               json.writeValueAsString(CheckpointOperationRecovery.RETRYABLE_READS))

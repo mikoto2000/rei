@@ -21,9 +21,18 @@ class CoreCommandReportsTest {
     var service = mock(PersistentCheckpointService.class);
     var saved =
         PersistentCheckpoint.initial("task", "project", "session", "run", Path.of("."), "request");
-    when(service.list("project")).thenReturn(List.of(saved));
+    var draft = mock(PersistentCheckpoint.class);
+    when(draft.taskId()).thenReturn("draft");
+    when(draft.status()).thenReturn("CANCELLED");
+    when(draft.request()).thenReturn("Bluesky");
+    when(draft.autonomousDraft()).thenReturn(true);
+    when(service.list("project")).thenReturn(List.of(saved, draft));
     var checkpoints = new CheckpointController(service);
-    assertEquals("[task [RUNNING] request]", checkpoints.reportList("project").text());
+    assertEquals("[task [RUNNING] request]", checkpoints.reportList("project", false).text());
+    assertEquals(
+        "[task [RUNNING] request, draft [CANCELLED] Bluesky]",
+        checkpoints.reportList("project", true).text());
+    assertEquals(List.of(saved), checkpoints.list("project", false));
     var work = mock(WorkContextService.class);
     when(work.history("project", 100)).thenReturn(List.of());
     var api =

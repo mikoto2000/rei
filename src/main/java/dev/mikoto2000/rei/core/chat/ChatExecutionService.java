@@ -51,6 +51,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.ChatClient.ChatClientRequestSpec;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.Usage;
@@ -66,6 +67,15 @@ import reactor.core.Disposable;
 /** 会話の文脈とモデルを使って応答を生成し、実行の完了・失敗・中断を処理する。 */
 @Component
 public class ChatExecutionService implements ChatRunAdmission {
+  private Supplier<String> draftSystemPrompt;
+
+  @Autowired(required = false)
+  void setDraftSystemPrompt(
+      @org.springframework.beans.factory.annotation.Qualifier("draftSystemPrompt")
+          Supplier<String> prompt) {
+    draftSystemPrompt = prompt;
+  }
+
   private dev.mikoto2000.rei.llm.ChatConnectionService chatConnections;
   private java.util.function.BiFunction<
           AgentRunContext.Mode, dev.mikoto2000.rei.llm.RunLlmConnection, ChatClient>
@@ -1379,6 +1389,9 @@ public class ChatExecutionService implements ChatRunAdmission {
             ? dev.mikoto2000.rei.modeloptions.ModelOptions.withoutTools(configured)
             : configured;
     var messages = new java.util.ArrayList<org.springframework.ai.chat.messages.Message>();
+    if (mode == AgentRunContext.Mode.READ_ONLY
+        && execution.runContext().autonomousDraft()
+        && draftSystemPrompt != null) messages.add(new SystemMessage(draftSystemPrompt.get()));
     if (!execution.outputLimitHandoff().isBlank()) {
       messages.add(
           org.springframework.ai.chat.messages.SystemMessage.builder()
