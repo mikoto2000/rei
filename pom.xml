@@ -41,6 +41,22 @@
 	</properties>
 	<dependencies>
 		<dependency>
+			<groupId>io.github.bonede</groupId>
+			<artifactId>tree-sitter</artifactId>
+			<version>0.26.6</version>
+		</dependency>
+		<dependency>
+			<groupId>io.github.bonede</groupId>
+			<artifactId>tree-sitter-typescript</artifactId>
+			<version>0.23.2</version>
+			<exclusions>
+				<exclusion>
+					<groupId>io.github.bonede</groupId>
+					<artifactId>tree-sitter</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<dependency>
 			<groupId>com.microsoft</groupId>
 			<artifactId>copilot-sdk</artifactId>
 			<version>2.0.12</version>

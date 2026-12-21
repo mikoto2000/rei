@@ -249,8 +249,7 @@ final class HeuristicSourceIndex {
     String language = language(path);
     var lexical = lex(text, language);
     if (!lexical.valid()) return new Parsed("", "LEXICAL_ERROR", List.of(), List.of());
-    String namespace = relative(path, boundary.root());
-    namespace = namespace.substring(0, namespace.lastIndexOf('.')).replace('/', '.');
+    String namespace = namespace(path, boundary);
     String pkg = namespace.contains(".") ? namespace.substring(0, namespace.lastIndexOf('.')) : "";
     if (language.equals("GO")) {
       var match = Pattern.compile("(?m)^\\s*package\\s+" + ID).matcher(lexical.masked());
@@ -376,6 +375,11 @@ final class HeuristicSourceIndex {
   }
 
   /** 共通の実行基盤で用いる相対を返す。 */
+  static String namespace(String path, Boundary boundary) {
+    String name = relative(path, boundary.root());
+    return name.substring(0, name.lastIndexOf('.')).replace('/', '.');
+  }
+
   private static String relative(String path, String module) {
     return module.equals(".") ? path : path.substring(module.length() + 1);
   }
@@ -447,7 +451,7 @@ final class HeuristicSourceIndex {
   }
 
   /** 共通の実行基盤で用いる安全性取り込みを返す。 */
-  private static String safeImport(String value) {
+  static String safeImport(String value) {
     if (value.codePoints().anyMatch(Character::isISOControl)) return "IMPORT_METADATA_REDACTED";
     String safe = dev.mikoto2000.rei.event.CredentialRedactor.redact(value);
     if (!safe.equals(value)) return "IMPORT_METADATA_REDACTED";

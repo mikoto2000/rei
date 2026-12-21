@@ -64,6 +64,8 @@ class ExternalConfigFileServiceTest {
     assertTrue(
         content.contains(
             "max-transient-model-retries: ${REI_SUBAGENTS_MAX_TRANSIENT_MODEL_RETRIES:0}"));
+    assertTrue(
+        content.contains("typescript-parser: ${REI_REPOSITORY_MAP_TYPESCRIPT_PARSER:legacy}"));
     assertTrue(content.contains("spring:"));
     assertTrue(content.contains("rei:"));
     assertTrue(content.contains("max-llm-calls: ${REI_MEMORY_SLEEP_MAX_LLM_CALLS:0}"));

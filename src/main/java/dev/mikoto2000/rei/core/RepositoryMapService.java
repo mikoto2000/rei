@@ -11,6 +11,7 @@ import com.sun.source.util.Trees;
 import dev.mikoto2000.rei.core.chat.RunCancellation;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -36,6 +37,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticCollector;
 import javax.tools.JavaCompiler;
@@ -44,13 +46,15 @@ import javax.tools.SimpleJavaFileObject;
 import javax.tools.StandardJavaFileManager;
 import javax.tools.StandardLocation;
 import javax.tools.ToolProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
 import org.springframework.stereotype.Component;
 
 /**
  * 保存と検索の窓口対応表のユースケースを実現する。
  *
- * <p>Bounded Java AST and explicit multilingual heuristic index; never executes source or build
- * configuration.
+ * <p>Bounded Java AST and multilingual structural candidates, including a TypeScript syntax tree.
  */
 @Component
 public final class RepositoryMapService {
@@ -300,11 +304,29 @@ public final class RepositoryMapService {
    */
   private record Cached(String digest, Parsed parsed) {}
 
+  private static final class ScanJavaFileManager implements AutoCloseable {
+    private StandardJavaFileManager manager;
+
+    StandardJavaFileManager get(JavaCompiler compiler) {
+      if (manager == null) {
+        manager = compiler.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8);
+      }
+      return manager;
+    }
+
+    @Override
+    public void close() throws IOException {
+      if (manager != null) manager.close();
+    }
+  }
+
   /** 保有情報。 */
   private final Inventory inventory;
 
   /** コンパイラー。 */
   private final JavaCompiler compiler;
+
+  private final TypeScriptParserMode typeScriptParserMode;
 
   /** 保存される位置。 */
   private SqliteRepositoryMapIndex persistentIndex;
@@ -315,7 +337,7 @@ public final class RepositoryMapService {
 
   /** 共通の実行基盤を利用するため、指定を補って共通の初期化へ引き渡す。 */
   public RepositoryMapService() {
-    this(null);
+    this(null, ToolProvider.getSystemJavaCompiler());
   }
 
   /** 共通の実行基盤を利用するため、指定を補って共通の初期化へ引き渡す。 */
@@ -325,8 +347,33 @@ public final class RepositoryMapService {
 
   /** 指定された値や利用先を使って、RepositoryMapServiceを初期化する。 */
   RepositoryMapService(Inventory inventory, JavaCompiler compiler) {
+    this(inventory, compiler, TypeScriptParserMode.LEGACY);
+  }
+
+  @Autowired
+  public RepositoryMapService(TypeScriptParserMode mode) {
+    this(null, ToolProvider.getSystemJavaCompiler(), mode);
+  }
+
+  RepositoryMapService(Inventory inventory, JavaCompiler compiler, TypeScriptParserMode mode) {
     this.inventory = inventory;
     this.compiler = compiler;
+    this.typeScriptParserMode = Objects.requireNonNull(mode).requireSupportedPlatform();
+  }
+
+  @Bean
+  static TypeScriptParserMode typeScriptParserMode(
+      @Value("${rei.repository-map.typescript-parser:legacy}") String setting) {
+    return TypeScriptParserMode.fromConfig(setting);
+  }
+
+  @Bean("subAgentFileToolsFactory")
+  static Supplier<Tools> subAgentFileToolsFactory(TypeScriptParserMode mode) {
+    return () -> Tools.forSubAgent(mode);
+  }
+
+  private static boolean isTypeScript(String path) {
+    return path.toLowerCase(Locale.ROOT).endsWith(".ts");
   }
 
   /** 共通の実行基盤に関する設定保存される位置を処理する。 */
@@ -458,10 +505,8 @@ public final class RepositoryMapService {
     var boundaries = HeuristicSourceIndex.boundaries(root, paths, deadline);
     warnings.addAll(boundaries.warnings());
     long bytesRead = boundaries.bytes();
-    try (var manager =
-        compiler == null
-            ? null
-            : compiler.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8)) {
+    try (var typeScriptIndex = new TreeSitterTypeScriptIndex(deadline, RunCancellation::propagate);
+        var javaFiles = new ScanJavaFileManager()) {
       for (String relative : paths.stream().limit(1024).toList()) {
         RunCancellation.propagate(null);
         if (System.nanoTime() - deadline >= 0) {
@@ -496,10 +541,12 @@ public final class RepositoryMapService {
                 parsed = new Parsed("", "TOO_LARGE", List.of(), List.of());
               } else {
                 digest = hash(bytes);
-                String cacheKey =
-                    name.endsWith(".java")
-                        ? digest
-                        : digest + ":" + boundaries.forPath(name).root();
+                var boundary = boundaries.forPath(name);
+                boolean typeScript = isTypeScript(name);
+                boolean nativeTypeScript =
+                    typeScript && typeScriptParserMode == TypeScriptParserMode.TREE_SITTER_NG;
+                String cacheKey = name.endsWith(".java") ? digest : digest + ":" + boundary.root();
+                if (typeScript) cacheKey += ":" + typeScriptParserMode.cacheVersion();
                 var cached = previous.get(name);
                 if (cached != null && cached.digest().equals(cacheKey)) parsed = cached.parsed();
                 else if (name.endsWith(".java")) {
@@ -509,29 +556,30 @@ public final class RepositoryMapService {
                     parsed =
                         parse(
                             compiler,
-                            manager,
+                            javaFiles.get(compiler),
                             path,
                             StandardCharsets.UTF_8
                                 .newDecoder()
                                 .decode(ByteBuffer.wrap(bytes))
                                 .toString());
+                } else if (nativeTypeScript) {
+                  var result = parseTypeScript(typeScriptIndex, name, bytes, boundary);
+                  result.warnings().forEach(warning -> warnings.add(warning.message()));
+                  parsed = fromStructuralIndex(result.parsed());
                 } else {
-                  var result =
-                      HeuristicSourceIndex.parse(
-                          name,
-                          StandardCharsets.UTF_8
-                              .newDecoder()
-                              .decode(ByteBuffer.wrap(bytes))
-                              .toString(),
-                          boundaries.forPath(name));
                   parsed =
-                      new Parsed(
-                          result.packageName(),
-                          result.status(),
-                          result.symbols(),
-                          result.imports());
+                      fromStructuralIndex(
+                          HeuristicSourceIndex.parse(
+                              name,
+                              StandardCharsets.UTF_8
+                                  .newDecoder()
+                                  .decode(ByteBuffer.wrap(bytes))
+                                  .toString(),
+                              boundary));
                 }
-                next.put(name, new Cached(cacheKey, parsed));
+                if (!typeScript || parsed.status().equals("HEURISTIC")) {
+                  next.put(name, new Cached(cacheKey, parsed));
+                }
               }
             }
           } catch (IOException error) {
@@ -581,7 +629,15 @@ public final class RepositoryMapService {
         hash(
             (boundaries.values()
                     + files.stream()
-                        .map(f -> f.path() + ":" + f.sha256() + ":" + f.status())
+                        .map(f ->
+                            f.path()
+                                + ":"
+                                + f.sha256()
+                                + ":"
+                                + f.status()
+                                + (isTypeScript(f.path())
+                                    ? ":" + typeScriptParserMode.cacheVersion()
+                                    : ""))
                         .reduce("", (a, b) -> a + "\n" + b))
                 .getBytes(StandardCharsets.UTF_8));
     String filter = Objects.toString(query, "").toLowerCase(Locale.ROOT);
@@ -615,6 +671,24 @@ public final class RepositoryMapService {
         selected,
         relations,
         summary(files, allRelations, !warnings.isEmpty()));
+  }
+
+  private static TreeSitterTypeScriptIndex.Result parseTypeScript(
+      TreeSitterTypeScriptIndex index,
+      String path,
+      byte[] source,
+      HeuristicSourceIndex.Boundary boundary) {
+    try {
+      StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(source));
+    } catch (CharacterCodingException invalid) {
+      return TreeSitterTypeScriptIndex.empty(
+          "UNREADABLE", TreeSitterTypeScriptIndex.Warning.INVALID_UTF8);
+    }
+    return index.parse(path, source, boundary);
+  }
+
+  private static Parsed fromStructuralIndex(HeuristicSourceIndex.Parsed parsed) {
+    return new Parsed(parsed.packageName(), parsed.status(), parsed.symbols(), parsed.imports());
   }
 
   /**

@@ -15,13 +15,119 @@ import static org.mockito.Mockito.when;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.env.MapPropertySource;
 
 /** 補助エージェントツール一覧の結果と状態の契約を検証するテスト。 */
 @org.junit.jupiter.api.Tag("integration")
 class SubAgentToolsTest {
+  @Test
+  void repositoryMapCallbackUsesLegacyWhenParserModeIsOmitted() throws Exception {
+    writeTypeScriptFixture();
+    var catalog =
+        new SubAgentToolCatalog(
+            mock(dev.mikoto2000.rei.search.SearchTools.class),
+            mock(dev.mikoto2000.rei.websearch.WebSearchTools.class));
+
+    assertThat(repositoryMapCallbackResult(catalog))
+        .contains("app.ts", "HEURISTIC", "app.shared")
+        .doesNotContain("app.nativeArrow");
+  }
+
+  @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
+  void repositoryMapCallbackUsesTheBackendTypeScriptPolicy() throws Exception {
+    writeTypeScriptFixture();
+    try (var context = startCatalog("legacy")) {
+      var catalog = context.getBean(SubAgentToolCatalog.class);
+      assertThat(repositoryMapCallbackResult(catalog))
+          .contains("app.ts", "app.shared")
+          .doesNotContain("app.nativeArrow");
+      assertThat(changeTestImpactCallbackResult(catalog)).contains("verify.spec.ts");
+    }
+    try (var context = startCatalog("tree-sitter-ng")) {
+      var catalog = context.getBean(SubAgentToolCatalog.class);
+      assertThat(repositoryMapCallbackResult(catalog)).contains("app.ts", "app.nativeArrow");
+      assertThat(changeTestImpactCallbackResult(catalog)).contains("verify.spec.ts");
+    }
+  }
+
+  private static AnnotationConfigApplicationContext startCatalog(String parser) {
+    var context = new AnnotationConfigApplicationContext();
+    context
+        .getEnvironment()
+        .getPropertySources()
+        .addFirst(
+            new MapPropertySource(
+                "parser-mode", Map.of("rei.repository-map.typescript-parser", parser)));
+    context.register(dev.mikoto2000.rei.core.RepositoryMapService.class, SubAgentToolCatalog.class);
+    context.registerBean(
+        dev.mikoto2000.rei.search.SearchTools.class,
+        () -> mock(dev.mikoto2000.rei.search.SearchTools.class));
+    context.registerBean(
+        dev.mikoto2000.rei.websearch.WebSearchTools.class,
+        () -> mock(dev.mikoto2000.rei.websearch.WebSearchTools.class));
+    context.registerBean(
+        dev.mikoto2000.rei.httpapi.HttpApiTools.class,
+        () -> mock(dev.mikoto2000.rei.httpapi.HttpApiTools.class));
+    context.registerBean(
+        dev.mikoto2000.rei.review.ReviewCoverageLedger.class,
+        () -> mock(dev.mikoto2000.rei.review.ReviewCoverageLedger.class));
+    context.registerBean(
+        dev.mikoto2000.rei.core.contextbudget.RawToolResultStore.class,
+        () -> mock(dev.mikoto2000.rei.core.contextbudget.RawToolResultStore.class));
+    context.registerBean(
+        dev.mikoto2000.rei.core.contextbudget.TokenEstimator.class,
+        dev.mikoto2000.rei.core.contextbudget.TokenEstimator::tokenizerAware);
+    context.registerBean(dev.mikoto2000.rei.core.contextbudget.ToolResultDeliveryProperties.class);
+    context.refresh();
+    return context;
+  }
+
+  private void writeTypeScriptFixture() throws Exception {
+    var init =
+        new ProcessBuilder("git", "init", "--quiet", "--template=", directory.toString()).start();
+    assertThat(init.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+    assertThat(init.exitValue()).isZero();
+    Files.writeString(
+        directory.resolve("app.ts"),
+        "export function shared() {}\nexport const nativeArrow =\n  () => 42;\n");
+    Files.writeString(directory.resolve("verify.spec.ts"), "import './app.js';\n");
+  }
+
+  private String repositoryMapCallbackResult(SubAgentToolCatalog catalog) {
+    return callFileTool(catalog, "repositoryMap", "{\"limit\":20}");
+  }
+
+  private String changeTestImpactCallbackResult(SubAgentToolCatalog catalog) {
+    return callFileTool(
+        catalog, "changeTestImpact", "{\"changedFiles\":[\"app.ts\"],\"limit\":20}");
+  }
+
+  private String callFileTool(SubAgentToolCatalog catalog, String name, String input) {
+    var run =
+        new dev.mikoto2000.rei.core.chat.AgentRunContext(
+            "fixture-run",
+            "fixture-conversation",
+            directory,
+            "fixture-project",
+            dev.mikoto2000.rei.core.chat.AgentRunContext.RequestSource.WEB,
+            dev.mikoto2000.rei.core.chat.AgentRunContext.Mode.CONVERSATION);
+    try (var ignored = dev.mikoto2000.rei.core.chat.AgentRunScope.open(run)) {
+      var callback =
+          catalog.createTools().stream()
+              .filter(candidate -> candidate.getToolDefinition().name().equals(name))
+              .findFirst()
+              .orElseThrow();
+      return callback.call(input);
+    }
+  }
+
   /** 自動委譲データ形式について、旧形式を保持することを確認する。 */
   @Test
   void automaticDelegationSchemaPreservesLegacyAndAddsExplicitDestination() {

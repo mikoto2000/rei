@@ -543,9 +543,37 @@ Reflectionのlesson候補管理は `REI_REFLECTION_LESSONS_ENABLED`（既定fals
 既存delivery enabled/Project allowlist/Policyも必要。Slackの送信先とsecretは管理者設定だけで指定する。
 receipt・rate limit・UNKNOWN・retryとfixture設定は [Slack通知](slack-notification-provider.md) を参照。
 
-Repository Map/ImpactはJava ASTに加えTS/JS/Rust/Go/Pythonのbounded heuristic候補を返す。
-新しいenable flagは不要。`rei.repository-map.persistent-index-enabled`（既定false）はJava metadataのみ永続化する。
-解析方式・不完全性・build境界・制限は [多言語Map](multilanguage-repository-map.md) を参照。
+### Repository Map / Change/Test Impact
+
+Repository Map と Change Test Impact の TypeScript 索引は、未設定時は従来の `legacy` を使う。
+`legacy` では Tree-sitter のネイティブライブラリはロードされない。
+
+新方式を試すには `/config path` で外部 `application.yaml` の場所を確認し、既存の `rei:` に
+次の設定を加える。
+
+```yaml
+rei:
+  repository-map:
+    typescript-parser: tree-sitter-ng
+```
+
+同じ配布物の Backend を停止して再起動すると、両ツールで末尾が `.ts` のファイル
+（大文字小文字を区別せず `.d.ts` も含む）に新方式が適用される。`.tsx` や JavaScript などは従来の方式を使う。
+従来方式に戻すにはキーを削除するか `legacy` を明示し、Backend を再起動する。
+CLI や GUI の再接続だけでは反映されない。
+環境変数で有効にする場合は `REI_REPOSITORY_MAP_TYPESCRIPT_PARSER=tree-sitter-ng` を Backend の
+起動環境に設定する。既定に戻す際は、この環境変数も解除する。
+指定できる値は `legacy` と `tree-sitter-ng` で、ほかの値は起動時にエラーになる。
+Tree-sitter 版 V1 の動作保証対象は Windows x64。ARM64 では `tree-sitter-ng` の明示設定を
+ネイティブライブラリのロード前に起動エラーとして扱い、設定を削除するか `legacy` を選んで
+Backend を再起動するよう案内する。環境変数による新方式の指定も解除する。ARM64 で従来方式を
+使う場合は、設定なしまたは `legacy` で起動する。
+新方式の解析失敗は途中結果の警告として返される。従来方式への自動切り替えは行わない。
+
+`rei.repository-map.persistent-index-enabled`（既定false）は Java のメタデータを永続化する。
+解析結果・警告・走査上限は [多言語Map](multilanguage-repository-map.md) を参照。
+
+### その他の設定
 version/schema、AND/OR/NOT/型比較/MATCH、UNKNOWNと各上限は[Declarative predicates](declarative-predicates.md)を参照。
 
 `rei.task-manager.enabled=true`（既定false）で認証済みHTTP/Nativeの横断Task一覧・個別操作を

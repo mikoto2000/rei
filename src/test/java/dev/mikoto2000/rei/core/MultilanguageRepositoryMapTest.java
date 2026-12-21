@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Multilanguage保存と検索の窓口対応表の結果と状態の契約を検証するテスト。 */
@@ -32,6 +33,13 @@ class MultilanguageRepositoryMapTest {
   /** 検証で使用するサービスを、指定された条件に合わせて用意する。 */
   RepositoryMapService service() {
     return new RepositoryMapService(directory -> List.copyOf(paths));
+  }
+
+  RepositoryMapService treeSitterService() {
+    return new RepositoryMapService(
+        directory -> List.copyOf(paths),
+        javax.tools.ToolProvider.getSystemJavaCompiler(),
+        TypeScriptParserMode.TREE_SITTER_NG);
   }
 
   /** {@code item} の条件を再現するための補助情報を返す。 */
@@ -94,6 +102,195 @@ class MultilanguageRepositoryMapTest {
             .anyMatch(value -> value.contains("heuristic") && value.contains("resolver")));
     assertEquals(4, view.summary().heuristicFiles());
     assertEquals(0, view.summary().parsedJavaFiles());
+  }
+
+  @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
+  void typescriptMultilineDeclarationsFeedTheRepositoryMapAndReverseImpact() throws Exception {
+    file("src/dep.ts", "export function dep() {}\n");
+    file(
+        "src/app.ts",
+        """
+        import {
+          dep
+        } from './dep.js';
+        export const app =
+          () => dep();
+        """);
+    file("tests/app.spec.ts", "import { app } from '../src/app';\n");
+    var service = treeSitterService();
+    var view = service.map(root, "", 100);
+    var app = item(view, "src/app.ts");
+    assertEquals(
+        List.of(new RepositoryMapService.Symbol("src.app.app", "FUNCTION", 4, false)),
+        app.symbols());
+    assertEquals(List.of("./dep.js"), app.imports());
+    edge(view, "src/app.ts", "src/dep.ts");
+    var impact = new ChangeTestImpactService(service).analyze(root, List.of("src/dep.ts"), 100);
+    assertTrue(
+        impact.candidates().stream()
+            .anyMatch(candidate ->
+                candidate.path().equals("tests/app.spec.ts")
+                    && candidate.testCandidate()
+                    && candidate.distance() == 2));
+  }
+
+  @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
+  void typescriptKeepsScopedDeclarationsAndParenthesizedArrowInitializers() throws Exception {
+    file(
+        "src/scoped.ts",
+        """
+        namespace Outer {
+          export interface Data {
+            get(): number;
+          }
+          namespace Inner {
+            export function create() {}
+          }
+        }
+        declare module 'synthetic-module' {
+          interface Ambient {}
+          function read(): void;
+        }
+        export const wrapped = (/* keep */ ((value: number) => value));
+        direct = (() => 1);
+        const invoked = (() => 1)();
+        const sequence = (0, () => 1);
+        function host() {
+          function local() {}
+        }
+        """);
+    var parsed = item(treeSitterService().map(root, "", 100), "src/scoped.ts");
+    assertEquals("HEURISTIC", parsed.status());
+    assertEquals(
+        List.of(
+            new RepositoryMapService.Symbol("src.scoped.Data", "INTERFACE", 2, false),
+            new RepositoryMapService.Symbol("src.scoped.Data.get", "METHOD", 3, false),
+            new RepositoryMapService.Symbol("src.scoped.create", "FUNCTION", 6, false),
+            new RepositoryMapService.Symbol("src.scoped.Ambient", "INTERFACE", 10, false),
+            new RepositoryMapService.Symbol("src.scoped.read", "FUNCTION", 11, false),
+            new RepositoryMapService.Symbol("src.scoped.wrapped", "FUNCTION", 13, false),
+            new RepositoryMapService.Symbol("src.scoped.direct", "FUNCTION", 14, false),
+            new RepositoryMapService.Symbol("src.scoped.host", "FUNCTION", 17, false)),
+        parsed.symbols());
+  }
+
+  @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
+  void typescriptDecodesLiteralEscapesBeforeResolutionAndRedaction() throws Exception {
+    file("src/dep.ts", "export const dep = 1;");
+    file("src/other.ts", "export const other = 1;");
+    file(
+        "src/app.ts",
+        """
+        import '.\\/dep';
+        export { other } from '.\\x2foth\\u0065r';
+        require('.\\u{2f}joined\\
+        Path');
+        import('https:\\/\\/synthetic.invalid/with space\\x3fmasked-query');
+        require('https://synthetic-user\\u0040synthetic.invalid/with space');
+        import './synthetic\\u0000control';
+        """);
+    file("tests/app.spec.ts", "import '../src/app';");
+    var maps = treeSitterService();
+    var view = maps.map(root, "", 100);
+    var app = item(view, "src/app.ts");
+    assertEquals("HEURISTIC", app.status());
+    assertEquals(
+        List.of("./dep", "./other", "./joinedPath", "IMPORT_METADATA_REDACTED"), app.imports());
+    edge(view, "src/app.ts", "src/dep.ts");
+    edge(view, "src/app.ts", "src/other.ts");
+    var impact = new ChangeTestImpactService(maps).analyze(root, List.of("src/dep.ts"), 100);
+    assertTrue(
+        impact.candidates().stream()
+            .anyMatch(candidate ->
+                candidate.path().equals("tests/app.spec.ts")
+                    && candidate.testCandidate()
+                    && candidate.distance() == 2));
+  }
+
+  @Test
+  void unconfiguredMapsRetainTheLegacyTypeScriptIndex() throws Exception {
+    file("src/feature.ts", "export const newArrow =\n  () => 42;\n");
+    assertTrue(item(service().map(root, "", 100), "src/feature.ts").symbols().isEmpty());
+  }
+
+  @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
+  void parserModeSeparatesVersionsAndKeepsOtherExtensionsOnTheirExistingPath() throws Exception {
+    String multiline = "export const newArrow =\n  () => 42;\n";
+    file("src/feature.ts", multiline);
+    file("src/definition.d.ts", "export declare function declared(): void;\n");
+    file("src/capital.TS", multiline);
+    var unaffected =
+        List.of("tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "java", "rs", "go", "py");
+    for (String extension : unaffected) file("other/item." + extension, multiline);
+
+    var nativeMaps = treeSitterService();
+    var legacyMaps =
+        new RepositoryMapService(
+            directory -> List.copyOf(paths),
+            javax.tools.ToolProvider.getSystemJavaCompiler(),
+            TypeScriptParserMode.LEGACY);
+    var nativeView = nativeMaps.map(root, "", 100);
+    var legacyView = legacyMaps.map(root, "", 100);
+    assertNotEquals(nativeView.version(), legacyView.version());
+    assertEquals(nativeView.version(), nativeMaps.snapshot(root).version());
+    assertEquals(legacyView.version(), legacyMaps.snapshot(root).version());
+    assertEquals(
+        "src.feature.newArrow", item(nativeView, "src/feature.ts").symbols().getFirst().name());
+    assertEquals(
+        "src.capital.newArrow", item(nativeView, "src/capital.TS").symbols().getFirst().name());
+    assertEquals(
+        "src.definition.d.declared",
+        item(nativeView, "src/definition.d.ts").symbols().getFirst().name());
+    assertTrue(item(legacyView, "src/feature.ts").symbols().isEmpty());
+    for (String extension : unaffected) {
+      assertEquals(
+          item(legacyView, "other/item." + extension), item(nativeView, "other/item." + extension));
+    }
+  }
+
+  @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
+  void typescriptOmitsBrokenUnitsComputedImportsAndSecretsAndKeepsValidUnicodeMetadata()
+      throws Exception {
+    file(
+        "src/app.ts",
+        """
+        export const broken = ;
+        // function invented() {}
+        const text = "require('synthetic-comment')";
+        import('./ghost' + text);
+        require('./extra', 1);
+        export { dep } from './dep';
+        require(/* literal */ './dep');
+        import('./late');
+        import imported = require('./assignment');
+        import 'https://synthetic.invalid/with space?synthetic-token';
+        export function 日本語(): void {}
+        """);
+    file("src/dep.ts", "export const dep = 1;");
+    Files.write(root.resolve("binary.ts"), new byte[] {(byte) 0xc3});
+    paths.add("binary.ts");
+    var maps = treeSitterService();
+    var view = maps.map(root, "", 100);
+    var app = item(view, "src/app.ts");
+    assertEquals("LEXICAL_ERROR", app.status());
+    assertEquals(
+        List.of(new RepositoryMapService.Symbol("src.app.日本語", "FUNCTION", 11, false)),
+        app.symbols());
+    assertEquals(
+        List.of("./dep", "./late", "./assignment", "IMPORT_METADATA_REDACTED"), app.imports());
+    edge(view, "src/app.ts", "src/dep.ts");
+    assertEquals("UNREADABLE", item(view, "binary.ts").status());
+    assertTrue(view.partial());
+    assertTrue(view.warnings().stream().anyMatch(warning -> warning.contains("invalid UTF-8")));
+    assertTrue(view.warnings().stream().anyMatch(warning -> warning.contains("syntax errors")));
+    var impact = new ChangeTestImpactService(maps).analyze(root, List.of("src/dep.ts"), 20);
+    assertTrue(impact.warnings().containsAll(view.warnings()));
+    assertTrue(impact.partial());
   }
 
   /** グループ一覧機能単位一覧種別一覧を利用することを確認する。 */
@@ -205,6 +402,19 @@ class MultilanguageRepositoryMapTest {
     var before = view.version();
     Files.writeString(root.resolve("normal.js"), "export function changed() {}\n");
     assertNotEquals(before, service().map(root, "", 100).version());
+  }
+
+  @Test
+  @DisabledIfSystemProperty(named = "os.arch", matches = "(?i)aarch64|arm64")
+  void treeSitterPreservesCompletedDeclarationsBeforeAnUnterminatedTemplate() throws Exception {
+    file(
+        "template.ts",
+        "export function real() {}\nconst text = `unterminated\nexport class Invented {}\n");
+    var parsed = item(treeSitterService().map(root, "", 100), "template.ts");
+    assertEquals("LEXICAL_ERROR", parsed.status());
+    assertEquals(
+        List.of(new RepositoryMapService.Symbol("template.real", "FUNCTION", 1, false)),
+        parsed.symbols());
   }
 
   /** 共通の実行基盤で、異常条件を所定の失敗として扱い、結果を呼び出し元へ伝えることを確認する。 */

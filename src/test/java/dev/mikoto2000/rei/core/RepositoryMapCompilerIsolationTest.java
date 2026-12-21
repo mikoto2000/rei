@@ -3,6 +3,7 @@ package dev.mikoto2000.rei.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.Plugin;
@@ -13,12 +14,28 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /** 保存と検索の窓口対応表コンパイラー作業の分離の結果と状態の契約を検証するテスト。 */
 @org.junit.jupiter.api.Tag("integration")
 class RepositoryMapCompilerIsolationTest {
   /** 保存や復元を既存データから独立して検証するための一時ディレクトリ。 */
   @TempDir Path root;
+
+  @ParameterizedTest
+  @EnumSource(TypeScriptParserMode.class)
+  void typeScriptScanDoesNotOpenAJavaFileManager(TypeScriptParserMode mode) throws Exception {
+    assumeFalse(
+        mode == TypeScriptParserMode.TREE_SITTER_NG
+            && System.getProperty("os.arch", "").matches("(?i)aarch64|arm64"));
+    Files.writeString(root.resolve("app.ts"), "export function listen() {}");
+    var compiler = org.mockito.Mockito.mock(javax.tools.JavaCompiler.class);
+    var maps = new RepositoryMapService(path -> List.of("app.ts"), compiler, mode);
+    var view = maps.map(root, "", 10);
+    assertEquals("HEURISTIC", view.items().getFirst().status());
+    org.mockito.Mockito.verifyNoInteractions(compiler);
+  }
 
   /** 検証に使う開始。 */
   private static final String STARTED = "rei.test.repository-map.plugin-started";
