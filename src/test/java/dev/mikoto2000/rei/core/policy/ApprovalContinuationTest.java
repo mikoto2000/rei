@@ -1,6 +1,7 @@
 package dev.mikoto2000.rei.core.policy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,6 +37,8 @@ import dev.mikoto2000.rei.core.stagnation.StagnationChatModel;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
 import dev.mikoto2000.rei.llm.OutputLimitRunBudget;
+import dev.mikoto2000.rei.modelmessage.HistoricalConversationQuote;
+import dev.mikoto2000.rei.modeloptions.WorkContextInput;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -55,6 +58,8 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -339,13 +344,29 @@ class ApprovalContinuationTest {
     assertEquals("PENDING", approvals.get(owner.projectId(), approval.id()).status());
   }
 
+  private enum WorkChange {
+    NONE("", ""),
+    ADDED("", "CHANGED WORK CONTEXT"),
+    SAME("APPROVED WORK CONTEXT", "APPROVED WORK CONTEXT"),
+    REPLACED("APPROVED WORK CONTEXT", "CHANGED WORK CONTEXT"),
+    REMOVED("APPROVED WORK CONTEXT", "");
+
+    private final String approved;
+    private final String current;
+
+    WorkChange(String approved, String current) {
+      this.approved = approved;
+      this.current = current;
+    }
+  }
+
   static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments>
       approvedInputVariants() {
     return Arrays.stream(dev.mikoto2000.rei.llm.LlmApiType.values())
         .flatMap(api ->
             java.util.stream.Stream.of(false, true)
                 .flatMap(assembled ->
-                    java.util.stream.Stream.of(false, true)
+                    Arrays.stream(WorkChange.values())
                         .map(changed ->
                             org.junit.jupiter.params.provider.Arguments.of(
                                 api, assembled, changed))));
@@ -354,7 +375,8 @@ class ApprovalContinuationTest {
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.MethodSource("approvedInputVariants")
   void resumedApprovedInputKeepsItsReviewedGuidance(
-      dev.mikoto2000.rei.llm.LlmApiType api, boolean assembled, boolean changedContext) {
+      dev.mikoto2000.rei.llm.LlmApiType api, boolean assembled, WorkChange work) {
+    boolean changedContext = !work.approved.equals(work.current);
     var pin =
         new dev.mikoto2000.rei.llm.RunLlmConnection(
             "local",
@@ -474,14 +496,26 @@ class ApprovalContinuationTest {
           }
         };
     var loop = new StagnationChatModel(model, assembled ? assembler : null);
-    assertThrows(
-        RunWaitingException.class,
-        () ->
-            loop.stream(new Prompt("PRIVATE REVIEW FIXTURE", initial.modelOptions())).blockLast());
+    var request = new UserMessage("PRIVATE REVIEW FIXTURE");
+    var approvedWarning =
+        SystemMessage.builder()
+            .text("approved history warning")
+            .metadata(Map.of("rei.historyGeneration", "approved-generation"))
+            .build();
+    var approvedQuote =
+        HistoricalConversationQuote.create("turn:12:user", "user", "", "approved evidence");
+    var initialPrompt =
+        WorkContextInput.observed(
+            new Prompt(List.of(approvedWarning, approvedQuote, request), initial.modelOptions()),
+            owner,
+            work.approved);
+    assertThrows(RunWaitingException.class, () -> loop.stream(initialPrompt).blockLast());
     assertEquals(0, calls.get());
     var approval = approvals.list(owner.projectId()).getFirst();
     var entry = store.find(approval.id()).orElseThrow();
     var expected = store.saved(entry).messages();
+    var originalMessages = expected;
+    var toolDefinitions = store.document(entry).inference().tools();
     assertTrue(
         expected.stream()
             .anyMatch(
@@ -500,18 +534,18 @@ class ApprovalContinuationTest {
         payloads.newExchange(owner));
     resumed.setModelOptions(options.mutate().toolContext(null).toolContext(resumedContext).build());
     var finalExecution = resumed;
-    var currentInput =
-        changedContext
-            ? List.<org.springframework.ai.chat.messages.Message>of(
-                org.springframework.ai.chat.messages.SystemMessage.builder()
-                    .text("CHANGED WORK CONTEXT")
-                    .metadata(Map.of("rei.workContext", true))
-                    .build(),
-                new UserMessage("PRIVATE REVIEW FIXTURE"))
-            : List.<org.springframework.ai.chat.messages.Message>of(
-                new UserMessage("PRIVATE REVIEW FIXTURE"));
+    List<Message> currentInput =
+        List.of(
+            SystemMessage.builder()
+                .text("unapproved working state")
+                .metadata(Map.of("rei.workingSet", true))
+                .build(),
+            HistoricalConversationQuote.create("turn:20:user", "user", "", "unapproved evidence"),
+            request);
     if (changedContext) {
-      var changedPrompt = new Prompt(currentInput, resumed.modelOptions());
+      var changedPrompt =
+          WorkContextInput.observed(
+              new Prompt(currentInput, resumed.modelOptions()), owner, work.current);
       assertThrows(RunWaitingException.class, () -> loop.stream(changedPrompt).blockLast());
       assertEquals(0, calls.get());
       var replacement = approvals.list(owner.projectId()).getFirst();
@@ -522,8 +556,14 @@ class ApprovalContinuationTest {
           store.document(entry).inference().contentFingerprint(),
           store.document(replacementEntry).inference().contentFingerprint());
       expected = store.saved(replacementEntry).messages();
-      assertTrue(
-          expected.stream().anyMatch(message -> "CHANGED WORK CONTEXT".equals(message.getText())));
+      assertEquals(toolDefinitions, store.document(replacementEntry).inference().tools());
+      assertEquals(
+          work.current.isEmpty() ? List.of() : List.of(work.current),
+          expected.stream()
+              .filter(message -> Boolean.TRUE.equals(message.getMetadata().get("rei.workContext")))
+              .map(Message::getText)
+              .toList());
+      assertEquals(nonWorkInput(originalMessages), nonWorkInput(expected));
       service.decide(owner.projectId(), replacement.id(), true, true);
       assertTrue(store.claim(replacement.id()));
       assertTrue(registry.transition(owner.runId(), RunStatus.RUNNING, null));
@@ -539,9 +579,17 @@ class ApprovalContinuationTest {
           options.mutate().toolContext(null).toolContext(updatedContext).build());
       approval = replacement;
     }
-    var finalPrompt = new Prompt(currentInput, finalExecution.modelOptions());
+    var finalPrompt =
+        WorkContextInput.observed(
+            new Prompt(currentInput, finalExecution.modelOptions()), owner, work.current);
     org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> loop.stream(finalPrompt).blockLast());
     assertEquals(1, calls.get());
+    assertEquals(
+        toolDefinitions.stream().map(ApprovalContinuationStore.InferenceTool::name).toList(),
+        ((ToolCallingChatOptions) sent.get().getOptions())
+            .getToolCallbacks().stream()
+                .map(callback -> callback.getToolDefinition().name())
+                .toList());
     assertEquals(
         changedContext ? 2 : 1,
         org.springframework.jdbc.core.simple.JdbcClient.create(source)
@@ -552,11 +600,24 @@ class ApprovalContinuationTest {
     assertTrue(approvals.list(owner.projectId()).isEmpty());
     assertEquals("CONSUMED", approvals.get(owner.projectId(), approval.id()).status());
     assertEquals(1, finalExecution.budgetSnapshot().llmCalls());
+    assertFalse(
+        ((ToolCallingChatOptions) sent.get().getOptions())
+            .getToolContext()
+            .containsKey(WorkContextInput.class.getName()));
     var codec = new dev.mikoto2000.rei.modelmessage.ModelMessageCodec();
     assertEquals(expected.size(), sent.get().getInstructions().size());
     for (int i = 0; i < expected.size(); i++)
       org.junit.jupiter.api.Assertions.assertArrayEquals(
           codec.encode(expected.get(i)), codec.encode(sent.get().getInstructions().get(i)));
+  }
+
+  private static List<String> nonWorkInput(List<Message> messages) {
+    var codec = new dev.mikoto2000.rei.modelmessage.ModelMessageCodec();
+    return messages.stream()
+        .filter(message -> !Boolean.TRUE.equals(message.getMetadata().get("rei.workContext")))
+        .map(codec::encode)
+        .map(java.util.Base64.getEncoder()::encodeToString)
+        .toList();
   }
 
   @org.junit.jupiter.params.ParameterizedTest

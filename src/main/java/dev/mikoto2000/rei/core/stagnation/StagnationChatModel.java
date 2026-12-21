@@ -788,13 +788,19 @@ public final class StagnationChatModel implements ChatModel {
     boolean recentHistory =
         dev.mikoto2000.rei.core.contextbudget.ContextAssembler.usesRecentHistory(toolContext);
     var instructions = new ArrayList<Message>();
-    if (resumed.isEmpty()) instructions.addAll(prompt.getInstructions());
-    else {
+    if (resumed.isEmpty()) {
+      if (pendingInference)
+        throw new IllegalStateException("Approved inference input is unavailable");
+      instructions.addAll(prompt.getInstructions());
+    } else {
       if (!fullInput)
         prompt.getInstructions().stream()
             .filter(m -> m instanceof SystemMessage)
             .forEach(instructions::add);
-      instructions.addAll(resumed);
+      instructions.addAll(
+          pendingInference
+              ? dev.mikoto2000.rei.modeloptions.WorkContextInput.forApproval(prompt, owner, resumed)
+              : resumed);
       if (fullInput && !pendingInference)
         for (var current : prompt.getInstructions())
           if (dev.mikoto2000.rei.modeloptions.ModelOptions.isContextData(current)
@@ -805,6 +811,7 @@ public final class StagnationChatModel implements ChatModel {
                           && existing.getMetadata().equals(current.getMetadata())))
             instructions.add(current);
     }
+    dev.mikoto2000.rei.modeloptions.WorkContextInput.clearObservation(toolContext);
     if (!resumed.isEmpty() && !pendingInference && recentHistory)
       dev.mikoto2000.rei.core.contextbudget.ContextAssembler.refreshSavedProjection(
           instructions, prompt.getInstructions());
@@ -821,6 +828,7 @@ public final class StagnationChatModel implements ChatModel {
             pendingInference ? instructions : withoutResumeWorkReminder(instructions),
             options
                 .mutate()
+                .toolContext(null)
                 .toolContext(toolContext)
                 .toolCallbacks(dev.mikoto2000.rei.llm.StableToolDefinitions.callbacks(callbacks))
                 .build());
