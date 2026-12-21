@@ -10,8 +10,8 @@ from statistics import median
 import sys
 from zipfile import BadZipFile, ZipFile
 
-from managed_claim import (HISTORY_CELLS, HISTORY_PROFILE, HISTORY_SAMPLES, HISTORY_WARMUPS,
-                           POLL_SECONDS, SIZE_BYTES, WALL_SECONDS)
+from managed_claim import (DRIVE_FLOOR_BYTES, HISTORY_CELLS, HISTORY_PROFILE, HISTORY_SAMPLES,
+                           HISTORY_WARMUPS, POLL_SECONDS, SIZE_BYTES, WALL_SECONDS)
 from preflight import load_json, report_wave, require, span_paths
 from summarize_smoke import ADDED_ACTIONS, hex_id, integer
 
@@ -76,9 +76,12 @@ def live_metrics(call):
     wait, hold = call["spans"]
     require(wait[0] == "S.writer.wait" and hold[0] == "S.writer.hold" and wait[2] == hold[1],
             "history writer boundary differs")
-    verify, exposure, seal, commit = hold[3]
-    require([span[0] for span in (verify, exposure, seal, commit)] ==
-            ["grant.verify", "exposure.sql", "grant.seal", "S.commit"], "history span order differs")
+    children = hold[3]
+    verify, exposure, seal, commit = children
+    require([span[0] for span in children] == ["grant.verify", "exposure.sql", "grant.seal", "S.commit"],
+            "history span order differs")
+    require(all(left[2] <= right[1] for left, right in zip(children, children[1:])),
+            "history span times are out of order")
     durations = {span[0]: span[2] - span[1] for span in
                  (wait, hold, verify, exposure, seal, commit, *verify[3])}
     metrics = {metric: durations[label] for metric, label in LIVE_PARTS.items()}
@@ -135,13 +138,16 @@ def validate_run(root, *, result=None):
             and type(plan["pollSeconds"]) is float and plan["pollSeconds"] == POLL_SECONDS,
             "history plan differs")
     for key, expected in (("writerThreads", 1), ("warmups", HISTORY_WARMUPS), ("samples", HISTORY_SAMPLES),
-                          ("deadlineSeconds", WALL_SECONDS), ("scratchBytesLimitAtPoll", SIZE_BYTES)):
+                          ("deadlineSeconds", WALL_SECONDS), ("scratchBytesLimitAtPoll", SIZE_BYTES),
+                          ("driveFloorBytes", DRIVE_FLOOR_BYTES)):
         integer(plan[key], expected, expected, key)
     capacity = [load_json(row) for row in original["capacity.jsonl"].splitlines()]
     require(1 <= len(capacity) <= int(WALL_SECONDS / POLL_SECONDS) + 2, "invalid capacity inventory")
     elapsed = [row["elapsedSeconds"] for row in capacity]
     require(all(type(value) in (int, float) and 0 <= value < WALL_SECONDS for value in elapsed)
             and elapsed == sorted(elapsed), "invalid capacity time")
+    require(all(type(row["filesystemFreeBytes"]) is int and row["filesystemFreeBytes"] >= DRIVE_FLOOR_BYTES
+                for row in capacity), "free-space observation violates drive floor")
     peak = max(integer(row["observedFileBytes"], 0, SIZE_BYTES - 1, "capacity bytes") for row in capacity)
     require(peak == integer(result["peakObservedFileBytes"], 0, SIZE_BYTES - 1, "peak bytes"),
             "capacity observations disagree")
@@ -159,6 +165,11 @@ def validate_run(root, *, result=None):
         check_state(archive[-1 - len(NAMES) + offset]["data"], state(name, ROUNDS))
     integer(archive[-1]["data"]["calls"], len(order), len(order), "completed calls")
     wave = load_json(original["history-wave.json"])
+    wave_start, wave_end = wave["wall_ns"]
+    integer(wave_start, 0, 0, "history wave origin")
+    integer(wave_end, 1, MAX_NS, "history wave deadline")
+    # The JVM's relative wave starts after the supervisor launches it.
+    require(wave_end <= elapsed[-1] * 10**9, "history wave ends after final process observation")
     wave_summary = report_wave(wave)
     require(wave["mode"] == "detailed" and set(wave["lanes"]) == {"writer"}
             and wave_summary["checked_responses"]["n"] == len(order)

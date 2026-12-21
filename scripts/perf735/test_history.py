@@ -60,9 +60,11 @@ def fixture(root):
                 sequence=list(history.NAMES), conditions=manager.HISTORY_CELLS,
                 pollSeconds=manager.POLL_SECONDS, writerThreads=1,
                 warmups=history.HISTORY_WARMUPS, samples=history.HISTORY_SAMPLES,
-                deadlineSeconds=manager.WALL_SECONDS, scratchBytesLimitAtPoll=manager.SIZE_BYTES)
+                deadlineSeconds=manager.WALL_SECONDS, scratchBytesLimitAtPoll=manager.SIZE_BYTES,
+                driveFloorBytes=manager.DRIVE_FLOOR_BYTES)
     emit(root / "plan.json", plan)
-    emit(root / "capacity.jsonl", dict(elapsedSeconds=1.25, observedFileBytes=5000))
+    emit(root / "capacity.jsonl", dict(elapsedSeconds=1.25, observedFileBytes=5000,
+                                       filesystemFreeBytes=manager.DRIVE_FLOOR_BYTES))
     wave = dict(mode="detailed", wall_ns=[0, 200*len(calls)], lanes=dict(writer=entries), calls=calls)
     result = dict(state="unresolved", jvmReturnCode=0, cutoff=None, peakObservedFileBytes=5000)
     return events, wave, result
@@ -129,6 +131,54 @@ class HistoryTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     history.validate_run(root, result=result)
                 emit(root / "result.json", result)
+                proc = subprocess.run([sys.executable, "-B", str(HERE / "summarize_history.py"),
+                                       "run", str(root)], capture_output=True, text=True)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(proc.stdout, "")
+
+    def test_checked_evidence_rejects_capacity_deadline_and_chronology_conflicts(self):
+        cases = {
+            "plan-drive-floor": "invalid driveFloorBytes",
+            "free-below-floor": "violates drive floor",
+            "wave-over-deadline": "invalid history wave deadline",
+            "wave-after-exit": "ends after final process observation",
+            "swapped-span-times": "span times are out of order",
+        }
+        for failure, message in cases.items():
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                events, wave, result = fixture(root)
+                write(root, events, wave)
+                summary = history.validate_run(root, result=result)
+                result.update(state="checked", arms={"history": summary})
+                emit(root / "result.json", result)
+
+                if failure == "plan-drive-floor":
+                    path = root / "plan.json"
+                    plan = json.loads(path.read_text(encoding="utf-8"))
+                    plan["driveFloorBytes"] -= 1
+                    emit(path, plan)
+                elif failure == "free-below-floor":
+                    path = root / "capacity.jsonl"
+                    final = path.read_text(encoding="utf-8")
+                    # The final observation remains valid so checking only that row would pass.
+                    emit(path, dict(elapsedSeconds=0.5, observedFileBytes=4999,
+                                    filesystemFreeBytes=manager.DRIVE_FLOOR_BYTES - 1))
+                    with path.open("a", encoding="utf-8") as output:
+                        output.write(final)
+                elif failure == "wave-over-deadline":
+                    wave["wall_ns"][1] = 121 * 10**9
+                elif failure == "wave-after-exit":
+                    wave["wall_ns"][1] = 1_250_000_001
+                else:
+                    _, exposure, seal, _ = wave["calls"][0]["spans"][1][3]
+                    # Keep the labels, durations, and non-overlapping intervals valid.
+                    exposure[1:3] = [51, 58]
+                    seal[1:3] = [40, 50]
+                write(root, events, wave)
+
+                with self.assertRaisesRegex(ValueError, message):
+                    history.validate_run(root)
                 proc = subprocess.run([sys.executable, "-B", str(HERE / "summarize_history.py"),
                                        "run", str(root)], capture_output=True, text=True)
                 self.assertNotEqual(proc.returncode, 0)
