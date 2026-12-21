@@ -144,21 +144,50 @@ def java_args(path, arguments):
     path.write_text("\n".join(f'"{arg}"' for arg in arguments) + "\n", encoding="utf-8", newline="\n")
 
 
-def compile_product(output, commit, maven, javac):
+def build_environment(output, javac, ambient):
+    home = (output / "home").as_posix()
+    temporary = (output / "tmp").as_posix()
+    require(all('"' not in path and "\n" not in path and "\r" not in path
+                for path in (home, temporary)), "unsupported character in build path")
+    env = {key: value for key, value in ambient.items()
+           if key.upper() in {"SYSTEMROOT", "WINDIR", "PATH", "LANG", "LC_ALL"}}
+    env.update({
+        "HOME": home, "USERPROFILE": home, "APPDATA": home, "LOCALAPPDATA": home,
+        "TMP": temporary, "TEMP": temporary, "TMPDIR": temporary,
+        "JAVA_HOME": str(javac.parent.parent),
+        "JAVA_TOOL_OPTIONS": f'-Duser.home="{home}" -Djava.io.tmpdir="{temporary}"',
+        "MAVEN_SKIP_RC": "1", "MAVEN_USER_HOME": f"{home}/.m2",
+    })
+    return env
+
+
+def maven_command(output, maven, cache):
+    build_dir = output / "product/target"
+    settings = (output / "settings.xml").as_posix()
+    return [
+        maven, "-o", "-B", "-s", settings, "-gs", settings,
+        f"-Dmaven.repo.local={(output / 'maven-repository').as_posix()}",
+        f"-Dmaven.repo.local.tail={cache.as_posix()}",
+        f"-Drei.build.directory={build_dir.as_posix()}",
+        f"-Dmdep.outputFile={(build_dir / 'classpath.txt').as_posix()}",
+        "-DskipTests", "compile", "dependency:build-classpath", "-DincludeScope=runtime",
+    ]
+
+
+def compile_product(output, commit, maven, cache, env):
     # Build the checked-out product in a fresh tree, away from any application data and prior classes.
     project = output / "product"
     project.mkdir()
     archive = subprocess.check_output(
-        ["git", "archive", "--format=tar", commit, "--", "pom.xml", ".mvn", "src/main"], cwd=REPO)
+        ["git", "archive", "--format=tar", commit, "--", "pom.xml", ".mvn/jvm.config", "src/main"],
+        cwd=REPO)
     with tarfile.open(fileobj=io.BytesIO(archive)) as source:
         source.extractall(project, filter="data")
-    env = {**os.environ, "JAVA_HOME": str(javac.parent.parent)}
+    (output / "settings.xml").write_text("<settings/>\n", encoding="utf-8")
     log = output / "maven.log"
     with log.open("xb") as stream:
-        result = subprocess.run(
-            [maven, "-o", "-B", "-DskipTests", "compile", "dependency:build-classpath",
-             "-DincludeScope=runtime", "-Dmdep.outputFile=target/classpath.txt"],
-            cwd=project, env=env, stdout=stream, stderr=subprocess.STDOUT)
+        result = subprocess.run(maven_command(output, maven, cache), cwd=project, env=env,
+                                stdout=stream, stderr=subprocess.STDOUT)
     require(result.returncode == 0, f"offline Maven compile failed: {log}")
     return project
 
@@ -176,8 +205,13 @@ def build(maven):
     javac = binary("javac")
     java = javac.with_name("java.exe" if os.name == "nt" else "java")
     require(java.is_file(), "java and javac must come from the same JDK")
+    cache = (Path.home() / ".m2/repository").resolve(strict=True)
+    require(cache.is_dir() and "," not in cache.as_posix(), "unsupported offline Maven cache path")
     output = Path(tempfile.mkdtemp(prefix="build-", dir=TARGET))
-    project = compile_product(output, commit, binary(maven), javac)
+    for name in ("home", "tmp"):
+        (output / name).mkdir()
+    env = build_environment(output, javac, os.environ)
+    project = compile_product(output, commit, binary(maven), cache, env)
     dependency_file = project / "target/classpath.txt"
     dependencies = runtime_dependencies(dependency_file)
     require(any(path.name == "sqlite-jdbc-3.54.1.0.jar" for path in dependencies),
@@ -204,7 +238,8 @@ def build(maven):
     java_args(args, ["--release", "25", "-encoding", "UTF-8", "-proc:none", "-cp", classpath,
                      "-d", classes.as_posix(), *[f.as_posix() for f in sorted(source_dir.glob("*.java"))]])
     with (output / "javac.log").open("wb") as log:
-        result = subprocess.run([javac, f"@{args}"], cwd=REPO, stdout=log, stderr=subprocess.STDOUT)
+        result = subprocess.run([javac, f"@{args}"], cwd=output, env=env,
+                                stdout=log, stderr=subprocess.STDOUT)
     require(result.returncode == 0, f"javac failed: {output / 'javac.log'}")
     require((classes / STORAGE / "ManagedClaim735.class").is_file(), "missing claim runner class")
     manifest = {

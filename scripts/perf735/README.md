@@ -28,16 +28,17 @@
 
 ```powershell
 python -B scripts/perf735/test_preflight.py
+python -B scripts/perf735/test_review_safety.py
 python -B scripts/perf735/preflight.py sample scripts/perf735/fixed-wave.json
 python -B scripts/perf735/preflight.py archive .
 python -B scripts/perf716/validate716.py docs/agent-delegation-phase1/implementation-progress/issue-716
 ```
 
-保存済みの合成原本一式を持つ場合は、`python -B scripts/perf735/summarize_smoke.py <原本ディレクトリ>` で公開用集計を標準出力に生成できる。このコマンドは状態指紋、会計、証跡差分、両 wave、容量観測を再照合する。`first-pair-summary.json` の `original_sha256` は対応する原本の照合に使える。
+保存済みの合成原本一式を持つ場合は、`python -B scripts/perf735/summarize_smoke.py <原本ディレクトリ>` で公開用集計を標準出力に生成できる。このコマンドは状態指紋、会計、証跡差分、両 wave、容量観測を再照合する。公開用出力はコミットと指紋の16進形式、既知の Windows 11 x64・JDK 25・SQLite JDBC 3.54.1.0 の環境、型と範囲が確認できた数値に限定する。原本のパス、Operation ID、任意のメタデータは転記しない。不一致は出力前に拒否する。`first-pair-summary.json` の `original_sha256` は対応する原本の照合に使える。
 
 ## 合成スモークの再現手順
 
-JDK 25 と Maven、プロジェクトのオフライン Maven キャッシュ、Python 3.12 を用意する。対象コミットをチェックアウトする。最初のコマンドは plan の表示。ビルドは対象コミットの製品ソースを新規の `target/perf735-claim/build-*` に展開し、Maven のオフライン compile と計装コピーの javac を行う。Maven を PATH に置いていない場合は `build --maven` にインストール済み実行ファイルを指定できる。生成したクラス、クラスパス、ビルドログと指紋は `target` に残る。
+JDK 25 と Maven 3.9 以降、既定 `~/.m2/repository` のオフライン依存キャッシュ、Python 3.12 を用意する。対象コミットをチェックアウトする。最初のコマンドは plan の表示。ビルドは対象コミットの製品ソースを新規の `target/perf735-claim/build-*` に展開し、Maven のオフライン compile と計装コピーの javac を行う。Maven を PATH に置いていない場合は `build --maven` にインストール済み実行ファイルを指定できる。Maven の作業・出力先、設定、JVM の home と一時領域、書込み用キャッシュをその新規ツリーに固定する。呼出し元の Maven・Java オプションや個別設定は引き継がない。既存の依存キャッシュは検索専用の tail として使う。生成したクラス、クラスパス、ビルドログと指紋は `target` に残る。 [Maven Resolver のローカルリポジトリ連結](https://maven.apache.org/resolver-1.x/apidocs/org/eclipse/aether/util/repository/ChainedLocalRepositoryManager.html)
 
 ```powershell
 python -B scripts/perf735/managed_claim.py
