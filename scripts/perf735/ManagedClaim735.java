@@ -26,24 +26,28 @@ import java.util.Map;
 import java.util.TreeMap;
 
 public final class ManagedClaim735 {
-  private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
-  private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
-  private static final Scope OWNER = new Scope("fixture-project", "fixture-session", "local-shell");
-  private static final String PAYER = "plan-" + "b".repeat(64);
-  private static final String PAYLOAD = "a".repeat(64);
+  static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
+  static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
+  static final Scope OWNER = new Scope("fixture-project", "fixture-session", "local-shell");
+  static final String PAYER = "plan-" + "b".repeat(64);
+  static final String PAYLOAD = "a".repeat(64);
   private static final String ADMISSION = "claim735";
-  private static final int CEILING = 128;
+  static final int CEILING = 128;
   private static final int EXPOSURE = 32;
 
   private record Fixture(StorageDatabase db, SqliteDelegationLedger ledger, Lease lease, String lineage) {}
   private record Snapshot(String fingerprint, Map<String, Object> state) {}
   private record Arm(Snapshot before, Snapshot after) {}
 
-  private static void require(boolean condition, String message) {
+  static void require(boolean condition, String message) {
     if (!condition) throw new IllegalStateException(message);
   }
 
-  private static Fixture seed(StorageDatabase db) {
+  record Authority(StorageDatabase db, SqliteDelegationLedger ledger, GrantBook book,
+      PlanShellActivations routes, GrantBook.Candidate draft, GrantBook.Selection selection,
+      String approval) {}
+
+  static Authority authority(StorageDatabase db) {
     var ledger = new SqliteDelegationLedger(db);
     var book = new GrantBook(db);
     var routes = new PlanShellActivations(db);
@@ -64,20 +68,46 @@ public final class ManagedClaim735 {
     ledger.confirmGrant(new StandingGrant(selection.lineage(), selection.digest(), approval, 1,
         EXPOSURE, request.deadline()), request.run(), NOW, Runnable::run);
 
-    var snapshot = new ProtectedDelegationSnapshots(db).save(OWNER, new byte[]{1, 2, 3});
-    var plan = new Plan(ADMISSION, snapshot.id(), snapshot.sha256(), snapshot.id(), "revision",
+    return new Authority(db, ledger, book, routes, draft, selection, approval);
+  }
+
+  static Lease reserve(Authority fixture, String admission, boolean standing) {
+    var ledger = fixture.ledger();
+    var selection = fixture.selection();
+    var snapshot = new ProtectedDelegationSnapshots(fixture.db()).save(OWNER, new byte[]{1, 2, 3});
+    var plan = new Plan(admission, snapshot.id(), snapshot.sha256(), snapshot.id(), "revision",
         "registration", PAYER, "model", NOW.plusSeconds(100), List.of(PAYLOAD));
     Attempt attempt = ledger.prepareProtected(OWNER, plan);
-    var activation = new PlanShellActivations.Activation(attempt.id(), ADMISSION, "agent", "profile",
-        "standing-" + attempt.id());
-    book.pin(attempt.id(), selection.lineage(), approval, ADMISSION);
-    routes.record(activation, null);
+    var activation = new PlanShellActivations.Activation(attempt.id(), admission, "agent", "profile",
+        standing ? "standing-" + attempt.id() : "manual-" + admission);
+    if (standing) fixture.book().pin(attempt.id(), selection.lineage(), fixture.approval(), admission);
+    fixture.routes().record(activation, null);
     var budget = StandaloneSubAgentBudget.forFixedPlan(1, 1, 0);
-    var run = routes.reserve(activation, 1, budget);
-    ledger.prepareGranted(OWNER, attempt.id(), attempt.digest(), selection.lineage(),
-        selection.digest(), run, run, NOW);
-    var lease = ledger.acquire(OWNER, attempt.id(), "fixture-worker", NOW, Duration.ofSeconds(5));
-    return new Fixture(db, ledger, lease, selection.lineage());
+    var run = fixture.routes().reserve(activation, 1, budget);
+    if (standing) {
+      ledger.prepareGranted(OWNER, attempt.id(), attempt.digest(), selection.lineage(),
+          selection.digest(), run, run, NOW);
+    } else {
+      ledger.approveProtected(OWNER, attempt.id(), attempt.digest(), activation.approval(), run,
+          NOW.plusSeconds(90), NOW);
+    }
+    return ledger.acquire(OWNER, attempt.id(), "fixture-worker", NOW, Duration.ofSeconds(5));
+  }
+
+  static void finish(SqliteDelegationLedger ledger, Lease lease, Operation op) {
+    require(ledger.observeTerminal(lease, op.id(), "synthetic-result", 0L, NOW),
+        "terminal evidence refused");
+    ledger.adoptProtected(lease, op.id(), "synthetic-validation", CLOCK, Runnable::run);
+    var attempt = ledger.inspect(OWNER, lease.attempt()).orElseThrow();
+    require(attempt.state() == State.COMPLETE && attempt.operations().size() == 1
+        && Long.valueOf(0).equals(attempt.operations().getFirst().observedTokens()),
+        "known-zero adoption differs");
+  }
+
+  private static Fixture seed(StorageDatabase db) {
+    var authority = authority(db);
+    return new Fixture(db, authority.ledger(), reserve(authority, ADMISSION, true),
+        authority.selection().lineage());
   }
 
   private static Snapshot snapshot(Fixture fixture) throws Exception {
@@ -168,14 +198,7 @@ public final class ManagedClaim735 {
         require((long) claimed.get("debits") == 1 && count(claimed, "operations") == 1
             && count(claimed, "history") == count(state, "history") + 1,
             "claim did not create exactly one debit, operation and journal event");
-        require(fixture.ledger().observeTerminal(fixture.lease(), op.id(), "synthetic-result", 0L, NOW),
-            "terminal evidence refused");
-        fixture.ledger().adoptProtected(fixture.lease(), op.id(), "synthetic-validation", CLOCK,
-            Runnable::run);
-        var afterAttempt = fixture.ledger().inspect(OWNER, fixture.lease().attempt()).orElseThrow();
-        require(afterAttempt.state() == State.COMPLETE && afterAttempt.operations().size() == 1
-            && Long.valueOf(0).equals(afterAttempt.operations().getFirst().observedTokens()),
-            "known-zero adoption differs");
+        finish(fixture.ledger(), fixture.lease(), op);
         var after = snapshot(fixture);
         require((long) after.state().get("debits") == 1
             && count(after.state(), "history") == count(state, "history") + 3,
@@ -214,17 +237,22 @@ public final class ManagedClaim735 {
     require(timing == null || traceComplete, "coarse timing incomplete");
   }
 
-  private static void raw(Path root, String phase, String arm, Object data) throws Exception {
+  static void raw(Path root, String phase, String arm, Object data) throws Exception {
     var line = StorageDatabase.JSON.writeValueAsString(Map.of("phase", phase, "arm", arm, "data", data));
     Files.writeString(root.resolve("events.jsonl"), line + "\n",
         StandardOpenOption.CREATE, StandardOpenOption.APPEND);
   }
 
   public static void main(String[] args) throws Exception {
-    require(args.length == 1, "expected a new supervised run directory");
+    require(args.length == 1 || (args.length == 2 && args[1].equals("history733")),
+        "expected a new supervised run directory and optional history733 profile");
     Path root = Path.of(args[0]).toRealPath();
     require(Files.isRegularFile(root.resolve("plan.json"))
         && !Files.exists(root.resolve("events.jsonl")), "run directory already used or unplanned");
+    if (args.length == 2) {
+      HistoryClaim733.run(root);
+      return;
+    }
     raw(root, "environment", "pair", Map.of("os", System.getProperty("os.name"),
         "arch", System.getProperty("os.arch"), "java", System.getProperty("java.version"),
         "jdbc", org.sqlite.SQLiteJDBCLoader.getVersion(), "preset", "one-parentless-claim-per-arm"));
