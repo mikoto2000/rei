@@ -50,6 +50,10 @@ public record AgentRunContext(
     return mode.name();
   }
 
+  public boolean exclusive() {
+    return mode == Mode.EXCLUSIVE;
+  }
+
   public AgentRunContext(
       String runId,
       String conversationId,

@@ -786,8 +786,7 @@ public final class StagnationChatModel implements ChatModel {
     boolean pendingInference = fullInput && context.hasPendingInferenceInput();
     var resumed = context.takeResumeMessages(fingerprint);
     boolean recentHistory =
-        dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory.usesRecentHistory(
-            toolContext);
+        dev.mikoto2000.rei.core.contextbudget.ContextAssembler.usesRecentHistory(toolContext);
     var instructions = new ArrayList<Message>();
     if (resumed.isEmpty()) instructions.addAll(prompt.getInstructions());
     else {
@@ -807,11 +806,11 @@ public final class StagnationChatModel implements ChatModel {
             instructions.add(current);
     }
     if (!resumed.isEmpty() && !pendingInference && recentHistory)
-      dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory.refreshSavedProjection(
+      dev.mikoto2000.rei.core.contextbudget.ContextAssembler.refreshSavedProjection(
           instructions, prompt.getInstructions());
     if (!pendingInference
-        || dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory.hasGuidance(resumed))
-      dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory.install(
+        || dev.mikoto2000.rei.core.contextbudget.ContextAssembler.hasRecentHistoryGuidance(resumed))
+      dev.mikoto2000.rei.core.contextbudget.ContextAssembler.installRecentHistory(
           toolContext,
           callbacks,
           owner,

@@ -160,12 +160,8 @@ public class ContextCompressionConfiguration {
 
   @Bean
   RecentConversationHistory recentConversationHistory(
-      ConversationTurnStore turns,
-      dev.mikoto2000.rei.conversation.ConversationLogStore logs,
-      ObjectProvider<dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore> payloads,
-      TokenEstimator estimator,
-      dev.mikoto2000.rei.tooldelivery.ReadingStateStore ledger) {
-    return new RecentConversationHistory(turns, logs, payloads::getObject, estimator, ledger);
+      TokenEstimator estimator, dev.mikoto2000.rei.tooldelivery.ReadingStateStore ledger) {
+    return new RecentConversationHistory(() -> null, estimator, ledger);
   }
 
   /** モデルへ渡す文脈の管理で用いる文脈文脈の組み立てを返す。 */

@@ -144,8 +144,7 @@ class RecentConversationHttpTest {
               new ToolResultDeliveryProperties(),
               null);
       var history =
-          new RecentConversationHistory(
-              turns, logs, () -> payloads, ESTIMATOR, config.readingStateStore(root));
+          new RecentConversationHistory(() -> payloads, ESTIMATOR, config.readingStateStore(root));
       var advisor = config.contextHistoryAdvisor(turns, memory, summaries, logs, history, settings);
       var client =
           ChatClient.builder(new StagnationChatModel(fixture, assembler))

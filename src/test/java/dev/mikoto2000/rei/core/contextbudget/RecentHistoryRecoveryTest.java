@@ -196,9 +196,12 @@ class RecentHistoryRecoveryTest {
                       ambiguous.sequence()))),
           java.time.Duration.ofDays(1));
       var history =
-          new RecentConversationHistory(
-              turns, logs, () -> null, TokenEstimator.conservative(), ledger);
-      var session = history.bind(current, conversation, turns.readOriginals(conversation), index);
+          new RecentConversationHistory(() -> null, TokenEstimator.conservative(), ledger);
+      var advisor = new ContextHistoryAdvisor(turns, null, null, logs);
+      advisor.useRecentHistory(history, () -> 9000);
+      var session =
+          advisor.bindRecentHistory(
+              current, conversation, turns.readOriginals(conversation), index);
       var recent = session.recent(9000).stream().map(Message::getText).toList();
       assertThat(recent).noneMatch(text -> text.contains("ambiguous-overlapping-row"));
       assertThat(recent).anyMatch(text -> text.contains("explicitly-owned-intervention"));

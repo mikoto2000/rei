@@ -166,7 +166,7 @@ class InferenceDynamicApprovalLoopTest {
       var memory = dev.mikoto2000.rei.chatmemory.WindowedConversationMemory.builder().build();
       var retrieval =
           new RecentConversationHistory(
-              turns, logs, () -> payloads, tokens, config.readingStateStore(directory.toString()));
+              () -> payloads, tokens, config.readingStateStore(directory.toString()));
       var advisor =
           config.contextHistoryAdvisor(turns, memory, summaries, logs, retrieval, settings);
       var raw = new RawToolResultStore(directory);

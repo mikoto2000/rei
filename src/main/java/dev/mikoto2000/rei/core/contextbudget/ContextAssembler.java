@@ -232,6 +232,53 @@ public class ContextAssembler {
             dev.mikoto2000.rei.core.chat.AgentRunScope.current(), prompt);
   }
 
+  public static boolean usesRecentHistory(Map<String, Object> context) {
+    return RecentConversationHistory.usesRecentHistory(context);
+  }
+
+  public static void refreshSavedProjection(List<Message> saved, List<Message> current) {
+    RecentConversationHistory.refreshSavedProjection(saved, current);
+  }
+
+  public static boolean hasRecentHistoryGuidance(List<Message> messages) {
+    return RecentConversationHistory.hasGuidance(messages);
+  }
+
+  public static void installRecentHistory(
+      Map<String, Object> context,
+      List<org.springframework.ai.tool.ToolCallback> callbacks,
+      dev.mikoto2000.rei.core.chat.AgentRunContext owner,
+      int registrationLimit,
+      java.util.function.UnaryOperator<org.springframework.ai.tool.ToolCallback> observe) {
+    if (owner != null
+        && owner.exclusive()
+        && owner.toolScope() == dev.mikoto2000.rei.context.ToolScope.STANDARD)
+      RecentConversationHistory.install(context, callbacks, owner, registrationLimit, observe);
+  }
+
+  private static dev.mikoto2000.rei.core.stagnation.RunExecutionContext boundHistoryExecution(
+      Map<String, Object> context, dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {
+    var execution = context.get(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY);
+    if (execution instanceof dev.mikoto2000.rei.core.stagnation.RunExecutionContext run
+        && owner.equals(run.runContext())) return run;
+    return null;
+  }
+
+  static Object historyExecutionKey(
+      Map<String, Object> context, dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {
+    return boundHistoryExecution(context, owner);
+  }
+
+  static Runnable historyActivationCheck(
+      Map<String, Object> context, dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {
+    var execution = boundHistoryExecution(context, owner);
+    return execution != null && execution.runContext().exclusive() ? execution::checkActive : null;
+  }
+
+  static void propagateCancellation(RuntimeException failure) {
+    RunCancellation.propagate(failure);
+  }
+
   private IntSupplier recentTokens;
 
   void useRecentHistory(IntSupplier recentTokens) {

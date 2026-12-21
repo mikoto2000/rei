@@ -27,6 +27,12 @@ public final class ProjectStorage {
     return null;
   }
 
+  /** Canonical project identifier used by persisted conversation scopes. */
+  public static String canonicalProjectId(String conversationId) {
+    var project = projectId(conversationId);
+    return project == null ? null : java.util.UUID.fromString(project).toString();
+  }
+
   /** プロジェクトごとの作業環境で用いる現在ディレクトリを返す。 */
   public static Path currentDirectory() {
     var context = ProjectService.contextForOperation();

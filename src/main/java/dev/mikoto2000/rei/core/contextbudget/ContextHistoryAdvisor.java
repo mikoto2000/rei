@@ -39,6 +39,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
   private final Function<String, List<ConversationTurnStore.Turn>> readTurns;
 
   private final Function<String, List<ConversationTurnStore.Turn>> readOriginals;
+  private final Function<String, RecentConversationHistory.SourceAccess> originalAccess;
 
   /** 記憶。 */
   private final Function<String, List<Message>> readLegacyMemory;
@@ -89,6 +90,19 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
           return positioned == null || positioned.isEmpty() ? turns.read(conversation) : positioned;
         };
     this.readOriginals = conversation -> turns.readOriginals(conversation);
+    this.originalAccess =
+        conversation ->
+            new RecentConversationHistory.SourceAccess(
+                run ->
+                    turns
+                        .findRun(conversation, run)
+                        .filter(ConversationTurnStore.Turn::completed)
+                        .isPresent(),
+                (ordinal, run, speaker) ->
+                    turns
+                        .readOriginal(conversation, ordinal, run)
+                        .map(turn ->
+                            "user".equals(speaker) ? turn.request() : turn.assistantMessage()));
     this.readLegacyMemory = id -> memory.get(id);
     this.rememberInput = (id, messages) -> memory.add(id, messages);
     this.rememberOutput = (id, message) -> memory.add(id, message);
@@ -111,6 +125,58 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
   void useRecentHistory(RecentConversationHistory recent, java.util.function.IntSupplier tokens) {
     this.recent = recent;
     this.recentTokens = tokens;
+  }
+
+  RecentConversationHistory.Session bindRecentHistory(
+      AgentRunContext owner,
+      String conversation,
+      List<ConversationTurnStore.Turn> turns,
+      List<ConversationLogEntry> logs) {
+    if (owner == null
+        || owner.projectId() == null
+        || owner.runId().isBlank()
+        || !conversation.equals(owner.conversationId())
+        || !ConversationTurnStore.belongsToProject(conversation, owner.projectId())) return null;
+    var originals = turns.stream().map(ContextHistoryAdvisor::originalTurn).toList();
+    var entries =
+        logs.stream()
+            .map(entry ->
+                new RecentConversationHistory.OriginalLog(
+                    entry.sequence(),
+                    entry.speaker(),
+                    entry.timestamp() == null ? null : entry.timestamp().toInstant(),
+                    entry.content(),
+                    ConversationLogStore.BEHAVIOR_NOTIFICATION.equals(entry.source()),
+                    ConversationLogStore.PROTOCOL_SPEAKER.equals(entry.speaker()),
+                    entry.sourceId(),
+                    entry.metadata(),
+                    () -> readHistory.apply(conversation).stream().anyMatch(entry::equals)))
+            .toList();
+    return recent.bind(owner, originals, entries, originalAccess.apply(conversation));
+  }
+
+  private static RecentConversationHistory.OriginalTurn originalTurn(
+      ConversationTurnStore.Turn turn) {
+    var metadata = turn.metadata();
+    var protocol =
+        metadata.containsKey(ConversationLogStore.PROTOCOL_VERSION)
+            ? new RecentConversationHistory.ProtocolManifest(
+                metadata.get(ConversationLogStore.PROTOCOL_VERSION),
+                metadata.get(ModelMessagePayloadStore.HISTORY_RUN),
+                metadata.get(ConversationLogStore.PROTOCOL_FIRST),
+                metadata.get(ConversationLogStore.PROTOCOL_LAST),
+                metadata.get(ConversationLogStore.PROTOCOL_COUNT))
+            : null;
+    return new RecentConversationHistory.OriginalTurn(
+        turn.runId(),
+        turn.createdAt(),
+        turn.request(),
+        turn.assistantMessage(),
+        turn.completed(),
+        metadata.get(ConversationTurnStore.CONTEXT_ORDINAL),
+        ConversationLogStore.BEHAVIOR_NOTIFICATION.equals(turn.source()),
+        turn.sourceId(),
+        protocol);
   }
 
   private ChatClientRequest beforeRecent(
@@ -137,7 +203,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
                       cancelled.generation()))
               .build());
     var options = prompt.getOptions();
-    var session = recent.bind(owner, id, history, recent.logs(id));
+    var session = bindRecentHistory(owner, id, history, readHistory.apply(id));
     if (session != null) {
       if (options instanceof org.springframework.ai.model.tool.ToolCallingChatOptions tools) {
         var toolContext = new HashMap<String, Object>();

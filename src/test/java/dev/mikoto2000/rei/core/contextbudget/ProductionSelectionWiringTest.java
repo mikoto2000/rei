@@ -155,26 +155,23 @@ class ProductionSelectionWiringTest {
     String conversation = "project:" + project + ":chat:fixture";
     var owner =
         new dev.mikoto2000.rei.core.chat.AgentRunContext("run", conversation, root, project);
-    var retrieval =
-        new RecentConversationHistory(
-            dev.mikoto2000.rei.conversation.ConversationTurnStore.inMemory(),
-            new dev.mikoto2000.rei.conversation.ConversationLogStore(
-                root,
-                java.time.Clock.systemUTC(),
-                new com.fasterxml.jackson.databind.ObjectMapper()),
-            () -> null,
-            TokenEstimator.conservative(),
-            null);
+    var retrieval = new RecentConversationHistory(() -> null, TokenEstimator.conservative(), null);
     var context = new java.util.HashMap<String, Object>();
     context.put(
-        RecentConversationHistory.KEY, retrieval.bind(owner, conversation, List.of(), List.of()));
+        RecentConversationHistory.KEY,
+        retrieval.bind(
+            owner,
+            List.of(),
+            List.of(),
+            new RecentConversationHistory.SourceAccess(
+                run -> false, (ordinal, run, speaker) -> java.util.Optional.empty())));
     var existing = org.mockito.Mockito.mock(org.springframework.ai.tool.ToolCallback.class);
     var callbacks = new java.util.ArrayList<>(List.of(existing));
-    RecentConversationHistory.install(context, callbacks, owner, 1, callback -> callback);
+    ContextAssembler.installRecentHistory(context, callbacks, owner, 1, callback -> callback);
     assertThat(callbacks).containsExactly(existing);
     assertThat(RecentConversationHistory.guidance(context).getText())
         .doesNotContain(RecentConversationHistory.SEARCH, RecentConversationHistory.READ);
-    RecentConversationHistory.install(context, callbacks, owner, 3, callback -> callback);
+    ContextAssembler.installRecentHistory(context, callbacks, owner, 3, callback -> callback);
     assertThat(callbacks.subList(1, 3))
         .extracting(callback -> callback.getToolDefinition().name())
         .containsExactlyInAnyOrder(

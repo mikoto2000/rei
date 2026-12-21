@@ -2,16 +2,11 @@ package dev.mikoto2000.rei.core.contextbudget;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import dev.mikoto2000.rei.conversation.ConversationLogEntry;
-import dev.mikoto2000.rei.conversation.ConversationLogStore;
-import dev.mikoto2000.rei.conversation.ConversationTurnStore;
-import dev.mikoto2000.rei.conversation.SqliteConversationTurnStore;
-import dev.mikoto2000.rei.core.chat.AgentRunContext;
-import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
 import dev.mikoto2000.rei.modelmessage.HistoricalConversationQuote;
 import dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore;
 import dev.mikoto2000.rei.tooldelivery.ReadingMetrics;
 import dev.mikoto2000.rei.tooldelivery.ReadingProblem;
+import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import dev.mikoto2000.rei.tooldelivery.ReadingStateStore;
 import java.time.Duration;
 import java.time.Instant;
@@ -26,8 +21,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.BiPredicate;
-import java.util.function.Function;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.springframework.ai.chat.messages.Message;
@@ -58,58 +53,42 @@ public final class RecentConversationHistory {
   private static final int MAX_PAGE = 2400;
   private static final int TOOL_OVERHEAD = 32;
 
-  private final BiPredicate<String, String> completedRun;
-  private final OriginalTurnReader readOriginal;
-  private final Function<String, List<ConversationLogEntry>> readConversationLogs;
-  private final Supplier<ModelMessagePayloadStore> payloads;
+  private Supplier<ModelMessagePayloadStore> payloads;
   private final TokenEstimator estimator;
   private final ReadingStateStore ledger;
   private static final String LEDGER_KIND = "earlier-conversation";
   private static final String LEDGER_ID = "run-budget";
-  private final Map<RunExecutionContext, Session> executions = new java.util.WeakHashMap<>();
+  private final Map<Object, Session> executions = new java.util.WeakHashMap<>();
   private final List<org.springframework.ai.tool.ToolCallback> callbacks;
 
-  @FunctionalInterface
-  private interface OriginalTurnReader {
-    Optional<ConversationTurnStore.Turn> read(String conversation, long ordinal, String run);
-  }
-
   public RecentConversationHistory(
-      ConversationTurnStore turns,
-      ConversationLogStore logs,
       Supplier<ModelMessagePayloadStore> payloads,
       TokenEstimator estimator,
       ReadingStateStore ledger) {
-    this.completedRun =
-        (conversation, run) ->
-            turns
-                .findRun(conversation, run)
-                .filter(ConversationTurnStore.Turn::completed)
-                .isPresent();
-    this.readOriginal = turns::readOriginal;
-    this.readConversationLogs = logs::readConversation;
     this.payloads = payloads;
     this.estimator = estimator;
     this.ledger = ledger;
     this.callbacks = List.of(DeliveryToolRegistration.provider(this).getToolCallbacks());
   }
 
-  synchronized Session reuse(Session candidate, Map<String, Object> context) {
-    if (!(context.get(RunExecutionContext.KEY) instanceof RunExecutionContext execution)
-        || !candidate.owner.equals(execution.runContext())) return candidate;
-    return executions.computeIfAbsent(execution, key -> candidate);
+  @org.springframework.beans.factory.annotation.Autowired
+  void configurePayloads(
+      org.springframework.beans.factory.ObjectProvider<ModelMessagePayloadStore> payloads) {
+    this.payloads = payloads::getObject;
   }
 
-  public static void install(
+  synchronized Session reuse(Session candidate, Map<String, Object> context) {
+    var execution = ContextAssembler.historyExecutionKey(context, candidate.owner);
+    return execution == null ? candidate : executions.computeIfAbsent(execution, key -> candidate);
+  }
+
+  static void install(
       Map<String, Object> context,
       List<org.springframework.ai.tool.ToolCallback> callbacks,
-      AgentRunContext owner,
+      ReadingRun owner,
       int registrationLimit,
       java.util.function.UnaryOperator<org.springframework.ai.tool.ToolCallback> observe) {
-    if (owner != null
-        && owner.mode() == AgentRunContext.Mode.EXCLUSIVE
-        && owner.toolScope() == dev.mikoto2000.rei.context.ToolScope.STANDARD
-        && context.get(KEY) instanceof Session session
+    if (context.get(KEY) instanceof Session session
         && owner.equals(session.owner)
         && session.callbacks().size() <= registrationLimit - callbacks.size()) {
       session.callbacks().stream().map(observe).forEach(callbacks::add);
@@ -167,21 +146,40 @@ public final class RecentConversationHistory {
                     || text.startsWith("Run observations (historical data")));
   }
 
-  List<ConversationLogEntry> logs(String conversation) {
-    return readConversationLogs.apply(conversation);
+  @FunctionalInterface
+  interface TurnTextReader {
+    Optional<String> read(long ordinal, String run, String speaker);
   }
 
+  record SourceAccess(Predicate<String> completedRun, TurnTextReader readTurn) {}
+
+  record ProtocolManifest(String version, String run, String first, String last, String count) {}
+
+  record OriginalTurn(
+      String runId,
+      Instant createdAt,
+      String request,
+      String assistantMessage,
+      boolean completed,
+      String ordinal,
+      boolean notification,
+      String sourceId,
+      ProtocolManifest protocol) {}
+
+  record OriginalLog(
+      long sequence,
+      String speaker,
+      Instant timestamp,
+      String content,
+      boolean notification,
+      boolean protocol,
+      String sourceId,
+      Map<String, String> metadata,
+      BooleanSupplier stillAvailable) {}
+
   Session bind(
-      AgentRunContext owner,
-      String conversation,
-      List<ConversationTurnStore.Turn> turns,
-      List<ConversationLogEntry> logs) {
-    if (owner == null
-        || owner.projectId() == null
-        || owner.runId().isBlank()
-        || !conversation.equals(owner.conversationId())
-        || !owner.projectId().equals(SqliteConversationTurnStore.scope(conversation))) return null;
-    return new Session(owner, new Sources(owner.runId(), turns, logs));
+      ReadingRun owner, List<OriginalTurn> turns, List<OriginalLog> logs, SourceAccess access) {
+    return new Session(owner, new Sources(owner.runId(), turns, logs), access);
   }
 
   /** A source coordinate is scoped by the enclosing session, never decoded from tool arguments. */
@@ -236,18 +234,15 @@ public final class RecentConversationHistory {
 
   /** Derives coordinates for JSONL entries, including interventions with no turn column. */
   private static final class Sources {
-    final Map<String, ConversationTurnStore.Turn> byRun = new HashMap<>();
+    final Map<String, OriginalTurn> byRun = new HashMap<>();
     final Set<String> ambiguousRuns = new HashSet<>();
-    final Map<Long, ConversationLogEntry> logIndex = new LinkedHashMap<>();
+    final Map<Long, OriginalLog> logIndex = new LinkedHashMap<>();
     final List<Record> display;
     final List<Source> protocol;
     final Set<Source> publishedSources;
     final boolean missingProtocol;
 
-    Sources(
-        String currentRun,
-        List<ConversationTurnStore.Turn> turns,
-        List<ConversationLogEntry> logs) {
+    Sources(String currentRun, List<OriginalTurn> turns, List<OriginalLog> logs) {
       for (var turn : turns)
         if (byRun.putIfAbsent(turn.runId(), turn) != null) ambiguousRuns.add(turn.runId());
 
@@ -265,13 +260,13 @@ public final class RecentConversationHistory {
       ambiguousPositions.forEach(logIndex::remove);
 
       var originals = new ArrayList<Record>();
-      var rowsByRun = new LinkedHashMap<String, List<ConversationLogEntry>>();
+      var rowsByRun = new LinkedHashMap<String, List<OriginalLog>>();
       var logged = new HashSet<DisplayKey>();
       var loggedNotifications = new HashSet<String>();
       for (var entry : logIndex.values()) {
-        Instant time = entry.timestamp() == null ? null : entry.timestamp().toInstant();
+        Instant time = entry.timestamp();
         String run = entry.metadata().get(ModelMessagePayloadStore.HISTORY_RUN);
-        if (ConversationLogStore.PROTOCOL_SPEAKER.equals(entry.speaker())) {
+        if (entry.protocol()) {
           if (run != null) rowsByRun.computeIfAbsent(run, key -> new ArrayList<>()).add(entry);
           continue;
         }
@@ -286,13 +281,8 @@ public final class RecentConversationHistory {
       for (int ordinal = 0; ordinal < turns.size(); ordinal++) {
         var turn = turns.get(ordinal);
         if (!published(turn.runId(), currentRun)) continue;
-        if (ConversationLogStore.BEHAVIOR_NOTIFICATION.equals(turn.source())
-            && loggedNotifications.contains(turn.sourceId())) continue;
-        long position =
-            Long.parseLong(
-                turn.metadata()
-                    .getOrDefault(
-                        ConversationTurnStore.CONTEXT_ORDINAL, Integer.toString(ordinal)));
+        if (turn.notification() && loggedNotifications.contains(turn.sourceId())) continue;
+        long position = turn.ordinal() == null ? ordinal : Long.parseLong(turn.ordinal());
         addTurn(originals, logged, turn, position, "user", turn.request());
         addTurn(originals, logged, turn, position, "assistant", turn.assistantMessage());
       }
@@ -310,12 +300,7 @@ public final class RecentConversationHistory {
           // tool observations without exposing serialized model calls or provider metadata.
           if ("tool".equals(row.metadata().get(ModelMessagePayloadStore.HISTORY_ROLE)))
             references.add(
-                new Source(
-                    "log:" + row.sequence(),
-                    run,
-                    "tool",
-                    row.timestamp() == null ? null : row.timestamp().toInstant(),
-                    row.sequence()));
+                new Source("log:" + row.sequence(), run, "tool", row.timestamp(), row.sequence()));
         }
       });
       protocol = List.copyOf(references);
@@ -325,16 +310,16 @@ public final class RecentConversationHistory {
       missingProtocol =
           turns.stream()
               .filter(turn -> published(turn.runId(), currentRun))
-              .filter(turn -> turn.metadata().containsKey(ConversationLogStore.PROTOCOL_VERSION))
+              .filter(turn -> turn.protocol() != null)
               .anyMatch(turn -> {
                 var rows = rowsByRun.get(turn.runId());
                 return rows == null || !manifest(turn, rows);
               });
     }
 
-    private static boolean standaloneNotification(ConversationLogEntry entry, String run) {
+    private static boolean standaloneNotification(OriginalLog entry, String run) {
       return run == null
-          && ConversationLogStore.BEHAVIOR_NOTIFICATION.equals(entry.source())
+          && entry.notification()
           && entry.sourceId() != null
           && !entry.sourceId().isBlank();
     }
@@ -350,7 +335,7 @@ public final class RecentConversationHistory {
     private static void addTurn(
         List<Record> records,
         Set<DisplayKey> logged,
-        ConversationTurnStore.Turn turn,
+        OriginalTurn turn,
         long ordinal,
         String speaker,
         String text) {
@@ -369,16 +354,14 @@ public final class RecentConversationHistory {
     }
   }
 
-  private static boolean manifest(
-      ConversationTurnStore.Turn turn, List<ConversationLogEntry> rows) {
-    var metadata = turn.metadata();
-    return "1".equals(metadata.get(ConversationLogStore.PROTOCOL_VERSION))
-        && turn.runId().equals(metadata.get(ModelMessagePayloadStore.HISTORY_RUN))
-        && Long.toString(rows.getFirst().sequence())
-            .equals(metadata.get(ConversationLogStore.PROTOCOL_FIRST))
-        && Long.toString(rows.getLast().sequence())
-            .equals(metadata.get(ConversationLogStore.PROTOCOL_LAST))
-        && Integer.toString(rows.size()).equals(metadata.get(ConversationLogStore.PROTOCOL_COUNT))
+  private static boolean manifest(OriginalTurn turn, List<OriginalLog> rows) {
+    var manifest = turn.protocol();
+    return manifest != null
+        && "1".equals(manifest.version())
+        && turn.runId().equals(manifest.run())
+        && Long.toString(rows.getFirst().sequence()).equals(manifest.first())
+        && Long.toString(rows.getLast().sequence()).equals(manifest.last())
+        && Integer.toString(rows.size()).equals(manifest.count())
         && rows.stream()
             .allMatch(row ->
                 ("turn:" + turn.runId())
@@ -392,8 +375,9 @@ public final class RecentConversationHistory {
 
   /** Lives in server-owned tool options for this execution. No Project selection is consulted. */
   final class Session {
-    private final AgentRunContext owner;
+    private final ReadingRun owner;
     private final Sources sources;
+    private final SourceAccess access;
     private final Map<String, Source> issued = new HashMap<>();
     private Set<String> recent = Set.of();
     private int remainingSearches = 2;
@@ -403,9 +387,10 @@ public final class RecentConversationHistory {
     private boolean loaded;
     private boolean ledgerUnavailable;
 
-    Session(AgentRunContext owner, Sources sources) {
+    Session(ReadingRun owner, Sources sources, SourceAccess access) {
       this.owner = owner;
       this.sources = sources;
+      this.access = access;
     }
 
     List<org.springframework.ai.tool.ToolCallback> callbacks() {
@@ -463,7 +448,7 @@ public final class RecentConversationHistory {
                   .toList());
         return null;
       } catch (RuntimeException failure) {
-        dev.mikoto2000.rei.core.chat.RunCancellation.propagate(failure);
+        ContextAssembler.propagateCancellation(failure);
         return null;
       }
     }
@@ -478,7 +463,7 @@ public final class RecentConversationHistory {
         remainingTokens = saved.tokens();
         saved.issued().forEach((id, receipt) -> issued.put(id, receipt.source()));
       } catch (RuntimeException failure) {
-        dev.mikoto2000.rei.core.chat.RunCancellation.propagate(failure);
+        ContextAssembler.propagateCancellation(failure);
         ledgerUnavailable = !"INVALID_CURSOR".equals(ReadingProblem.from(failure).code());
       }
     }
@@ -496,13 +481,13 @@ public final class RecentConversationHistory {
             Duration.ofDays(7));
         return true;
       } catch (RuntimeException failure) {
-        dev.mikoto2000.rei.core.chat.RunCancellation.propagate(failure);
+        ContextAssembler.propagateCancellation(failure);
         ledgerUnavailable = true;
         return false;
       }
     }
 
-    synchronized String search(String query, RunExecutionContext execution) {
+    synchronized String search(String query, Runnable checkActive) {
       ReadingMetrics.add(owner, "earlierHistorySearchCalls", 1);
       loadQuota();
       if (ledgerUnavailable) return status("unavailable");
@@ -531,7 +516,7 @@ public final class RecentConversationHistory {
       order.sort(
           Comparator.comparing(Source::timestamp, Comparator.nullsLast(Comparator.reverseOrder())));
       for (var source : order) {
-        execution.checkActive();
+        checkActive.run();
         if (recent.contains(source.id())) continue;
         String text =
             display.containsKey(source)
@@ -589,41 +574,20 @@ public final class RecentConversationHistory {
           || !sources.publishedSources.contains(source)) return status("unavailable");
       if (start < 0 || length <= 0) return status("invalid_range");
 
-      var conversation = owner.conversationId();
-      if (source.run() != null && !completedRun.test(conversation, source.run()))
+      if (source.run() != null && !access.completedRun().test(source.run()))
         return status("unavailable");
       String text;
       if (source.id().startsWith("turn:")) {
         text =
-            readOriginal
-                .read(conversation, source.position(), source.run())
-                .map(turn ->
-                    "user".equals(source.speaker()) ? turn.request() : turn.assistantMessage())
-                .orElse(null);
+            access.readTurn().read(source.position(), source.run(), source.speaker()).orElse(null);
       } else {
         // Revalidate the exact JSONL coordinate against its scoped origin before opening payloads.
         var saved = sources.logIndex.get(source.position());
         if (saved == null
-            || !Objects.equals(
-                source.timestamp(),
-                saved.timestamp() == null ? null : saved.timestamp().toInstant())
-            || !source
-                .speaker()
-                .equals(
-                    ConversationLogStore.PROTOCOL_SPEAKER.equals(saved.speaker())
-                        ? "tool"
-                        : saved.speaker())) return status("unavailable");
-        var current =
-            logs(conversation).stream()
-                .filter(row -> row.sequence() == source.position() && row.equals(saved))
-                .findFirst()
-                .orElse(null);
-        text =
-            current == null
-                ? null
-                : ConversationLogStore.PROTOCOL_SPEAKER.equals(current.speaker())
-                    ? payload(source, current.metadata())
-                    : current.content();
+            || !Objects.equals(source.timestamp(), saved.timestamp())
+            || !source.speaker().equals(saved.protocol() ? "tool" : saved.speaker())
+            || !saved.stillAvailable().getAsBoolean()) return status("unavailable");
+        text = saved.protocol() ? payload(source, saved.metadata()) : saved.content();
       }
       if (text == null) return status("unavailable");
       int total = text.codePointCount(0, text.length());
@@ -716,15 +680,14 @@ public final class RecentConversationHistory {
     return json(Map.of("status", value));
   }
 
-  private static Session session(ToolContext context) {
-    if (context == null
-        || !(context.getContext().get(KEY) instanceof Session session)
-        || !(context.getContext().get(RunExecutionContext.KEY)
-            instanceof RunExecutionContext execution)
-        || !session.owner.equals(execution.runContext())
-        || execution.runContext().mode() != AgentRunContext.Mode.EXCLUSIVE) return null;
-    execution.checkActive();
-    return session;
+  private record AuthorizedSession(Session session, Runnable checkActive) {}
+
+  private static AuthorizedSession session(ToolContext context) {
+    if (context == null || !(context.getContext().get(KEY) instanceof Session session)) return null;
+    var checkActive = ContextAssembler.historyActivationCheck(context.getContext(), session.owner);
+    if (checkActive == null) return null;
+    checkActive.run();
+    return new AuthorizedSession(session, checkActive);
   }
 
   @Tool(
@@ -741,8 +704,7 @@ public final class RecentConversationHistory {
     var session = session(context);
     return session == null
         ? status("unavailable")
-        : session.search(
-            query, (RunExecutionContext) context.getContext().get(RunExecutionContext.KEY));
+        : session.session().search(query, session.checkActive());
   }
 
   @Tool(
@@ -757,7 +719,9 @@ public final class RecentConversationHistory {
   public String readEarlierConversation(
       String reference, int start, int length, ToolContext context) {
     var session = session(context);
-    return session == null ? status("unavailable") : session.read(reference, start, length);
+    return session == null
+        ? status("unavailable")
+        : session.session().read(reference, start, length);
   }
 
   public static final class HistoryToolResultConverter

@@ -130,8 +130,8 @@ public final class SqliteConversationTurnStore extends ConversationTurnStore {
 
   /** 会話履歴と受付記録の管理で用いる対象範囲を返す。 */
   public static String scope(String conversation) {
-    String project = ProjectStorage.projectId(conversation);
-    return project == null ? "" : UUID.fromString(project).toString();
+    String project = ProjectStorage.canonicalProjectId(conversation);
+    return project == null ? "" : project;
   }
 
   /** 対象を照合・参照するためのキーを返す。 */
