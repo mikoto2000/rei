@@ -1,0 +1,90 @@
+{
+  "purpose": "synthetic parentless managed-claim instrumentation smoke",
+  "source_commit": "9bd02218fea146ce6ea371ee523b04e235ea59ce",
+  "overlay_sha256": "70b6f516cd59a4b3a835c772e6b89d3a2855ca31e2abdf0779e8f3d9677150d3",
+  "environment": {
+    "os": "Windows 11",
+    "arch": "amd64",
+    "java": "25",
+    "jdbc": "3.54.1.0"
+  },
+  "writer_threads": 1,
+  "claims_per_arm": 1,
+  "seed_claims": 0,
+  "exit_code": 0,
+  "cutoff": null,
+  "exit_observed_seconds": 2.031,
+  "capacity_samples": 5,
+  "capacity_peak_observed_bytes": 2241468,
+  "deadline_trigger_seconds": 120,
+  "capacity_trigger_bytes": 33554432,
+  "capacity_poll_seconds": 0.5,
+  "arms": {
+    "outer": {
+      "initial_fingerprint": "a54e31d2f29eec752c84b77bcc3267cfecfadd5f85dafa123a4374529efa474a",
+      "final_fingerprint": "f9c5e0dd6e1d28551606f845224ed914f59c6b2eaa0223507908b5c762cb60fc",
+      "accepted_calls": 1,
+      "operations": 1,
+      "debits": 1,
+      "observed_tokens": 0,
+      "claim_return_ns": 25364000,
+      "witnesses_before": 4,
+      "witnesses_after": 7,
+      "journal_additions": [
+        "claim",
+        "terminal",
+        "adopt"
+      ],
+      "missing_spans": 0,
+      "dropped_spans": 0
+    },
+    "coarse": {
+      "initial_fingerprint": "a54e31d2f29eec752c84b77bcc3267cfecfadd5f85dafa123a4374529efa474a",
+      "final_fingerprint": "f9c5e0dd6e1d28551606f845224ed914f59c6b2eaa0223507908b5c762cb60fc",
+      "accepted_calls": 1,
+      "operations": 1,
+      "debits": 1,
+      "observed_tokens": 0,
+      "claim_return_ns": 23346900,
+      "witnesses_before": 4,
+      "witnesses_after": 7,
+      "journal_additions": [
+        "claim",
+        "terminal",
+        "adopt"
+      ],
+      "missing_spans": 0,
+      "dropped_spans": 0,
+      "spans_ns": {
+        "S.writer.wait": [
+          30800,
+          30900
+        ],
+        "S.writer.hold": [
+          30900,
+          23344600
+        ],
+        "grant.verify": [
+          807300,
+          7728200
+        ],
+        "grant.seal": [
+          9188400,
+          22000000
+        ],
+        "S.commit": [
+          22004900,
+          23339300
+        ]
+      }
+    }
+  },
+  "original_sha256": {
+    "plan.json": "c3a7a3ec5a7fa487c4d106f7635e40a183d6df56912b9f190913e379243d607a",
+    "events.jsonl": "80331f4a950ebe8cddd1c76b608cd2d8f1bd619c04364961b9c06d4bfadce51a",
+    "capacity.jsonl": "5b1b4c49f8b7181ee57881c7a0f40e305b389ad94d244b9e8209808277d969b9",
+    "result.json": "e81714a0d73da661dc808d1bef045f233e5c4a5e36b9baa75488c7db34907b70",
+    "outer-wave.json": "3501d851dddb1bd188e9ed0f4acc1161e0c2cc5edd316de930b672ed5738ae5b",
+    "coarse-wave.json": "6d20745de7eacb81a86344e513007c781abea35b9cc6df4d7b7d31862ffe32f6"
+  }
+}
