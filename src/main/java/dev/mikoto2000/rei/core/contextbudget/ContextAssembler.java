@@ -267,7 +267,8 @@ public class ContextAssembler {
     return Math.multiplyExact(segment, segmentSize);
   }
 
-  private Prompt assembleRecent(Prompt raw, String conversation, String run, Runnable check) {
+  private Prompt assembleRecent(
+      Prompt raw, String conversation, String run, Runnable check, IntSupplier tokenLimit) {
     check.run();
     var session = toolContext(raw).get(RecentConversationHistory.KEY);
     var restored = restoreSuppressed(raw);
@@ -310,7 +311,7 @@ public class ContextAssembler {
     int hard = hardLimit(prompt);
     var remove = Collections.newSetFromMap(new IdentityHashMap<Message, Boolean>());
     for (var item : history) {
-      if (used <= hard && historical <= recentTokens.getAsInt()) break;
+      if (used <= hard && historical <= tokenLimit.getAsInt()) break;
       check.run();
       long weight = estimator.message(item);
       remove.add(item);
@@ -358,7 +359,8 @@ public class ContextAssembler {
 
   /** モデルへ渡す文脈の管理で用いるassembleを返す。 */
   public Prompt assemble(Prompt raw, String conversation, String run, Runnable checkActive) {
-    if (recentTokens != null) return assembleRecent(raw, conversation, run, checkActive);
+    var tokenLimit = recentTokens;
+    if (tokenLimit != null) return assembleRecent(raw, conversation, run, checkActive, tokenLimit);
     if (!compressionEnabled.getAsBoolean() && !(summaries instanceof SelectionHistoryRepository)) {
       checkActive.run();
       var messages =

@@ -88,7 +88,7 @@ public class ContextHistoryAdvisor implements BaseChatMemoryAdvisor {
                   : null;
           return positioned == null || positioned.isEmpty() ? turns.read(conversation) : positioned;
         };
-    this.readOriginals = turns::readOriginals;
+    this.readOriginals = conversation -> turns.readOriginals(conversation);
     this.readLegacyMemory = id -> memory.get(id);
     this.rememberInput = (id, messages) -> memory.add(id, messages);
     this.rememberOutput = (id, message) -> memory.add(id, message);

@@ -23,8 +23,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiPredicate;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.springframework.ai.chat.messages.Message;
@@ -55,8 +58,9 @@ public final class RecentConversationHistory {
   private static final int MAX_PAGE = 2400;
   private static final int TOOL_OVERHEAD = 32;
 
-  private final ConversationTurnStore turns;
-  private final ConversationLogStore logs;
+  private final BiPredicate<String, String> completedRun;
+  private final OriginalTurnReader readOriginal;
+  private final Function<String, List<ConversationLogEntry>> readConversationLogs;
   private final Supplier<ModelMessagePayloadStore> payloads;
   private final TokenEstimator estimator;
   private final ReadingStateStore ledger;
@@ -65,14 +69,25 @@ public final class RecentConversationHistory {
   private final Map<RunExecutionContext, Session> executions = new java.util.WeakHashMap<>();
   private final List<org.springframework.ai.tool.ToolCallback> callbacks;
 
+  @FunctionalInterface
+  private interface OriginalTurnReader {
+    Optional<ConversationTurnStore.Turn> read(String conversation, long ordinal, String run);
+  }
+
   public RecentConversationHistory(
       ConversationTurnStore turns,
       ConversationLogStore logs,
       Supplier<ModelMessagePayloadStore> payloads,
       TokenEstimator estimator,
       ReadingStateStore ledger) {
-    this.turns = turns;
-    this.logs = logs;
+    this.completedRun =
+        (conversation, run) ->
+            turns
+                .findRun(conversation, run)
+                .filter(ConversationTurnStore.Turn::completed)
+                .isPresent();
+    this.readOriginal = turns::readOriginal;
+    this.readConversationLogs = logs::readConversation;
     this.payloads = payloads;
     this.estimator = estimator;
     this.ledger = ledger;
@@ -153,7 +168,7 @@ public final class RecentConversationHistory {
   }
 
   List<ConversationLogEntry> logs(String conversation) {
-    return logs.readConversation(conversation);
+    return readConversationLogs.apply(conversation);
   }
 
   Session bind(
@@ -575,16 +590,13 @@ public final class RecentConversationHistory {
       if (start < 0 || length <= 0) return status("invalid_range");
 
       var conversation = owner.conversationId();
-      if (source.run() != null
-          && turns
-              .findRun(conversation, source.run())
-              .filter(ConversationTurnStore.Turn::completed)
-              .isEmpty()) return status("unavailable");
+      if (source.run() != null && !completedRun.test(conversation, source.run()))
+        return status("unavailable");
       String text;
       if (source.id().startsWith("turn:")) {
         text =
-            turns
-                .readOriginal(conversation, source.position(), source.run())
+            readOriginal
+                .read(conversation, source.position(), source.run())
                 .map(turn ->
                     "user".equals(source.speaker()) ? turn.request() : turn.assistantMessage())
                 .orElse(null);
@@ -602,7 +614,7 @@ public final class RecentConversationHistory {
                         ? "tool"
                         : saved.speaker())) return status("unavailable");
         var current =
-            logs.readConversation(conversation).stream()
+            logs(conversation).stream()
                 .filter(row -> row.sequence() == source.position() && row.equals(saved))
                 .findFirst()
                 .orElse(null);
