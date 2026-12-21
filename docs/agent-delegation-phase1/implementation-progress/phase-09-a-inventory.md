@@ -33,7 +33,7 @@ java --enable-native-access=ALL-UNNAMED -jar $jar --delegation-inventory $copy 4
 - `metrics` は読めた観測値、`missing` は未提供の媒体、旧列、未報告小計等。`holds` は重複可能な保留理由。`ORIGIN`、`ALL_PLAN`、`BILLING_SCOPE`、`OWNER`、`REGISTRATION_REVIEW`、`JOURNAL`、`UNCONFIRMED`、`HOST_INDEPENDENT_EVIDENCE`、`SNAPSHOT`、`WITNESS`、`CROSS_STORE`、`GIT`、`RESULT`、`CHANGE_BINDING` はそれぞれ移行開始点、全 Plan、個別原資、所有、複数登録、記録帰属、未確定、Host 独立証拠、保護、発行証跡、参照、公開、未採用、提案の確認が必要。`INCOMPLETE` と別に、常に `INDEPENDENT_RESTORE_NOT_PROVEN` を残す。
 - `comparison` の対象は各行の部分契約。`CANDIDATE` は保存済み一件置換の内容束縛を隔離して再照合できる場合だけ。認可、入力元、未受領の採用、Worktree での適用、外部発行には使えない。`UNREPLACED` は確認した機能差、`HOLD` は追加確認や対象外。`migration` は一律 HOLD。終了後に戻す設定や取り消す予約はない。
 
-[R113〜R115 の JSON 項目・単位と判定条件](review-r113-r117.md)を参照。旧受領は legacyAcceptance=UNVERIFIED。各経路にも migration=HOLD を明示する。規模制限と大規模入力の扱いは [#722](https://github.com/mikoto2000/rei/issues/722) で継続する。
+[R113〜R115 の JSON 項目・単位と判定条件](review-r113-r117.md)を参照。旧受領は legacyAcceptance=UNVERIFIED。各経路にも migration=HOLD を明示する。[#722 の合成スモーク](phase-09-a-inventory-smoke.md)に上限の再現手順、過去の合成回帰の証拠、規模評価の未確認事項をまとめている。
 
 ## 読み取り境界と停止条件
 

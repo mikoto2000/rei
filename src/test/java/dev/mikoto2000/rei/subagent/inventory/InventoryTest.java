@@ -15,6 +15,10 @@ class InventoryTest {
   @TempDir Path temp;
 
   private Path storage(String... seed) throws Exception {
+    return storage(temp, seed);
+  }
+
+  private static Path storage(Path temp, String... seed) throws Exception {
     Path source = temp.resolve("source");
     try (var coordinator = new StorageMigrationCoordinator(source)) {
       coordinator.prepare();
@@ -62,7 +66,7 @@ class InventoryTest {
     assertThat(file.getParent()).isDirectoryContaining("glob:**storage.db");
   }
 
-  private static void restrict(Path file) throws Exception {
+  static void restrict(Path file) throws Exception {
     var acl = Files.getFileAttributeView(file, java.nio.file.attribute.AclFileAttributeView.class);
     if (acl == null) {
       Files.setPosixFilePermissions(
@@ -160,16 +164,25 @@ class InventoryTest {
         .isEqualTo(5);
   }
 
-  private static final String PAYER = "plan-" + "a".repeat(64);
-  private static final String CLAIM = "11111111-1111-1111-1111-111111111111";
+  static final String PAYER = "plan-" + "a".repeat(64);
+  static final String CLAIM = "11111111-1111-1111-1111-111111111111";
+  static final String SECOND_CLAIM = "33333333-3333-3333-3333-333333333333";
 
   private Path unresolved() throws Exception {
+    return unresolved(temp);
+  }
+
+  static Path unresolved(Path temp) throws Exception {
     return storage(
+        temp,
         "UPDATE delegation_rollout_origin SET pristine=0",
-        "INSERT INTO delegation_grant_authorities(lineage,purpose,scope,project,session,principal,state) VALUES('x','p','*','','','','LEGACY_UNRESOLVED'),('line','q','"
+        "INSERT INTO"
+            + " delegation_grant_authorities(lineage,purpose,scope,project,session,principal,state)"
+            + " VALUES('x','p','*','','','','LEGACY_UNRESOLVED'),('line','q','"
             + PAYER
             + "','secret-project','session','actor','LEGACY_UNRESOLVED')",
-        "INSERT INTO delegation_grant_aliases VALUES('secret-project','session','actor','alias','line'),('secret-project','session','actor','another','line')",
+        "INSERT INTO delegation_grant_aliases"
+            + " VALUES('secret-project','session','actor','alias','line'),('secret-project','session','actor','another','line')",
         "INSERT INTO delegation_dispatch_routes VALUES('" + PAYER + "','LEGACY')",
         "INSERT INTO delegation_exposure VALUES('" + PAYER + "',1,0)",
         "INSERT INTO delegation_decisions VALUES('d','line','GRANT')",
@@ -185,7 +198,9 @@ class InventoryTest {
         "INSERT INTO delegation_grant_debits VALUES('id','line','activation')",
         "INSERT INTO delegation_operations VALUES('"
             + CLAIM
-            + "','id',1,1,'x',1,'POSSIBLE',NULL,NULL,NULL),('two','id',2,1,'x',1,'TERMINAL','raw-secret',17,NULL)");
+            + "','id',1,1,'x',1,'POSSIBLE',NULL,NULL,NULL),('"
+            + SECOND_CLAIM
+            + "','id',2,1,'x',1,'TERMINAL','raw-secret',17,NULL)");
   }
 
   @Test
@@ -852,6 +867,29 @@ class InventoryTest {
   @Test
   void currentRepositoriesAndReviewViewsCanBeInspectedTogether() throws Exception {
     Path copy = storage();
+    prepareCompanions(temp, copy);
+    seal(copy, CURRENT);
+    var before = fingerprint(copy);
+    var data = report(copy, CURRENT);
+    assertThat(data.path("storageOrigin").asText()).isEqualTo("FRESH_AT_31");
+    assertThat(data.at("/metrics/migrationHistory").asInt(-1)).isEqualTo(CURRENT);
+    for (String key :
+        java.util.List.of(
+            "childCheckpoints",
+            "reviewRevisions",
+            "pendingReviews",
+            "legacyReviews",
+            "implementationRevisions",
+            "legacyImplementations",
+            "pendingDocuments",
+            "unknownUsage",
+            "hostCalls")) {
+      assertThat(data.path("metrics").path(key).asInt(-1)).as(key).isZero();
+    }
+    assertThat(fingerprint(copy)).isEqualTo(before);
+  }
+
+  static void prepareCompanions(Path temp, Path copy) throws Exception {
     Path c = copy.resolve("memory-consolidation.db");
     var source =
         new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:sqlite:" + c);
@@ -887,25 +925,6 @@ class InventoryTest {
       assertThat(rows.next()).isTrue();
       assertThat(rows.getInt(1)).isEqualTo(3);
     }
-    seal(copy, CURRENT);
-    var before = fingerprint(copy);
-    var data = report(copy, CURRENT);
-    assertThat(data.path("storageOrigin").asText()).isEqualTo("FRESH_AT_31");
-    assertThat(data.at("/metrics/migrationHistory").asInt(-1)).isEqualTo(CURRENT);
-    for (String key :
-        java.util.List.of(
-            "childCheckpoints",
-            "reviewRevisions",
-            "pendingReviews",
-            "legacyReviews",
-            "implementationRevisions",
-            "legacyImplementations",
-            "pendingDocuments",
-            "unknownUsage",
-            "hostCalls")) {
-      assertThat(data.path("metrics").path(key).asInt(-1)).as(key).isZero();
-    }
-    assertThat(fingerprint(copy)).isEqualTo(before);
   }
 
   @Test
