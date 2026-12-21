@@ -18,6 +18,8 @@
 
 `full-test.ps1` は開始時、実行中の約 15 秒ごと、既定の期限のおよそ 30 秒前、ラッパー終了または期限到達時、回収後に観測値を診断ワーカーへ渡す。ワーカーは `target/ci-full-diagnostics/<実行ID>/ci-full-diagnostics.jsonl` と CI ログに記録する。ジョブの成果物に指定するのは、その実行が保存できた JSONL だけ。完了件数、直近の開始・完了クラス、実行時間、Windows Job Object 内のプロセス数と累積 CPU 時間、読み書きバイト数を記録する。I/O 値は対象プロセスのカウンタで、ホスト全体の負荷や物理ディスクの転送量は runner 側で確認する。
 
+Windows B の失敗時に付く Surefire XML の無名集計は、既存の終了レコードを保存した後、`phase` が `surefire-report-counts` の別レコードに記録する。終了コードとプロセス回収の結果は `phase` が `finished` のレコードで確認する。無名集計が省略された場合、XML の有無や件数は未確認と扱う。
+
 標準出力と標準エラーはパイプから読み、Windows の一時ディレクトリに実行ごとの `rei-ci-full-<実行ID>` を作って保存する。ディレクトリの作成時に DACL の継承を遮断し、実行者・組み込み Administrators・SYSTEM だけにアクセスを許可する。生ログはその権限を継承する。保存先を開けない場合や保存キューが満杯の場合はパイプを読み進め、保存できない分を破棄する。欠落は `droppedRawStdoutBytes` と `droppedRawStderrBytes` に記録する。CI ログと専用 artifact に含めるのは、引数、環境変数、テスト出力本文を除いた許可項目だけ。 [DACL を指定するディレクトリ作成 API](https://learn.microsoft.com/en-us/dotnet/api/system.io.filesystemaclextensions.create)
 
 Surefire の出力は 1 回につき最大 256 KiB を読み、クラス名はチェックアウトの Java テストソースと照合する。入れ子のクラス名は外側のソースクラスに揃える。追跡が追いつかない場合は直近の範囲を読み、`skippedStdoutBytes` と `skippedLongLines` を記録する。正確なテスト集合と結果は成功時の XML で確認する。

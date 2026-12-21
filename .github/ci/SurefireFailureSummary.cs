@@ -46,11 +46,12 @@ internal static class SurefireFailureSummary
         return classes;
     }
 
-    internal static ReportCounts CollectReportCounts(string repository, DateTime startedUtc, bool cleanupVerified) =>
-        cleanupVerified ? Collect(repository, startedUtc, null, countOnly: true).Counts :
+    internal static ReportCounts CollectReportCounts(string repository, DateTime startedUtc, bool cleanupVerified, int waitMilliseconds) =>
+        cleanupVerified ? Collect(repository, startedUtc, null, countOnly: true, waitMilliseconds: waitMilliseconds).Counts :
             new ReportCounts("reports_unavailable", 0, 0, 0, 0);
 
-    internal static Result Collect(string repository, DateTime startedUtc, SurefireProgress progress, bool countOnly = false)
+    internal static Result Collect(string repository, DateTime startedUtc, SurefireProgress progress, bool countOnly = false,
+        int waitMilliseconds = WaitMilliseconds)
     {
         var candidates = progress?.FailureClasses ?? Array.Empty<string>();
         bool hintsLimited = progress?.FailureClassesLimited == true;
@@ -64,7 +65,7 @@ internal static class SurefireFailureSummary
                 var hints = countOnly ? Array.Empty<string>() : Array.FindAll(candidates, allowlist.Contains);
                 return Scan(repository, startedUtc, allowlist, hints, hintsLimited, watch);
             });
-            if (work.Wait(WaitMilliseconds))
+            if (work.Wait(Math.Min(WaitMilliseconds, waitMilliseconds)))
                 return work.Result;
             return new ScanResult().Finish("time_limit", Array.Empty<string>());
         }
