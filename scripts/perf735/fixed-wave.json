@@ -1,0 +1,391 @@
+{
+  "mode": "detailed",
+  "wall_ns": [
+    0,
+    200
+  ],
+  "lanes": {
+    "local": [
+      {
+        "id": "a",
+        "route": "local",
+        "operation": "invoke"
+      },
+      {
+        "id": "j",
+        "route": "local",
+        "operation": "invoke"
+      },
+      {
+        "id": "i",
+        "route": "local",
+        "operation": "invoke"
+      },
+      {
+        "id": "k",
+        "route": "local",
+        "operation": "invoke"
+      }
+    ],
+    "mixed": [
+      {
+        "id": "b",
+        "route": "local",
+        "operation": "invoke"
+      },
+      {
+        "id": "c",
+        "route": "local",
+        "operation": "invoke"
+      },
+      {
+        "id": "d",
+        "route": "stop",
+        "operation": "stop"
+      }
+    ],
+    "stop": [
+      {
+        "id": "e",
+        "route": "stop",
+        "operation": "stop"
+      },
+      {
+        "id": "f",
+        "route": "stop",
+        "operation": "stop"
+      },
+      {
+        "id": "h",
+        "route": "witness",
+        "operation": "read"
+      },
+      {
+        "id": "g",
+        "route": "stop",
+        "operation": "stop"
+      },
+      {
+        "id": "l",
+        "route": "stop",
+        "operation": "stop"
+      }
+    ],
+    "loss": [
+      {
+        "id": "m",
+        "route": "witness",
+        "operation": "read"
+      },
+      {
+        "id": "n",
+        "route": "witness",
+        "operation": "read"
+      }
+    ]
+  },
+  "calls": [
+    {
+      "id": "a",
+      "outcome": "ok",
+      "submit_ns": 10,
+      "begin_ns": 30,
+      "end_ns": 140,
+      "outer_checked": true,
+      "business_completed": 1,
+      "issued": [
+        {
+          "id": "operation-a",
+          "at_ns": 116
+        }
+      ],
+      "spans": [
+        [
+          "parent.wait",
+          35,
+          45,
+          []
+        ],
+        [
+          "parent.hold",
+          45,
+          130,
+          [
+            [
+              "owner.binding",
+              45,
+              55,
+              []
+            ],
+            [
+              "callback",
+              55,
+              122,
+              [
+                [
+                  "S.writer.wait",
+                  60,
+                  80,
+                  []
+                ],
+                [
+                  "S.writer.hold",
+                  80,
+                  120,
+                  [
+                    [
+                      "S.sql",
+                      90,
+                      100,
+                      []
+                    ],
+                    [
+                      "S.commit",
+                      105,
+                      110,
+                      []
+                    ],
+                    [
+                      "S.zero-duration",
+                      110,
+                      110,
+                      []
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ]
+      ],
+      "stop": null,
+      "trace": "complete"
+    },
+    {
+      "id": "b",
+      "outcome": "session-limit",
+      "submit_ns": 12,
+      "begin_ns": 32,
+      "end_ns": 80,
+      "outer_checked": true,
+      "business_completed": 0,
+      "issued": [],
+      "spans": [],
+      "stop": null,
+      "trace": "complete"
+    },
+    {
+      "id": "c",
+      "outcome": "reject",
+      "submit_ns": 82,
+      "begin_ns": 83,
+      "end_ns": 95,
+      "outer_checked": true,
+      "business_completed": 0,
+      "issued": [],
+      "spans": [],
+      "stop": null,
+      "trace": "complete"
+    },
+    {
+      "id": "d",
+      "outcome": "db-busy",
+      "submit_ns": 150,
+      "begin_ns": 155,
+      "end_ns": 195,
+      "outer_checked": true,
+      "business_completed": 0,
+      "issued": [],
+      "spans": [],
+      "stop": {
+        "acceptance": "accepted",
+        "request_id": "request-d",
+        "target_id": "prior-d",
+        "accepted_ns": 170,
+        "persistence": {
+          "result": "failed",
+          "at_ns": 192
+        },
+        "external": null
+      },
+      "trace": "complete"
+    },
+    {
+      "id": "e",
+      "outcome": "ok",
+      "submit_ns": 0,
+      "begin_ns": 0,
+      "end_ns": 25,
+      "outer_checked": true,
+      "business_completed": 1,
+      "issued": [],
+      "spans": [],
+      "stop": {
+        "acceptance": "accepted",
+        "request_id": "request-e",
+        "target_id": "prior-e",
+        "accepted_ns": 10,
+        "persistence": {
+          "result": "confirmed",
+          "at_ns": 20
+        },
+        "external": {
+          "result": "confirmed",
+          "at_ns": 27
+        }
+      },
+      "trace": "complete"
+    },
+    {
+      "id": "f",
+      "outcome": "pending",
+      "submit_ns": 30,
+      "begin_ns": 35,
+      "end_ns": 60,
+      "outer_checked": true,
+      "business_completed": 0,
+      "issued": [],
+      "spans": [],
+      "stop": {
+        "acceptance": "accepted",
+        "request_id": "request-f",
+        "target_id": "prior-f",
+        "accepted_ns": 40,
+        "persistence": {
+          "result": "confirmed",
+          "at_ns": 55
+        },
+        "external": null
+      },
+      "trace": "complete"
+    },
+    {
+      "id": "g",
+      "outcome": "cutoff",
+      "submit_ns": 175,
+      "begin_ns": null,
+      "end_ns": null,
+      "outer_checked": false,
+      "business_completed": 0,
+      "issued": [],
+      "spans": [],
+      "stop": {
+        "acceptance": "not_accepted"
+      },
+      "trace": null,
+      "not_started": true
+    },
+    {
+      "id": "h",
+      "outcome": "expired",
+      "submit_ns": 65,
+      "begin_ns": 65,
+      "end_ns": 70,
+      "outer_checked": true,
+      "business_completed": 0,
+      "issued": [],
+      "spans": [],
+      "stop": null,
+      "trace": "complete"
+    },
+    {
+      "id": "i",
+      "outcome": "cutoff",
+      "submit_ns": 180,
+      "begin_ns": 185,
+      "end_ns": null,
+      "outer_checked": false,
+      "business_completed": 0,
+      "issued": [
+        {
+          "id": "operation-i",
+          "at_ns": 192
+        }
+      ],
+      "spans": [
+        [
+          "parent.wait",
+          185,
+          200,
+          []
+        ]
+      ],
+      "stop": null,
+      "trace": "partial"
+    },
+    {
+      "id": "j",
+      "outcome": "ok",
+      "submit_ns": 145,
+      "begin_ns": 146,
+      "end_ns": 158,
+      "outer_checked": true,
+      "business_completed": 2,
+      "issued": [
+        {
+          "id": "operation-j1",
+          "at_ns": 152
+        },
+        {
+          "id": "operation-j2",
+          "at_ns": 153
+        }
+      ],
+      "spans": [],
+      "stop": null,
+      "trace": "missing"
+    },
+    {
+      "id": "k",
+      "outcome": "not-submitted",
+      "submit_ns": null,
+      "begin_ns": null,
+      "end_ns": null,
+      "outer_checked": false,
+      "business_completed": 0,
+      "issued": [],
+      "stop": null,
+      "trace": null,
+      "spans": []
+    },
+    {
+      "id": "l",
+      "outcome": "not-submitted",
+      "submit_ns": null,
+      "begin_ns": null,
+      "end_ns": null,
+      "outer_checked": false,
+      "business_completed": 0,
+      "issued": [],
+      "stop": null,
+      "trace": null,
+      "spans": []
+    },
+    {
+      "id": "m",
+      "outcome": "missing",
+      "submit_ns": 100,
+      "begin_ns": 103,
+      "end_ns": 114,
+      "outer_checked": false,
+      "business_completed": 0,
+      "issued": [],
+      "stop": null,
+      "trace": "missing",
+      "spans": []
+    },
+    {
+      "id": "n",
+      "outcome": "missing",
+      "submit_ns": null,
+      "begin_ns": null,
+      "end_ns": null,
+      "outer_checked": false,
+      "business_completed": 0,
+      "issued": [],
+      "stop": null,
+      "trace": null,
+      "spans": []
+    }
+  ]
+}

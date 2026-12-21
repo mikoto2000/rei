@@ -54,6 +54,23 @@ public class ConversationTurnStore implements ConversationHistory {
 
   public static final String CONTEXT_GAP = "rei.context.turn-gap";
 
+  /** Verify ownership using the same project namespace as scoped reads. */
+  public static boolean belongsToProject(String conversation, String project) {
+    return project.equals(
+        dev.mikoto2000.rei.core.project.ProjectStorage.canonicalProjectId(conversation));
+  }
+
+  /** Read positioned originals without creating selection-source records. */
+  public List<Turn> readOriginals(String conversation) {
+    return read(conversation);
+  }
+
+  public Optional<Turn> readOriginal(String conversation, long ordinal, String run) {
+    return readRange(conversation, ordinal, 1).stream()
+        .filter(turn -> run.equals(turn.runId()) && turn.completed())
+        .findFirst();
+  }
+
   public List<Turn> readForContext(String conversation) {
     var turns = read(conversation);
     var result = new ArrayList<Turn>();

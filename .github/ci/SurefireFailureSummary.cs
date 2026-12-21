@@ -46,7 +46,12 @@ internal static class SurefireFailureSummary
         return classes;
     }
 
-    internal static Result Collect(string repository, DateTime startedUtc, SurefireProgress progress)
+    internal static ReportCounts CollectReportCounts(string repository, DateTime startedUtc, bool cleanupVerified, int waitMilliseconds) =>
+        cleanupVerified ? Collect(repository, startedUtc, null, countOnly: true, waitMilliseconds: waitMilliseconds).Counts :
+            new ReportCounts("reports_unavailable", 0, 0, 0, 0);
+
+    internal static Result Collect(string repository, DateTime startedUtc, SurefireProgress progress, bool countOnly = false,
+        int waitMilliseconds = WaitMilliseconds)
     {
         var candidates = progress?.FailureClasses ?? Array.Empty<string>();
         bool hintsLimited = progress?.FailureClassesLimited == true;
@@ -56,11 +61,11 @@ internal static class SurefireFailureSummary
             var work = Task.Run(() =>
             {
                 var watch = Stopwatch.StartNew();
-                var allowlist = ReadClassAllowlist(repository);
-                var hints = Array.FindAll(candidates, allowlist.Contains);
+                var allowlist = countOnly ? null : ReadClassAllowlist(repository);
+                var hints = countOnly ? Array.Empty<string>() : Array.FindAll(candidates, allowlist.Contains);
                 return Scan(repository, startedUtc, allowlist, hints, hintsLimited, watch);
             });
-            if (work.Wait(WaitMilliseconds))
+            if (work.Wait(Math.Min(WaitMilliseconds, waitMilliseconds)))
                 return work.Result;
             return new ScanResult().Finish("time_limit", Array.Empty<string>());
         }
@@ -118,7 +123,10 @@ internal static class SurefireFailureSummary
             return result.Finish("reports_unavailable", hints);
         }
 
-        string status = result.XmlEntries.Count > 0 ? "failure_reports" :
+        bool observedFailure = allowlist == null
+            ? result.ReportsWithFailures > 0 || result.ReportsWithErrors > 0
+            : result.XmlEntries.Count > 0;
+        string status = observedFailure ? "failure_reports" :
             result.SeenReports == 0 ? "no_report_xml" :
             result.ReadReports == 0 ? "no_usable_reports" : "no_failed_test_observed";
         return result.Finish(status, hints);
@@ -175,14 +183,21 @@ internal static class SurefireFailureSummary
 
                 // The header does not establish that the report is complete, even with zero failures.
                 bool reportsFailure = failures || errors;
-                string suite = KnownClass(allowlist, reader.GetAttribute("name"));
+                string suite = allowlist == null ? null : KnownClass(allowlist, reader.GetAttribute("name"));
                 var entries = ReadDocument(reader, suite, allowlist, reportsFailure, watch, out bool limited);
-                if (reportsFailure && suite == null)
+                if (allowlist != null && reportsFailure && suite == null)
                 {
                     result.UnlistedReports++;
                     return;
                 }
                 result.ReadReports++;
+                if (allowlist == null)
+                {
+                    // Count complete reports without reading any suite, test or exception identifiers.
+                    result.ReportsWithFailures += failures ? 1 : 0;
+                    result.ReportsWithErrors += errors ? 1 : 0;
+                    return;
+                }
                 if (reportsFailure && entries.Count == 0)
                     entries.Add(new Entry(suite, failures ? "failure" : "error", null, "xml-suite"));
                 result.EntriesLimited |= limited;
@@ -283,9 +298,14 @@ internal static class SurefireFailureSummary
     };
 
     internal sealed record Entry(string TestClass, string Kind, string ExceptionType, string Source);
+    internal sealed record ReportCounts(string Status, int SeenReports, int ReadReports, int ReportsWithFailures,
+        int ReportsWithErrors);
     internal sealed record Result(string Status, int SeenReports, int ReadReports, int InvalidReports,
         int OversizedReports, int StaleReports, int UnlistedReports, int UnreadableReports,
-        int UnverifiedReports, bool EntriesLimited, List<Entry> Entries);
+        int UnverifiedReports, bool EntriesLimited, List<Entry> Entries)
+    {
+        internal ReportCounts Counts { get; init; }
+    }
     private sealed class DeadlineReached : Exception { }
 
     private sealed class ScanResult
@@ -293,6 +313,7 @@ internal static class SurefireFailureSummary
         internal readonly List<Entry> XmlEntries = new List<Entry>();
         internal int RemainingBytes = MaxTotalReportBytes;
         internal int SeenReports, ReadReports, InvalidReports, OversizedReports, StaleReports, UnlistedReports, UnreadableReports, UnverifiedReports;
+        internal int ReportsWithFailures, ReportsWithErrors;
         internal bool EntriesLimited;
 
         internal void Add(Entry entry)
@@ -313,7 +334,10 @@ internal static class SurefireFailureSummary
                     Add(new Entry(hint, "test_failure", null, "maven-progress"));
             }
             return new Result(status, SeenReports, ReadReports, InvalidReports, OversizedReports, StaleReports,
-                UnlistedReports, UnreadableReports, UnverifiedReports, EntriesLimited, XmlEntries);
+                UnlistedReports, UnreadableReports, UnverifiedReports, EntriesLimited, XmlEntries)
+            {
+                Counts = new ReportCounts(status, SeenReports, ReadReports, ReportsWithFailures, ReportsWithErrors)
+            };
         }
     }
 }

@@ -17,7 +17,10 @@ public final class ModelMessageTransactions {
    */
   public static boolean completeProtocol(List<Message> messages) {
     var dialogue =
-        messages.stream().filter(message -> !(message instanceof SystemMessage)).toList();
+        messages.stream()
+            .filter(message -> !(message instanceof SystemMessage))
+            .dropWhile(HistoricalConversationQuote::isCheckpointPrefixQuote)
+            .toList();
     if (dialogue.isEmpty() || !(dialogue.getFirst() instanceof UserMessage)) return false;
     var boundaries = completePrefixes(dialogue);
     if (!boundaries.isEmpty() && boundaries.getLast() == dialogue.size()) return true;

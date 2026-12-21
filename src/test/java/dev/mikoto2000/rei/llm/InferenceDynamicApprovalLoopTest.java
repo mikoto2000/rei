@@ -14,6 +14,17 @@ import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.ChatExecutionService;
 import dev.mikoto2000.rei.core.chat.ConversationInputRouter;
 import dev.mikoto2000.rei.core.chat.RunWaitingException;
+import dev.mikoto2000.rei.core.contextbudget.ContextAssembler;
+import dev.mikoto2000.rei.core.contextbudget.ContextCompressionConfiguration;
+import dev.mikoto2000.rei.core.contextbudget.ContextCompressionProperties;
+import dev.mikoto2000.rei.core.contextbudget.ContextHistoryAdvisor;
+import dev.mikoto2000.rei.core.contextbudget.ConversationSummary;
+import dev.mikoto2000.rei.core.contextbudget.ConversationSummaryRepository;
+import dev.mikoto2000.rei.core.contextbudget.RawToolResultStore;
+import dev.mikoto2000.rei.core.contextbudget.RecentConversationHistory;
+import dev.mikoto2000.rei.core.contextbudget.TokenEstimator;
+import dev.mikoto2000.rei.core.contextbudget.ToolResultCompressor;
+import dev.mikoto2000.rei.core.contextbudget.ToolResultDeliveryProperties;
 import dev.mikoto2000.rei.core.policy.ActionCapability;
 import dev.mikoto2000.rei.core.policy.ApprovalContinuationService;
 import dev.mikoto2000.rei.core.policy.ApprovalContinuationStore;
@@ -125,6 +136,211 @@ class InferenceDynamicApprovalLoopTest {
   void interruptedApprovedResponseNeverRepeatsTheCompletedBusinessEffect(
       boolean plan, String ending) throws Exception {
     executeApprovedWorkflow(AgentRunContext.Mode.EXCLUSIVE, plan, ending);
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void resumesExactApprovedInputAndInitializesEarlierHistory(boolean legacy) throws Exception {
+    try (var fixture = new ResponsesLoopFixture(false);
+        var migration = new dev.mikoto2000.rei.storage.StorageMigrationCoordinator(directory)) {
+      migration.prepare();
+      fixture.replies = turn -> fixture.reply;
+      var clock = Clock.systemUTC();
+      var project = new ProjectContext(UUID.randomUUID().toString(), "fixture", directory);
+      var owner = new AgentRunContext("fixture-run", project, "chat:approval");
+      var data = new org.sqlite.SQLiteDataSource();
+      data.setUrl("jdbc:sqlite:" + directory.resolve("approval.db"));
+      var events = new AgentEventFactory(clock);
+      var consent = consent(data, owner, clock);
+      var eventsPublisher = (dev.mikoto2000.rei.event.AgentEventPublisher) event -> {};
+      var config = new ContextCompressionConfiguration();
+      var settings = new ContextCompressionProperties();
+      settings.setRecentTokens(350);
+      var tokens = TokenEstimator.conservative();
+      var payloads = new ModelMessagePayloadStore(data);
+      var turns = new dev.mikoto2000.rei.conversation.SqliteConversationTurnStore(directory);
+      var logs =
+          new dev.mikoto2000.rei.conversation.ConversationLogStore(
+              directory.resolve("logs"), clock, new com.fasterxml.jackson.databind.ObjectMapper());
+      var summaries = config.conversationSummaryRepository(directory.toString());
+      var memory = dev.mikoto2000.rei.chatmemory.WindowedConversationMemory.builder().build();
+      var retrieval =
+          new RecentConversationHistory(
+              () -> payloads, tokens, config.readingStateStore(directory.toString()));
+      var advisor =
+          config.contextHistoryAdvisor(turns, memory, summaries, logs, retrieval, settings);
+      var raw = new RawToolResultStore(directory);
+      var working = mock(dev.mikoto2000.rei.core.working.WorkingSet.class);
+      when(working.renderForPrompt()).thenReturn("new-working-state");
+      var currentAssembler =
+          config.contextAssembler(
+              settings,
+              tokens,
+              summaries,
+              raw,
+              events,
+              eventsPublisher,
+              provider(dev.mikoto2000.rei.core.working.WorkingSet.class, working),
+              provider(dev.mikoto2000.rei.review.ReviewTools.class, null),
+              new ToolResultDeliveryProperties(),
+              null);
+      var start = java.time.Instant.parse("2026-01-01T00:00:00Z");
+      var earlier = new AgentRunContext("older", project, "chat:approval");
+      var recent = new AgentRunContext("recent", project, "chat:approval");
+      turns.start(earlier, "record-needle " + "old details ".repeat(200), start);
+      turns.finish(earlier, dev.mikoto2000.rei.conversation.ConversationTurnStore.Status.COMPLETED);
+      turns.start(recent, "record-needle recent", start.plusSeconds(1));
+      turns.finish(recent, dev.mikoto2000.rei.conversation.ConversationTurnStore.Status.COMPLETED);
+      var initial = context(data, owner, fixture, consent, List.of(), events, false);
+      var request =
+          new org.springframework.ai.chat.messages.UserMessage("synthetic calendar request");
+      var seeded =
+          adviseHistory(advisor, owner, new Prompt(List.of(request), initial.modelOptions()));
+      var seededOptions =
+          (org.springframework.ai.model.tool.ToolCallingChatOptions) seeded.getOptions();
+      var setup = new org.springframework.ai.chat.model.ToolContext(seededOptions.getToolContext());
+      var session = setup.getContext().get(RecentConversationHistory.class.getName());
+      // Seed two source receipts through the production search before simulating the approval wait.
+      org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+          session, "outbound", List.of(), 8000L);
+      var json = new com.fasterxml.jackson.databind.ObjectMapper();
+      var hits =
+          json.readTree(retrieval.searchEarlierConversation("record-needle", setup)).path("hits");
+      assertThat(hits).hasSize(2);
+      var recentReference = hits.get(0).path("reference").asText();
+      var olderReference = hits.get(1).path("reference").asText();
+
+      var priorAssembler = currentAssembler;
+      var firstPrompt = seeded;
+      if (legacy) {
+        // Reproduce the pre-switch projection with an actual saved old summary.
+        var old = new ConversationSummaryRepository(directory);
+        old.save(
+            owner.conversationId(), new ConversationSummary("old-approved-selection", 1, start));
+        priorAssembler =
+            new ContextAssembler(
+                settings,
+                tokens,
+                old,
+                new ToolResultCompressor(
+                    raw, tokens, settings.getToolResultThreshold(), settings.getToolResultTokens()),
+                null,
+                events,
+                eventsPublisher);
+        firstPrompt =
+            new Prompt(
+                List.of(
+                    ContextHistoryAdvisor.historical(
+                        new org.springframework.ai.chat.messages.UserMessage("old record"), 1),
+                    ContextHistoryAdvisor.historical(
+                        new org.springframework.ai.chat.messages.UserMessage(
+                            "record-needle recent"),
+                        4),
+                    request),
+                initial.modelOptions());
+      }
+      var priorModel =
+          ResponsesAdapter.createForRun(
+              fixture.pin,
+              (org.springframework.ai.openai.responses.OpenAiResponsesChatOptions)
+                  initial.modelOptions(),
+              fixture.client);
+      var preUpdate = new StagnationChatModel(priorModel, priorAssembler);
+      Prompt awaiting = firstPrompt;
+      assertThatThrownBy(() -> preUpdate.stream(awaiting).blockLast(Duration.ofSeconds(10)))
+          .isInstanceOf(RunWaitingException.class);
+      assertThat(fixture.requests).isEmpty();
+      var approval = consent.requests.list(owner.projectId()).getFirst();
+      var entry = consent.store.find(approval.id()).orElseThrow();
+      var stored = consent.store.saved(entry).messages();
+      var toolNames =
+          consent.store.document(entry).inference().tools().stream()
+              .map(ApprovalContinuationStore.InferenceTool::name)
+              .toList();
+      if (legacy) {
+        assertThat(stored.stream().map(org.springframework.ai.chat.messages.Message::getText))
+            .anyMatch(text -> text.contains("old-approved-selection"));
+        assertThat(toolNames)
+            .doesNotContain(RecentConversationHistory.SEARCH, RecentConversationHistory.READ);
+      } else {
+        assertThat(stored.stream().map(org.springframework.ai.chat.messages.Message::getText))
+            .anyMatch(text -> text.contains("record-needle recent"));
+        assertThat(toolNames)
+            .contains(RecentConversationHistory.SEARCH, RecentConversationHistory.READ);
+      }
+      consent.continuations.decide(owner.projectId(), approval.id(), true, true);
+      assertThat(consent.store.claim(approval.id())).isTrue();
+      assertThat(consent.registry.transition(owner.runId(), RunStatus.RUNNING, null)).isTrue();
+
+      var restarted = context(data, owner, fixture, consent, List.of(), events, true);
+      var wire =
+          ResponsesAdapter.createForRun(
+              fixture.pin,
+              (org.springframework.ai.openai.responses.OpenAiResponsesChatOptions)
+                  restarted.modelOptions(),
+              fixture.client);
+      var observed =
+          new org.springframework.ai.chat.model.ChatModel() {
+            public org.springframework.ai.chat.model.ChatResponse call(Prompt prompt) {
+              throw new AssertionError("stream required");
+            }
+
+            public reactor.core.publisher.Flux<org.springframework.ai.chat.model.ChatResponse>
+                stream(Prompt prompt) {
+              var codec = new dev.mikoto2000.rei.modelmessage.ModelMessageCodec();
+              var encoder = java.util.Base64.getEncoder();
+              assertThat(
+                      prompt.getInstructions().stream()
+                          .map(m -> encoder.encodeToString(codec.encode(m))))
+                  .containsExactlyElementsOf(
+                      stored.stream().map(m -> encoder.encodeToString(codec.encode(m))).toList());
+              var accepted =
+                  (org.springframework.ai.model.tool.ToolCallingChatOptions) prompt.getOptions();
+              assertThat(
+                      accepted.getToolCallbacks().stream().map(c -> c.getToolDefinition().name()))
+                  .containsExactlyElementsOf(toolNames);
+              var toolContext =
+                  new org.springframework.ai.chat.model.ToolContext(accepted.getToolContext());
+              assertThat(retrieval.readEarlierConversation(olderReference, 0, 30, toolContext))
+                  .contains("\"status\":\"ok\"");
+              assertThat(retrieval.readEarlierConversation(recentReference, 0, 30, toolContext))
+                  .contains("\"status\":\"unavailable\"");
+              return wire.stream(prompt);
+            }
+          };
+      var fresh =
+          org.springframework.ai.chat.messages.SystemMessage.builder()
+              .text("new-working-state")
+              .metadata(java.util.Map.of("rei.workingSet", true))
+              .build();
+      var resumed =
+          adviseHistory(
+              advisor, owner, new Prompt(List.of(fresh, request), restarted.modelOptions()));
+      new StagnationChatModel(observed, currentAssembler)
+          .stream(resumed).blockLast(Duration.ofSeconds(10));
+      assertThat(fixture.requests).hasSize(1);
+      assertThat(fixture.requests.getFirst().toString()).doesNotContain("new-working-state");
+      assertThat(consent.requests.get(owner.projectId(), approval.id()).status())
+          .isEqualTo("CONSUMED");
+    }
+  }
+
+  private static Prompt adviseHistory(
+      ContextHistoryAdvisor advisor, AgentRunContext owner, Prompt prompt) {
+    return advisor
+        .before(
+            org.springframework.ai.chat.client.ChatClientRequest.builder()
+                .prompt(prompt)
+                .context(
+                    java.util.Map.of(
+                        org.springframework.ai.chat.client.advisor.api.MemoryAdvisor
+                            .CONVERSATION_ID,
+                        owner.conversationId(),
+                        AgentRunContext.class.getName(),
+                        owner))
+                .build(),
+            null)
+        .prompt();
   }
 
   private void executeApprovedWorkflow(AgentRunContext.Mode mode, boolean plan, String ending)

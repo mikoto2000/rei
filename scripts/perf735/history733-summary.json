@@ -1,0 +1,330 @@
+{
+  "profile": "history733",
+  "evidence": "preserved pilot",
+  "source_commit": "c6f8e09c1c0bcc98c64b50add10845b77769f60d",
+  "environment": {
+    "os": "Windows 11",
+    "arch": "amd64",
+    "java": "25",
+    "jdbc": "3.54.1.0"
+  },
+  "elapsed_ns": 118088059200,
+  "peak_observed_bytes": 13130628,
+  "manifest_entries_checked": 11,
+  "original_sha256": {
+    "prototype_zip": "0ed4dee77d81117a42a391b3ba829265cd78f6d565ec15f8b033e63ef9346f92",
+    "sample_log": "8b7a7c87dda106832644f31cc4d82e7b6da9f986984794c0990b8b0df7115f33"
+  },
+  "warmups_per_cell": 2,
+  "samples_per_cell": 8,
+  "cells": {
+    "thin": {
+      "attempts": 10,
+      "historical_operations": 0,
+      "possible": 0,
+      "initial_witnesses": 192,
+      "first_measured_witnesses": 198,
+      "last_measured_witnesses": 219,
+      "final_witnesses": 222,
+      "final_debits": 10,
+      "timings": {
+        "total": {
+          "n": 8,
+          "p50_ns": 188095400.0,
+          "p95_ns": 261876400
+        },
+        "exposure_sql": {
+          "n": 8,
+          "p50_ns": 49200.0,
+          "p95_ns": 97400
+        },
+        "grant_verify": {
+          "n": 8,
+          "p50_ns": 167095550.0,
+          "p95_ns": 236036500
+        },
+        "verify_projection": {
+          "n": 8,
+          "p50_ns": 525400.0,
+          "p95_ns": 856100
+        },
+        "grant_verify_exclusive": {
+          "n": 8,
+          "p50_ns": 166556750.0,
+          "p95_ns": 235180400
+        },
+        "writer_wait": {
+          "n": 8,
+          "p50_ns": 250.0,
+          "p95_ns": 1100
+        },
+        "writer_hold": {
+          "n": 8,
+          "p50_ns": 188078900.0,
+          "p95_ns": 261843700
+        },
+        "seal": {
+          "n": 8,
+          "p50_ns": 14379850.0,
+          "p95_ns": 21482100
+        },
+        "commit": {
+          "n": 8,
+          "p50_ns": 1516900.0,
+          "p95_ns": 2405100
+        }
+      }
+    },
+    "terminal": {
+      "attempts": 34,
+      "historical_operations": 24,
+      "possible": 0,
+      "initial_witnesses": 192,
+      "first_measured_witnesses": 198,
+      "last_measured_witnesses": 219,
+      "final_witnesses": 222,
+      "final_debits": 10,
+      "timings": {
+        "total": {
+          "n": 8,
+          "p50_ns": 171834850.0,
+          "p95_ns": 298811200
+        },
+        "exposure_sql": {
+          "n": 8,
+          "p50_ns": 51350.0,
+          "p95_ns": 65400
+        },
+        "grant_verify": {
+          "n": 8,
+          "p50_ns": 155659850.0,
+          "p95_ns": 282178700
+        },
+        "verify_projection": {
+          "n": 8,
+          "p50_ns": 749800.0,
+          "p95_ns": 832800
+        },
+        "grant_verify_exclusive": {
+          "n": 8,
+          "p50_ns": 154871550.0,
+          "p95_ns": 281479200
+        },
+        "writer_wait": {
+          "n": 8,
+          "p50_ns": 150.0,
+          "p95_ns": 400
+        },
+        "writer_hold": {
+          "n": 8,
+          "p50_ns": 171820550.0,
+          "p95_ns": 298791200
+        },
+        "seal": {
+          "n": 8,
+          "p50_ns": 12741850.0,
+          "p95_ns": 20366400
+        },
+        "commit": {
+          "n": 8,
+          "p50_ns": 1365000.0,
+          "p95_ns": 1879600
+        }
+      }
+    },
+    "possible": {
+      "attempts": 34,
+      "historical_operations": 24,
+      "possible": 8,
+      "initial_witnesses": 192,
+      "first_measured_witnesses": 198,
+      "last_measured_witnesses": 219,
+      "final_witnesses": 222,
+      "final_debits": 10,
+      "timings": {
+        "total": {
+          "n": 8,
+          "p50_ns": 181843200.0,
+          "p95_ns": 246296800
+        },
+        "exposure_sql": {
+          "n": 8,
+          "p50_ns": 53550.0,
+          "p95_ns": 145900
+        },
+        "grant_verify": {
+          "n": 8,
+          "p50_ns": 165935150.0,
+          "p95_ns": 224859400
+        },
+        "verify_projection": {
+          "n": 8,
+          "p50_ns": 735000.0,
+          "p95_ns": 1458700
+        },
+        "grant_verify_exclusive": {
+          "n": 8,
+          "p50_ns": 165215450.0,
+          "p95_ns": 223400700
+        },
+        "writer_wait": {
+          "n": 8,
+          "p50_ns": 100.0,
+          "p95_ns": 500
+        },
+        "writer_hold": {
+          "n": 8,
+          "p50_ns": 181827200.0,
+          "p95_ns": 246275600
+        },
+        "seal": {
+          "n": 8,
+          "p50_ns": 14886150.0,
+          "p95_ns": 24889700
+        },
+        "commit": {
+          "n": 8,
+          "p50_ns": 1525850.0,
+          "p95_ns": 1900100
+        }
+      }
+    },
+    "long-witness": {
+      "attempts": 34,
+      "historical_operations": 24,
+      "possible": 8,
+      "initial_witnesses": 272,
+      "first_measured_witnesses": 278,
+      "last_measured_witnesses": 299,
+      "final_witnesses": 302,
+      "final_debits": 10,
+      "timings": {
+        "total": {
+          "n": 8,
+          "p50_ns": 265851700.0,
+          "p95_ns": 374280500
+        },
+        "exposure_sql": {
+          "n": 8,
+          "p50_ns": 55300.0,
+          "p95_ns": 181800
+        },
+        "grant_verify": {
+          "n": 8,
+          "p50_ns": 247910900.0,
+          "p95_ns": 354735400
+        },
+        "verify_projection": {
+          "n": 8,
+          "p50_ns": 800850.0,
+          "p95_ns": 907700
+        },
+        "grant_verify_exclusive": {
+          "n": 8,
+          "p50_ns": 247150900.0,
+          "p95_ns": 353896600
+        },
+        "writer_wait": {
+          "n": 8,
+          "p50_ns": 200.0,
+          "p95_ns": 700
+        },
+        "writer_hold": {
+          "n": 8,
+          "p50_ns": 265835550.0,
+          "p95_ns": 374249200
+        },
+        "seal": {
+          "n": 8,
+          "p50_ns": 15093100.0,
+          "p95_ns": 31580600
+        },
+        "commit": {
+          "n": 8,
+          "p50_ns": 1505200.0,
+          "p95_ns": 1607700
+        }
+      }
+    }
+  },
+  "paired_round_deltas": [
+    {
+      "from": "thin",
+      "to": "terminal",
+      "metrics": {
+        "total": {
+          "n": 8,
+          "median_delta_ns": -1956800.0,
+          "increased": 4
+        },
+        "exposure_sql": {
+          "n": 8,
+          "median_delta_ns": 2600.0,
+          "increased": 5
+        },
+        "grant_verify": {
+          "n": 8,
+          "median_delta_ns": -515950.0,
+          "increased": 4
+        },
+        "verify_projection": {
+          "n": 8,
+          "median_delta_ns": 211000.0,
+          "increased": 6
+        }
+      }
+    },
+    {
+      "from": "terminal",
+      "to": "possible",
+      "metrics": {
+        "total": {
+          "n": 8,
+          "median_delta_ns": 5262300.0,
+          "increased": 5
+        },
+        "exposure_sql": {
+          "n": 8,
+          "median_delta_ns": 2700.0,
+          "increased": 6
+        },
+        "grant_verify": {
+          "n": 8,
+          "median_delta_ns": 1227400.0,
+          "increased": 4
+        },
+        "verify_projection": {
+          "n": 8,
+          "median_delta_ns": -9450.0,
+          "increased": 4
+        }
+      }
+    },
+    {
+      "from": "possible",
+      "to": "long-witness",
+      "metrics": {
+        "total": {
+          "n": 8,
+          "median_delta_ns": 71980750.0,
+          "increased": 8
+        },
+        "exposure_sql": {
+          "n": 8,
+          "median_delta_ns": 1700.0,
+          "increased": 5
+        },
+        "grant_verify": {
+          "n": 8,
+          "median_delta_ns": 74951800.0,
+          "increased": 8
+        },
+        "verify_projection": {
+          "n": 8,
+          "median_delta_ns": 40950.0,
+          "increased": 4
+        }
+      }
+    }
+  ]
+}

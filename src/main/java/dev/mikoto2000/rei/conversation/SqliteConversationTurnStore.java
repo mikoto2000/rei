@@ -130,8 +130,8 @@ public final class SqliteConversationTurnStore extends ConversationTurnStore {
 
   /** 会話履歴と受付記録の管理で用いる対象範囲を返す。 */
   public static String scope(String conversation) {
-    String project = ProjectStorage.projectId(conversation);
-    return project == null ? "" : UUID.fromString(project).toString();
+    String project = ProjectStorage.canonicalProjectId(conversation);
+    return project == null ? "" : project;
   }
 
   /** 対象を照合・参照するためのキーを返す。 */
@@ -239,6 +239,48 @@ public final class SqliteConversationTurnStore extends ConversationTurnStore {
             result.add(StorageDatabase.JSON.readValue(rows.getString(1), Turn.class));
         }
         return List.copyOf(result);
+      }
+    });
+  }
+
+  @Override
+  public List<Turn> readOriginals(String conversation) {
+    return database.read(connection -> {
+      try (var query =
+          connection.prepareStatement(
+              "SELECT ordinal,record FROM turns WHERE project_id=? AND conversation_key=? ORDER BY ordinal")) {
+        query.setString(1, scope(conversation));
+        query.setString(2, key(conversation));
+        var result = new ArrayList<Turn>();
+        try (var rows = query.executeQuery()) {
+          while (rows.next()) {
+            result.add(
+                positioned(
+                    StorageDatabase.JSON.readValue(rows.getString(2), Turn.class),
+                    rows.getLong(1)));
+          }
+        }
+        return List.copyOf(result);
+      }
+    });
+  }
+
+  @Override
+  public Optional<Turn> readOriginal(String conversation, long ordinal, String run) {
+    return database.read(connection -> {
+      try (var query =
+          connection.prepareStatement(
+              "SELECT record FROM turns WHERE project_id=? AND conversation_key=? AND ordinal=? AND run_id=? AND status='COMPLETED'")) {
+        query.setString(1, scope(conversation));
+        query.setString(2, key(conversation));
+        query.setLong(3, ordinal);
+        query.setString(4, run);
+        try (var rows = query.executeQuery()) {
+          return rows.next()
+              ? Optional.of(StorageDatabase.JSON.readValue(rows.getString(1), Turn.class))
+                  .filter(Turn::completed)
+              : Optional.empty();
+        }
       }
     });
   }

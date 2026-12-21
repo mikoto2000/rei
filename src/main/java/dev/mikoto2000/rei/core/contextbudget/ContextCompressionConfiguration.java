@@ -4,7 +4,6 @@ import dev.mikoto2000.rei.chatmemory.ConversationMemory;
 import dev.mikoto2000.rei.conversation.ConversationTurnStore;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventPublisher;
-import dev.mikoto2000.rei.llm.LlmModelProvider;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -151,8 +150,18 @@ public class ContextCompressionConfiguration {
       ConversationTurnStore turns,
       ConversationMemory memory,
       ConversationSummaryRepository summaries,
-      dev.mikoto2000.rei.conversation.ConversationLogStore logs) {
-    return new ContextHistoryAdvisor(turns, memory, summaries, logs);
+      dev.mikoto2000.rei.conversation.ConversationLogStore logs,
+      RecentConversationHistory recent,
+      ContextCompressionProperties properties) {
+    var advisor = new ContextHistoryAdvisor(turns, memory, summaries, logs);
+    advisor.useRecentHistory(recent, properties::getRecentTokens);
+    return advisor;
+  }
+
+  @Bean
+  RecentConversationHistory recentConversationHistory(
+      TokenEstimator estimator, dev.mikoto2000.rei.tooldelivery.ReadingStateStore ledger) {
+    return new RecentConversationHistory(() -> null, estimator, ledger);
   }
 
   /** モデルへ渡す文脈の管理で用いる文脈文脈の組み立てを返す。 */
@@ -162,7 +171,6 @@ public class ContextCompressionConfiguration {
       TokenEstimator estimator,
       ConversationSummaryRepository summaries,
       RawToolResultStore raw,
-      ObjectProvider<LlmModelProvider> models,
       AgentEventFactory events,
       AgentEventPublisher publisher,
       ObjectProvider<dev.mikoto2000.rei.core.working.WorkingSet> workingSet,
@@ -176,20 +184,8 @@ public class ContextCompressionConfiguration {
     toolDelivery.setDeliveryProperties(delivery);
     var assembler =
         new ContextAssembler(
-            properties,
-            estimator,
-            summaries,
-            toolDelivery,
-            new LlmConversationCompressor(models, properties),
-            events,
-            publisher);
-    var scoringTransport = new LlmConversationCompressor(models, properties, true);
-    assembler.setOriginalSelector(
-        new OriginalHistorySelector(
-            scoringTransport.scorer(estimator),
-            estimator,
-            toolDelivery::sourceReferences,
-            toolDelivery::verifySourceReferences));
+            properties, estimator, summaries, toolDelivery, null, events, publisher);
+    assembler.useRecentHistory(properties::getRecentTokens);
     assembler.setReviewTools(reviewTools.getIfAvailable());
     assembler.setReadingDelivery(readingDelivery);
     assembler.setRequireReviewCoverage(delivery.getReviewLedger().isRequireCoverage());

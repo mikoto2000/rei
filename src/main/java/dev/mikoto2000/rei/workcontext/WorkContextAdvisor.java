@@ -2,16 +2,12 @@ package dev.mikoto2000.rei.workcontext;
 
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.chat.RunCancellation;
+import dev.mikoto2000.rei.modeloptions.WorkContextInput;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Map;
 import org.springframework.ai.chat.client.ChatClientRequest;
 import org.springframework.ai.chat.client.ChatClientResponse;
 import org.springframework.ai.chat.client.advisor.api.AdvisorChain;
 import org.springframework.ai.chat.client.advisor.api.BaseAdvisor;
-import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.SystemMessage;
-import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.stereotype.Component;
 
 /** 作業文脈の引き継ぎに必要な作業文脈対話の補助を扱う。 */
@@ -41,7 +37,13 @@ public class WorkContextAdvisor implements BaseAdvisor {
     if (!(owner instanceof AgentRunContext run) || run.projectId() == null) return request;
     try {
       var saved = service.current(run.projectId()).orElse(null);
-      if (saved == null) return request;
+      if (saved == null)
+        return request
+            .mutate()
+            .prompt(WorkContextInput.observed(request.prompt(), run, ""))
+            .build();
+      if (!run.projectId().equals(saved.projectId()))
+        throw new IllegalStateException("Stored work context project mismatch");
       if (request.context().get(dev.mikoto2000.rei.context.CancelledTaskHistory.KEY)
           instanceof dev.mikoto2000.rei.context.CancelledTaskHistory cancelled) {
         saved = forPrompt(saved, cancelled);
@@ -52,18 +54,17 @@ public class WorkContextAdvisor implements BaseAdvisor {
                   saved,
                   git.capture(run.projectRoot(), Instant.now()),
                   properties.maxContextTokens());
-      if (text.isBlank()) return request;
-      var messages = new ArrayList<Message>(request.prompt().getInstructions());
-      messages.add(
-          SystemMessage.builder().text(text).metadata(Map.of("rei.workContext", true)).build());
-      return request.mutate().prompt(new Prompt(messages, request.prompt().getOptions())).build();
+      return request
+          .mutate()
+          .prompt(WorkContextInput.observed(request.prompt(), run, text))
+          .build();
     } catch (RuntimeException error) {
       RunCancellation.propagate(error);
       org.slf4j.LoggerFactory.getLogger(getClass())
           .warn(
               "Work Context unavailable; continuing chat: {} /work show で保存状態を確認してください。",
               dev.mikoto2000.rei.core.diagnostic.FailureDiagnostics.classify(error).display());
-      return request;
+      return request.mutate().prompt(WorkContextInput.unavailable(request.prompt(), run)).build();
     }
   }
 

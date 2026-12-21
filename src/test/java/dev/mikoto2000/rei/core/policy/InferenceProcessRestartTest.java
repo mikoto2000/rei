@@ -356,7 +356,11 @@ class InferenceProcessRestartTest {
             }
           };
       new StagnationChatModel(model)
-          .stream(new Prompt("original fixture input", context.modelOptions()))
+          .stream(
+                  dev.mikoto2000.rei.modeloptions.WorkContextInput.observed(
+                      new Prompt("original fixture input", context.modelOptions()),
+                      owner,
+                      "original fixture context"))
               .blockLast(Duration.ofSeconds(10));
       assertThat(hashes(sent.get().getInstructions()))
           .isEqualTo(Files.readAllLines(directory.resolve("input-hashes.txt")));
