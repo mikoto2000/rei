@@ -173,6 +173,18 @@ public class ImplementationWorkflowTest {
 
   java.util.function.Consumer<String> modelGate = ignored -> {};
   boolean measure;
+  java.util.function.Consumer<Timing> timings;
+
+  record Timing(
+      String operation,
+      int revision,
+      int exitCode,
+      String state,
+      String current,
+      long elapsedNanos) {}
+
+  @picocli.CommandLine.Command(name = "fixture")
+  static final class FixtureShell {}
 
   String reply(String model, String input) {
     calls.incrementAndGet();
@@ -266,7 +278,11 @@ public class ImplementationWorkflowTest {
   com.fasterxml.jackson.databind.JsonNode cli(int exit, String op, String... args)
       throws Exception {
     var output = new java.io.StringWriter();
-    var command = new picocli.CommandLine(new ImplementationCommand(service(), () -> owner));
+    var command =
+        timings == null
+            ? new picocli.CommandLine(new ImplementationCommand(service(), () -> owner))
+            : new picocli.CommandLine(new FixtureShell());
+    if (timings != null) ImplementationCommand.install(command, service(), () -> owner);
     command.setOut(new java.io.PrintWriter(output, true));
     var words =
         new java.util.ArrayList<>(
@@ -276,13 +292,32 @@ public class ImplementationWorkflowTest {
                 "--rev",
                 String.valueOf(revision)));
     words.addAll(List.of(args));
+    if (timings != null) words.addFirst("implementation");
     long start = System.nanoTime();
     int actual = command.execute(words.toArray(String[]::new));
-    if (measure)
-      System.out.println(
-          "implementation-ms " + op + " " + actual + " " + ((System.nanoTime() - start) / 1000000));
+    long elapsed = System.nanoTime() - start;
+    if (measure && timings == null)
+      System.out.println("implementation-ms " + op + " " + actual + " " + (elapsed / 1000000));
     assertThat(actual).as(op + " " + output).isEqualTo(exit);
-    return JSON.readTree(output.toString()).path("data");
+    var envelope = JSON.readTree(output.toString());
+    var data = envelope.path("data");
+    if (timings != null) {
+      assertThat(data.isObject()).isTrue();
+      if (actual == 0) {
+        assertThat(envelope.path("code").asText()).isEqualTo("OK");
+        assertThat(data.path("scope").asText()).isEqualTo("SYNTHETIC_LOCAL_ONLY");
+        if (op.equals("status")) assertThat(data.path("current").asText()).isEqualTo("MATCHED");
+      }
+      timings.accept(
+          new Timing(
+              op,
+              revision,
+              actual,
+              data.path("state").textValue(),
+              data.path("current").textValue(),
+              elapsed));
+    }
+    return data;
   }
 
   String approved() throws Exception {
