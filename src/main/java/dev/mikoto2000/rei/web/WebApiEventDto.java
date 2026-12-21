@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.web;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.json.JsonObjectSnapshot;
 import java.util.Collections;
@@ -23,6 +24,7 @@ import java.util.Map;
  * @param correlationId 一連の処理を関連付ける識別子
  * @param parentEventId 親イベントの識別子
  * @param payload 通知内容
+ * @param autonomousDraft Bluesky のドラフト生成に伴うイベントかどうか
  */
 public record WebApiEventDto(
     String id,
@@ -36,7 +38,8 @@ public record WebApiEventDto(
     String projectId,
     String correlationId,
     String parentEventId,
-    Map<String, Object> payload) {
+    Map<String, Object> payload,
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean autonomousDraft) {
   /** 通知や要求の内容を、受け取った時点の状態で保持する。 */
   public WebApiEventDto {
     payload =

@@ -68,6 +68,13 @@ import org.springframework.context.annotation.Configuration;
 })
 @RequiredArgsConstructor
 public class AiConfiguration {
+  @Bean("draftSystemPrompt")
+  public java.util.function.Supplier<String> draftSystemPrompt(
+      @org.springframework.beans.factory.annotation.Qualifier("autonomousDraftPersona")
+          java.util.function.Supplier<String> persona) {
+    return () -> systemPromptService.systemPrompt() + "\n" + persona.get();
+  }
+
   private org.springframework.beans.factory.ObjectProvider<
           org.springframework.ai.tool.ToolCallbackProvider>
       autonomousDraftTools;

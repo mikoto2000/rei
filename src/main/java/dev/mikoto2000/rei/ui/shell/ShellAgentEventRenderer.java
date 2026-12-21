@@ -139,6 +139,7 @@ public final class ShellAgentEventRenderer implements AgentEventListener {
   /** 通知に応じて状態や表示を更新するため、イベントを受け付ける。 */
   @Override
   public synchronized void onEvent(AgentEvent event) {
+    if (event.autonomousDraft()) return;
     // Progress and checkpoint bookkeeping must not interrupt answer/thinking streams.
     switch (event.type()) {
       case PROGRESS_DETECTED,
@@ -982,6 +983,7 @@ public final class ShellAgentEventRenderer implements AgentEventListener {
    * replay.
    */
   public synchronized void onRecentEvent(AgentEvent event) {
+    if (event.autonomousDraft()) return;
     if (event.payload() instanceof dev.mikoto2000.rei.event.SubAgentLifecyclePayload child)
       rememberSubAgent(child);
     String detail =

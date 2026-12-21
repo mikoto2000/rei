@@ -148,6 +148,11 @@ public record AgentRunContext(
         scope);
   }
 
+  public boolean autonomousDraft() {
+    return toolScope == ToolScope.DRAFT_CONTEXT_ONLY
+        || toolScope == ToolScope.DRAFT_WITH_WEB_SEARCH;
+  }
+
   /** 会話の実行における依頼を受け付けた入力元の選択肢。 */
   public enum RequestSource {
     /** シェル。 */

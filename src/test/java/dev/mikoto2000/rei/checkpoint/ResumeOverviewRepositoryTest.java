@@ -37,6 +37,31 @@ class ResumeOverviewRepositoryTest {
   }
 
   @Test
+  void overviewExcludesDraftsWithRecordedScopesOrLegacyRequestPrefixes() {
+    save("ordinary", "INTERRUPTED", 0);
+    for (String scope :
+        List.of("DRAFT_CONTEXT_ONLY", "DRAFT_WITH_WEB_SEARCH", "STANDARD", "legacy")) {
+      var initial =
+          PersistentCheckpoint.initial(scope, "A", "session", "run", directory, "request");
+      var fields = repo.fields(initial);
+      fields.put("mode", "READ_ONLY");
+      fields.put("status", "INTERRUPTED");
+      if (!scope.equals("legacy")) fields.put("toolScope", scope);
+      if (scope.equals("legacy") || scope.equals("STANDARD"))
+        fields.put(
+            "request",
+            "system instructions\r\n"
+                + dev.mikoto2000.rei.autonomous.DraftRequest.INSTRUCTION
+                + "\r\ntask details");
+      repo.save(repo.fields(fields), 0, "start");
+      assertTrue(repo.get("A", scope).autonomousDraft());
+    }
+    var overview = repo.overviewSelection("A", Instant.EPOCH);
+    assertEquals(1L, overview.count());
+    assertEquals("ordinary", overview.latest().taskId());
+  }
+
+  @Test
   void structuredTaskStateAndLegacyHeadsRemainOnTheSqlProjectionPath() throws Exception {
     var saved = save("structured", "INTERRUPTED", 0);
     var fields = repo.fields(saved);
