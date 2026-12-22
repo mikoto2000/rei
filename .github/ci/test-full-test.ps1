@@ -70,11 +70,33 @@ if ($mode -like 'summary-*' -and $mode -ne 'summary-missing') {
                 '<testcase classname="' + $class + '"><failure type="java.lang.AssertionError"/></testcase></testsuite>'
             Set-Content -LiteralPath (Join-Path $reports "TEST-$class.xml") -Value $xml -Encoding utf8
         }
-    } elseif ($mode -eq 'summary-counts-limit') {
+    } elseif ($mode -in 'summary-counts-limit', 'summary-b-priority') {
         $xml = '<testsuite failures="0" errors="0"><!--' + ('x' * (510 * 1024)) + '--></testsuite>'
         foreach ($i in 1..17) {
-            [IO.File]::WriteAllText((Join-Path $reports "TEST-report-$i.xml"), $xml)
+            [IO.File]::WriteAllText((Join-Path $reports "TEST-000-success-$i.xml"), $xml)
         }
+    }
+    if ($mode -like 'summary-b-*') {
+        $classes = if ($mode -eq 'summary-b-entry-limit') { 1..10 | ForEach-Object { "Bulk${_}Test" } }
+            else { $secret, 'SupportHarness', 'ZedTest' }
+        foreach ($class in $classes) {
+            $type = "dev.fixture.$class"
+            $xml = '<testsuite name="' + $type + '" failures="1" errors="1"><testcase classname="' + $type +
+                '" name="' + $secret + '"><failure type="org.opentest4j.AssertionFailedError" message="' + $secret +
+                '"/></testcase><testcase classname="' + $type + '"><error type="java.io.IOException">' + $secret +
+                '</error></testcase></testsuite>'
+            if ($mode -eq 'summary-b-mismatch' -and $class -eq 'ZedTest') {
+                $xml = $xml.Replace('dev.fixture.ZedTest', 'dev.fixture.UnselectedTest')
+                Set-Content -LiteralPath (Join-Path $reports 'TEST-dev.fixture.UnselectedTest.xml') -Value $xml -Encoding utf8
+            } elseif ($mode -eq 'summary-b-entry-limit') {
+                $xml = $xml.Replace('errors="1"', 'errors="0"').Replace('<testcase classname="' + $type +
+                    '"><error type="java.io.IOException">' + $secret + '</error></testcase>', '')
+            }
+            Set-Content -LiteralPath (Join-Path $reports "TEST-$type.xml") -Value $xml -Encoding utf8
+            $errors = if ($mode -eq 'summary-b-entry-limit') { 0 } else { 1 }
+            [Console]::WriteLine("[ERROR] Tests run: $(1 + $errors), Failures: 1, Errors: $errors, Skipped: 0, Time elapsed: 0.12 s <<< FAILURE! -- in $type")
+        }
+        exit 7
     }
 }
 if ($mode -eq 'failure' -or $mode -like 'summary-*') {
@@ -82,6 +104,10 @@ if ($mode -eq 'failure' -or $mode -like 'summary-*') {
     exit 7
 }
 [Console]::WriteLine('[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.12 s -- in dev.fixture.ExampleTest')
+if ($mode -eq 'build-failure') {
+    [Console]::WriteLine("[ERROR] Failed to execute a non-test Maven goal: $secret")
+    exit 7
+}
 if ($mode -eq 'timeout') {
     New-Item -ItemType Directory -Force -Path target/surefire-reports | Out-Null
     Set-Content -LiteralPath target/surefire-reports/TEST-before-deadline.xml '<testsuite failures="0" errors="0"/>'
@@ -115,6 +141,13 @@ function New-Fixture([string]$Name, [string]$Mode) {
     $methods = @('void expectedFailure() {}', 'void helperOnly() {}', '/*', 'void commentOnly() {}', '*/')
     Set-Content (Join-Path $package 'ExampleTest.java') (@('package dev.fixture;', 'class ExampleTest {') + $methods + '}')
     Set-Content (Join-Path $package 'UnselectedTest.java') 'package dev.fixture; class UnselectedTest {}'
+    if ($Mode -like 'summary-b-*') {
+        $classes = if ($Mode -eq 'summary-b-entry-limit') { 1..10 | ForEach-Object { "Bulk${_}Test" } }
+            else { 'SupportHarness', 'ZedTest' }
+        foreach ($class in $classes) {
+            Set-Content (Join-Path $package "$class.java") "package dev.fixture; class $class {}"
+        }
+    }
     $allowed = @('dev/fixture/ExampleTest.java')
     if ($Mode -eq 'summary-output') {
         foreach ($i in 1..20) {
@@ -138,7 +171,7 @@ function Add-FixtureFault($Case, [string]$Root) {
         'init' { 'using var identity = WindowsIdentity.GetCurrent();' }
         { $_ -in 'read', 'final-read' } { 'progress.Sample();' }
         'log-write' { 'file.Write(chunk.Bytes);' }
-        'summary' { 'var allowlist = countOnly ? null : ReadClassAllowlist(repository);' }
+        'summary' { 'var allowlist = countReports ? null : ReadClassAllowlist(repository);' }
         default { 'File.AppendAllText(path, json + Environment.NewLine);' }
     }
     $condition = switch ($Case.stage) {
@@ -199,10 +232,14 @@ function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
 }
 
 foreach ($case in @(
+    @{ name = 'b-priority-failure-evidence'; mode = 'summary-b-priority'; code = 7; shard = 'B'; evidence = 'correlated'; named = 2; countsStatus = 'input_limit'; completed = 4; suites = 2; last = 'ZedTest' }
+    @{ name = 'b-mismatched-failure-evidence'; mode = 'summary-b-mismatch'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 4; suites = 2; last = 'ZedTest' }
+    @{ name = 'b-failure-entry-limit'; mode = 'summary-b-entry-limit'; code = 7; shard = 'B'; evidence = 'correlated'; named = 8; limited = $true; countsStatus = 'failure_reports'; completed = 10; last = 'Bulk10Test' }
+    @{ name = 'b-build-failure-with-passing-tests'; mode = 'build-failure'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'reports_missing' }
     @{ name = 'b-finished-before-delayed-counts'; mode = 'summary-missing'; code = 7; shard = 'B'; stage = 'summary'; slow = $true; compound = $true }
     @{ name = 'b-report-counts'; mode = 'summary-mixed'; code = 7; shard = 'B'; counts = 'failure_reports'; seen = 7; read = 3; failed = 3; errored = 3 }
     @{ name = 'b-empty-reports'; mode = 'summary-empty'; code = 7; shard = 'B'; counts = 'no_report_xml'; seen = 0; read = 0; failed = 0; errored = 0 }
-    @{ name = 'b-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 16; read = 16; failed = 0; errored = 0 }
+    @{ name = 'b-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 16; read = 16; failed = 0; errored = 0; evidence = 'analysis_limited'; named = 0 }
     @{ name = 'b-report-delay'; mode = 'summary-missing'; code = 7; shard = 'B'; counts = 'time_limit'; seen = 0; read = 0; failed = 0; errored = 0; stage = 'summary'; slow = $true }
     @{ name = 'summary-boundaries'; mode = 'summary-boundaries'; code = 7; shard = 'A'; summary = 'failure_reports' }
     @{ name = 'summary-mixed'; mode = 'summary-mixed'; code = 7; shard = 'A'; summary = 'failure_reports' }
@@ -277,7 +314,23 @@ foreach ($case in @(
             Require ($null -ne $final -and $reports.Count -eq 1 -and $records[-2].phase -ceq 'finished' -and
                 $records[-1].phase -ceq 'surefire-report-counts') "$name did not save finished before adding counts"
             $fields = ($reports[0].PSObject.Properties.Name | Sort-Object) -join ','
-            Require ($fields -ceq 'phase,shard,surefireReportCounts,timestampUtc') "$name added unexpected fields to the counts record"
+            Require ($fields -ceq 'phase,shard,surefireReportCounts,surefireTestFailures,timestampUtc') "$name added unexpected fields to the counts record"
+        }
+        if ($case.evidence) {
+            $named = $reports[0].surefireTestFailures
+            Require ($named.status -ceq $case.evidence -and $named.entries.Count -eq $case.named -and
+                $named.entriesLimited -eq [bool]$case.limited) "$name did not preserve the expected named evidence"
+            if ($case.countsStatus) {
+                Require ($reports[0].surefireReportCounts.status -ceq $case.countsStatus) "$name did not distinguish the report scan result"
+            }
+            foreach ($entry in $named.entries) {
+                $keys = ($entry.PSObject.Properties.Name | Sort-Object) -join ','
+                Require ($keys -ceq 'kind,testClass' -and $entry.kind -cin 'failure', 'error') "$name published raw entry fields"
+            }
+            if ($mode -eq 'summary-b-priority') {
+                Require ((($named.entries.kind | Sort-Object) -join ',') -ceq 'error,failure') "$name did not retain both fixed kinds"
+                Require (@($named.entries | Where-Object testClass -CNE 'dev.fixture.ZedTest').Count -eq 0) "$name named an unverified class"
+            }
         }
         if ($case.compound) {
             Require ((Test-Path progress-hit.txt) -and (Test-Path fault-hit.txt)) "$name did not exercise both delays"
@@ -368,8 +421,11 @@ foreach ($case in @(
             $artifact = Get-Artifacts $env:GITHUB_OUTPUT
             $diagnostics = Get-Content -LiteralPath $artifact.Path -Raw
             Require ($console.TrimEnd() -ceq $diagnostics.TrimEnd()) "$name console contains unexpected output"
-            Require ($final.completedTests -eq 4 -and $final.completedSuites -eq 1) "$name has incorrect progress counts"
-            Require ($final.lastStarted -eq 'dev.fixture.ExampleTest' -and $final.lastCompleted -eq 'dev.fixture.ExampleTest') "$name did not report the allowlisted class"
+            $expectedTests = if ($case.completed) { $case.completed } else { 4 }
+            $expectedSuites = if ($case.suites) { $case.suites } elseif ($case.completed) { $case.completed } else { 1 }
+            $last = if ($case.last) { 'dev.fixture.' + $case.last } else { 'dev.fixture.ExampleTest' }
+            Require ($final.completedTests -eq $expectedTests -and $final.completedSuites -eq $expectedSuites) "$name has incorrect progress counts"
+            Require ($final.lastStarted -eq 'dev.fixture.ExampleTest' -and $final.lastCompleted -eq $last) "$name did not report the allowlisted class"
             Require ($final.cpuMs -gt 0 -and $final.writeBytes -gt 0) "$name did not record process accounting"
             $private = Get-Item -LiteralPath (Join-Path $fixtureTemp ("rei-ci-full-" + $artifact.RunId))
             Assert-PrivateLogs $private (Join-Path $root 'acl-verification.jsonl')

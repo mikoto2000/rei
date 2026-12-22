@@ -96,7 +96,7 @@ public sealed class WindowsRegressionDiagnostics
             using var stderr = Optional(() => OpenLog(rawDirectory, "stderr.log"));
             var progress = stdout == null ? null : Optional(() =>
                 new SurefireProgress(Path.Combine(rawDirectory, "stdout.log"), Path.Combine(repository, "src/test/java"),
-                    trackFailures: shard == "A"));
+                    trackFailures: shard is "A" or "B", checkDefaultTestName: shard == "B"));
             var artifactPath = Path.Combine(repository, artifact);
             Optional(() => Directory.CreateDirectory(Path.GetDirectoryName(artifactPath)));
             bool stdoutWritable = stdout != null;
@@ -125,7 +125,7 @@ public sealed class WindowsRegressionDiagnostics
                 if (final != null && Volatile.Read(ref readers) == 0 && chunks.Count == 0)
                 {
                     if (Report(artifactPath, final, progress) && shard == "B" && final.ExitCode is int code && code != 0)
-                        ReportCounts(artifactPath, final);
+                        ReportCounts(artifactPath, final, progress);
                     return;
                 }
                 if (written == 0)
@@ -248,20 +248,21 @@ public sealed class WindowsRegressionDiagnostics
         return WriteRecord(path, json);
     }
 
-    private void ReportCounts(string path, Snapshot sample)
+    private void ReportCounts(string path, Snapshot sample, SurefireProgress progress)
     {
         int remaining = (int)(ReportCountsWindowMilliseconds - Stopwatch.GetElapsedTime(sample.PostedAt).TotalMilliseconds);
         if (remaining <= 0)
             return;
         try
         {
-            var counts = SurefireFailureSummary.CollectReportCounts(repository, startedUtc, sample.Cleanup == "verified", remaining);
+            var evidence = SurefireFailureSummary.CollectReportEvidence(repository, startedUtc, sample.Cleanup == "verified", progress, remaining);
             string json = JsonSerializer.Serialize(new
             {
                 timestampUtc = DateTimeOffset.UtcNow.ToString("o"),
                 shard,
                 phase = "surefire-report-counts",
-                surefireReportCounts = counts
+                surefireReportCounts = evidence.Counts,
+                surefireTestFailures = evidence.Failures
             }, SummaryJson);
             if (Stopwatch.GetElapsedTime(sample.PostedAt).TotalMilliseconds < ReportCountsWindowMilliseconds)
                 WriteRecord(path, json);

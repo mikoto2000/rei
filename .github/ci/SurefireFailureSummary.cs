@@ -46,11 +46,19 @@ internal static class SurefireFailureSummary
         return classes;
     }
 
-    internal static ReportCounts CollectReportCounts(string repository, DateTime startedUtc, bool cleanupVerified, int waitMilliseconds) =>
-        cleanupVerified ? Collect(repository, startedUtc, null, countOnly: true, waitMilliseconds: waitMilliseconds).Counts :
-            new ReportCounts("reports_unavailable", 0, 0, 0, 0);
+    internal static ReportEvidence CollectReportEvidence(string repository, DateTime startedUtc, bool cleanupVerified,
+        SurefireProgress progress, int waitMilliseconds)
+    {
+        var result = cleanupVerified
+            ? Collect(repository, startedUtc, progress, countReports: true, waitMilliseconds: waitMilliseconds)
+            : new ScanResult().Finish("reports_unavailable", Array.Empty<string>());
+        var entries = result.Entries.ConvertAll(entry => new TestFailure(entry.TestClass, entry.Kind));
+        string status = entries.Count > 0 ? "correlated" :
+            result.Status is "time_limit" or "input_limit" || result.EntriesLimited ? "analysis_limited" : "no_correlated_evidence";
+        return new ReportEvidence(result.Counts, new TestFailures(status, result.EntriesLimited, entries));
+    }
 
-    internal static Result Collect(string repository, DateTime startedUtc, SurefireProgress progress, bool countOnly = false,
+    internal static Result Collect(string repository, DateTime startedUtc, SurefireProgress progress, bool countReports = false,
         int waitMilliseconds = WaitMilliseconds)
     {
         var candidates = progress?.FailureClasses ?? Array.Empty<string>();
@@ -61,8 +69,8 @@ internal static class SurefireFailureSummary
             var work = Task.Run(() =>
             {
                 var watch = Stopwatch.StartNew();
-                var allowlist = countOnly ? null : ReadClassAllowlist(repository);
-                var hints = countOnly ? Array.Empty<string>() : Array.FindAll(candidates, allowlist.Contains);
+                var allowlist = countReports ? null : ReadClassAllowlist(repository);
+                var hints = countReports ? candidates : Array.FindAll(candidates, allowlist.Contains);
                 return Scan(repository, startedUtc, allowlist, hints, hintsLimited, watch);
             });
             if (work.Wait(Math.Min(WaitMilliseconds, waitMilliseconds)))
@@ -79,12 +87,13 @@ internal static class SurefireFailureSummary
         bool hintsLimited, Stopwatch watch)
     {
         var result = new ScanResult { EntriesLimited = hintsLimited };
+        var fallbackHints = allowlist == null ? Array.Empty<string>() : hints;
         var target = new DirectoryInfo(Path.Combine(repository, "target"));
         var reports = new DirectoryInfo(Path.Combine(target.FullName, "surefire-reports"));
         if (!target.Exists || !reports.Exists)
-            return result.Finish("reports_missing", hints);
+            return result.Finish("reports_missing", fallbackHints);
         if (IsReparsePoint(target) || IsReparsePoint(reports))
-            return result.Finish("reports_unavailable", hints);
+            return result.Finish("reports_unavailable", fallbackHints);
 
         try
         {
@@ -97,7 +106,7 @@ internal static class SurefireFailureSummary
                 {
                     var file = new FileInfo(Path.Combine(reports.FullName, name));
                     if (file.Exists)
-                        ReadReport(file, startedUtc, allowlist, watch, result);
+                        ReadReport(file, startedUtc, allowlist, watch, result, observedClass: allowlist == null ? hint : null);
                 }
             }
             foreach (var file in reports.EnumerateFiles("TEST-*.xml"))
@@ -106,21 +115,21 @@ internal static class SurefireFailureSummary
                 if (preferred.Contains(file.Name))
                     continue;
                 if (result.SeenReports >= MaxReports || result.RemainingBytes < MaxReportBytes)
-                    return result.Finish("input_limit", hints);
+                    return result.Finish("input_limit", fallbackHints);
                 ReadReport(file, startedUtc, allowlist, watch, result);
             }
         }
         catch (DeadlineReached)
         {
-            return result.Finish("time_limit", hints);
+            return result.Finish("time_limit", fallbackHints);
         }
         catch (IOException)
         {
-            return result.Finish("reports_unavailable", hints);
+            return result.Finish("reports_unavailable", fallbackHints);
         }
         catch (UnauthorizedAccessException)
         {
-            return result.Finish("reports_unavailable", hints);
+            return result.Finish("reports_unavailable", fallbackHints);
         }
 
         bool observedFailure = allowlist == null
@@ -129,7 +138,7 @@ internal static class SurefireFailureSummary
         string status = observedFailure ? "failure_reports" :
             result.SeenReports == 0 ? "no_report_xml" :
             result.ReadReports == 0 ? "no_usable_reports" : "no_failed_test_observed";
-        return result.Finish(status, hints);
+        return result.Finish(status, fallbackHints);
     }
 
     private static bool IsReparsePoint(FileSystemInfo entry) => (entry.Attributes & FileAttributes.ReparsePoint) != 0;
@@ -141,7 +150,7 @@ internal static class SurefireFailureSummary
     }
 
     private static void ReadReport(FileInfo file, DateTime startedUtc, HashSet<string> allowlist,
-        Stopwatch watch, ScanResult result)
+        Stopwatch watch, ScanResult result, string observedClass = null)
     {
         CheckTime(watch);
         result.SeenReports++;
@@ -183,8 +192,9 @@ internal static class SurefireFailureSummary
 
                 // The header does not establish that the report is complete, even with zero failures.
                 bool reportsFailure = failures || errors;
-                string suite = allowlist == null ? null : KnownClass(allowlist, reader.GetAttribute("name"));
-                var entries = ReadDocument(reader, suite, allowlist, reportsFailure, watch, out bool limited);
+                string suite = allowlist != null ? KnownClass(allowlist, reader.GetAttribute("name")) :
+                    observedClass != null && ReportedClass(reader.GetAttribute("name")) == observedClass ? observedClass : null;
+                var entries = ReadDocument(reader, suite, includeExceptionType: allowlist != null, reportsFailure, watch, out bool limited);
                 if (allowlist != null && reportsFailure && suite == null)
                 {
                     result.UnlistedReports++;
@@ -193,9 +203,12 @@ internal static class SurefireFailureSummary
                 result.ReadReports++;
                 if (allowlist == null)
                 {
-                    // Count complete reports without reading any suite, test or exception identifiers.
                     result.ReportsWithFailures += failures ? 1 : 0;
                     result.ReportsWithErrors += errors ? 1 : 0;
+                    // B names only a failure corroborated by the completed line and its report.
+                    foreach (var entry in entries)
+                        if (entry.Kind == "failure" ? failures : errors)
+                            result.Add(entry);
                     return;
                 }
                 if (reportsFailure && entries.Count == 0)
@@ -237,16 +250,30 @@ internal static class SurefireFailureSummary
 
     private static bool IsSafeClass(string name) => name != null && name.Length <= 160 && ClassName.IsMatch(name);
 
-    private static string KnownClass(HashSet<string> allowlist, string value)
+    internal static bool IsReportableBClass(string name)
+    {
+        if (!IsSafeClass(name))
+            return false;
+        var simpleName = name.AsSpan(name.LastIndexOf('.') + 1);
+        return simpleName.StartsWith("Test", StringComparison.Ordinal) || simpleName.EndsWith("Test", StringComparison.Ordinal) ||
+            simpleName.EndsWith("Tests", StringComparison.Ordinal) || simpleName.EndsWith("TestCase", StringComparison.Ordinal);
+    }
+
+    private static string ReportedClass(string value)
     {
         if (value == null || value.Length > 256)
             return null;
         int nested = value.IndexOf('$');
-        string name = nested < 0 ? value : value[..nested];
+        return nested < 0 ? value : value[..nested];
+    }
+
+    private static string KnownClass(HashSet<string> allowlist, string value)
+    {
+        string name = ReportedClass(value);
         return allowlist.Contains(name) ? name : null;
     }
 
-    private static List<Entry> ReadDocument(XmlReader reader, string suite, HashSet<string> allowlist,
+    private static List<Entry> ReadDocument(XmlReader reader, string suite, bool includeExceptionType,
         bool reportsFailure, Stopwatch watch, out bool limited)
     {
         var entries = new List<Entry>();
@@ -266,7 +293,7 @@ internal static class SurefireFailureSummary
             {
                 // Reset on every suite-level sibling and end element, including namespaced nodes.
                 inTestCase = reader.Depth == 1 && element && reader.Name == "testcase" && !reader.IsEmptyElement;
-                knownCase = inTestCase && suite != null && KnownClass(allowlist, reader.GetAttribute("classname")) == suite;
+                knownCase = inTestCase && suite != null && ReportedClass(reader.GetAttribute("classname")) == suite;
                 continue;
             }
             if (!inTestCase || reader.Depth != 2 || !element || (reader.Name != "failure" && reader.Name != "error"))
@@ -276,7 +303,8 @@ internal static class SurefireFailureSummary
 
             if (knownCase)
             {
-                var entry = new Entry(suite, reader.Name, KnownExceptionType(reader.GetAttribute("type")), "xml");
+                string type = includeExceptionType ? KnownExceptionType(reader.GetAttribute("type")) : null;
+                var entry = new Entry(suite, reader.Name, type, "xml");
                 if (entries.Contains(entry))
                     continue;
                 if (entries.Count == MaxEntries)
@@ -300,6 +328,9 @@ internal static class SurefireFailureSummary
     internal sealed record Entry(string TestClass, string Kind, string ExceptionType, string Source);
     internal sealed record ReportCounts(string Status, int SeenReports, int ReadReports, int ReportsWithFailures,
         int ReportsWithErrors);
+    internal sealed record TestFailure(string TestClass, string Kind);
+    internal sealed record TestFailures(string Status, bool EntriesLimited, List<TestFailure> Entries);
+    internal sealed record ReportEvidence(ReportCounts Counts, TestFailures Failures);
     internal sealed record Result(string Status, int SeenReports, int ReadReports, int InvalidReports,
         int OversizedReports, int StaleReports, int UnlistedReports, int UnreadableReports,
         int UnverifiedReports, bool EntriesLimited, List<Entry> Entries)

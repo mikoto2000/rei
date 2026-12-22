@@ -136,6 +136,7 @@ public sealed class SurefireProgress
     private readonly HashSet<string> sourceClasses = new HashSet<string>(StringComparer.Ordinal);
     private readonly List<string> failureClasses = new List<string>();
     private readonly bool trackFailures;
+    private readonly bool checkDefaultTestName;
     private readonly byte[] block = new byte[256 * 1024];
     private readonly byte[] line = new byte[1024];
     private long offset;
@@ -152,10 +153,11 @@ public sealed class SurefireProgress
     internal string[] FailureClasses => failureClasses.ToArray();
     internal bool FailureClassesLimited { get; private set; }
 
-    public SurefireProgress(string stdout, string sourceRoot, bool trackFailures)
+    public SurefireProgress(string stdout, string sourceRoot, bool trackFailures, bool checkDefaultTestName = false)
     {
         this.stdout = stdout;
         this.trackFailures = trackFailures;
+        this.checkDefaultTestName = checkDefaultTestName;
         var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
         foreach (string file in Directory.EnumerateFiles(sourceRoot, "*.java", options))
         {
@@ -232,7 +234,8 @@ public sealed class SurefireProgress
             return;
         LastCompleted = completed;
         if (trackFailures && !failureClasses.Contains(completed) &&
-            (end.Groups["failures"].Value.Trim('0').Length > 0 || end.Groups["errors"].Value.Trim('0').Length > 0))
+            (end.Groups["failures"].Value.Trim('0').Length > 0 || end.Groups["errors"].Value.Trim('0').Length > 0) &&
+            (!checkDefaultTestName || SurefireFailureSummary.IsReportableBClass(completed)))
         {
             if (failureClasses.Count == SurefireFailureSummary.MaxEntries)
                 FailureClassesLimited = true;
