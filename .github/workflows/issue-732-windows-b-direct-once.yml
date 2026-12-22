@@ -134,10 +134,10 @@ jobs:
           if errorlevel 1 exit /b 125
           if not exist "%REI_DIRECT_DIR%\started.flag" exit /b 125
           call .\mvnw.cmd -B -Pfull "-Djava.io.tmpdir=%TEMP%" "-Dsurefire.excludes=**/*$*" "-Dsurefire.excludesFile=.github/ci/java-shard-a.txt" test
-          set "REI_DIRECT_EXIT=%ERRORLEVEL%"
-          2>nul > "%REI_DIRECT_DIR%\exit.tmp" echo %REI_DIRECT_EXIT%
+          set "REI_WRAPPER_EXIT=%ERRORLEVEL%"
+          2>nul > "%REI_DIRECT_DIR%\exit.tmp" echo %REI_WRAPPER_EXIT%
           if not errorlevel 1 move "%REI_DIRECT_DIR%\exit.tmp" "%REI_DIRECT_DIR%\exit.txt" >nul 2>&1
-          exit /b %REI_DIRECT_EXIT%
+          exit /b %REI_WRAPPER_EXIT%
       - name: Record bounded anonymous comparison summary
         if: always()
         id: summary
@@ -209,7 +209,8 @@ jobs:
               'true' { 'hit' } 'false' { 'miss' } default { 'unavailable' }
             }
             $state = 'not_started'
-            $mavenExit = $elapsed = $totals = $xml = $null
+            $wrapperExit = $elapsed = $totals = $xml = $null
+            $mavenEvidence = 'unconfirmed'
             if ($preflight -ceq 'ready') {
               $private = Join-Path $env:RUNNER_TEMP "rei-b-direct-$env:GITHUB_RUN_ID"
               $started = Get-Item -LiteralPath (Join-Path $private 'started.flag') -ErrorAction SilentlyContinue
@@ -222,18 +223,21 @@ jobs:
                   $valueText = [IO.File]::ReadAllText($result.FullName).TrimEnd("`r", "`n")
                   if ($valueText -cmatch '\A-?[0-9]{1,10}\z' -and [int]::TryParse($valueText, [ref]$value) -and
                       (($value -eq 0) -eq ($outcome -ceq 'success'))) {
-                    $state = 'maven_returned'
-                    $mavenExit = $value
+                    $state = 'wrapper_returned'
+                    $wrapperExit = $value
                     $elapsed = [long][Math]::Max(0, ($result.LastWriteTimeUtc - $started.LastWriteTimeUtc).TotalMilliseconds)
                     $totals = Read-MavenTotals (Join-Path $private 'maven.log')
                     $xml = Read-DirectXmlCounts $started.LastWriteTimeUtc $private
+                    if ($totals.status -ceq 'observed' -or $xml.readReports -gt 0) {
+                      $mavenEvidence = 'surefire_observed'
+                    }
                   }
                 }
               }
             }
             $summary = [ordered]@{
               comparison = 'issue732_windows_b_direct'; preflight = $preflight; stepOutcome = $outcome;
-              execution = $state; mavenExitCode = $mavenExit; invocationElapsedMs = $elapsed;
+              execution = $state; wrapperExitCode = $wrapperExit; invocationElapsedMs = $elapsed; mavenEvidence = $mavenEvidence;
               runnerImageComparison = $image; mavenCache = $cache; mavenTotals = $totals; xmlReportCounts = $xml
             } | ConvertTo-Json -Depth 4 -Compress
             $path = Join-Path $env:RUNNER_TEMP "rei-b-direct-summary-$env:GITHUB_RUN_ID.json"
