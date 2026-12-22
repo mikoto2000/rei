@@ -103,6 +103,9 @@ if ($mode -like 'summary-*' -and $mode -ne 'summary-missing') {
         if ($mode -eq 'summary-b-correlation-changed') {
             Set-Content -LiteralPath '.github/ci/java-shard-a.txt' 'dev/fixture/RosterATest.java'
         }
+        if ($mode -eq 'summary-b-correlation-checkout-missing') {
+            Remove-Item -LiteralPath '.github/ci/java-shard-a.txt'
+        }
         if ($mode -eq 'summary-b-correlation-same-timestamps') {
             $file = Get-Item -LiteralPath '.github/ci/java-shard-a.txt'
             $write = $file.LastWriteTimeUtc
@@ -236,7 +239,7 @@ function Add-FixtureFault($Case, [string]$Root) {
         else { Join-Path $Root '.github/ci/WindowsRegressionDiagnostics.cs' }
     $source = Get-Content -LiteralPath $path -Raw
     $anchor = switch ($Case.stage) {
-        'init' { 'using var identity = WindowsIdentity.GetCurrent();' }
+        { $_ -in 'init', 'selection-init' } { 'using var identity = WindowsIdentity.GetCurrent();' }
         { $_ -in 'read', 'final-read' } { 'progress.Sample();' }
         'log-write' { 'file.Write(chunk.Bytes);' }
         'summary' { 'var allowlist = countReports ? null : ReadClassAllowlist(repository);' }
@@ -244,6 +247,7 @@ function Add-FixtureFault($Case, [string]$Root) {
     }
     $condition = switch ($Case.stage) {
         'init' { 'name.StartsWith("rei-ci-full-") && File.Exists("fault-trigger.txt") && !File.Exists("fault-hit.txt")' }
+        'selection-init' { 'name.StartsWith("rei-ci-selection-") && File.Exists("fault-trigger.txt") && !File.Exists("fault-hit.txt")' }
         'checkpoint' { 'json.Contains("\"phase\":\"before-deadline\"")' }
         'final' { 'json.Contains("\"phase\":\"finished\"")' }
         'final-read' { 'sample.Phase == "finished"' }
@@ -251,6 +255,7 @@ function Add-FixtureFault($Case, [string]$Root) {
     }
     $fault = if ($Case.delayMs) { "System.Threading.Thread.Sleep($($Case.delayMs));" }
         elseif ($Case.slow) { 'System.Threading.Thread.Sleep(15000);' }
+        elseif ($Case.stage -eq 'selection-init') { 'throw new IOException("' + $secret + '");' }
         else { 'throw new IOException("synthetic diagnostic failure");' }
     Require ($source.IndexOf($anchor) -ge 0 -and $source.IndexOf($anchor) -eq $source.LastIndexOf($anchor)) 'Expected exactly one fault injection point'
     $marker = if ($Case.marker) { $Case.marker } else { 'fault-hit.txt' }
@@ -302,20 +307,23 @@ function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
 
 foreach ($case in @(
     @{ name = 'b-setup-java-ntp'; mode = 'summary-b-correlation-launch-ntp'; code = 7; shard = 'B'; evidence = 'correlated'; named = 1; kinds = 'failure'; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_ARGS = '-ntp' } }
-    @{ name = 'b-debug-options'; mode = 'summary-b-correlation-launch-debug'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_DEBUG_OPTS = '-Dtest=ZedTest' }; fallback = $true }
-    @{ name = 'b-mavenrc-pre-cmd'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.cmd'; fallback = $true }
-    @{ name = 'b-mavenrc-pre-bat'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.bat'; fallback = $true }
-    @{ name = 'b-ntp-plus-test-selector'; mode = 'summary-b-correlation-launch-args'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_ARGS = '-ntp -Dtest=ZedTest' }; fallback = $true }
-    @{ name = 'b-unverified-jvm-config'; mode = 'summary-b-correlation-launch-jvm'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; fallback = $true }
+    @{ name = 'b-debug-options'; mode = 'summary-b-correlation-launch-debug'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_DEBUG_OPTS = '-Dtest=ZedTest' }; fallback = $true }
+    @{ name = 'b-mavenrc-pre-cmd'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.cmd'; fallback = $true }
+    @{ name = 'b-mavenrc-pre-bat'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.bat'; fallback = $true }
+    @{ name = 'b-ntp-plus-test-selector'; mode = 'summary-b-correlation-launch-args'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_ARGS = '-ntp -Dtest=ZedTest' }; fallback = $true }
+    @{ name = 'b-unverified-jvm-config'; mode = 'summary-b-correlation-launch-jvm'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; fallback = $true }
     @{ name = 'b-mavenrc-pre-already-skipped'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'correlated'; named = 1; kinds = 'failure'; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.cmd'; launch = @{ MAVEN_SKIP_RC = '1' } }
-    @{ name = 'b-roster-same-timestamps'; mode = 'summary-b-correlation-same-timestamps'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; counts = 'failure_reports'; seen = 1; read = 1; failed = 1; errored = 0; completed = 1; last = 'RosterATest' }
-    @{ name = 'b-unverified-maven-options'; mode = 'summary-b-correlation-extra-options'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
+    @{ name = 'b-roster-same-timestamps'; mode = 'summary-b-correlation-same-timestamps'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'checkout_mismatch'; named = 0; counts = 'failure_reports'; seen = 1; read = 1; failed = 1; errored = 0; completed = 1; last = 'RosterATest' }
+    @{ name = 'b-unverified-maven-options'; mode = 'summary-b-correlation-extra-options'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
     @{ name = 'b-a-roster-excluded'; mode = 'summary-b-correlation-roster'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'RosterATest' }
     @{ name = 'b-failure-kind-mismatch'; mode = 'summary-b-correlation-kind'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
     @{ name = 'b-failure-kind-partial'; mode = 'summary-b-correlation-partial'; code = 7; shard = 'B'; evidence = 'correlated'; named = 1; kinds = 'failure'; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
-    @{ name = 'b-roster-missing'; mode = 'summary-b-correlation-missing'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
-    @{ name = 'b-roster-malformed'; mode = 'summary-b-correlation-malformed'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
-    @{ name = 'b-roster-changed'; mode = 'summary-b-correlation-changed'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
+    @{ name = 'b-roster-missing'; mode = 'summary-b-correlation-missing'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'snapshot_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
+    @{ name = 'b-roster-malformed'; mode = 'summary-b-correlation-malformed'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'snapshot_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
+    @{ name = 'b-roster-copy-error'; mode = 'summary-b-correlation-copy'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'snapshot_unavailable'; named = 0; counts = 'failure_reports'; seen = 1; read = 1; failed = 1; errored = 0; completed = 1; last = 'ZedTest'; stage = 'selection-init'; fallback = $true }
+    @{ name = 'b-roster-copy-time-limit'; mode = 'summary-b-correlation-copy'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'snapshot_time_limit'; named = 0; counts = 'failure_reports'; seen = 1; read = 1; failed = 1; errored = 0; completed = 1; last = 'ZedTest'; stage = 'selection-init'; delayMs = 1500; fallback = $true }
+    @{ name = 'b-roster-changed'; mode = 'summary-b-correlation-changed'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'checkout_mismatch'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
+    @{ name = 'b-roster-checkout-missing'; mode = 'summary-b-correlation-checkout-missing'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'checkout_unavailable'; named = 0; counts = 'failure_reports'; seen = 1; read = 1; failed = 1; errored = 0; completed = 1; last = 'ZedTest' }
     @{ name = 'b-priority-failure-evidence'; mode = 'summary-b-priority'; code = 7; shard = 'B'; evidence = 'correlated'; named = 2; countsStatus = 'input_limit'; completed = 4; suites = 2; last = 'ZedTest' }
     @{ name = 'b-mismatched-failure-evidence'; mode = 'summary-b-mismatch'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 4; suites = 2; last = 'ZedTest' }
     @{ name = 'b-failure-entry-limit'; mode = 'summary-b-entry-limit'; code = 7; shard = 'B'; evidence = 'correlated'; named = 8; limited = $true; countsStatus = 'failure_reports'; completed = 10; last = 'Bulk10Test' }
@@ -324,6 +332,7 @@ foreach ($case in @(
     @{ name = 'b-report-counts'; mode = 'summary-mixed'; code = 7; shard = 'B'; counts = 'failure_reports'; seen = 7; read = 3; failed = 3; errored = 3 }
     @{ name = 'b-empty-reports'; mode = 'summary-empty'; code = 7; shard = 'B'; counts = 'no_report_xml'; seen = 0; read = 0; failed = 0; errored = 0 }
     @{ name = 'b-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 16; read = 16; failed = 0; errored = 0; evidence = 'analysis_limited'; named = 0 }
+    @{ name = 'b-roster-unverified-at-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 16; read = 16; failed = 0; errored = 0; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; launch = @{ MAVEN_ARGS = '-ntp -Dtest=ExampleTest' }; fallback = $true }
     @{ name = 'b-report-delay'; mode = 'summary-missing'; code = 7; shard = 'B'; counts = 'time_limit'; seen = 0; read = 0; failed = 0; errored = 0; stage = 'summary'; slow = $true }
     @{ name = 'summary-boundaries'; mode = 'summary-boundaries'; code = 7; shard = 'A'; summary = 'failure_reports' }
     @{ name = 'summary-mixed'; mode = 'summary-mixed'; code = 7; shard = 'A'; summary = 'failure_reports' }
@@ -409,6 +418,10 @@ foreach ($case in @(
                 $records[-1].phase -ceq 'surefire-report-counts') "$name did not save finished before adding counts"
             $fields = ($reports[0].PSObject.Properties.Name | Sort-Object) -join ','
             Require ($fields -ceq 'phase,shard,surefireReportCounts,surefireTestFailures,timestampUtc') "$name added unexpected fields to the counts record"
+            $failureFields = ($reports[0].surefireTestFailures.PSObject.Properties.Name | Sort-Object) -join ','
+            $expectedFields = if ($case.reason) { 'entries,entriesLimited,rosterUnavailableReason,status' } else { 'entries,entriesLimited,status' }
+            Require ($failureFields -ceq $expectedFields -and $reports[0].surefireTestFailures.rosterUnavailableReason -ceq $case.reason) `
+                "$name did not publish the expected fixed roster reason fields"
         }
         if ($case.evidence) {
             if ($mode -eq 'summary-b-correlation-same-timestamps') {
@@ -526,7 +539,7 @@ foreach ($case in @(
         } elseif (!$case.stage) {
             Require ($null -eq $final.failureSummary) "$name published a summary without a Shard A Maven failure"
         }
-        if (!$case.stage) {
+        if (!$case.stage -or $case.stage -eq 'selection-init') {
             $artifact = Get-Artifacts $env:GITHUB_OUTPUT
             $diagnostics = Get-Content -LiteralPath $artifact.Path -Raw
             Require ($console.TrimEnd() -ceq $diagnostics.TrimEnd()) "$name console contains unexpected output"
@@ -561,6 +574,10 @@ foreach ($case in @(
                 Require ($selection.Count -eq 1 -and '-Dsurefire.excludes=**/*$*' -in $arguments) 'Shard B arguments changed'
                 if ($case.fallback -or $mode -in 'summary-b-correlation-missing', 'summary-b-correlation-malformed', 'summary-b-correlation-extra-options') {
                     Require ($selection[0] -ceq '-Dsurefire.excludesFile=.github/ci/java-shard-a.txt' -and !(Test-Path selection.txt)) "$name did not use the original argument when selection could not be verified"
+                    if ($case.stage -eq 'selection-init') {
+                        Require (!@(Get-ChildItem -LiteralPath $fixtureTemp -Directory -Filter 'rei-ci-selection-*').Count) `
+                            "$name left a private selection directory"
+                    }
                 } else {
                     $snapshot = Get-Content -LiteralPath selection.txt
                     Require ($selection[0] -ceq "-Dsurefire.excludesFile=$snapshot" -and !(Test-Path (Split-Path $snapshot -Parent)) -and

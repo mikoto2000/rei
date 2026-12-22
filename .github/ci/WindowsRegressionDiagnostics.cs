@@ -26,6 +26,7 @@ public sealed class WindowsRegressionDiagnostics
     private bool publishedArtifact;
     private DateTime startedUtc;
     private SurefireFailureSummary.LaunchRoster launchRoster;
+    private SurefireFailureSummary.RosterReason launchRosterReason = SurefireFailureSummary.RosterReason.LaunchUnverified;
 
     public WindowsRegressionDiagnostics(string repository, string runId, string shard, int deadlineSeconds, string stepOutput)
     {
@@ -49,7 +50,8 @@ public sealed class WindowsRegressionDiagnostics
 
     public string PrepareMavenSelection()
     {
-        launchRoster = SurefireFailureSummary.LaunchRoster.Capture(repository, () => PreparePrivateDirectory($"rei-ci-selection-{runId}"));
+        launchRoster = SurefireFailureSummary.LaunchRoster.Capture(repository,
+            () => PreparePrivateDirectory($"rei-ci-selection-{runId}"), out launchRosterReason);
         return launchRoster?.Path;
     }
 
@@ -267,7 +269,7 @@ public sealed class WindowsRegressionDiagnostics
         try
         {
             var evidence = SurefireFailureSummary.CollectReportEvidence(repository, startedUtc, sample.Cleanup == "verified",
-                progress, launchRoster, remaining);
+                progress, launchRoster, launchRosterReason, remaining);
             string json = JsonSerializer.Serialize(new
             {
                 timestampUtc = DateTimeOffset.UtcNow.ToString("o"),

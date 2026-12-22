@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -51,19 +52,29 @@ internal static class SurefireFailureSummary
     }
 
     internal static ReportEvidence CollectReportEvidence(string repository, DateTime startedUtc, bool cleanupVerified,
-        SurefireProgress progress, LaunchRoster roster, int waitMilliseconds)
+        SurefireProgress progress, LaunchRoster roster, RosterReason launchReason, int waitMilliseconds)
     {
         var result = cleanupVerified
-            ? Collect(repository, startedUtc, progress, countReports: true, roster: roster, waitMilliseconds: waitMilliseconds)
+            ? Collect(repository, startedUtc, progress, countReports: true, roster: roster, launchReason: launchReason,
+                waitMilliseconds: waitMilliseconds)
             : new ScanResult().Finish("reports_unavailable", Array.Empty<FailureObservation>());
         var entries = result.Entries.ConvertAll(entry => new TestFailure(entry.TestClass, entry.Kind));
-        string status = entries.Count > 0 ? "correlated" : result.RosterUnavailable ? "roster_unavailable" :
+        string rosterReason = result.UnavailableRosterReason switch
+        {
+            RosterReason.LaunchUnverified => "launch_unverified",
+            RosterReason.SnapshotUnavailable => "snapshot_unavailable",
+            RosterReason.SnapshotTimeLimit => "snapshot_time_limit",
+            RosterReason.CheckoutUnavailable => "checkout_unavailable",
+            RosterReason.CheckoutMismatch => "checkout_mismatch",
+            _ => null
+        };
+        string status = entries.Count > 0 ? "correlated" : rosterReason != null ? "roster_unavailable" :
             result.Status is "time_limit" or "input_limit" || result.EntriesLimited ? "analysis_limited" : "no_correlated_evidence";
-        return new ReportEvidence(result.Counts, new TestFailures(status, result.EntriesLimited, entries));
+        return new ReportEvidence(result.Counts, new TestFailures(status, result.EntriesLimited, entries, rosterReason));
     }
 
     internal static Result Collect(string repository, DateTime startedUtc, SurefireProgress progress, bool countReports = false,
-        LaunchRoster roster = null, int waitMilliseconds = WaitMilliseconds)
+        LaunchRoster roster = null, RosterReason launchReason = RosterReason.LaunchUnverified, int waitMilliseconds = WaitMilliseconds)
     {
         var candidates = progress?.Failures ?? Array.Empty<FailureObservation>();
         bool hintsLimited = progress?.FailureClassesLimited == true;
@@ -78,12 +89,12 @@ internal static class SurefireFailureSummary
                     return Scan(repository, startedUtc, allowlist,
                         Array.FindAll(candidates, candidate => allowlist.Contains(candidate.TestClass)), hintsLimited, watch);
 
-                bool rosterVerified = candidates.Length > 0 && roster != null && roster.MatchesCheckout(repository);
-                var hints = rosterVerified ? Array.FindAll(candidates, candidate => !roster.Contains(candidate.TestClass)) :
-                    Array.Empty<FailureObservation>();
+                var rosterReason = candidates.Length == 0 ? RosterReason.None : roster?.CheckCheckout(repository) ?? launchReason;
+                var hints = rosterReason == RosterReason.None && roster != null
+                    ? Array.FindAll(candidates, candidate => !roster.Contains(candidate.TestClass)) : Array.Empty<FailureObservation>();
                 return Scan(repository, startedUtc, null, hints, hintsLimited, watch) with
                 {
-                    RosterUnavailable = candidates.Length > 0 && !rosterVerified
+                    UnavailableRosterReason = rosterReason
                 };
             });
             if (work.Wait(Math.Min(WaitMilliseconds, waitMilliseconds)))
@@ -111,15 +122,22 @@ internal static class SurefireFailureSummary
             this.classes = classes;
         }
 
-        internal static LaunchRoster Capture(string repository, Func<string> createPrivateDirectory)
+        internal static LaunchRoster Capture(string repository, Func<string> createPrivateDirectory, out RosterReason reason)
         {
+            reason = RosterReason.SnapshotUnavailable;
             using var cancel = new CancellationTokenSource();
             var token = cancel.Token;
             var work = Task.Run(() => Prepare(repository, createPrivateDirectory, token));
             try
             {
                 if (work.Wait(WaitMilliseconds))
-                    return work.Result;
+                {
+                    var roster = work.Result;
+                    if (roster != null)
+                        reason = RosterReason.None;
+                    return roster;
+                }
+                reason = RosterReason.SnapshotTimeLimit;
                 cancel.Cancel();
                 _ = work.ContinueWith(done =>
                 {
@@ -135,8 +153,13 @@ internal static class SurefireFailureSummary
 
         internal bool Contains(string testClass) => classes.Contains(testClass);
 
-        internal bool MatchesCheckout(string repository) =>
-            ReadRosterBytes(repository) is byte[] checkout && checkout.AsSpan().SequenceEqual(bytes);
+        internal RosterReason CheckCheckout(string repository)
+        {
+            var checkout = ReadRosterBytes(repository);
+            if (checkout == null)
+                return RosterReason.CheckoutUnavailable;
+            return checkout.AsSpan().SequenceEqual(bytes) ? RosterReason.None : RosterReason.CheckoutMismatch;
+        }
 
         private static LaunchRoster Prepare(string repository, Func<string> createPrivateDirectory, CancellationToken stop)
         {
@@ -517,14 +540,16 @@ internal static class SurefireFailureSummary
     internal sealed record ReportCounts(string Status, int SeenReports, int ReadReports, int ReportsWithFailures,
         int ReportsWithErrors);
     internal sealed record TestFailure(string TestClass, string Kind);
-    internal sealed record TestFailures(string Status, bool EntriesLimited, List<TestFailure> Entries);
+    internal sealed record TestFailures(string Status, bool EntriesLimited, List<TestFailure> Entries,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string RosterUnavailableReason);
+    internal enum RosterReason { None, LaunchUnverified, SnapshotUnavailable, SnapshotTimeLimit, CheckoutUnavailable, CheckoutMismatch }
     internal sealed record ReportEvidence(ReportCounts Counts, TestFailures Failures);
     internal sealed record Result(string Status, int SeenReports, int ReadReports, int InvalidReports,
         int OversizedReports, int StaleReports, int UnlistedReports, int UnreadableReports,
         int UnverifiedReports, bool EntriesLimited, List<Entry> Entries)
     {
         internal ReportCounts Counts { get; init; }
-        internal bool RosterUnavailable { get; init; }
+        internal RosterReason UnavailableRosterReason { get; init; }
     }
     private sealed class DeadlineReached : Exception { }
 
