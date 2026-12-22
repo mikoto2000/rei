@@ -1,0 +1,255 @@
+name: Issue 732 Windows B direct comparison
+
+on:
+  push:
+    branches: [codex/issue-732-windows-b-direct-once]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-b-direct-once:
+    name: Windows B direct Maven comparison (once)
+    if: >-
+      github.repository == 'mikoto2000/rei' && github.event.created == true &&
+      github.event.deleted == false && github.run_attempt == 1
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Preserve repository LF fixtures
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 used by the comparison job
+        with:
+          ref: 0e87d9fca4fa8bf26865978bc84d1dee700483d8
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6 used by the comparison job
+        id: java
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Verify the comparison and prepare private output
+        id: preflight
+        shell: pwsh
+        env:
+          SETUP_JAVA_VERSION: ${{ steps.java.outputs.version }}
+          SETUP_JAVA_DISTRIBUTION: ${{ steps.java.outputs.distribution }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $reason = 'runner_mismatch'
+          try {
+            if ($env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'preflight' }
+
+            $reason = 'checkout_mismatch'
+            $commit = git rev-parse HEAD 2>$null
+            $tree = git rev-parse 'HEAD^{tree}' 2>$null
+            $dirty = git status --porcelain --untracked-files=all 2>$null
+            if ($LASTEXITCODE -ne 0 -or $commit -cne '0e87d9fca4fa8bf26865978bc84d1dee700483d8' -or
+                $tree -cne '8246cfa52d018af0309f39e21951aa091b9e2708' -or $dirty) { throw 'preflight' }
+
+            $reason = 'java_mismatch'
+            if ($env:SETUP_JAVA_DISTRIBUTION -cne 'temurin' -or
+                $env:SETUP_JAVA_VERSION -cne '25.0.5+100000002.0') { throw 'preflight' }
+            $release = Get-Content -LiteralPath (Join-Path $env:JAVA_HOME 'release')
+            if ('IMPLEMENTOR="Eclipse Adoptium"' -cnotin $release -or 'JAVA_VERSION="25.0.5"' -cnotin $release -or
+                'OS_ARCH="x86_64"' -cnotin $release) { throw 'preflight' }
+
+            $reason = 'selection_unverified'
+            $wrapper = Get-Content -LiteralPath '.mvn/wrapper/maven-wrapper.properties'
+            if ('wrapperVersion=3.3.4' -cnotin $wrapper -or
+                'distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.2/apache-maven-3.10.2-bin.zip' -cnotin $wrapper -or
+                (Get-FileHash -LiteralPath '.github/ci/java-shard-a.txt').Hash -cne '4DC4161F2DFF0577EF1181904A48903ED8B5EA5094ECD06B1764F6D81571F824' -or
+                $env:MAVEN_ARGS -cne '-ntp') { throw 'preflight' }
+            # The published comparison image sets this heap option. Keep the inherited value.
+            if ($env:MAVEN_OPTS -and $env:MAVEN_OPTS -cne '-Xms256m') { throw 'preflight' }
+            foreach ($key in 'MAVEN_DEBUG_OPTS', 'JVM_CONFIG_MAVEN_OPTS', 'JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS',
+                '_JAVA_OPTIONS', 'MAVEN_BASEDIR', 'MAVEN_PROJECTBASEDIR', 'MAVEN_USER_HOME', 'MVNW_REPOURL',
+                'MAVEN_TERMINATE_CMD', 'MAVEN_BATCH_PAUSE') {
+              if ([Environment]::GetEnvironmentVariable($key)) { throw 'preflight' }
+            }
+            foreach ($file in '.mvn/maven.config', '.mvn/extensions.xml') {
+              if (Test-Path -LiteralPath $file) { throw 'preflight' }
+            }
+            if ($env:MAVEN_SKIP_RC) {
+              if ($env:MAVEN_SKIP_RC -cnotmatch '\A[A-Za-z0-9_-]+\z') { throw 'preflight' }
+            } else {
+              if (![IO.Path]::IsPathFullyQualified($env:USERPROFILE) -or
+                  !(Test-Path -LiteralPath $env:USERPROFILE -PathType Container)) { throw 'preflight' }
+              foreach ($hook in 'mavenrc_pre.bat', 'mavenrc_pre.cmd', 'mavenrc_post.bat', 'mavenrc_post.cmd') {
+                if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE $hook)) { throw 'preflight' }
+              }
+            }
+
+            $reason = 'private_capture_unavailable'
+            if ($env:GITHUB_RUN_ID -cnotmatch '\A[0-9]+\z') { throw 'preflight' }
+            $tempRoot = Get-Item -LiteralPath $env:RUNNER_TEMP
+            if (!$tempRoot.PSIsContainer -or ($tempRoot.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'preflight'
+            }
+            $testTemp = New-Item -ItemType Directory -Force -Path (Join-Path $tempRoot.FullName 'rei-junit')
+            if ($testTemp.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'preflight' }
+            $private = [IO.DirectoryInfo]::new((Join-Path $tempRoot.FullName "rei-b-direct-$env:GITHUB_RUN_ID"))
+            if (Test-Path -LiteralPath $private.FullName) { throw 'preflight' }
+            $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl = [Security.AccessControl.DirectorySecurity]::new()
+            $acl.SetOwner($user)
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($principal in $user,
+                [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'),
+                [Security.Principal.SecurityIdentifier]::new('S-1-5-18')) {
+              $rule = [Security.AccessControl.FileSystemAccessRule]::new($principal, 'FullControl',
+                'ContainerInherit, ObjectInherit', 'None', 'Allow')
+              $acl.AddAccessRule($rule)
+            }
+            [IO.FileSystemAclExtensions]::Create($private, $acl)
+            'status=ready' >> $env:GITHUB_OUTPUT
+          } catch {
+            "status=$reason" >> $env:GITHUB_OUTPUT
+            exit 1
+          }
+      - name: Run Windows B directly once
+        id: direct
+        if: steps.preflight.outputs.status == 'ready'
+        shell: cmd
+        timeout-minutes: 20
+        run: |
+          @echo off
+          setlocal DisableDelayedExpansion
+          set "REI_DIRECT_DIR=%RUNNER_TEMP%\rei-b-direct-%GITHUB_RUN_ID%"
+          set "TMP=%RUNNER_TEMP%\rei-junit"
+          set "TEMP=%TMP%"
+          if exist "%REI_DIRECT_DIR%\started.flag" exit /b 125
+          call :capture 2>nul
+          set "REI_CAPTURE_EXIT=%ERRORLEVEL%"
+          if not exist "%REI_DIRECT_DIR%\started.flag" exit /b 125
+          exit /b %REI_CAPTURE_EXIT%
+
+          :capture
+          call :run_maven > "%REI_DIRECT_DIR%\maven.log" 2>&1
+          exit /b %ERRORLEVEL%
+
+          :run_maven
+          2>nul > "%REI_DIRECT_DIR%\started.flag" echo started
+          if errorlevel 1 exit /b 125
+          if not exist "%REI_DIRECT_DIR%\started.flag" exit /b 125
+          call .\mvnw.cmd -B -Pfull "-Djava.io.tmpdir=%TEMP%" "-Dsurefire.excludes=**/*$*" "-Dsurefire.excludesFile=.github/ci/java-shard-a.txt" test
+          set "REI_DIRECT_EXIT=%ERRORLEVEL%"
+          2>nul > "%REI_DIRECT_DIR%\exit.tmp" echo %REI_DIRECT_EXIT%
+          if not errorlevel 1 move "%REI_DIRECT_DIR%\exit.tmp" "%REI_DIRECT_DIR%\exit.txt" >nul 2>&1
+          exit /b %REI_DIRECT_EXIT%
+      - name: Record bounded anonymous comparison summary
+        if: always()
+        id: summary
+        shell: pwsh
+        timeout-minutes: 2
+        env:
+          DIRECT_PREFLIGHT: ${{ steps.preflight.outputs.status }}
+          DIRECT_OUTCOME: ${{ steps.direct.outcome }}
+          DIRECT_MAVEN_CACHE_HIT: ${{ steps.java.outputs.cache-hit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Read-MavenTotals([string]$Path) {
+            try {
+              $file = Get-Item -LiteralPath $Path
+              if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'log unavailable' }
+              $stream = [IO.File]::OpenRead($file.FullName)
+              try {
+                $length = [int][Math]::Min(256KB, $stream.Length)
+                $stream.Position = $stream.Length - $length
+                $truncated = $stream.Position -gt 0
+                $bytes = [byte[]]::new($length)
+                $stream.ReadExactly($bytes)
+              } finally { $stream.Dispose() }
+              $tail = [Text.Encoding]::UTF8.GetString($bytes)
+              if ($truncated) {
+                $newline = $tail.IndexOf("`n")
+                $tail = if ($newline -ge 0) { $tail.Substring($newline + 1) } else { '' }
+              }
+              $tail = $tail -replace '\x1b\[[0-9;]{0,24}m', ''
+              $totals = [regex]::Match($tail,
+                '(?m)^\[(?:INFO|WARNING|ERROR)\] Tests run: ([0-9]{1,8}), Failures: ([0-9]{1,8}), Errors: ([0-9]{1,8}), Skipped: ([0-9]{1,8})[ \t]*\r?$')
+              if (!$totals.Success) { return @{ status = 'unobserved'; tailTruncated = $truncated } }
+              if ($totals.NextMatch().Success) { return @{ status = 'ambiguous'; tailTruncated = $truncated } }
+              $tests, $failures, $errors, $skipped = $totals.Groups[1..4].Value | ForEach-Object { [int]$_ }
+              if ($failures + $errors + $skipped -gt $tests) { return @{ status = 'invalid'; tailTruncated = $truncated } }
+              return @{ status = 'observed'; tailTruncated = $truncated; tests = $tests; failures = $failures;
+                errors = $errors; skipped = $skipped }
+            } catch { return @{ status = 'unavailable' } }
+          }
+
+          function Read-DirectXmlCounts([datetime]$Started, [string]$Private) {
+            try {
+              $bridge = Join-Path $Private 'DirectReportCounts.cs'
+              @'
+          public static class DirectReportCounts
+          {
+              public static object Read(string repository, System.DateTime startedUtc) =>
+                  SurefireFailureSummary.Collect(repository, startedUtc, null, countReports: true).Counts;
+          }
+          '@ | Set-Content -LiteralPath $bridge
+              Add-Type -Path '.github/ci/WindowsRegressionJob.cs', '.github/ci/SurefireFailureSummary.cs', $bridge -WarningAction SilentlyContinue
+              $counts = [DirectReportCounts]::Read($env:GITHUB_WORKSPACE, $Started)
+              return @{ status = $counts.Status; seenReports = $counts.SeenReports; readReports = $counts.ReadReports;
+                reportsWithFailures = $counts.ReportsWithFailures; reportsWithErrors = $counts.ReportsWithErrors }
+            } catch { return @{ status = 'reports_unavailable' } }
+          }
+
+          try {
+            $allowedPreflight = 'ready', 'runner_mismatch', 'checkout_mismatch', 'java_mismatch',
+              'selection_unverified', 'private_capture_unavailable'
+            $preflight = if ($env:DIRECT_PREFLIGHT -cin $allowedPreflight) { $env:DIRECT_PREFLIGHT } else { 'not_reached' }
+            $outcome = if ($env:DIRECT_OUTCOME -cin 'success', 'failure', 'cancelled', 'skipped') {
+              $env:DIRECT_OUTCOME
+            } else { 'unknown' }
+            $image = if ($env:ImageVersion -ceq '20261213.340.1') { 'same' }
+              elseif ($env:ImageVersion) { 'different' } else { 'unavailable' }
+            $cache = switch -CaseSensitive ($env:DIRECT_MAVEN_CACHE_HIT) {
+              'true' { 'hit' } 'false' { 'miss' } default { 'unavailable' }
+            }
+            $state = 'not_started'
+            $mavenExit = $elapsed = $totals = $xml = $null
+            if ($preflight -ceq 'ready') {
+              $private = Join-Path $env:RUNNER_TEMP "rei-b-direct-$env:GITHUB_RUN_ID"
+              $started = Get-Item -LiteralPath (Join-Path $private 'started.flag') -ErrorAction SilentlyContinue
+              if ($started) {
+                $state = 'exit_unavailable'
+                $result = Get-Item -LiteralPath (Join-Path $private 'exit.txt') -ErrorAction SilentlyContinue
+                if ($outcome -cin 'success', 'failure' -and $result -and $result.Length -le 16 -and
+                    !($result.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  [int]$value = 0
+                  $valueText = [IO.File]::ReadAllText($result.FullName).TrimEnd("`r", "`n")
+                  if ($valueText -cmatch '\A-?[0-9]{1,10}\z' -and [int]::TryParse($valueText, [ref]$value) -and
+                      (($value -eq 0) -eq ($outcome -ceq 'success'))) {
+                    $state = 'maven_returned'
+                    $mavenExit = $value
+                    $elapsed = [long][Math]::Max(0, ($result.LastWriteTimeUtc - $started.LastWriteTimeUtc).TotalMilliseconds)
+                    $totals = Read-MavenTotals (Join-Path $private 'maven.log')
+                    $xml = Read-DirectXmlCounts $started.LastWriteTimeUtc $private
+                  }
+                }
+              }
+            }
+            $summary = [ordered]@{
+              comparison = 'issue732_windows_b_direct'; preflight = $preflight; stepOutcome = $outcome;
+              execution = $state; mavenExitCode = $mavenExit; invocationElapsedMs = $elapsed;
+              runnerImageComparison = $image; mavenCache = $cache; mavenTotals = $totals; xmlReportCounts = $xml
+            } | ConvertTo-Json -Depth 4 -Compress
+            $path = Join-Path $env:RUNNER_TEMP "rei-b-direct-summary-$env:GITHUB_RUN_ID.json"
+            [IO.File]::WriteAllText($path, $summary)
+            'available=true' >> $env:GITHUB_OUTPUT
+            Write-Output $summary
+          } catch {
+            Write-Output '{"comparison":"issue732_windows_b_direct","summary":"unavailable"}'
+            exit 1
+          }
+      - name: Upload only the comparison summary
+        if: always() && steps.summary.outputs.available == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7 used by the comparison job
+        timeout-minutes: 2
+        with:
+          name: issue732-windows-b-direct-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rei-b-direct-summary-${{ github.run_id }}.json
+          retention-days: 7
+          if-no-files-found: error
