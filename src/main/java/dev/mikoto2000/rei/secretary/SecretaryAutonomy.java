@@ -1129,6 +1129,10 @@ public final class SecretaryAutonomy implements SecretaryTick, SecretaryContext,
     }
     var observed = required(runtimes).inspect(project, job.spec().sessionId(), job.runId());
     if (observed.active()) return;
+    if (goal(job)
+        && Set.of("CANCELLING", "TIMING_OUT").contains(job.state())
+        && !required(goals).stopConfirmed(project, job.spec().request().goalId(), job.runId()))
+      return;
     if (job.state().equals("SUSPENDING") && goal(job)) {
       var result = required(goals).describe(project, job.spec().request().goalId());
       if (result.verified()) verify(project, job.id(), job.revision());

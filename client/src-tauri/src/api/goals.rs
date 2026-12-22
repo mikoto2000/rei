@@ -1,5 +1,6 @@
 use super::workspace::{result, segment};
 use super::*;
+use reqwest::StatusCode;
 use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,6 +11,8 @@ struct Goal {
     objective: String,
     status: String,
     current_run_id: Option<String>,
+    stop_target: Option<StopTarget>,
+    latest_stop: Option<SavedStopReceipt>,
     reason: String,
     max_runs: u32,
     max_llm_calls: u32,
@@ -42,6 +45,73 @@ struct History {
     history: Vec<serde_json::Value>,
     attempts: Vec<serde_json::Value>,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StopReceipt {
+    request_id: uuid::Uuid,
+    target: Option<StopTarget>,
+    acceptance: String,
+    saved_goal_state: Option<String>,
+    request_result: Option<String>,
+    run_state: String,
+    external_state: String,
+    diagnostic: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StopTarget {
+    generation: u64,
+    run_id: Option<String>,
+}
+
+impl StopReceipt {
+    fn validate_post(
+        &self,
+        status: StatusCode,
+        submitted: Option<&serde_json::Value>,
+    ) -> Result<()> {
+        let result = self.request_result.as_deref();
+        let valid = match status {
+            StatusCode::OK => {
+                self.acceptance == "ACCEPTED" && matches!(result, Some("CANCELLED" | "RECONCILED"))
+            }
+            StatusCode::ACCEPTED => {
+                matches!(self.acceptance.as_str(), "ACCEPTED" | "UNCONFIRMED") && result.is_none()
+            }
+            StatusCode::CONFLICT => self.acceptance == "REJECTED" && result.is_none(),
+            _ => false,
+        };
+        if !valid {
+            return Err(AppError::InvalidResponse);
+        }
+        if let Some(submitted) = submitted {
+            let target = self.target.as_ref().ok_or(AppError::InvalidResponse)?;
+            if submitted["requestId"].as_str() != Some(self.request_id.to_string().as_str())
+                || submitted["generation"].as_u64() != Some(target.generation)
+                || submitted["runId"].as_str() != target.run_id.as_deref()
+            {
+                return Err(AppError::InvalidResponse);
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedStopReceipt {
+    request_id: uuid::Uuid,
+    target: StopTarget,
+    request_result: Option<String>,
+}
+fn append_stop_target(fields: &mut Vec<(String, String)>, target: StopTarget) {
+    fields.extend([
+        (
+            "Stop request generation".into(),
+            target.generation.to_string(),
+        ),
+        ("Stop request Run".into(), target.run_id.unwrap_or_default()),
+    ]);
+}
 impl Goal {
     fn validate(&self, project: &str, id: Option<&str>) -> Result<()> {
         if self.project_id != project
@@ -71,7 +141,7 @@ impl Goal {
         Ok(())
     }
     fn item(self) -> WorkspaceItem {
-        WorkspaceItem {
+        let mut item = WorkspaceItem {
             id: Some(self.id),
             title: self.objective,
             fields: vec![
@@ -93,7 +163,25 @@ impl Goal {
                     serde_json::to_string_pretty(&self.criteria).unwrap_or_default(),
                 ),
             ],
+        };
+        if let Some(target) = self.stop_target {
+            item.fields.extend([
+                ("Stop generation".into(), target.generation.to_string()),
+                ("Stop Run".into(), target.run_id.unwrap_or_default()),
+            ]);
         }
+        if let Some(receipt) = self.latest_stop {
+            item.fields.extend([
+                ("Stop request".into(), receipt.request_id.to_string()),
+                ("Stop acceptance".into(), "ACCEPTED".into()),
+                (
+                    "Stop result".into(),
+                    receipt.request_result.unwrap_or_else(|| "PENDING".into()),
+                ),
+            ]);
+            append_stop_target(&mut item.fields, receipt.target);
+        }
+        item
     }
 }
 impl HttpReiClient {
@@ -151,10 +239,35 @@ impl HttpReiClient {
             WorkspaceOperation::GoalVerify { project_id, id } => (project_id, id, "verify", None),
             WorkspaceOperation::GoalRun { project_id, id } => (project_id, id, "run", None),
             WorkspaceOperation::GoalCancel { project_id, id } => (project_id, id, "cancel", None),
+            WorkspaceOperation::GoalCancelAt {
+                project_id,
+                id,
+                request_id,
+                generation,
+                run_id,
+            } => (
+                project_id,
+                id,
+                "cancel",
+                Some(
+                    serde_json::json!({"requestId":request_id,"generation":generation,"runId":run_id}),
+                ),
+            ),
+            WorkspaceOperation::GoalStopStatus {
+                project_id,
+                id,
+                request_id,
+            } => (
+                project_id,
+                id,
+                "stop-status",
+                Some(serde_json::json!({"requestId":request_id})),
+            ),
             WorkspaceOperation::GoalReconcile {
                 project_id,
                 id,
                 expected_run_id,
+                expected_generation,
                 acknowledge_uncertain_side_effects,
             } => {
                 if !acknowledge_uncertain_side_effects || expected_run_id.trim().is_empty() {
@@ -165,7 +278,7 @@ impl HttpReiClient {
                     id,
                     "reconcile",
                     Some(
-                        serde_json::json!({"expectedRunId":expected_run_id,"acknowledgeUncertainSideEffects":true}),
+                        serde_json::json!({"expectedRunId":expected_run_id,"expectedGeneration":expected_generation,"acknowledgeUncertainSideEffects":true}),
                     ),
                 )
             }
@@ -199,20 +312,31 @@ impl HttpReiClient {
             ));
             return Ok(result("Goal history", vec![item]));
         }
+        let status_request = if action == "stop-status" {
+            Some(
+                body.as_ref()
+                    .and_then(|body| body["requestId"].as_str())
+                    .ok_or(AppError::InvalidInput)?,
+            )
+        } else {
+            None
+        };
         let mut request = self.request(
-            if action.is_empty() {
+            if action.is_empty() || status_request.is_some() {
                 Method::GET
             } else {
                 Method::POST
             },
-            &if action.is_empty() {
+            &if let Some(request) = status_request {
+                format!("{base}/stops/{request}")
+            } else if action.is_empty() {
                 base
             } else {
                 format!("{base}/{action}")
             },
             true,
         )?;
-        if let Some(body) = &body {
+        if let Some(body) = body.as_ref().filter(|_| status_request.is_none()) {
             request = request.json(body);
         }
         if action == "verify" {
@@ -227,27 +351,115 @@ impl HttpReiClient {
                 .push(("Verification".into(), inspection.verification.reason));
             return Ok(result("Goal verification", vec![item]));
         }
+        if action == "cancel" || status_request.is_some() {
+            let (post_status, response) = if action == "cancel" {
+                let (status, value) = Self::goal_stop_response(request).await?;
+                (Some(status), value)
+            } else {
+                (None, Self::json(request, Operation::Resource).await?)
+            };
+            let receipt = if status_request.is_some() {
+                Some(&response)
+            } else {
+                response.get("stop")
+            };
+            if let Some(stop) = receipt {
+                let stop: StopReceipt =
+                    serde_json::from_value(stop.clone()).map_err(|_| AppError::InvalidResponse)?;
+                if status_request.is_some_and(|expected| stop.request_id.to_string() != expected) {
+                    return Err(AppError::InvalidResponse);
+                }
+                if let Some(status) = post_status {
+                    stop.validate_post(status, body.as_ref())?;
+                }
+                let mut item = if response.get("id").is_some() {
+                    let goal: Goal =
+                        serde_json::from_value(response).map_err(|_| AppError::InvalidResponse)?;
+                    goal.validate(&project, Some(&id))?;
+                    goal.item()
+                } else {
+                    WorkspaceItem {
+                        id: Some(id),
+                        title: "Goal stop".into(),
+                        fields: vec![("Project".into(), project)],
+                    }
+                };
+                item.fields.extend([
+                    ("Stop request".into(), stop.request_id.to_string()),
+                    ("Stop acceptance".into(), stop.acceptance),
+                    (
+                        "Saved Goal state".into(),
+                        stop.saved_goal_state.unwrap_or_default(),
+                    ),
+                    (
+                        "Stop result".into(),
+                        stop.request_result.unwrap_or_else(|| "PENDING".into()),
+                    ),
+                    ("Original Run state".into(), stop.run_state),
+                    ("External state".into(), stop.external_state),
+                    (
+                        "Stop diagnostic".into(),
+                        stop.diagnostic.unwrap_or_default(),
+                    ),
+                ]);
+                if let Some(target) = stop.target {
+                    append_stop_target(&mut item.fields, target);
+                }
+                return Ok(result("Goal stop", vec![item]));
+            }
+            if post_status == Some(StatusCode::CONFLICT) {
+                return Err(AppError::Conflict);
+            }
+            if post_status != Some(StatusCode::OK) || body.is_some() {
+                return Err(AppError::InvalidResponse);
+            }
+            let goal: Goal =
+                serde_json::from_value(response).map_err(|_| AppError::InvalidResponse)?;
+            goal.validate(&project, Some(&id))?;
+            if goal.status != "CANCELLED" {
+                return Err(AppError::InvalidResponse);
+            }
+            return Ok(result("Goal", vec![goal.item()]));
+        }
         let goal: Goal = Self::json(request, Operation::Resource).await?;
         goal.validate(&project, Some(&id))?;
-        if action == "cancel" && goal.status != "CANCELLED" {
-            return Err(AppError::InvalidResponse);
-        }
         if action == "reconcile" {
+            // A paused Goal can still display the Run from its previous generation.
             let expected = body
                 .as_ref()
                 .and_then(|body| body["expectedRunId"].as_str())
                 .ok_or(AppError::InvalidResponse)?;
             if goal.status != "PAUSED"
-                || goal.current_run_id.as_deref()
-                    != if expected == "none" {
-                        None
-                    } else {
-                        Some(expected)
-                    }
+                || (expected != "none" && goal.current_run_id.as_deref() != Some(expected))
             {
                 return Err(AppError::InvalidResponse);
             }
         }
         Ok(result("Goal", vec![goal.item()]))
+    }
+
+    async fn goal_stop_response(
+        request: reqwest::RequestBuilder,
+    ) -> Result<(StatusCode, serde_json::Value)> {
+        let response = Self::send(request.timeout(Duration::from_secs(30))).await?;
+        let status = response.status();
+        match status {
+            StatusCode::OK | StatusCode::ACCEPTED | StatusCode::CONFLICT => {}
+            other if other.is_success() => return Err(AppError::InvalidResponse),
+            other => return Err(http_error(other.as_u16(), Operation::Resource)),
+        }
+        let is_json = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"));
+        if !is_json {
+            return Err(AppError::InvalidResponse);
+        }
+        Ok((
+            status,
+            Self::decode_json(response, RESOURCE_JSON_LIMIT).await?,
+        ))
     }
 }

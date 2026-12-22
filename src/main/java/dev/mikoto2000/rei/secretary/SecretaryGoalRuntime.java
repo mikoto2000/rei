@@ -35,4 +35,9 @@ public interface SecretaryGoalRuntime {
     stop(project, goal, cancel);
     return before.runId();
   }
+
+  /** Observe the durable Goal transition before reporting an orchestrated cancellation. */
+  default boolean stopConfirmed(String project, String goal, String run) {
+    return true;
+  }
 }

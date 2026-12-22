@@ -1,6 +1,7 @@
 package dev.mikoto2000.rei.goal;
 
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
+import dev.mikoto2000.rei.goalstop.GoalStop;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -11,6 +12,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -267,6 +269,40 @@ public class GoalRepository {
    */
   public record Attempt(String runId, int number, String status, String reason) {}
 
+  /** Read the displayed Goal and its stop target from the same snapshot. */
+  public <T> T inspectStopTarget(
+      String project,
+      String id,
+      java.util.function.BiFunction<Goal, GoalStop.Target, T> projectView) {
+    return atomic(() -> projectView.apply(get(project, id), stopTarget(project, id)));
+  }
+
+  GoalStop.Target stopTarget(String project, String id, String run, long attempts) {
+    return inspectStopTarget(
+        project,
+        id,
+        (goal, target) -> {
+          String currentRun =
+              goal.status().equals("RUNNING") ? target.runId() : goal.currentRunId();
+          if (goal.attempts() != attempts || !java.util.Objects.equals(run, currentRun))
+            throw new dev.mikoto2000.rei.application.state.OperationConflictException();
+          return target;
+        });
+  }
+
+  record StopRequest(
+      String id,
+      long generation,
+      String session,
+      String runId,
+      String result,
+      String goalState,
+      boolean inserted) {}
+
+  private static final String NO_PENDING_STOP =
+      " AND NOT EXISTS(SELECT 1 FROM agent_goal_stops s WHERE s.goal=agent_goals.id"
+          + " AND s.generation=agent_goals.execution_generation AND s.result IS NULL)";
+
   /** データベースへのアクセス。 */
   private final JdbcClient db;
 
@@ -279,6 +315,8 @@ public class GoalRepository {
   /** 一連の更新。 */
   private final TransactionTemplate transaction;
 
+  private final DataSource source;
+
   /** 期限や記録日時の判定に使う時刻の取得元。 */
   private final Clock clock;
 
@@ -288,6 +326,85 @@ public class GoalRepository {
   /** 目標の達成管理で用いる一括反映を返す。 */
   <T> T atomic(java.util.function.Supplier<T> action) {
     return transaction.execute(status -> action.get());
+  }
+
+  // Retry only database writes that can be rolled back as a unit. Never wrap a gateway call.
+  <T> T stopWrite(java.util.function.Supplier<T> action) {
+    return stopTransaction(action, 3);
+  }
+
+  <T> T stopRead(java.util.function.Supplier<T> action) {
+    return stopTransaction(action, 1);
+  }
+
+  /** A stop reply may include a fresh Goal snapshot when it can be read within the stop budget. */
+  public Goal stopReplyGoal(String project, String id) {
+    try {
+      return stopRead(() -> get(project, id));
+    } catch (org.springframework.dao.DataAccessException unavailable) {
+      return null;
+    } catch (RuntimeException failure) {
+      propagateUnlessStopBusy(failure);
+      return null;
+    }
+  }
+
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification = "Preserve the original transaction failure when retries are exhausted.")
+  private <T> T stopTransaction(java.util.function.Supplier<T> action, int attempts) {
+    if (org.springframework.transaction.support.TransactionSynchronizationManager.hasResource(
+        source)) return atomic(action);
+    for (int attempt = 0; ; attempt++) {
+      try {
+        return atomic(() -> {
+          var connection =
+              org.springframework.jdbc.datasource.DataSourceUtils.getConnection(source);
+          try {
+            var sqlite = connection.unwrap(org.sqlite.SQLiteConnection.class);
+            int previousTimeout = sqlite.getBusyTimeout();
+            sqlite.setBusyTimeout(Math.min(previousTimeout, 200));
+            org.springframework.transaction.support.TransactionSynchronizationManager
+                .registerSynchronization(new RestoreBusyTimeout(sqlite, previousTimeout));
+          } catch (java.sql.SQLException failure) {
+            throw new IllegalStateException("Goal stop connection unavailable", failure);
+          } finally {
+            org.springframework.jdbc.datasource.DataSourceUtils.releaseConnection(
+                connection, source);
+          }
+          return action.get();
+        });
+      } catch (RuntimeException failure) {
+        if (!stopBusy(failure) || attempt + 1 == attempts) throw failure;
+      }
+    }
+  }
+
+  private record RestoreBusyTimeout(org.sqlite.SQLiteConnection connection, int milliseconds)
+      implements org.springframework.transaction.support.TransactionSynchronization {
+    @Override
+    public void afterCompletion(int status) {
+      try {
+        connection.setBusyTimeout(milliseconds);
+      } catch (java.sql.SQLException failure) {
+        throw new IllegalStateException("Could not restore SQLite busy timeout", failure);
+      }
+    }
+  }
+
+  static boolean stopBusy(Throwable failure) {
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      if (cause instanceof org.sqlite.SQLiteException sqlite)
+        return (sqlite.getResultCode().code & 0xff) == 5; // SQLITE_BUSY and its extended codes
+    }
+    return false;
+  }
+
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification = "Propagate the original failure for SQL errors outside the BUSY family.")
+  static void propagateUnlessStopBusy(RuntimeException failure) {
+    if (!stopBusy(failure)) throw failure;
   }
 
   /** 目標の達成管理で用いるデータベースへの接続を返す。 */
@@ -303,13 +420,19 @@ public class GoalRepository {
 
   /** 指定された値や利用先を使って、GoalRepositoryを初期化する。 */
   @org.springframework.beans.factory.annotation.Autowired
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "The injected DataSource must be shared with the Goal transaction manager.")
   public GoalRepository(
       @Qualifier("memoryConsolidationDataSource") DataSource source,
       Clock clock,
       dev.mikoto2000.rei.llm.LlmProperties properties) {
     this.goalTokenLimit = () -> properties.getOutputLimit().getMaxTotalTokensPerGoal();
+    this.source = source;
     db = JdbcClient.create(source);
-    transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
+    var writes = new DataSourceTransactionManager(source);
+    writes.setRollbackOnCommitFailure(true);
+    transaction = new TransactionTemplate(writes);
     this.clock = clock;
     db.sql(GoalStageRepository.STAGES_SCHEMA).update();
     db.sql(
@@ -329,6 +452,25 @@ public class GoalRepository {
     for (String column : List.of("completion_json", "completion_proof_json", "completion_phase"))
       if (!columns.contains(column))
         db.sql("ALTER TABLE agent_goals ADD COLUMN " + column + " TEXT").update();
+    if (!columns.contains("execution_generation"))
+      db.sql("ALTER TABLE agent_goals ADD COLUMN execution_generation INTEGER NOT NULL DEFAULT 0")
+          .update();
+    if (!columns.contains("run_generation"))
+      db.sql("ALTER TABLE agent_goals ADD COLUMN run_generation INTEGER").update();
+    db.sql(
+            """
+            CREATE TABLE IF NOT EXISTS agent_goal_stops(
+              goal TEXT NOT NULL, request TEXT NOT NULL PRIMARY KEY, generation INTEGER NOT NULL,
+              session TEXT NOT NULL, run TEXT, result TEXT)
+            """)
+        .update();
+    db.sql(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS agent_goal_pending_stop
+            ON agent_goal_stops(goal,generation) WHERE result IS NULL
+            """)
+        .update();
+    db.sql("CREATE INDEX IF NOT EXISTS agent_goal_stop_history ON agent_goal_stops(goal)").update();
     db.sql(
             "CREATE TABLE IF NOT EXISTS agent_goal_criteria(goal TEXT NOT NULL,ordinal INTEGER NOT NULL,file TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(goal,ordinal))")
         .update();
@@ -725,7 +867,9 @@ public class GoalRepository {
       String token = UUID.randomUUID().toString();
       var goal =
           db.sql(
-                  "UPDATE agent_goals SET status='RUNNING',token=?,reason='' WHERE project=? AND id=? AND status IN ('READY','PAUSED','WAITING_APPROVAL','FAILED','BLOCKED') AND attempts<max_runs AND used<max_calls AND (max_tokens=0 OR (tokens_unknown=0 AND tokens_pending=0 AND tokens_used<max_tokens)) RETURNING *")
+                  "UPDATE agent_goals SET status='RUNNING',token=?,reason='',execution_generation=execution_generation+1 WHERE project=? AND id=? AND status IN ('READY','PAUSED','WAITING_APPROVAL','FAILED','BLOCKED') AND attempts<max_runs AND used<max_calls AND (max_tokens=0 OR (tokens_unknown=0 AND tokens_pending=0 AND tokens_used<max_tokens))"
+                      + NO_PENDING_STOP
+                      + " RETURNING *")
               .params(token, project, id)
               .query(ROW)
               .optional()
@@ -761,7 +905,8 @@ public class GoalRepository {
       String run = UUID.randomUUID().toString();
       int count =
           db.sql(
-                  "UPDATE agent_goals SET attempts=attempts+1,run=? WHERE id=? AND project=? AND token=? AND status='RUNNING' AND attempts<max_runs AND used<max_calls AND (max_tokens=0 OR (tokens_unknown=0 AND tokens_pending=0 AND tokens_used<max_tokens))")
+                  "UPDATE agent_goals SET attempts=attempts+1,run=?,run_generation=execution_generation WHERE id=? AND project=? AND token=? AND status='RUNNING' AND attempts<max_runs AND used<max_calls AND (max_tokens=0 OR (tokens_unknown=0 AND tokens_pending=0 AND tokens_used<max_tokens))"
+                      + NO_PENDING_STOP)
               .params(run, claim.goal().id(), claim.goal().projectId(), claim.token())
               .update();
       if (count != 1) throw new IllegalStateException("Goal claim inactive or budget exhausted");
@@ -781,7 +926,8 @@ public class GoalRepository {
    */
   public boolean reserveLlm(Claim claim) {
     return db.sql(
-                "UPDATE agent_goals SET used=used+1,tokens_pending=tokens_pending+CASE WHEN max_tokens>0 THEN 1 ELSE 0 END WHERE id=? AND project=? AND token=? AND status='RUNNING' AND used<max_calls AND (max_tokens=0 OR (tokens_unknown=0 AND tokens_used<max_tokens))")
+                "UPDATE agent_goals SET used=used+1,tokens_pending=tokens_pending+CASE WHEN max_tokens>0 THEN 1 ELSE 0 END WHERE id=? AND project=? AND token=? AND status='RUNNING' AND used<max_calls AND (max_tokens=0 OR (tokens_unknown=0 AND tokens_used<max_tokens))"
+                    + NO_PENDING_STOP)
             .params(claim.goal().id(), claim.goal().projectId(), claim.token())
             .update()
         == 1;
@@ -880,7 +1026,8 @@ public class GoalRepository {
   /** 目標の達成管理において、予約言語モデルに該当するか判定する。 */
   public boolean reserveLlm(Claim claim, String run) {
     return db.sql(
-                "UPDATE agent_goals SET used=used+1,tokens_pending=tokens_pending+CASE WHEN max_tokens>0 THEN 1 ELSE 0 END WHERE id=? AND project=? AND token=? AND run=? AND status='RUNNING' AND used<max_calls AND (max_tokens=0 OR (tokens_unknown=0 AND tokens_used<max_tokens)) AND EXISTS(SELECT 1 FROM agent_goal_attempts WHERE goal=agent_goals.id AND run=? AND status='RUNNING')")
+                "UPDATE agent_goals SET used=used+1,tokens_pending=tokens_pending+CASE WHEN max_tokens>0 THEN 1 ELSE 0 END WHERE id=? AND project=? AND token=? AND run=? AND status='RUNNING' AND used<max_calls AND (max_tokens=0 OR (tokens_unknown=0 AND tokens_used<max_tokens)) AND EXISTS(SELECT 1 FROM agent_goal_attempts WHERE goal=agent_goals.id AND run=? AND status='RUNNING')"
+                    + NO_PENDING_STOP)
             .params(claim.goal().id(), claim.goal().projectId(), claim.token(), run, run)
             .update()
         == 1;
@@ -889,7 +1036,8 @@ public class GoalRepository {
   /** 目標の達成管理において、活動中に該当するか判定する。 */
   public boolean active(Claim claim, String run) {
     return db.sql(
-                "SELECT COUNT(*) FROM agent_goals WHERE id=? AND project=? AND token=? AND run=? AND status='RUNNING' AND EXISTS(SELECT 1 FROM agent_goal_attempts WHERE goal=agent_goals.id AND run=? AND status='RUNNING')")
+                "SELECT COUNT(*) FROM agent_goals WHERE id=? AND project=? AND token=? AND run=? AND status='RUNNING' AND EXISTS(SELECT 1 FROM agent_goal_attempts WHERE goal=agent_goals.id AND run=? AND status='RUNNING')"
+                    + NO_PENDING_STOP)
             .params(claim.goal().id(), claim.goal().projectId(), claim.token(), run, run)
             .query(Integer.class)
             .single()
@@ -899,7 +1047,8 @@ public class GoalRepository {
   /** 目標の達成管理において、活動中に該当するか判定する。 */
   public boolean active(Claim claim) {
     return db.sql(
-                "SELECT COUNT(*) FROM agent_goals WHERE id=? AND project=? AND token=? AND status='RUNNING'")
+                "SELECT COUNT(*) FROM agent_goals WHERE id=? AND project=? AND token=? AND status='RUNNING'"
+                    + NO_PENDING_STOP)
             .params(claim.goal().id(), claim.goal().projectId(), claim.token())
             .query(Integer.class)
             .single()
@@ -913,7 +1062,9 @@ public class GoalRepository {
     transaction.executeWithoutResult(status -> {
       int updated =
           db.sql(
-                  "UPDATE agent_goal_attempts SET status=?,reason=? WHERE goal=? AND run=? AND status='RUNNING' AND EXISTS(SELECT 1 FROM agent_goals WHERE id=? AND project=? AND token=? AND run=?)")
+                  "UPDATE agent_goal_attempts SET status=?,reason=? WHERE goal=? AND run=? AND status='RUNNING' AND EXISTS(SELECT 1 FROM agent_goals WHERE id=? AND project=? AND token=? AND run=?"
+                      + NO_PENDING_STOP
+                      + ")")
               .params(
                   state,
                   reason,
@@ -931,20 +1082,27 @@ public class GoalRepository {
 
   /** 実行中の処理を停止する。 */
   public Goal stop(Claim claim, String state, String reason) {
+    return stop(claim, state, reason, () -> {});
+  }
+
+  Goal stop(Claim claim, String state, String reason, Runnable attemptUpdate) {
     if (!Set.of("COMPLETED", "FAILED", "PAUSED", "BLOCKED", "WAITING_APPROVAL").contains(state))
       throw new IllegalArgumentException("Invalid Goal state");
     var receipts = state.equals("COMPLETED") ? delegations.completion(claim.goal().id()) : null;
-    transaction.executeWithoutResult(status -> {
+    return stopWrite(() -> {
+      // Acquire the writer before reading the delegation or stage snapshot.
+      if (db.sql(
+                  "UPDATE agent_goals SET attempts=attempts WHERE id=? AND project=? AND token=? AND status='RUNNING'"
+                      + NO_PENDING_STOP)
+              .params(claim.goal().id(), claim.goal().projectId(), claim.token())
+              .update()
+          != 1) throw new IllegalStateException("Goal claim inactive");
       delegations.requireClosed(claim.goal().id());
       if (receipts != null) receipts.run();
+      attemptUpdate.run();
       String effectiveState = state;
       String effectiveReason = reason;
       if (state.equals("COMPLETED")) {
-        if (db.sql(
-                    "UPDATE agent_goals SET attempts=attempts WHERE id=? AND project=? AND token=? AND status='RUNNING'")
-                .params(claim.goal().id(), claim.goal().projectId(), claim.token())
-                .update()
-            != 1) throw new IllegalStateException("Goal claim inactive");
         if (db.sql(
                     "SELECT COUNT(*) FROM agent_goals WHERE id=? AND EXISTS(SELECT 1 FROM agent_goal_stages s WHERE s.goal=agent_goals.id AND (s.state<>'VERIFIED' OR s.evidence IS NULL OR NOT EXISTS(SELECT 1 FROM agent_goal_stage_plans p WHERE p.goal=s.goal AND p.version=s.plan_version)))")
                 .param(claim.goal().id())
@@ -966,8 +1124,8 @@ public class GoalRepository {
               .update()
           != 1) throw new IllegalStateException("Goal claim inactive");
       history(claim.goal().id(), effectiveState, effectiveReason);
+      return get(claim.goal().projectId(), claim.goal().id());
     });
-    return get(claim.goal().projectId(), claim.goal().id());
   }
 
   /** 目標の達成管理で用いる確認済みなし実行を返す。 */
@@ -1008,7 +1166,8 @@ public class GoalRepository {
       get(project, id);
       String reason = verifiedReason;
       if (db.sql(
-                  "UPDATE agent_goals SET status='COMPLETED',reason=? WHERE project=? AND id=? AND status NOT IN ('RUNNING','CANCELLED','COMPLETED') AND completion_json IS ? AND completion_proof_json IS ? AND NOT EXISTS(SELECT 1 FROM agent_goal_stages s WHERE s.goal=agent_goals.id AND (s.state<>'VERIFIED' OR s.evidence IS NULL OR NOT EXISTS(SELECT 1 FROM agent_goal_stage_plans p WHERE p.goal=s.goal AND p.version=s.plan_version)))")
+                  "UPDATE agent_goals SET status='COMPLETED',reason=? WHERE project=? AND id=? AND status NOT IN ('RUNNING','CANCELLED','COMPLETED') AND completion_json IS ? AND completion_proof_json IS ? AND NOT EXISTS(SELECT 1 FROM agent_goal_stages s WHERE s.goal=agent_goals.id AND (s.state<>'VERIFIED' OR s.evidence IS NULL OR NOT EXISTS(SELECT 1 FROM agent_goal_stage_plans p WHERE p.goal=s.goal AND p.version=s.plan_version)))"
+                      + NO_PENDING_STOP)
               .params(reason, project, id, definition, proof)
               .update()
           != 1)
@@ -1026,12 +1185,28 @@ public class GoalRepository {
    * restored.
    */
   public Goal reconcile(String project, String id, String expectedRunId) {
-    transaction.executeWithoutResult(status -> {
-      delegations.requireClosed(id);
-      get(project, id);
+    return reconcile(project, id, expectedRunId, stopTarget(project, id).generation());
+  }
+
+  Goal reconcile(String project, String id, String expectedRunId, long generation) {
+    return stopWrite(() -> {
       if (db.sql(
-                  "UPDATE agent_goals SET status='PAUSED',reason='uncertain_run_reconciled',token=NULL,tokens_unknown=CASE WHEN max_tokens>0 AND tokens_pending>0 THEN 1 ELSE tokens_unknown END WHERE project=? AND id=? AND status='RUNNING' AND run IS ?")
-              .params(project, id, expectedRunId)
+                  "UPDATE agent_goals SET attempts=attempts WHERE project=? AND id=? AND execution_generation=?")
+              .params(project, id, generation)
+              .update()
+          != 1) throw new IllegalStateException("Goal execution generation changed");
+      delegations.requireClosed(id);
+      if (db.sql(
+                  """
+                  UPDATE agent_goals SET status='PAUSED',reason='uncertain_run_reconciled',token=NULL,
+                    tokens_unknown=CASE WHEN max_tokens>0 AND tokens_pending>0 THEN 1 ELSE tokens_unknown END
+                  WHERE project=? AND id=? AND execution_generation=? AND ({stop_run}) IS ? AND (
+                    status='RUNNING' OR EXISTS(
+                      SELECT 1 FROM agent_goal_stops s WHERE s.goal=agent_goals.id
+                        AND s.generation=agent_goals.execution_generation AND s.run IS ? AND s.result IS NULL))
+                  """
+                      .replace("{stop_run}", STOP_RUN))
+              .params(project, id, generation, expectedRunId, expectedRunId)
               .update()
           != 1)
         throw new IllegalStateException("Goal is no longer running with the specified Run ID");
@@ -1040,8 +1215,162 @@ public class GoalRepository {
           .param(id)
           .update();
       history(id, "PAUSED", "uncertain_run_reconciled");
+      db.sql(
+              """
+              UPDATE agent_goal_stops SET result='RECONCILED' WHERE goal=? AND result IS NULL
+              AND generation=(SELECT execution_generation FROM agent_goals WHERE id=? AND project=?)
+              """)
+          .params(id, id, project)
+          .update();
+      return get(project, id);
     });
-    return get(project, id);
+  }
+
+  private static final String STOP_RUN =
+      """
+      CASE WHEN status='RUNNING' AND (run_generation=execution_generation
+        OR (execution_generation=0 AND EXISTS(SELECT 1 FROM agent_goal_attempts a
+            WHERE a.goal=agent_goals.id AND a.run=agent_goals.run AND a.status='RUNNING')))
+      THEN run END
+      """;
+
+  /** Obtain the generation and originating Run from the same saved row. */
+  public GoalStop.Target stopTarget(String project, String id) {
+    return db.sql(
+            "SELECT execution_generation,"
+                + STOP_RUN
+                + " AS stop_run FROM agent_goals WHERE project=? AND id=?")
+        .params(project, id)
+        .query((rs, n) -> new GoalStop.Target(rs.getLong(1), rs.getString(2)))
+        .optional()
+        .orElseThrow(() -> new IllegalArgumentException("Unknown Goal"));
+  }
+
+  StopRequest stopRequest(String project, String id, String request) {
+    return db.sql(
+            """
+            SELECT s.generation,s.session,s.run,s.result,g.status FROM agent_goal_stops s
+            JOIN agent_goals g ON g.id=s.goal AND g.session=s.session
+            WHERE g.project=? AND g.id=? AND s.request=?
+            """)
+        .params(project, id, request)
+        .query((rs, n) ->
+            new StopRequest(
+                request,
+                rs.getLong(1),
+                rs.getString(2),
+                rs.getString(3),
+                rs.getString(4),
+                rs.getString(5),
+                false))
+        .optional()
+        .orElse(null);
+  }
+
+  /** Receipt discovery is scoped by the owning project, Goal and Session. */
+  public GoalStop.Receipt latestStop(String project, String id) {
+    return db.sql(
+            """
+            SELECT s.request,s.generation,s.run,s.result FROM agent_goal_stops s
+            JOIN agent_goals g ON g.id=s.goal AND g.session=s.session
+            WHERE g.project=? AND g.id=? ORDER BY s.rowid DESC LIMIT 1
+            """)
+        .params(project, id)
+        .query((rs, n) ->
+            new GoalStop.Receipt(
+                rs.getString(1),
+                new GoalStop.Target(rs.getLong(2), rs.getString(3)),
+                rs.getString(4)))
+        .optional()
+        .orElse(null);
+  }
+
+  String pendingStopForRun(Claim claim, String run) {
+    return db.sql(
+            """
+            SELECT s.request FROM agent_goal_stops s
+            WHERE s.result IS NULL AND s.run=? AND EXISTS(
+              SELECT 1 FROM agent_goals WHERE id=s.goal AND project=? AND id=? AND token=?
+                AND status='RUNNING' AND session=s.session AND execution_generation=s.generation
+                AND ({stop_run}) IS s.run)
+            """
+                .replace("{stop_run}", STOP_RUN))
+        .params(run, claim.goal().projectId(), claim.goal().id(), claim.token())
+        .query(String.class)
+        .optional()
+        .orElse(null);
+  }
+
+  String pendingStopId(String project, String id, GoalStop.Target target) {
+    return db.sql(
+            """
+            SELECT s.request FROM agent_goal_stops s JOIN agent_goals g ON g.id=s.goal
+            WHERE g.project=? AND g.id=? AND s.generation=g.execution_generation
+              AND s.generation=? AND s.run IS ? AND s.result IS NULL AND s.session=g.session
+            """)
+        .params(project, id, target.generation(), target.runId())
+        .query(String.class)
+        .optional()
+        .orElse(null);
+  }
+
+  StopRequest acceptStop(String project, String id, String request, GoalStop.Target target) {
+    return stopWrite(() -> {
+      int inserted =
+          db.sql(
+                  """
+                  INSERT INTO agent_goal_stops(goal,request,generation,session,run)
+                  SELECT id,?,execution_generation,session,{stop_run} FROM agent_goals
+                  WHERE project=? AND id=? AND execution_generation=? AND ({stop_run}) IS ?
+                  AND status NOT IN ('COMPLETED','CANCELLED')
+                  ON CONFLICT DO NOTHING
+                  """
+                      .replace("{stop_run}", STOP_RUN))
+              .params(request, project, id, target.generation(), target.runId())
+              .update();
+      var saved = stopRequest(project, id, request);
+      if (saved == null
+          || saved.generation() != target.generation()
+          || !java.util.Objects.equals(saved.runId(), target.runId())) return null;
+      return inserted == 1
+          ? new StopRequest(
+              request,
+              saved.generation(),
+              saved.session(),
+              saved.runId(),
+              null,
+              saved.goalState(),
+              true)
+          : saved;
+    });
+  }
+
+  Goal finishStop(String project, String id, StopRequest request, Consumer<Goal> stageUpdate) {
+    return stopWrite(() -> {
+      if (db.sql(
+                  """
+                  UPDATE agent_goal_stops SET result='CANCELLED'
+                  WHERE goal=? AND request=? AND generation=? AND session=? AND run IS ? AND result IS NULL
+                  AND EXISTS(SELECT 1 FROM agent_goals WHERE id=? AND project=?
+                      AND execution_generation=agent_goal_stops.generation
+                      AND session=agent_goal_stops.session AND ({stop_run}) IS agent_goal_stops.run)
+                  """
+                      .replace("{stop_run}", STOP_RUN))
+              .params(
+                  id,
+                  request.id(),
+                  request.generation(),
+                  request.session(),
+                  request.runId(),
+                  id,
+                  project)
+              .update()
+          != 1) return null;
+      delegations.recordClosure(id);
+      var goal = cancelRow(project, id, null, null);
+      stageUpdate.accept(goal);
+      return goal;
+    });
   }
 
   /** 対象の実行をキャンセルする。 */
@@ -1056,27 +1385,37 @@ public class GoalRepository {
 
   /** 対象の実行をキャンセルする。 */
   private Goal cancel(String project, String id, String expectedRun, Long expectedAttempts) {
-    transaction.executeWithoutResult(status -> {
-      delegations.requireClosed(id);
-      get(project, id);
+    return stopWrite(() -> {
       if (db.sql(
-                  "UPDATE agent_goals SET status='CANCELLED',reason='human_cancelled',token=NULL,tokens_unknown=CASE WHEN max_tokens>0 AND tokens_pending>0 THEN 1 ELSE tokens_unknown END WHERE project=:project AND id=:id AND status NOT IN ('COMPLETED','CANCELLED') AND (:attempts IS NULL OR (attempts=:attempts AND run IS :run))")
-              .param("project", project)
-              .param("id", id)
-              .param("attempts", expectedAttempts)
-              .param("run", expectedRun)
+                  "UPDATE agent_goals SET attempts=attempts WHERE project=? AND id=?"
+                      + NO_PENDING_STOP)
+              .params(project, id)
               .update()
-          != 1) {
-        if (expectedAttempts != null)
-          throw new dev.mikoto2000.rei.application.state.OperationConflictException();
-        throw new IllegalStateException("Goal is already terminal");
-      }
-      db.sql(
-              "UPDATE agent_goal_attempts SET status='CANCELLED',reason='human_cancelled' WHERE goal=? AND status='RUNNING'")
-          .param(id)
-          .update();
-      history(id, "CANCELLED", "human_cancelled");
+          != 1) throw new IllegalStateException("Goal stop pending or Goal unavailable");
+      return cancelRow(project, id, expectedRun, expectedAttempts);
     });
+  }
+
+  private Goal cancelRow(String project, String id, String expectedRun, Long expectedAttempts) {
+    delegations.requireClosed(id);
+    get(project, id);
+    if (db.sql(
+                "UPDATE agent_goals SET status='CANCELLED',reason='human_cancelled',token=NULL,tokens_unknown=CASE WHEN max_tokens>0 AND tokens_pending>0 THEN 1 ELSE tokens_unknown END WHERE project=:project AND id=:id AND status NOT IN ('COMPLETED','CANCELLED') AND (:attempts IS NULL OR (attempts=:attempts AND run IS :run))")
+            .param("project", project)
+            .param("id", id)
+            .param("attempts", expectedAttempts)
+            .param("run", expectedRun)
+            .update()
+        != 1) {
+      if (expectedAttempts != null)
+        throw new dev.mikoto2000.rei.application.state.OperationConflictException();
+      throw new IllegalStateException("Goal is already terminal");
+    }
+    db.sql(
+            "UPDATE agent_goal_attempts SET status='CANCELLED',reason='human_cancelled' WHERE goal=? AND status='RUNNING'")
+        .param(id)
+        .update();
+    history(id, "CANCELLED", "human_cancelled");
     return get(project, id);
   }
 
@@ -1150,7 +1489,8 @@ public class GoalRepository {
     if (!Set.of("RUNNING", "VERIFYING", "REPAIRING").contains(phase))
       throw new IllegalArgumentException("Invalid active completion phase");
     return db.sql(
-                "UPDATE agent_goals SET completion_phase=? WHERE id=? AND project=? AND token=? AND status='RUNNING'")
+                "UPDATE agent_goals SET completion_phase=? WHERE id=? AND project=? AND token=? AND status='RUNNING'"
+                    + NO_PENDING_STOP)
             .params(phase, claim.goal().id(), claim.goal().projectId(), claim.token())
             .update()
         == 1;

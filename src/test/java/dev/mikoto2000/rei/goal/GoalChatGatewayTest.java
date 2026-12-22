@@ -100,6 +100,7 @@ class GoalChatGatewayTest {
   /** 次の検証へ状態を持ち越さないよう、利用した資源と保存先を片付ける。 */
   @AfterEach
   void closeTracking() {
+    if (loop != null) loop.closeStopConfirmations();
     if (tracking != null) tracking.close();
   }
 
@@ -380,23 +381,86 @@ class GoalChatGatewayTest {
 
   /** 目標の達成管理の中断時に、実行状態と後続の処理が中断の契約に従うことを確認する。 */
   @Test
-  void restoredGoalWithNoLiveRunCanStillBeCancelled() {
+  void restoredGoalWithNoRunEvidenceRequiresReconciliation() {
     trackRuns();
     var claim = goals.claim(project, goal.id());
-    goals.beginAttempt(claim);
-    assertEquals("CANCELLED", loop.cancel(project, goal.id()).status());
+    String run = goals.beginAttempt(claim);
+    var target = goals.stopTarget(project, goal.id());
+    var request = java.util.UUID.randomUUID();
+    var pending = loop.requestStop(project, goal.id(), request, target);
+    assertEquals("ACCEPTED", pending.acceptance());
+    assertEquals("UNKNOWN", pending.runState());
+    assertEquals("RUNNING", pending.savedGoalState());
+    assertEquals("PAUSED", loop.reconcile(project, goal.id(), run).status());
+    assertEquals("RECONCILED", loop.stopStatus(project, goal.id(), request).requestResult());
     verifyNoInteractions(chat);
   }
 
   /** 目標の達成管理の中断時に、実行状態と後続の処理が中断の契約に従うことを確認する。 */
   @Test
   void queuedGoalIsCancelledWithoutExecutingOrLeavingAnAttemptRunning() {
+    router.submitOperation(
+        new AgentRunContext("block", "other", dir, project), () -> {}, Runnable::run);
     loop.run(project, goal.id());
     loop.cancel(project, goal.id());
     jobs.remove().run();
     verifyNoInteractions(chat);
     assertEquals("CANCELLED", goals.get(project, goal.id()).status());
     assertEquals("CANCELLED", goals.attempts(project, goal.id()).getFirst().status());
+  }
+
+  @Test
+  void shellExecutingRunWithNoRegistryKeepsGoalPendingUntilReconciled() {
+    var request = java.util.UUID.randomUUID();
+    when(chat.executeIndependent(any(), anyString(), any(), any()))
+        .thenAnswer(invocation -> {
+          var target = goals.stopTarget(project, goal.id());
+          var pending = loop.requestStop(project, goal.id(), request, target);
+          assertEquals("ACCEPTED", pending.acceptance());
+          assertEquals("UNKNOWN", pending.runState());
+          assertEquals("RUNNING", pending.savedGoalState());
+          return ChatExecutionResult.cancelled();
+        });
+    var running = loop.run(project, goal.id());
+    jobs.remove().run();
+    assertEquals("RUNNING", loop.stopStatus(project, goal.id(), request).savedGoalState());
+    assertEquals("PAUSED", loop.reconcile(project, goal.id(), running.currentRunId()).status());
+    assertEquals("RECONCILED", loop.stopStatus(project, goal.id(), request).requestResult());
+    verify(chat, times(1)).executeIndependent(any(), anyString(), any(), any());
+  }
+
+  @Test
+  void shellStopAndStatusUseTheSavedGenerationForAQueuedRun() {
+    trackRuns();
+    router.submitOperation(
+        new AgentRunContext("block", "other", dir, project), () -> {}, Runnable::run);
+    loop.run(project, goal.id());
+    var target = goals.stopTarget(project, goal.id());
+    String request = java.util.UUID.randomUUID().toString();
+    var command = new GoalCommand(goals, loop, projects);
+    var text = new java.io.StringWriter();
+    command.setShellOutput(new java.io.PrintWriter(text));
+    var cli = new picocli.CommandLine(command);
+    assertEquals(
+        0,
+        cli.execute(
+            "cancel",
+            goal.id(),
+            "--stop-request-id",
+            request,
+            "--stop-generation",
+            Long.toString(target.generation()),
+            "--run-id",
+            target.runId()));
+    assertTrue(text.toString().contains("requestResult=CANCELLED"));
+    text.getBuffer().setLength(0);
+    assertEquals(0, cli.execute("stop-status", goal.id(), "--stop-request-id", request));
+    assertTrue(text.toString().contains("runState=CANCELLED"));
+    assertEquals(0, cli.execute("show", goal.id()));
+    assertEquals(0, cli.execute("history", goal.id()));
+    jobs.remove().run();
+    verifyNoInteractions(chat);
+    assertTrue(jobs.isEmpty());
   }
 
   /** 目標の達成管理で、指定した条件に対する結果と状態の変化を確認する。 */
@@ -545,7 +609,13 @@ class GoalChatGatewayTest {
     assertEquals(
         0,
         cli.execute(
-            "reconcile", goal.id(), "--run-id", run, "--acknowledge-uncertain-side-effects"));
+            "reconcile",
+            goal.id(),
+            "--run-id",
+            run,
+            "--stop-generation",
+            Long.toString(goals.stopTarget(project, goal.id()).generation()),
+            "--acknowledge-uncertain-side-effects"));
     assertEquals("PAUSED", goals.get(project, goal.id()).status());
     // 追加の処理を依頼していないことも確認し、想定外の副作用を防ぐ。
     verifyNoInteractions(chat);
