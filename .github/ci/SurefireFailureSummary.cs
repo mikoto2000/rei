@@ -17,6 +17,7 @@ internal static class SurefireFailureSummary
     private const int MaxReports = 1024;
     private const int MaxReportBytes = 512 * 1024;
     private const int MaxTotalReportBytes = 8 * 1024 * 1024;
+    private const int ReportHeaderBytes = 4 * 1024;
     private const int MaxAllowlistBytes = 128 * 1024;
     internal const int MaxEntries = 8;
     private const int ScanMilliseconds = 550;
@@ -52,13 +53,13 @@ internal static class SurefireFailureSummary
     }
 
     internal static ReportEvidence CollectReportEvidence(string repository, DateTime startedUtc, bool cleanupVerified,
-        SurefireProgress progress, LaunchRoster roster, RosterReason launchReason, int waitMilliseconds)
+        SurefireProgress progress, LaunchRoster roster, RosterReason launchReason, int waitMilliseconds, bool mavenFailed)
     {
         var result = cleanupVerified
             ? Collect(repository, startedUtc, progress, countReports: true, roster: roster, launchReason: launchReason,
-                waitMilliseconds: waitMilliseconds)
+                waitMilliseconds: waitMilliseconds, targetFailures: mavenFailed)
             : new ScanResult().Finish("reports_unavailable", Array.Empty<FailureObservation>());
-        var entries = result.Entries.ConvertAll(entry => new TestFailure(entry.TestClass, entry.Kind));
+        var entries = result.Entries.ConvertAll(entry => new TestFailure(entry.TestClass, entry.Kind, entry.TestMethod));
         string rosterReason = result.UnavailableRosterReason switch
         {
             RosterReason.LaunchUnverified => "launch_unverified",
@@ -70,11 +71,12 @@ internal static class SurefireFailureSummary
         };
         string status = entries.Count > 0 ? "correlated" : rosterReason != null ? "roster_unavailable" :
             result.Status is "time_limit" or "input_limit" || result.EntriesLimited ? "analysis_limited" : "no_correlated_evidence";
-        return new ReportEvidence(result.Counts, new TestFailures(status, result.EntriesLimited, entries, rosterReason));
+        return new ReportEvidence(result.Counts, new TestFailures(status, result.EntriesLimited, entries, rosterReason, result.Totals));
     }
 
     internal static Result Collect(string repository, DateTime startedUtc, SurefireProgress progress, bool countReports = false,
-        LaunchRoster roster = null, RosterReason launchReason = RosterReason.LaunchUnverified, int waitMilliseconds = WaitMilliseconds)
+        LaunchRoster roster = null, RosterReason launchReason = RosterReason.LaunchUnverified, int waitMilliseconds = WaitMilliseconds,
+        bool targetFailures = false)
     {
         var candidates = progress?.Failures ?? Array.Empty<FailureObservation>();
         bool hintsLimited = progress?.FailureClassesLimited == true;
@@ -88,6 +90,9 @@ internal static class SurefireFailureSummary
                 if (!countReports)
                     return Scan(repository, startedUtc, allowlist,
                         Array.FindAll(candidates, candidate => allowlist.Contains(candidate.TestClass)), hintsLimited, watch);
+
+                if (targetFailures)
+                    return ScanFailures(repository, startedUtc, progress, roster, launchReason, candidates, hintsLimited, watch);
 
                 var rosterReason = candidates.Length == 0 ? RosterReason.None : roster?.CheckCheckout(repository) ?? launchReason;
                 var hints = rosterReason == RosterReason.None && roster != null
@@ -105,6 +110,18 @@ internal static class SurefireFailureSummary
         {
             return new ScanResult().Finish("reports_unavailable", Array.Empty<FailureObservation>());
         }
+    }
+
+    private static Result ScanFailures(string repository, DateTime startedUtc, SurefireProgress progress, LaunchRoster roster,
+        RosterReason launchReason, FailureObservation[] candidates, bool hintsLimited, Stopwatch watch)
+    {
+        var tail = progress?.ReadFailureTail() ?? new FailureTail(new RunTotals("unavailable"), new List<string>());
+        var rosterReason = roster?.CheckCheckout(repository) ?? launchReason;
+        var selection = new FailureSelection(repository, progress, rosterReason == RosterReason.None ? roster : null, candidates, tail);
+        var scan = Scan(repository, startedUtc, null, candidates, hintsLimited, watch, selection);
+        bool failedTests = candidates.Length != 0 || selection.TotalsShowFailure ||
+            scan.Counts.ReportsWithFailures > 0 || scan.Counts.ReportsWithErrors > 0;
+        return scan with { Totals = tail.Totals, UnavailableRosterReason = failedTests ? rosterReason : RosterReason.None };
     }
 
     internal sealed class LaunchRoster : IDisposable
@@ -292,7 +309,7 @@ internal static class SurefireFailureSummary
     }
 
     private static Result Scan(string repository, DateTime startedUtc, HashSet<string> allowlist, FailureObservation[] hints,
-        bool hintsLimited, Stopwatch watch)
+        bool hintsLimited, Stopwatch watch, FailureSelection selection = null)
     {
         var result = new ScanResult { EntriesLimited = hintsLimited };
         var fallbackHints = allowlist == null ? Array.Empty<FailureObservation>() : hints;
@@ -306,15 +323,20 @@ internal static class SurefireFailureSummary
         try
         {
             var preferred = new HashSet<string>(StringComparer.Ordinal);
-            // A failed class already observed in Maven's progress takes priority over passing reports.
-            foreach (var hint in hints)
+            // Named progress and final failure-list candidates take precedence over the directory scan.
+            var priorities = selection?.Priorities() ?? Array.ConvertAll(hints, hint => hint.TestClass);
+            foreach (string testClass in priorities)
             {
-                string name = $"TEST-{hint.TestClass}.xml";
-                if (IsSafeClass(hint.TestClass) && preferred.Add(name))
+                if (selection != null && result.SeenReports >= MaxReports)
+                    return result.Finish("input_limit", fallbackHints);
+                string name = $"TEST-{testClass}.xml";
+                if (IsSafeClass(testClass) && preferred.Add(name))
                 {
                     var file = new FileInfo(Path.Combine(reports.FullName, name));
                     if (file.Exists)
-                        ReadReport(file, startedUtc, allowlist, watch, result, observation: allowlist == null ? hint : null);
+                        ReadReport(file, startedUtc, allowlist, watch, result,
+                            observation: allowlist == null && selection == null
+                                ? Array.Find(hints, hint => hint.TestClass == testClass) : null, selection: selection);
                 }
             }
             foreach (var file in reports.EnumerateFiles("TEST-*.xml"))
@@ -322,9 +344,10 @@ internal static class SurefireFailureSummary
                 CheckTime(watch);
                 if (preferred.Contains(file.Name))
                     continue;
-                if (result.SeenReports >= MaxReports || result.RemainingBytes < MaxReportBytes)
+                int minimum = selection != null ? ReportHeaderBytes : MaxReportBytes;
+                if (result.SeenReports >= MaxReports || result.RemainingBytes < minimum)
                     return result.Finish("input_limit", fallbackHints);
-                ReadReport(file, startedUtc, allowlist, watch, result);
+                ReadReport(file, startedUtc, allowlist, watch, result, selection: selection);
             }
         }
         catch (DeadlineReached)
@@ -340,12 +363,15 @@ internal static class SurefireFailureSummary
             return result.Finish("reports_unavailable", fallbackHints);
         }
 
+        if (result.InputLimited)
+            return result.Finish("input_limit", fallbackHints);
         bool observedFailure = allowlist == null
             ? result.ReportsWithFailures > 0 || result.ReportsWithErrors > 0
             : result.XmlEntries.Count > 0;
         string status = observedFailure ? "failure_reports" :
             result.SeenReports == 0 ? "no_report_xml" :
-            result.ReadReports == 0 ? "no_usable_reports" : "no_failed_test_observed";
+            result.ReadReports == 0 ? (result.HeaderOnlyReports > 0 ? "headers_only" : "no_usable_reports") :
+            "no_failed_test_observed";
         return result.Finish(status, fallbackHints);
     }
 
@@ -358,7 +384,7 @@ internal static class SurefireFailureSummary
     }
 
     private static void ReadReport(FileInfo file, DateTime startedUtc, HashSet<string> allowlist,
-        Stopwatch watch, ScanResult result, FailureObservation? observation = null)
+        Stopwatch watch, ScanResult result, FailureObservation? observation = null, FailureSelection selection = null)
     {
         CheckTime(watch);
         result.SeenReports++;
@@ -374,25 +400,57 @@ internal static class SurefireFailureSummary
                 result.StaleReports++;
                 return;
             }
-            using var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (stream.Length > MaxReportBytes)
+            long size = selection != null ? file.Length : 0;
+            using var stream = selection == null ? file.Open(FileMode.Open, FileAccess.Read, FileShare.Read) :
+                new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+            if ((selection == null ? stream.Length : size) > MaxReportBytes)
             {
                 result.OversizedReports++;
                 return;
             }
+            if (selection != null)
+            {
+                int length = (int)Math.Min(size, selection.Header.Length);
+                stream.ReadExactly(selection.Header.AsSpan(0, length));
+                result.RemainingBytes -= length;
+                using var prefix = new MemoryStream(selection.Header, 0, length, writable: false);
+                // An incomplete header is missing evidence; a zero header is never a fully read report.
+                try
+                {
+                    using var header = OpenXml(prefix);
+                    if (!ReadSuite(header, out bool headerFailures, out bool headerErrors))
+                    {
+                        result.UnverifiedHeaders++;
+                        return;
+                    }
+                    if (!headerFailures && !headerErrors)
+                    {
+                        result.HeaderOnlyReports++;
+                        return;
+                    }
+                }
+                catch (XmlException)
+                {
+                    result.UnverifiedHeaders++;
+                    return;
+                }
+                long fullSize = stream.Length;
+                if (fullSize > MaxReportBytes)
+                {
+                    result.OversizedReports++;
+                    return;
+                }
+                if (fullSize > result.RemainingBytes)
+                {
+                    result.InputLimited = true;
+                    return;
+                }
+                stream.Position = 0;
+            }
             try
             {
-                using var reader = XmlReader.Create(stream, new XmlReaderSettings
-                {
-                    DtdProcessing = DtdProcessing.Prohibit,
-                    XmlResolver = null,
-                    MaxCharactersInDocument = MaxReportBytes,
-                    IgnoreComments = true,
-                    IgnoreProcessingInstructions = true
-                });
-                if (reader.MoveToContent() != XmlNodeType.Element || reader.Name != "testsuite" ||
-                    reader.NamespaceURI.Length != 0 || !TryCount(reader.GetAttribute("failures"), out bool failures) ||
-                    !TryCount(reader.GetAttribute("errors"), out bool errors))
+                using var reader = OpenXml(stream);
+                if (!ReadSuite(reader, out bool failures, out bool errors))
                 {
                     result.InvalidReports++;
                     return;
@@ -401,9 +459,13 @@ internal static class SurefireFailureSummary
                 // The header does not establish that the report is complete, even with zero failures.
                 bool reportsFailure = failures || errors;
                 string observedClass = observation?.TestClass;
-                string suite = allowlist != null ? KnownClass(allowlist, reader.GetAttribute("name")) :
-                    observedClass != null && ReportedClass(reader.GetAttribute("name")) == observedClass ? observedClass : null;
-                var entries = ReadDocument(reader, suite, includeExceptionType: allowlist != null, reportsFailure, watch, out bool limited);
+                string suiteName = reader.GetAttribute("name");
+                string suite = selection != null ? selection.KnownSuite(file.Name, suiteName) :
+                    allowlist != null ? KnownClass(allowlist, suiteName) :
+                    observedClass != null && ReportedClass(suiteName) == observedClass ? observedClass : null;
+                var entries = ReadDocument(reader, suite, includeExceptionType: allowlist != null, reportsFailure, watch, out bool limited,
+                    out FailureKind actualKinds,
+                    selection, failures, errors);
                 if (allowlist != null && reportsFailure && suite == null)
                 {
                     result.UnlistedReports++;
@@ -412,10 +474,12 @@ internal static class SurefireFailureSummary
                 result.ReadReports++;
                 if (allowlist == null)
                 {
-                    result.ReportsWithFailures += failures ? 1 : 0;
-                    result.ReportsWithErrors += errors ? 1 : 0;
+                    result.ReportsWithFailures += failures && (selection == null || (actualKinds & FailureKind.Failure) != 0) ? 1 : 0;
+                    result.ReportsWithErrors += errors && (selection == null || (actualKinds & FailureKind.Error) != 0) ? 1 : 0;
                     // B requires agreement on both the class and the kind.
-                    var kinds = observation?.Kinds ?? FailureKind.None;
+                    if (selection != null)
+                        result.EntriesLimited |= limited;
+                    var kinds = selection != null ? selection.AllowedKinds(suite) : observation?.Kinds ?? FailureKind.None;
                     foreach (var entry in entries)
                         if (entry.Kind == "failure" ? failures && (kinds & FailureKind.Failure) != 0 :
                             errors && (kinds & FailureKind.Error) != 0)
@@ -452,11 +516,180 @@ internal static class SurefireFailureSummary
         }
     }
 
+    private static XmlReader OpenXml(Stream stream) => XmlReader.Create(stream, new XmlReaderSettings
+    {
+        DtdProcessing = DtdProcessing.Prohibit,
+        XmlResolver = null,
+        MaxCharactersInDocument = MaxReportBytes,
+        IgnoreComments = true,
+        IgnoreProcessingInstructions = true
+    });
+
+    private static bool ReadSuite(XmlReader reader, out bool failures, out bool errors)
+    {
+        failures = errors = false;
+        return reader.MoveToContent() == XmlNodeType.Element && reader.Name == "testsuite" && reader.NamespaceURI.Length == 0 &&
+            TryCount(reader.GetAttribute("failures"), out failures) && TryCount(reader.GetAttribute("errors"), out errors);
+    }
+
     private static bool TryCount(string value, out bool positive)
     {
         bool valid = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int count);
         positive = count > 0;
         return valid;
+    }
+
+    private sealed class FailureSelection
+    {
+        private static readonly Regex ScriptText = new Regex(
+            """//[^\r\n]*|/\*[\s\S]*?\*/|"{3}(?:[^\\]|\\[\s\S])*?"{3}|"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|["']|/\*""",
+            RegexOptions.NonBacktracking);
+        private static readonly Regex Package = new Regex(
+            @"\bpackage\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;", RegexOptions.NonBacktracking);
+        private static readonly Regex Declaration = new Regex(
+            @"\b(?:class|record|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b[^;{}]*\{|\bvoid\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(|[{}]",
+            RegexOptions.NonBacktracking);
+        private static readonly Regex TestcaseName = new Regex(
+            @"\A([A-Za-z_][A-Za-z0-9_]{0,63})(?:\(\))?(?:\[[0-9]{1,8}\])?\z", RegexOptions.NonBacktracking);
+        private readonly string sourceRoot;
+        private readonly SurefireProgress progress;
+        private readonly LaunchRoster roster;
+        private readonly FailureObservation[] candidates;
+        private readonly FailureTail tail;
+        private readonly Dictionary<string, HashSet<string>> declarations = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        private int remainingSourceBytes = MaxAllowlistBytes;
+        internal readonly byte[] Header = new byte[ReportHeaderBytes];
+
+        internal FailureSelection(string repository, SurefireProgress progress, LaunchRoster roster,
+            FailureObservation[] candidates, FailureTail tail)
+        {
+            sourceRoot = Path.Combine(repository, "src", "test", "java");
+            this.progress = progress;
+            this.roster = roster;
+            this.candidates = candidates;
+            this.tail = tail;
+        }
+
+        internal bool TotalsShowFailure => tail.Totals.Failures > 0 || tail.Totals.Errors > 0;
+
+        internal string[] Priorities()
+        {
+            var names = new List<string>();
+            foreach (var candidate in candidates)
+                names.Add(candidate.TestClass);
+            foreach (var hint in tail.Hints)
+            {
+                if (names.Count == MaxEntries)
+                    break;
+                string name = progress?.ResolveFailureClass(hint);
+                if (IsReportableBClass(name) && !names.Contains(name))
+                    names.Add(name);
+            }
+            return names.ToArray();
+        }
+
+        internal FailureKind AllowedKinds(string name)
+        {
+            if (name == null)
+                return FailureKind.None;
+            var candidate = Array.Find(candidates, hint => hint.TestClass == name);
+            var available = tail.Totals.Status == "observed"
+                ? (tail.Totals.Failures > 0 ? FailureKind.Failure : FailureKind.None) |
+                    (tail.Totals.Errors > 0 ? FailureKind.Error : FailureKind.None)
+                : FailureKind.Failure | FailureKind.Error;
+            return candidate.TestClass != null ? available & candidate.Kinds :
+                candidates.Length == 0 || TotalsShowFailure ? available : FailureKind.None;
+        }
+
+        internal string KnownSuite(string filename, string name)
+        {
+            if (roster == null || !IsReportableBClass(name) || filename != $"TEST-{name}.xml" ||
+                roster.Contains(name) || progress?.KnowsClass(name) == false || AllowedKinds(name) == FailureKind.None)
+                return null;
+            if (!declarations.TryGetValue(name, out var methods))
+            {
+                methods = ReadDeclarations(name);
+                declarations.Add(name, methods);
+            }
+            return methods != null ? name : null;
+        }
+
+        internal string KnownMethod(string suite, string testcase)
+        {
+            if (testcase == null || testcase.Length > 80)
+                return null;
+            var match = TestcaseName.Match(testcase);
+            return match.Success && declarations[suite].Contains(match.Groups[1].Value) ? match.Groups[1].Value : null;
+        }
+
+        private HashSet<string> ReadDeclarations(string name)
+        {
+            try
+            {
+                var file = new FileInfo(Path.Combine(sourceRoot, name.Replace('.', Path.DirectorySeparatorChar) + ".java"));
+                for (DirectoryInfo directory = file.Directory; directory != null; directory = directory.Parent)
+                    if (IsReparsePoint(directory))
+                        return null;
+                if (IsReparsePoint(file))
+                    return null;
+                using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (stream.Length > remainingSourceBytes)
+                    return null;
+                var bytes = new byte[(int)stream.Length];
+                remainingSourceBytes -= bytes.Length;
+                stream.ReadExactly(bytes);
+                string source = new UTF8Encoding(false, true).GetString(bytes);
+                // Java expands Unicode escapes before tokenization. Leave such source unnamed.
+                if (source.Contains(@"\u", StringComparison.Ordinal))
+                    return null;
+                bool malformed = false;
+                source = ScriptText.Replace(source, token =>
+                {
+                    malformed |= token.Value is "\"" or "'" or "/*";
+                    return " ";
+                });
+                if (malformed)
+                    return null;
+                var package = Package.Match(source);
+                int separator = name.LastIndexOf('.');
+                if (separator < 0 ? package.Success : !package.Success || package.Groups[1].Value != name[..separator])
+                    return null;
+
+                var methods = new HashSet<string>(StringComparer.Ordinal);
+                var duplicates = new HashSet<string>(StringComparer.Ordinal);
+                int depth = 0;
+                bool found = false;
+                bool inside = false;
+                foreach (Match token in Declaration.Matches(source))
+                {
+                    if (token.Groups[1].Success)
+                    {
+                        if (depth == 0 && token.Groups[1].Value == name[(separator + 1)..])
+                        {
+                            if (found)
+                                return null;
+                            found = inside = true;
+                        }
+                        depth++;
+                    }
+                    else if (token.Groups[2].Success)
+                    {
+                        if (inside && depth == 1 && !methods.Add(token.Groups[2].Value))
+                            duplicates.Add(token.Groups[2].Value);
+                    }
+                    else if (token.Value == "{")
+                        depth++;
+                    else if (--depth == 0)
+                        inside = false;
+                }
+                methods.ExceptWith(duplicates);
+                return found && depth == 0 ? methods : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
+            {
+                return null;
+            }
+        }
     }
 
     private static bool IsSafeClass(string name) => name != null && name.Length <= 160 && ClassName.IsMatch(name);
@@ -485,12 +718,15 @@ internal static class SurefireFailureSummary
     }
 
     private static List<Entry> ReadDocument(XmlReader reader, string suite, bool includeExceptionType,
-        bool reportsFailure, Stopwatch watch, out bool limited)
+        bool reportsFailure, Stopwatch watch, out bool limited, out FailureKind actualKinds, FailureSelection selection = null,
+        bool failures = false, bool errors = false)
     {
         var entries = new List<Entry>();
         bool inTestCase = false;
         bool knownCase = false;
+        string method = null;
         limited = false;
+        actualKinds = FailureKind.None;
         while (true)
         {
             CheckTime(watch);
@@ -504,18 +740,24 @@ internal static class SurefireFailureSummary
             {
                 // Reset on every suite-level sibling and end element, including namespaced nodes.
                 inTestCase = reader.Depth == 1 && element && reader.Name == "testcase" && !reader.IsEmptyElement;
-                knownCase = inTestCase && suite != null && ReportedClass(reader.GetAttribute("classname")) == suite;
+                string testcase = inTestCase ? reader.GetAttribute("classname") : null;
+                knownCase = inTestCase && suite != null && (selection != null ? testcase == suite : ReportedClass(testcase) == suite);
+                method = knownCase && selection != null ? reader.GetAttribute("name") : null;
                 continue;
             }
             if (!inTestCase || reader.Depth != 2 || !element || (reader.Name != "failure" && reader.Name != "error"))
                 continue;
             if (!reportsFailure)
                 throw new XmlException();
+            actualKinds |= reader.Name == "failure" ? FailureKind.Failure : FailureKind.Error;
 
-            if (knownCase)
+            if (knownCase && (selection == null || (reader.Name == "failure" ? failures : errors)))
             {
                 string type = includeExceptionType ? KnownExceptionType(reader.GetAttribute("type")) : null;
-                var entry = new Entry(suite, reader.Name, type, "xml");
+                var entry = new Entry(suite, reader.Name, type, "xml")
+                {
+                    TestMethod = selection?.KnownMethod(suite, method)
+                };
                 if (entries.Contains(entry))
                     continue;
                 if (entries.Count == MaxEntries)
@@ -536,12 +778,19 @@ internal static class SurefireFailureSummary
         _ => null
     };
 
-    internal sealed record Entry(string TestClass, string Kind, string ExceptionType, string Source);
+    internal sealed record Entry(string TestClass, string Kind, string ExceptionType, string Source)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string TestMethod { get; init; }
+    }
     internal sealed record ReportCounts(string Status, int SeenReports, int ReadReports, int ReportsWithFailures,
-        int ReportsWithErrors);
-    internal sealed record TestFailure(string TestClass, string Kind);
+        int ReportsWithErrors, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int HeaderOnlyReports,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int UnverifiedHeaders);
+    internal sealed record TestFailure(string TestClass, string Kind,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string TestMethod);
     internal sealed record TestFailures(string Status, bool EntriesLimited, List<TestFailure> Entries,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string RosterUnavailableReason);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string RosterUnavailableReason,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RunTotals MavenTotals);
     internal enum RosterReason { None, LaunchUnverified, SnapshotUnavailable, SnapshotTimeLimit, CheckoutUnavailable, CheckoutMismatch }
     internal sealed record ReportEvidence(ReportCounts Counts, TestFailures Failures);
     internal sealed record Result(string Status, int SeenReports, int ReadReports, int InvalidReports,
@@ -550,6 +799,7 @@ internal static class SurefireFailureSummary
     {
         internal ReportCounts Counts { get; init; }
         internal RosterReason UnavailableRosterReason { get; init; }
+        internal RunTotals Totals { get; init; }
     }
     private sealed class DeadlineReached : Exception { }
 
@@ -559,7 +809,8 @@ internal static class SurefireFailureSummary
         internal int RemainingBytes = MaxTotalReportBytes;
         internal int SeenReports, ReadReports, InvalidReports, OversizedReports, StaleReports, UnlistedReports, UnreadableReports, UnverifiedReports;
         internal int ReportsWithFailures, ReportsWithErrors;
-        internal bool EntriesLimited;
+        internal int HeaderOnlyReports, UnverifiedHeaders;
+        internal bool EntriesLimited, InputLimited;
 
         internal void Add(Entry entry)
         {
@@ -581,7 +832,8 @@ internal static class SurefireFailureSummary
             return new Result(status, SeenReports, ReadReports, InvalidReports, OversizedReports, StaleReports,
                 UnlistedReports, UnreadableReports, UnverifiedReports, EntriesLimited, XmlEntries)
             {
-                Counts = new ReportCounts(status, SeenReports, ReadReports, ReportsWithFailures, ReportsWithErrors)
+                Counts = new ReportCounts(status, SeenReports, ReadReports, ReportsWithFailures, ReportsWithErrors,
+                    HeaderOnlyReports, UnverifiedHeaders)
             };
         }
     }

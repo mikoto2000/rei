@@ -132,6 +132,12 @@ public sealed class SurefireProgress
     private static readonly Regex Started = new Regex(@"^\[INFO\] Running (?<type>[\w.$]+)$");
     private static readonly Regex Completed = new Regex(
         @"^\[(?:INFO|WARNING|ERROR)\] Tests run: (?<count>[0-9]{1,8}), Failures: (?<failures>[0-9]+), Errors: (?<errors>[0-9]+), Skipped: [0-9]+, Time elapsed: [0-9.,]+ s(?: <<< (?:FAILURE|ERROR)!)? -- in (?<type>[\w.$]+)$");
+    private static readonly Regex FinalTotals = new Regex(
+        @"\A\[(?:INFO|WARNING|ERROR)\] Tests run: ([0-9]{1,8}), Failures: ([0-9]{1,8}), Errors: ([0-9]{1,8}), Skipped: ([0-9]{1,8})[ \t]*\z",
+        RegexOptions.NonBacktracking);
+    private static readonly Regex FinalFailure = new Regex(
+        @"\A\[ERROR\][ \t]{2,}([A-Za-z0-9_.$]{1,160})\.[A-Za-z0-9_$]{1,80}(?:[:( \t]|$)",
+        RegexOptions.NonBacktracking);
     private readonly string stdout;
     private readonly HashSet<string> sourceClasses = new HashSet<string>(StringComparer.Ordinal);
     private readonly List<FailureObservation> failures = new List<FailureObservation>();
@@ -152,6 +158,7 @@ public sealed class SurefireProgress
     public bool ReadAvailable { get; private set; }
     internal FailureObservation[] Failures => failures.ToArray();
     internal bool FailureClassesLimited { get; private set; }
+    internal bool KnowsClass(string name) => sourceClasses.Contains(name);
 
     public SurefireProgress(string stdout, string sourceRoot, bool trackFailures, bool checkDefaultTestName = false)
     {
@@ -264,7 +271,84 @@ public sealed class SurefireProgress
         string name = entry.Groups["type"].Value.Split('$')[0];
         return sourceClasses.Contains(name) ? name : null;
     }
+
+    internal FailureTail ReadFailureTail()
+    {
+        var hints = new List<string>();
+        try
+        {
+            using var stream = new FileStream(stdout, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            int length = (int)Math.Min(stream.Length, block.Length);
+            stream.Position = stream.Length - length;
+            bool truncated = stream.Position != 0;
+            stream.ReadExactly(block.AsSpan(0, length));
+            string tail = Encoding.UTF8.GetString(block, 0, length);
+            int first = truncated ? tail.IndexOf('\n') + 1 : 0;
+            int last = tail.LastIndexOf('\n');
+            if (last < first || (truncated && first == 0))
+                return new FailureTail(new RunTotals("unobserved"), hints);
+            using var lines = new StringReader(tail[first..last]);
+            RunTotals totals = null;
+            bool inFailures = false;
+            string line;
+            while ((line = lines.ReadLine()) != null)
+            {
+                if (line.Length > 1024)
+                    continue;
+                string entry = AnsiColor.Replace(line, "").TrimEnd('\r');
+                var final = FinalTotals.Match(entry);
+                if (final.Success)
+                {
+                    int tests = int.Parse(final.Groups[1].Value);
+                    int failed = int.Parse(final.Groups[2].Value);
+                    int errors = int.Parse(final.Groups[3].Value);
+                    int skipped = int.Parse(final.Groups[4].Value);
+                    totals = totals != null || failed + errors + skipped > tests
+                        ? new RunTotals("ambiguous") : new RunTotals("observed", tests, failed, errors, skipped);
+                }
+                if (entry is "[ERROR] Failures:" or "[ERROR] Errors:")
+                {
+                    inFailures = true;
+                    continue;
+                }
+                var row = inFailures && hints.Count < SurefireFailureSummary.MaxEntries ? FinalFailure.Match(entry) : Match.Empty;
+                inFailures = row.Success;
+                if (row.Success)
+                {
+                    string name = row.Groups[1].Value;
+                    if (!hints.Contains(name))
+                        hints.Add(name);
+                }
+            }
+            return new FailureTail(totals ?? new RunTotals("unobserved"), hints);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new FailureTail(new RunTotals("unavailable"), hints);
+        }
+    }
+
+    internal string ResolveFailureClass(string shortName)
+    {
+        if (KnowsClass(shortName))
+            return shortName;
+        if (shortName.Contains('.') || shortName.Contains('$'))
+            return null;
+        string result = null;
+        foreach (var name in sourceClasses)
+        {
+            if (!name.EndsWith("." + shortName, StringComparison.Ordinal))
+                continue;
+            if (result != null)
+                return null;
+            result = name;
+        }
+        return result;
+    }
 }
+
+internal sealed record RunTotals(string Status, int? Tests = null, int? Failures = null, int? Errors = null, int? Skipped = null);
+internal sealed record FailureTail(RunTotals Totals, List<string> Hints);
 
 [Flags]
 internal enum FailureKind { None = 0, Failure = 1, Error = 2 }

@@ -53,6 +53,34 @@ if ($mode -in 'volume', 'volume-flood') {
 [Console]::WriteLine('[INFO] Running dev.fixture.eXaMpLeTest')
 if ($mode -like 'summary-*' -and $mode -ne 'summary-missing') {
     $reports = New-Item -ItemType Directory -Force -Path target/surefire-reports
+    if ($mode -like 'summary-b-targeted-*') {
+        $passing = '<testsuite failures="0" errors="0"><!--' + ('x' * (84 * 1024)) + '--></testsuite>'
+        $passCount = if ($mode -eq 'summary-b-targeted-tail') { 110 } else { 12 }
+        foreach ($i in 1..$passCount) {
+            [IO.File]::WriteAllText((Join-Path $reports ('TEST-000-pass-{0:D3}.xml' -f $i)), $passing)
+        }
+        $type = 'dev.fixture.ZedTest'
+        $name = if ($mode -eq 'summary-b-targeted-ambiguous') { 'overloaded[1]' } else { 'breaksAfterMany[12]' }
+        $kind = if ($mode -eq 'summary-b-targeted-ambiguous') { 'error' } else { 'failure' }
+        $failures = [int]($kind -eq 'failure')
+        $errors = [int]($kind -eq 'error')
+        $xml = '<testsuite name="' + $type + '" failures="' + $failures + '" errors="' + $errors + '">' +
+            '<testcase classname="' + $type + '" name="' + $name + '">' +
+            '<' + $kind + ' message="' + $secret + '">' + $secret + '</' + $kind + '></testcase>'
+        $valid = Join-Path $reports "TEST-$type.xml"
+        [IO.File]::WriteAllText($valid, $xml + '</testsuite>')
+        $stale = Join-Path $reports 'TEST-dev.fixture.TwinTest.xml'
+        [IO.File]::WriteAllText($stale, $xml.Replace($type, 'dev.fixture.TwinTest') + '</testsuite>')
+        [IO.File]::SetLastWriteTimeUtc($stale, [DateTime]::UtcNow.AddDays(-1))
+        [IO.File]::WriteAllText((Join-Path $reports 'TEST-dev.other.TwinTest.xml'), $xml.Replace($type, 'dev.other.TwinTest'))
+        if ($mode -eq 'summary-b-targeted-tail') {
+            [Console]::WriteLine('[ERROR] Failures:')
+            [Console]::WriteLine("[ERROR]   TwinTest.breaksAfterMany:10 ${secret}")
+            [Console]::WriteLine("[ERROR]   ZedTest.breaksAfterMany:10 ${secret}")
+            [Console]::WriteLine('[ERROR] Tests run: 111, Failures: 1, Errors: 0, Skipped: 0')
+        }
+        exit 7
+    }
     if ($mode -eq 'summary-mixed') {
         $xml = '<testsuite name="dev.fixture.ExampleTest" failures="1" errors="1">' +
             '<testcase classname="dev.fixture.ExampleTest" name="expectedFailure[1] ' + $secret + '">' +
@@ -86,7 +114,8 @@ if ($mode -like 'summary-*' -and $mode -ne 'summary-missing') {
             Set-Content -LiteralPath (Join-Path $reports "TEST-$class.xml") -Value $xml -Encoding utf8
         }
     } elseif ($mode -in 'summary-counts-limit', 'summary-b-priority') {
-        $xml = '<testsuite failures="0" errors="0"><!--' + ('x' * (510 * 1024)) + '--></testsuite>'
+        $count = [int]($mode -eq 'summary-counts-limit')
+        $xml = '<testsuite failures="' + $count + '" errors="0"><!--' + ('x' * (510 * 1024)) + '--></testsuite>'
         foreach ($i in 1..17) {
             [IO.File]::WriteAllText((Join-Path $reports "TEST-000-success-$i.xml"), $xml)
         }
@@ -163,9 +192,11 @@ if ($mode -eq 'failure' -or $mode -like 'summary-*') {
 }
 [Console]::WriteLine('[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.12 s -- in dev.fixture.ExampleTest')
 if ($mode -eq 'build-failure') {
+    [Console]::WriteLine('[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 1')
     [Console]::WriteLine("[ERROR] Failed to execute a non-test Maven goal: $secret")
     exit 7
 }
+if ($mode -eq 'maven-returned-124') { exit 124 }
 if ($mode -eq 'timeout') {
     New-Item -ItemType Directory -Force -Path target/surefire-reports | Out-Null
     Set-Content -LiteralPath target/surefire-reports/TEST-before-deadline.xml '<testsuite failures="0" errors="0"/>'
@@ -205,6 +236,20 @@ function New-Fixture([string]$Name, [string]$Mode) {
         foreach ($class in $classes) {
             Set-Content (Join-Path $package "$class.java") "package dev.fixture; class $class {}"
         }
+    }
+    if ($Mode -like 'summary-b-targeted-*') {
+        Set-Content (Join-Path $package 'ZedTest.java') @'
+package dev.fixture;
+class ZedTest {
+    void breaksAfterMany() {}
+    void overloaded() {}
+    void overloaded(String value) {}
+    /* void breaksAfterMany(String commented) {} */
+}
+'@
+        Set-Content (Join-Path $package 'TwinTest.java') 'package dev.fixture; class TwinTest { void breaksAfterMany() {} }'
+        $other = New-Item -ItemType Directory -Path (Join-Path $root 'src/test/java/dev/other')
+        Set-Content (Join-Path $other 'TwinTest.java') 'package dev.other; class TwinTest { void breaksAfterMany() {} }'
     }
     $allowed = @('dev/fixture/ExampleTest.java')
     if ($Mode -eq 'summary-output') {
@@ -306,6 +351,10 @@ function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
 }
 
 foreach ($case in @(
+    @{ name = 'b-targeted-final-summary'; mode = 'summary-b-targeted-tail'; code = 7; shard = 'B'; targeted = 'failure'; method = 'breaksAfterMany'; totals = 111 }
+    @{ name = 'b-targeted-no-summary'; mode = 'summary-b-targeted-fallback'; code = 7; shard = 'B'; targeted = 'failure'; method = 'breaksAfterMany' }
+    @{ name = 'b-targeted-ambiguous-method'; mode = 'summary-b-targeted-ambiguous'; code = 7; shard = 'B'; targeted = 'error' }
+    @{ name = 'b-maven-returned-124'; mode = 'maven-returned-124'; code = 124; shard = 'B'; returned124 = $true }
     @{ name = 'b-setup-java-ntp'; mode = 'summary-b-correlation-launch-ntp'; code = 7; shard = 'B'; evidence = 'correlated'; named = 1; kinds = 'failure'; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_ARGS = '-ntp' } }
     @{ name = 'b-debug-options'; mode = 'summary-b-correlation-launch-debug'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_DEBUG_OPTS = '-Dtest=ZedTest' }; fallback = $true }
     @{ name = 'b-mavenrc-pre-cmd'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.cmd'; fallback = $true }
@@ -324,15 +373,15 @@ foreach ($case in @(
     @{ name = 'b-roster-copy-time-limit'; mode = 'summary-b-correlation-copy'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'snapshot_time_limit'; named = 0; counts = 'failure_reports'; seen = 1; read = 1; failed = 1; errored = 0; completed = 1; last = 'ZedTest'; stage = 'selection-init'; delayMs = 1500; fallback = $true }
     @{ name = 'b-roster-changed'; mode = 'summary-b-correlation-changed'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'checkout_mismatch'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
     @{ name = 'b-roster-checkout-missing'; mode = 'summary-b-correlation-checkout-missing'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'checkout_unavailable'; named = 0; counts = 'failure_reports'; seen = 1; read = 1; failed = 1; errored = 0; completed = 1; last = 'ZedTest' }
-    @{ name = 'b-priority-failure-evidence'; mode = 'summary-b-priority'; code = 7; shard = 'B'; evidence = 'correlated'; named = 2; countsStatus = 'input_limit'; completed = 4; suites = 2; last = 'ZedTest' }
+    @{ name = 'b-priority-failure-evidence'; mode = 'summary-b-priority'; code = 7; shard = 'B'; evidence = 'correlated'; named = 2; countsStatus = 'failure_reports'; completed = 4; suites = 2; last = 'ZedTest' }
     @{ name = 'b-mismatched-failure-evidence'; mode = 'summary-b-mismatch'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 4; suites = 2; last = 'ZedTest' }
     @{ name = 'b-failure-entry-limit'; mode = 'summary-b-entry-limit'; code = 7; shard = 'B'; evidence = 'correlated'; named = 8; limited = $true; countsStatus = 'failure_reports'; completed = 10; last = 'Bulk10Test' }
     @{ name = 'b-build-failure-with-passing-tests'; mode = 'build-failure'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'reports_missing' }
     @{ name = 'b-finished-before-delayed-counts'; mode = 'summary-missing'; code = 7; shard = 'B'; stage = 'summary'; slow = $true; compound = $true }
     @{ name = 'b-report-counts'; mode = 'summary-mixed'; code = 7; shard = 'B'; counts = 'failure_reports'; seen = 7; read = 3; failed = 3; errored = 3 }
     @{ name = 'b-empty-reports'; mode = 'summary-empty'; code = 7; shard = 'B'; counts = 'no_report_xml'; seen = 0; read = 0; failed = 0; errored = 0 }
-    @{ name = 'b-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 16; read = 16; failed = 0; errored = 0; evidence = 'analysis_limited'; named = 0 }
-    @{ name = 'b-roster-unverified-at-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 16; read = 16; failed = 0; errored = 0; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; launch = @{ MAVEN_ARGS = '-ntp -Dtest=ExampleTest' }; fallback = $true }
+    @{ name = 'b-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 17; read = 15; failed = 0; errored = 0; evidence = 'analysis_limited'; named = 0 }
+    @{ name = 'b-roster-unverified-at-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 17; read = 15; failed = 0; errored = 0; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; launch = @{ MAVEN_ARGS = '-ntp -Dtest=ExampleTest' }; fallback = $true }
     @{ name = 'b-report-delay'; mode = 'summary-missing'; code = 7; shard = 'B'; counts = 'time_limit'; seen = 0; read = 0; failed = 0; errored = 0; stage = 'summary'; slow = $true }
     @{ name = 'summary-boundaries'; mode = 'summary-boundaries'; code = 7; shard = 'A'; summary = 'failure_reports' }
     @{ name = 'summary-mixed'; mode = 'summary-mixed'; code = 7; shard = 'A'; summary = 'failure_reports' }
@@ -412,6 +461,30 @@ foreach ($case in @(
         $records = @(Get-Content console.log | ConvertFrom-Json)
         $final = $records | Where-Object phase -CEQ 'finished' | Select-Object -Last 1
         $reports = @($records | Where-Object phase -CEQ 'surefire-report-counts')
+        if ($case.targeted) {
+            $entries = @($reports[0].surefireTestFailures.entries)
+            Require ($entries.Count -eq 1 -and $entries[0].testClass -ceq 'dev.fixture.ZedTest' -and
+                $entries[0].kind -ceq $case.targeted -and $entries[0].testMethod -ceq $case.method) "$name lost the unique failure evidence"
+            $entryFields = ($entries[0].PSObject.Properties.Name | Sort-Object) -join ','
+            $expectedEntry = if ($case.method) { 'kind,testClass,testMethod' } else { 'kind,testClass' }
+            Require ($entryFields -ceq $expectedEntry) "$name published unapproved fields"
+            $totals = $reports[0].surefireTestFailures.mavenTotals
+            if ($case.totals) {
+                Require ($totals.status -eq 'observed' -and $totals.tests -eq $case.totals -and $totals.failures -eq 1) "$name lost final totals"
+                Require ($reports[0].surefireReportCounts.headerOnlyReports -gt 0) "$name did not scan passing headers"
+            } else {
+                Require ($totals.status -eq 'unobserved' -and $reports[0].surefireReportCounts.headerOnlyReports -eq 12) "$name fabricated summary or full-report evidence"
+            }
+            Require ($reports[0].surefireReportCounts.readReports -eq 1) "$name did not keep incomplete report evidence separate"
+        }
+        if ($case.returned124) {
+            Require ($final.mavenExitCode -eq 124 -and $final.exitCode -eq 124 -and $null -ne $reports[0]) "$name did not distinguish the real Maven return from watchdog expiry"
+        }
+        if ($mode -eq 'build-failure' -and $case.shard -eq 'B') {
+            $totals = $reports[0].surefireTestFailures.mavenTotals
+            Require ($totals.status -ceq 'observed' -and $totals.failures -eq 0 -and $totals.errors -eq 0 -and
+                $totals.tests -eq 4) "$name misclassified a non-test exit as test failure"
+        }
         Require (!$final.surefireReportCounts) "$name changed the existing finished record schema"
         if ($reports.Count) {
             Require ($null -ne $final -and $reports.Count -eq 1 -and $records[-2].phase -ceq 'finished' -and
@@ -419,7 +492,10 @@ foreach ($case in @(
             $fields = ($reports[0].PSObject.Properties.Name | Sort-Object) -join ','
             Require ($fields -ceq 'phase,shard,surefireReportCounts,surefireTestFailures,timestampUtc') "$name added unexpected fields to the counts record"
             $failureFields = ($reports[0].surefireTestFailures.PSObject.Properties.Name | Sort-Object) -join ','
-            $expectedFields = if ($case.reason) { 'entries,entriesLimited,rosterUnavailableReason,status' } else { 'entries,entriesLimited,status' }
+            $expectedFields = @('entries', 'entriesLimited', 'status')
+            if ($case.reason) { $expectedFields += 'rosterUnavailableReason' }
+            if ($reports[0].surefireTestFailures.mavenTotals) { $expectedFields += 'mavenTotals' }
+            $expectedFields = ($expectedFields | Sort-Object) -join ','
             Require ($failureFields -ceq $expectedFields -and $reports[0].surefireTestFailures.rosterUnavailableReason -ceq $case.reason) `
                 "$name did not publish the expected fixed roster reason fields"
         }
@@ -477,7 +553,7 @@ foreach ($case in @(
         if ($case.counts) {
             $counts = $reports[0].surefireReportCounts
             Require ($null -ne $counts -and $counts.status -ceq $case.counts) "$name did not report bounded Surefire counts"
-            $fields = ($counts.PSObject.Properties.Name | Sort-Object) -join ','
+            $fields = ($counts.PSObject.Properties.Name | Where-Object { $_ -cnotin 'headerOnlyReports', 'unverifiedHeaders' } | Sort-Object) -join ','
             Require ($fields -ceq 'readReports,reportsWithErrors,reportsWithFailures,seenReports,status') "$name published unexpected report information"
             Require ($counts.seenReports -eq $case.seen -and $counts.readReports -eq $case.read -and
                 $counts.reportsWithFailures -eq $case.failed -and $counts.reportsWithErrors -eq $case.errored) "$name has incorrect XML report counts"
@@ -539,7 +615,7 @@ foreach ($case in @(
         } elseif (!$case.stage) {
             Require ($null -eq $final.failureSummary) "$name published a summary without a Shard A Maven failure"
         }
-        if (!$case.stage -or $case.stage -eq 'selection-init') {
+        if ((!$case.stage -or $case.stage -eq 'selection-init') -and !$case.targeted) {
             $artifact = Get-Artifacts $env:GITHUB_OUTPUT
             $diagnostics = Get-Content -LiteralPath $artifact.Path -Raw
             Require ($console.TrimEnd() -ceq $diagnostics.TrimEnd()) "$name console contains unexpected output"
