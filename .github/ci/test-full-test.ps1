@@ -16,10 +16,21 @@ $secret = $env:REI_FIXTURE_SECRET
 [Console]::WriteLine("Authorization: Bearer $secret")
 [Console]::Error.WriteLine("Credentials are synthetic: $secret")
 [Console]::WriteLine("[INFO] Running dev.fixture.$secret")
+$mavenArguments = [Environment]::GetCommandLineArgs() | Select-Object -Skip 4
+$excluded = @($mavenArguments | Where-Object { $_.StartsWith('-Dsurefire.excludesFile=') })
+$snapshot = if ($excluded.Count -eq 1) { $excluded[0].Substring('-Dsurefire.excludesFile='.Length) }
+if ($snapshot -and [IO.Path]::IsPathFullyQualified($snapshot)) {
+    $launchRoster = [IO.File]::ReadAllText($snapshot)
+    if ($launchRoster -cne [IO.File]::ReadAllText((Join-Path $PWD '.github/ci/java-shard-a.txt'))) {
+        throw 'The launched snapshot did not match the original roster.'
+    }
+    $selectionMarker = if ($mode -eq 'parallel') { "$env:REI_FIXTURE_RUN.selection.txt" } else { 'selection.txt' }
+    Set-Content -LiteralPath $selectionMarker $snapshot
+}
 if ($mode -eq 'parallel') {
     [Console]::WriteLine("fixture-origin=$env:REI_FIXTURE_RUN")
 } else {
-    [Environment]::GetCommandLineArgs() | Select-Object -Skip 4 | Set-Content arguments.txt
+    $mavenArguments | Set-Content arguments.txt
 }
 if ($mode -in 'failure', 'orphan', 'timeout', 'volume', 'volume-flood' -or $mode -like 'summary-*') {
     Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile -File child.ps1' -WindowStyle Hidden
@@ -77,7 +88,7 @@ if ($mode -like 'summary-*' -and $mode -ne 'summary-missing') {
         }
     }
     if ($mode -like 'summary-b-correlation-*') {
-        $class = if ($mode -eq 'summary-b-correlation-roster') { 'RosterATest' } else { 'ZedTest' }
+        $class = if ($mode -in 'summary-b-correlation-roster', 'summary-b-correlation-same-timestamps') { 'RosterATest' } else { 'ZedTest' }
         $type = "dev.fixture.$class"
         $failures = if ($mode -eq 'summary-b-correlation-kind') { 0 } else { 1 }
         $errors = if ($mode -in 'summary-b-correlation-kind', 'summary-b-correlation-partial') { 1 } else { 0 }
@@ -87,6 +98,31 @@ if ($mode -like 'summary-*' -and $mode -ne 'summary-missing') {
         Set-Content -LiteralPath (Join-Path $reports "TEST-$type.xml") -Value ($xml + '</testsuite>') -Encoding utf8
         if ($mode -eq 'summary-b-correlation-changed') {
             Set-Content -LiteralPath '.github/ci/java-shard-a.txt' 'dev/fixture/RosterATest.java'
+        }
+        if ($mode -eq 'summary-b-correlation-same-timestamps') {
+            $file = Get-Item -LiteralPath '.github/ci/java-shard-a.txt'
+            $write = $file.LastWriteTimeUtc
+            $created = $file.CreationTimeUtc
+            $before = Get-Content -LiteralPath $file.FullName -Raw
+            $after = $before.Replace('dev/fixture/RosterATest.java', 'dev/fixture/ExampleTest.java')
+            [IO.File]::WriteAllText($file.FullName, $after)
+            [IO.File]::SetLastWriteTimeUtc($file.FullName, $write)
+            [IO.File]::SetCreationTimeUtc($file.FullName, $created)
+            $file.Refresh()
+            if ($before -ceq $after -or $file.LastWriteTimeUtc -ne $write -or $file.CreationTimeUtc -ne $created) {
+                throw 'Fixture did not change content while restoring both timestamps.'
+            }
+            Set-Content -LiteralPath roster-timestamps-restored.txt 'changed=true same-write=true same-creation=true'
+            if ($launchRoster) {
+                if ([IO.File]::ReadAllText($snapshot) -cne $launchRoster -or $launchRoster -cnotmatch 'RosterATest\.java') {
+                    throw 'The Maven argument stopped referring to its original exclusion bytes.'
+                }
+                $immutable = $false
+                try { [IO.File]::AppendAllText($snapshot, '# fixture write attempt') }
+                catch [IO.IOException] { $immutable = $true }
+                if (!$immutable) { throw 'The launched snapshot allowed a write.' }
+                Set-Content -LiteralPath roster-snapshot-leased.txt 'original=true write-blocked=true'
+            }
         }
         [Console]::WriteLine("[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.12 s <<< FAILURE! -- in $type")
         exit 7
@@ -170,9 +206,13 @@ function New-Fixture([string]$Name, [string]$Mode) {
             $allowed += "dev/fixture/ExampleCase$i.java"
         }
     }
-    if ($Mode -eq 'summary-b-correlation-roster') { $allowed += 'dev/fixture/RosterATest.java' }
+    if ($Mode -in 'summary-b-correlation-roster', 'summary-b-correlation-same-timestamps') { $allowed += 'dev/fixture/RosterATest.java' }
     if ($Mode -eq 'summary-b-correlation-malformed') { $allowed += 'dev/fixture/*Test.java' }
     if ($Mode -ne 'summary-b-correlation-missing') { Set-Content (Join-Path $ci 'java-shard-a.txt') $allowed }
+    if ($Mode -eq 'summary-b-correlation-extra-options') {
+        $mvn = New-Item -ItemType Directory -Path (Join-Path $root '.mvn')
+        Set-Content (Join-Path $mvn 'maven.config') '-Dtest=ZedTest'
+    }
     Set-Content (Join-Path $root 'mvnw.cmd') $wrapper -Encoding ascii
     Set-Content (Join-Path $root 'fixture.ps1') $fixture
     Set-Content (Join-Path $root 'child.ps1') $child
@@ -188,10 +228,11 @@ function Add-FixtureFault($Case, [string]$Root) {
         'init' { 'using var identity = WindowsIdentity.GetCurrent();' }
         { $_ -in 'read', 'final-read' } { 'progress.Sample();' }
         'log-write' { 'file.Write(chunk.Bytes);' }
-        'summary' { 'var allowlist = countReports ? null : ReadClassRoster(repository);' }
+        'summary' { 'var allowlist = countReports ? null : ReadClassAllowlist(repository);' }
         default { 'File.AppendAllText(path, json + Environment.NewLine);' }
     }
     $condition = switch ($Case.stage) {
+        'init' { 'name.StartsWith("rei-ci-full-") && File.Exists("fault-trigger.txt") && !File.Exists("fault-hit.txt")' }
         'checkpoint' { 'json.Contains("\"phase\":\"before-deadline\"")' }
         'final' { 'json.Contains("\"phase\":\"finished\"")' }
         'final-read' { 'sample.Phase == "finished"' }
@@ -249,6 +290,8 @@ function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
 }
 
 foreach ($case in @(
+    @{ name = 'b-roster-same-timestamps'; mode = 'summary-b-correlation-same-timestamps'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; counts = 'failure_reports'; seen = 1; read = 1; failed = 1; errored = 0; completed = 1; last = 'RosterATest' }
+    @{ name = 'b-unverified-maven-options'; mode = 'summary-b-correlation-extra-options'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
     @{ name = 'b-a-roster-excluded'; mode = 'summary-b-correlation-roster'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'RosterATest' }
     @{ name = 'b-failure-kind-mismatch'; mode = 'summary-b-correlation-kind'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
     @{ name = 'b-failure-kind-partial'; mode = 'summary-b-correlation-partial'; code = 7; shard = 'B'; evidence = 'correlated'; named = 1; kinds = 'failure'; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
@@ -340,6 +383,10 @@ foreach ($case in @(
             Require ($fields -ceq 'phase,shard,surefireReportCounts,surefireTestFailures,timestampUtc') "$name added unexpected fields to the counts record"
         }
         if ($case.evidence) {
+            if ($mode -eq 'summary-b-correlation-same-timestamps') {
+                Require (Test-Path roster-timestamps-restored.txt) "$name did not exercise the timestamp-preserving rewrite"
+                Require (Test-Path roster-snapshot-leased.txt) "$name did not keep the original selection leased while Maven ran"
+            }
             $named = $reports[0].surefireTestFailures
             Require ($named.status -ceq $case.evidence -and $named.entries.Count -eq $case.named -and
                 $named.entriesLimited -eq [bool]$case.limited) "$name did not preserve the expected named evidence"
@@ -475,8 +522,15 @@ foreach ($case in @(
                     '-Darchitecture.report=true' -in $arguments) 'Shard A arguments changed'
             }
             'B' {
-                Require ('-Dsurefire.excludesFile=.github/ci/java-shard-a.txt' -in $arguments -and
-                    '-Dsurefire.excludes=**/*$*' -in $arguments) 'Shard B arguments changed'
+                $selection = @($arguments | Where-Object { $_.StartsWith('-Dsurefire.excludesFile=') })
+                Require ($selection.Count -eq 1 -and '-Dsurefire.excludes=**/*$*' -in $arguments) 'Shard B arguments changed'
+                if ($mode -in 'summary-b-correlation-missing', 'summary-b-correlation-malformed', 'summary-b-correlation-extra-options') {
+                    Require ($selection[0] -ceq '-Dsurefire.excludesFile=.github/ci/java-shard-a.txt' -and !(Test-Path selection.txt)) "$name did not use the original argument when selection could not be verified"
+                } else {
+                    $snapshot = Get-Content -LiteralPath selection.txt
+                    Require ($selection[0] -ceq "-Dsurefire.excludesFile=$snapshot" -and !(Test-Path (Split-Path $snapshot -Parent)) -and
+                        !$console.Contains($snapshot)) "$name did not use and clean the private snapshot without publishing it"
+                }
             }
             'C' { Require ('-Dsurefire.includesFile=.github/ci/java-shard-c.txt' -in $arguments) 'Shard C arguments changed' }
         }
@@ -519,6 +573,7 @@ try {
         $children[$id] = [Diagnostics.Process]::Start($start)
     }
     $artifactPaths = @()
+    $snapshotPaths = @()
     foreach ($id in 'first', 'second') {
         $process = $children[$id]
         Require ($process.WaitForExit(20 * 1000) -and $process.ExitCode -eq 0) "$id parallel run did not succeed"
@@ -528,12 +583,16 @@ try {
         Require (!$stderr -and !$stdout.Contains($secret) -and !$stdout.Contains('fixture-origin')) "$id parallel run leaked raw output"
         $artifact = Get-Artifacts (Join-Path $parallelRoot "$id.output")
         $artifactPaths += $artifact.Path
+        $snapshot = Get-Content -LiteralPath (Join-Path $parallelRoot "$id.selection.txt")
+        $snapshotPaths += $snapshot
+        Require (!(Test-Path (Split-Path $snapshot -Parent)) -and !$stdout.Contains($snapshot)) "$id left or published its selection snapshot"
         $private = Get-Item -LiteralPath (Join-Path $parallelTemp ("rei-ci-full-" + $artifact.RunId))
         Assert-PrivateLogs $private (Join-Path $parallelRoot "$id.acl-verification.jsonl")
         $raw = Get-Content -LiteralPath (Join-Path $private 'stdout.log') -Raw
         Require ($raw.Contains("fixture-origin=$id") -and ([regex]::Matches($raw, 'fixture-origin=').Count -eq 1)) "$id raw log collided with the other run"
     }
     Require (($artifactPaths | Sort-Object -Unique).Count -eq 2) 'Concurrent runs published the same artifact path'
+    Require (($snapshotPaths | Sort-Object -Unique).Count -eq 2) 'Concurrent runs used the same selection path'
     Write-Output 'parallel PASS, same checkout, distinct private logs and artifacts'
 } finally {
     foreach ($process in $children.Values) {

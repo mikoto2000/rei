@@ -37,6 +37,18 @@ try {
     $diagnostics = [WindowsRegressionDiagnostics]::new($repository, [Guid]::NewGuid().ToString('N'),
         $Shard, $TimeoutSeconds, $env:GITHUB_OUTPUT)
     $start = [Diagnostics.ProcessStartInfo]::new($env:ComSpec)
+    if ($Shard -eq 'B') {
+        $extraOptions = @('MAVEN_ARGS', 'MAVEN_OPTS', 'JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS',
+            'MAVEN_BASEDIR', 'MAVEN_PROJECTBASEDIR') | Where-Object { $start.Environment[$_] }
+        if (!$extraOptions -and !(Test-Path (Join-Path $repository '.mvn/maven.config')) -and
+            !(Test-Path (Join-Path $repository '.mvn/extensions.xml'))) {
+            $snapshot = $diagnostics.PrepareMavenSelection()
+            if ($snapshot) {
+                $start.Environment['REI_CI_SHARD_B_EXCLUSIONS'] = $snapshot
+                $selection = ' "-Dsurefire.excludes=**/*$*" "-Dsurefire.excludesFile=%REI_CI_SHARD_B_EXCLUSIONS%"'
+            }
+        }
+    }
     # cmd reads one line before launching the wrapper, so no child can start before job assignment.
     $start.Arguments = '/d /v:off /s /c "set /p REI_CI_START=&& .\mvnw.cmd -B -Pfull "-Djava.io.tmpdir=%TEMP%"' +
         $selection + ' test"'
@@ -114,11 +126,18 @@ try {
     }
     $assigned = $false
     if ($result -eq 0 -and $cleanup -eq 'incomplete') { $result = 125 }
+    $flush = [Diagnostics.Stopwatch]::StartNew()
+    $selectionCleanup = if ($null -ne $diagnostics) { $diagnostics.ReleaseMavenSelection() }
     Post-Diagnostic 'finished'
     try {
         # Give healthy sinks a short flush window only after the job has been closed.
         if ($null -ne $process -and (!$captureStarted -or $diagnostics.WaitForFinalRecord(1000))) {
             $process.Dispose()
+        }
+    } catch { }
+    try {
+        if ($null -ne $selectionCleanup) {
+            [void]$selectionCleanup.Wait([int][Math]::Max(0, (1000 - $flush.ElapsedMilliseconds)))
         }
     } catch { }
 }

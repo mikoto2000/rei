@@ -3,10 +3,13 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
+using Microsoft.Win32.SafeHandles;
 
 internal static class SurefireFailureSummary
 {
@@ -20,53 +23,38 @@ internal static class SurefireFailureSummary
     private static readonly Regex ClassName = new Regex(
         @"\A[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\z", RegexOptions.NonBacktracking);
 
-    private static HashSet<string> ReadClassRoster(string repository, DateTime? unchangedSince = null)
+    private static string RosterPath(string repository) => Path.Combine(repository, ".github", "ci", "java-shard-a.txt");
+
+    private static HashSet<string> ReadClassAllowlist(string repository)
     {
-        bool strict = unchangedSince.HasValue;
-        var classes = new HashSet<string>(strict ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        var file = new FileInfo(Path.Combine(repository, ".github", "ci", "java-shard-a.txt"));
+        var classes = new HashSet<string>(StringComparer.Ordinal);
+        var file = new FileInfo(RosterPath(repository));
         try
         {
             if (!file.Exists || IsReparsePoint(file))
-                return strict ? null : classes;
+                return classes;
             using var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (strict)
-            {
-                // Read the metadata again after the Windows read handle denies writes and replacement.
-                file.Refresh();
-                if (!file.Exists || IsReparsePoint(file) || IsReparsePoint(file.Directory) ||
-                    IsReparsePoint(file.Directory.Parent) || file.LastWriteTimeUtc >= unchangedSince.Value ||
-                    file.CreationTimeUtc >= unchangedSince.Value)
-                    return null;
-            }
-            long length = stream.Length;
-            if (length > MaxAllowlistBytes)
-                return strict ? null : classes;
-            using var reader = strict ? new StreamReader(stream, Encoding.ASCII, detectEncodingFromByteOrderMarks: false) :
-                new StreamReader(stream);
+            if (stream.Length > MaxAllowlistBytes)
+                return classes;
+            using var reader = new StreamReader(stream);
             string path;
             while ((path = reader.ReadLine()) != null)
             {
                 string name = path.EndsWith(".java", StringComparison.Ordinal) ? path[..^5].Replace('/', '.') : null;
-                if (IsSafeClass(name) && (!strict || path == name.Replace('.', '/') + ".java"))
+                if (IsSafeClass(name))
                     classes.Add(name);
-                else if (strict)
-                    return null;
             }
-            if (strict && (classes.Count == 0 || stream.Position != length || stream.Length != length))
-                return null;
-            return classes;
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        return strict ? null : classes;
+        return classes;
     }
 
     internal static ReportEvidence CollectReportEvidence(string repository, DateTime startedUtc, bool cleanupVerified,
-        SurefireProgress progress, int waitMilliseconds)
+        SurefireProgress progress, LaunchRoster roster, int waitMilliseconds)
     {
         var result = cleanupVerified
-            ? Collect(repository, startedUtc, progress, countReports: true, waitMilliseconds: waitMilliseconds)
+            ? Collect(repository, startedUtc, progress, countReports: true, roster: roster, waitMilliseconds: waitMilliseconds)
             : new ScanResult().Finish("reports_unavailable", Array.Empty<FailureObservation>());
         var entries = result.Entries.ConvertAll(entry => new TestFailure(entry.TestClass, entry.Kind));
         string status = entries.Count > 0 ? "correlated" : result.RosterUnavailable ? "roster_unavailable" :
@@ -75,7 +63,7 @@ internal static class SurefireFailureSummary
     }
 
     internal static Result Collect(string repository, DateTime startedUtc, SurefireProgress progress, bool countReports = false,
-        int waitMilliseconds = WaitMilliseconds)
+        LaunchRoster roster = null, int waitMilliseconds = WaitMilliseconds)
     {
         var candidates = progress?.Failures ?? Array.Empty<FailureObservation>();
         bool hintsLimited = progress?.FailureClassesLimited == true;
@@ -85,17 +73,17 @@ internal static class SurefireFailureSummary
             var work = Task.Run(() =>
             {
                 var watch = Stopwatch.StartNew();
-                var allowlist = countReports ? null : ReadClassRoster(repository);
+                var allowlist = countReports ? null : ReadClassAllowlist(repository);
                 if (!countReports)
                     return Scan(repository, startedUtc, allowlist,
                         Array.FindAll(candidates, candidate => allowlist.Contains(candidate.TestClass)), hintsLimited, watch);
 
-                var exclusions = candidates.Length == 0 ? null : ReadClassRoster(repository, unchangedSince: startedUtc);
-                var hints = exclusions == null ? Array.Empty<FailureObservation>() :
-                    Array.FindAll(candidates, candidate => !exclusions.Contains(candidate.TestClass));
+                bool rosterVerified = candidates.Length > 0 && roster != null && roster.MatchesCheckout(repository);
+                var hints = rosterVerified ? Array.FindAll(candidates, candidate => !roster.Contains(candidate.TestClass)) :
+                    Array.Empty<FailureObservation>();
                 return Scan(repository, startedUtc, null, hints, hintsLimited, watch) with
                 {
-                    RosterUnavailable = candidates.Length > 0 && exclusions == null
+                    RosterUnavailable = candidates.Length > 0 && !rosterVerified
                 };
             });
             if (work.Wait(Math.Min(WaitMilliseconds, waitMilliseconds)))
@@ -106,6 +94,178 @@ internal static class SurefireFailureSummary
         {
             return new ScanResult().Finish("reports_unavailable", Array.Empty<FailureObservation>());
         }
+    }
+
+    internal sealed class LaunchRoster : IDisposable
+    {
+        private readonly byte[] bytes;
+        private readonly HashSet<string> classes;
+        private readonly List<SafeFileHandle> directories = new List<SafeFileHandle>();
+        private string directory;
+        private FileStream lease;
+        internal string Path { get; private set; }
+
+        private LaunchRoster(byte[] bytes, HashSet<string> classes)
+        {
+            this.bytes = bytes;
+            this.classes = classes;
+        }
+
+        internal static LaunchRoster Capture(string repository, Func<string> createPrivateDirectory)
+        {
+            using var cancel = new CancellationTokenSource();
+            var token = cancel.Token;
+            var work = Task.Run(() => Prepare(repository, createPrivateDirectory, token));
+            try
+            {
+                if (work.Wait(WaitMilliseconds))
+                    return work.Result;
+                cancel.Cancel();
+                _ = work.ContinueWith(done =>
+                {
+                    if (done.IsCompletedSuccessfully)
+                        done.Result?.Dispose();
+                    else
+                        _ = done.Exception;
+                }, TaskScheduler.Default);
+            }
+            catch (AggregateException) { }
+            return null;
+        }
+
+        internal bool Contains(string testClass) => classes.Contains(testClass);
+
+        internal bool MatchesCheckout(string repository) =>
+            ReadRosterBytes(repository) is byte[] checkout && checkout.AsSpan().SequenceEqual(bytes);
+
+        private static LaunchRoster Prepare(string repository, Func<string> createPrivateDirectory, CancellationToken stop)
+        {
+            var bytes = ReadRosterBytes(repository);
+            if (bytes == null || stop.IsCancellationRequested)
+                return null;
+            var classes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using var reader = new StreamReader(new MemoryStream(bytes, writable: false), Encoding.ASCII,
+                detectEncodingFromByteOrderMarks: false);
+            string path;
+            while ((path = reader.ReadLine()) != null)
+            {
+                string name = path.EndsWith(".java", StringComparison.Ordinal) ? path[..^5].Replace('/', '.') : null;
+                if (!IsSafeClass(name) || path != name.Replace('.', '/') + ".java")
+                    return null;
+                classes.Add(name);
+            }
+            var roster = new LaunchRoster(bytes, classes);
+            try
+            {
+                stop.ThrowIfCancellationRequested();
+                roster.directory = createPrivateDirectory();
+                roster.PinDirectories();
+                stop.ThrowIfCancellationRequested();
+                string snapshotPath = System.IO.Path.Combine(roster.directory, "exclusions.txt");
+                using (var output = new FileStream(snapshotPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    roster.Path = snapshotPath;
+                    output.Write(bytes);
+                }
+                var file = OpenPath(snapshotPath, ReadFile, FileShare.Read, OpenReparsePoint, expected: 0);
+                try { roster.lease = new FileStream(file, FileAccess.Read); }
+                catch { file.Dispose(); throw; }
+                if (ReadBytes(roster.lease) is byte[] snapshot && snapshot.AsSpan().SequenceEqual(bytes))
+                    return roster;
+            }
+            catch (Exception) { }
+            roster.Dispose();
+            return null;
+        }
+
+        private static byte[] ReadRosterBytes(string repository)
+        {
+            var file = new FileInfo(RosterPath(repository));
+            try
+            {
+                if (!file.Exists || IsReparsePoint(file) || IsReparsePoint(file.Directory) || IsReparsePoint(file.Directory.Parent))
+                    return null;
+                using var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.Read);
+                return ReadBytes(stream);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
+        private static byte[] ReadBytes(FileStream stream)
+        {
+            long length = stream.Length;
+            if (length <= 0 || length > MaxAllowlistBytes)
+                return null;
+            var bytes = new byte[(int)length];
+            stream.ReadExactly(bytes);
+            return stream.ReadByte() == -1 ? bytes : null;
+        }
+
+        private void PinDirectories()
+        {
+            var path = new DirectoryInfo(directory);
+            if (path.Root.FullName.Length != 3 || new DriveInfo(path.Root.FullName).DriveType != DriveType.Fixed)
+                throw new IOException();
+            var ancestors = new Stack<string>();
+            for (; path != null; path = path.Parent)
+                ancestors.Push(path.FullName);
+            // Prevent path components from being replaced while Maven can open the snapshot.
+            foreach (string ancestor in ancestors)
+                directories.Add(OpenPath(ancestor, ReadAttributes, FileShare.Read | FileShare.Write,
+                    OpenDirectoryItself, FileAttributes.Directory));
+        }
+
+        private static SafeFileHandle OpenPath(string path, uint access, FileShare share, uint flags, FileAttributes expected)
+        {
+            var handle = CreateFile(@"\\?\" + path, access, share, IntPtr.Zero, FileMode.Open, flags, IntPtr.Zero);
+            if (!handle.IsInvalid && GetAttributeTag(handle, 9, out var tag, (uint)Marshal.SizeOf<AttributeTag>()) &&
+                (tag.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == expected)
+                return handle;
+            handle.Dispose();
+            throw new IOException();
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                lease?.Dispose();
+                if (Path != null)
+                    File.Delete(Path);
+                if (directories.Count > 0)
+                    directories[^1].Dispose();
+                if (directory != null)
+                    Directory.Delete(directory);
+            }
+            catch (Exception) { }
+            finally
+            {
+                for (int i = directories.Count - 1; i >= 0; i--)
+                    directories[i].Dispose();
+            }
+        }
+
+        private const uint ReadAttributes = 0x80;
+        private const uint ReadFile = 0x80000000;
+        private const uint OpenReparsePoint = 0x00200000;
+        private const uint OpenDirectoryItself = 0x02000000 | OpenReparsePoint;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AttributeTag
+        {
+            public FileAttributes Attributes;
+            public uint Tag;
+        }
+
+        [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern SafeFileHandle CreateFile(string name, uint access, FileShare share,
+            IntPtr security, FileMode mode, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+        private static extern bool GetAttributeTag(SafeFileHandle handle, int kind, out AttributeTag data, uint size);
     }
 
     private static Result Scan(string repository, DateTime startedUtc, HashSet<string> allowlist, FailureObservation[] hints,
