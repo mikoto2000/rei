@@ -20,7 +20,9 @@
 
 Windows B の失敗時に付く Surefire XML の無名集計は、既存の終了レコードを保存した後、`phase` が `surefire-report-counts` の別レコードに記録する。終了コードとプロセス回収の結果は `phase` が `finished` のレコードで確認する。無名集計が省略された場合、XML の有無や件数は未確認と扱う。
 
-同じレコードの `surefireTestFailures` には、既知のテストソースに対応する Maven の失敗完了行と、そのクラス名の新しい XML で照合できたクラス名と `failure` / `error` だけを載せる。対応する XML を優先して確認し、最大 8 件を記録する。名前付きの結果が空の場合は `status` で証拠の不足と走査上限を区別する。名前付きの結果がある場合も、走査状態と `entriesLimited` で打ち切りの有無を確認する。出力は Maven の失敗原因や実際の全テスト集合を確定する証拠にはならない。
+同じレコードの `surefireTestFailures` には、Maven の失敗完了行と新しい XML の両方で一致したクラス名と種別 (`failure` / `error`) の組だけを載せる。既知のテストソースを対象とし、B の除外一覧 `java-shard-a.txt` にあるクラスを除く。一覧が欠損、読取不能、書式外、または実行開始後の変更・作成時刻を持つ場合は、`roster_unavailable` として XML の件数だけを記録する。
+
+対応する XML を優先して確認し、最大 8 組を記録する。一つのクラスで両種別が一致すれば両方を記録し、一方だけ一致した場合は一致した種別だけを記録する。`status` で証拠の不足と走査上限を区別し、走査状態と `entriesLimited` で打ち切りの有無を確認する。出力が示すのは照合できた範囲であり、Maven の失敗原因や実行時の全テスト集合の確定には追加の証拠が必要となる。
 
 標準出力と標準エラーはパイプから読み、Windows の一時ディレクトリに実行ごとの `rei-ci-full-<実行ID>` を作って保存する。ディレクトリの作成時に DACL の継承を遮断し、実行者・組み込み Administrators・SYSTEM だけにアクセスを許可する。生ログはその権限を継承する。保存先を開けない場合や保存キューが満杯の場合はパイプを読み進め、保存できない分を破棄する。欠落は `droppedRawStdoutBytes` と `droppedRawStderrBytes` に記録する。CI ログと専用 artifact に含めるのは、引数、環境変数、テスト出力本文を除いた許可項目だけ。 [DACL を指定するディレクトリ作成 API](https://learn.microsoft.com/en-us/dotnet/api/system.io.filesystemaclextensions.create)
 

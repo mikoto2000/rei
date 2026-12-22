@@ -76,6 +76,21 @@ if ($mode -like 'summary-*' -and $mode -ne 'summary-missing') {
             [IO.File]::WriteAllText((Join-Path $reports "TEST-000-success-$i.xml"), $xml)
         }
     }
+    if ($mode -like 'summary-b-correlation-*') {
+        $class = if ($mode -eq 'summary-b-correlation-roster') { 'RosterATest' } else { 'ZedTest' }
+        $type = "dev.fixture.$class"
+        $failures = if ($mode -eq 'summary-b-correlation-kind') { 0 } else { 1 }
+        $errors = if ($mode -in 'summary-b-correlation-kind', 'summary-b-correlation-partial') { 1 } else { 0 }
+        $xml = '<testsuite name="' + $type + '" failures="' + $failures + '" errors="' + $errors + '">'
+        if ($failures) { $xml += '<testcase classname="' + $type + '"><failure message="' + $secret + '"/></testcase>' }
+        if ($errors) { $xml += '<testcase classname="' + $type + '"><error message="' + $secret + '"/></testcase>' }
+        Set-Content -LiteralPath (Join-Path $reports "TEST-$type.xml") -Value ($xml + '</testsuite>') -Encoding utf8
+        if ($mode -eq 'summary-b-correlation-changed') {
+            Set-Content -LiteralPath '.github/ci/java-shard-a.txt' 'dev/fixture/RosterATest.java'
+        }
+        [Console]::WriteLine("[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.12 s <<< FAILURE! -- in $type")
+        exit 7
+    }
     if ($mode -like 'summary-b-*') {
         $classes = if ($mode -eq 'summary-b-entry-limit') { 1..10 | ForEach-Object { "Bulk${_}Test" } }
             else { $secret, 'SupportHarness', 'ZedTest' }
@@ -143,7 +158,7 @@ function New-Fixture([string]$Name, [string]$Mode) {
     Set-Content (Join-Path $package 'UnselectedTest.java') 'package dev.fixture; class UnselectedTest {}'
     if ($Mode -like 'summary-b-*') {
         $classes = if ($Mode -eq 'summary-b-entry-limit') { 1..10 | ForEach-Object { "Bulk${_}Test" } }
-            else { 'SupportHarness', 'ZedTest' }
+            else { 'SupportHarness', 'ZedTest', 'RosterATest' }
         foreach ($class in $classes) {
             Set-Content (Join-Path $package "$class.java") "package dev.fixture; class $class {}"
         }
@@ -155,7 +170,9 @@ function New-Fixture([string]$Name, [string]$Mode) {
             $allowed += "dev/fixture/ExampleCase$i.java"
         }
     }
-    Set-Content (Join-Path $ci 'java-shard-a.txt') $allowed
+    if ($Mode -eq 'summary-b-correlation-roster') { $allowed += 'dev/fixture/RosterATest.java' }
+    if ($Mode -eq 'summary-b-correlation-malformed') { $allowed += 'dev/fixture/*Test.java' }
+    if ($Mode -ne 'summary-b-correlation-missing') { Set-Content (Join-Path $ci 'java-shard-a.txt') $allowed }
     Set-Content (Join-Path $root 'mvnw.cmd') $wrapper -Encoding ascii
     Set-Content (Join-Path $root 'fixture.ps1') $fixture
     Set-Content (Join-Path $root 'child.ps1') $child
@@ -171,7 +188,7 @@ function Add-FixtureFault($Case, [string]$Root) {
         'init' { 'using var identity = WindowsIdentity.GetCurrent();' }
         { $_ -in 'read', 'final-read' } { 'progress.Sample();' }
         'log-write' { 'file.Write(chunk.Bytes);' }
-        'summary' { 'var allowlist = countReports ? null : ReadClassAllowlist(repository);' }
+        'summary' { 'var allowlist = countReports ? null : ReadClassRoster(repository);' }
         default { 'File.AppendAllText(path, json + Environment.NewLine);' }
     }
     $condition = switch ($Case.stage) {
@@ -232,6 +249,12 @@ function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
 }
 
 foreach ($case in @(
+    @{ name = 'b-a-roster-excluded'; mode = 'summary-b-correlation-roster'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'RosterATest' }
+    @{ name = 'b-failure-kind-mismatch'; mode = 'summary-b-correlation-kind'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
+    @{ name = 'b-failure-kind-partial'; mode = 'summary-b-correlation-partial'; code = 7; shard = 'B'; evidence = 'correlated'; named = 1; kinds = 'failure'; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
+    @{ name = 'b-roster-missing'; mode = 'summary-b-correlation-missing'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
+    @{ name = 'b-roster-malformed'; mode = 'summary-b-correlation-malformed'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
+    @{ name = 'b-roster-changed'; mode = 'summary-b-correlation-changed'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
     @{ name = 'b-priority-failure-evidence'; mode = 'summary-b-priority'; code = 7; shard = 'B'; evidence = 'correlated'; named = 2; countsStatus = 'input_limit'; completed = 4; suites = 2; last = 'ZedTest' }
     @{ name = 'b-mismatched-failure-evidence'; mode = 'summary-b-mismatch'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 4; suites = 2; last = 'ZedTest' }
     @{ name = 'b-failure-entry-limit'; mode = 'summary-b-entry-limit'; code = 7; shard = 'B'; evidence = 'correlated'; named = 8; limited = $true; countsStatus = 'failure_reports'; completed = 10; last = 'Bulk10Test' }
@@ -330,6 +353,10 @@ foreach ($case in @(
             if ($mode -eq 'summary-b-priority') {
                 Require ((($named.entries.kind | Sort-Object) -join ',') -ceq 'error,failure') "$name did not retain both fixed kinds"
                 Require (@($named.entries | Where-Object testClass -CNE 'dev.fixture.ZedTest').Count -eq 0) "$name named an unverified class"
+            }
+            if ($case.kinds) {
+                Require ((($named.entries.kind | Sort-Object) -join ',') -ceq $case.kinds -and
+                    $named.entries[0].testClass -ceq 'dev.fixture.ZedTest') "$name did not retain only the matching class and kind"
             }
         }
         if ($case.compound) {

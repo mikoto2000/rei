@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Xml;
@@ -19,31 +20,46 @@ internal static class SurefireFailureSummary
     private static readonly Regex ClassName = new Regex(
         @"\A[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\z", RegexOptions.NonBacktracking);
 
-    private static HashSet<string> ReadClassAllowlist(string repository)
+    private static HashSet<string> ReadClassRoster(string repository, DateTime? unchangedSince = null)
     {
-        var classes = new HashSet<string>(StringComparer.Ordinal);
+        bool strict = unchangedSince.HasValue;
+        var classes = new HashSet<string>(strict ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var file = new FileInfo(Path.Combine(repository, ".github", "ci", "java-shard-a.txt"));
         try
         {
             if (!file.Exists || IsReparsePoint(file))
-                return classes;
+                return strict ? null : classes;
             using var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (stream.Length > MaxAllowlistBytes)
-                return classes;
-            using var reader = new StreamReader(stream);
+            if (strict)
+            {
+                // Read the metadata again after the Windows read handle denies writes and replacement.
+                file.Refresh();
+                if (!file.Exists || IsReparsePoint(file) || IsReparsePoint(file.Directory) ||
+                    IsReparsePoint(file.Directory.Parent) || file.LastWriteTimeUtc >= unchangedSince.Value ||
+                    file.CreationTimeUtc >= unchangedSince.Value)
+                    return null;
+            }
+            long length = stream.Length;
+            if (length > MaxAllowlistBytes)
+                return strict ? null : classes;
+            using var reader = strict ? new StreamReader(stream, Encoding.ASCII, detectEncodingFromByteOrderMarks: false) :
+                new StreamReader(stream);
             string path;
             while ((path = reader.ReadLine()) != null)
             {
-                if (!path.EndsWith(".java", StringComparison.Ordinal))
-                    continue;
-                string name = path[..^5].Replace('/', '.');
-                if (IsSafeClass(name))
+                string name = path.EndsWith(".java", StringComparison.Ordinal) ? path[..^5].Replace('/', '.') : null;
+                if (IsSafeClass(name) && (!strict || path == name.Replace('.', '/') + ".java"))
                     classes.Add(name);
+                else if (strict)
+                    return null;
             }
+            if (strict && (classes.Count == 0 || stream.Position != length || stream.Length != length))
+                return null;
+            return classes;
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        return classes;
+        return strict ? null : classes;
     }
 
     internal static ReportEvidence CollectReportEvidence(string repository, DateTime startedUtc, bool cleanupVerified,
@@ -51,9 +67,9 @@ internal static class SurefireFailureSummary
     {
         var result = cleanupVerified
             ? Collect(repository, startedUtc, progress, countReports: true, waitMilliseconds: waitMilliseconds)
-            : new ScanResult().Finish("reports_unavailable", Array.Empty<string>());
+            : new ScanResult().Finish("reports_unavailable", Array.Empty<FailureObservation>());
         var entries = result.Entries.ConvertAll(entry => new TestFailure(entry.TestClass, entry.Kind));
-        string status = entries.Count > 0 ? "correlated" :
+        string status = entries.Count > 0 ? "correlated" : result.RosterUnavailable ? "roster_unavailable" :
             result.Status is "time_limit" or "input_limit" || result.EntriesLimited ? "analysis_limited" : "no_correlated_evidence";
         return new ReportEvidence(result.Counts, new TestFailures(status, result.EntriesLimited, entries));
     }
@@ -61,7 +77,7 @@ internal static class SurefireFailureSummary
     internal static Result Collect(string repository, DateTime startedUtc, SurefireProgress progress, bool countReports = false,
         int waitMilliseconds = WaitMilliseconds)
     {
-        var candidates = progress?.FailureClasses ?? Array.Empty<string>();
+        var candidates = progress?.Failures ?? Array.Empty<FailureObservation>();
         bool hintsLimited = progress?.FailureClassesLimited == true;
         try
         {
@@ -69,25 +85,34 @@ internal static class SurefireFailureSummary
             var work = Task.Run(() =>
             {
                 var watch = Stopwatch.StartNew();
-                var allowlist = countReports ? null : ReadClassAllowlist(repository);
-                var hints = countReports ? candidates : Array.FindAll(candidates, allowlist.Contains);
-                return Scan(repository, startedUtc, allowlist, hints, hintsLimited, watch);
+                var allowlist = countReports ? null : ReadClassRoster(repository);
+                if (!countReports)
+                    return Scan(repository, startedUtc, allowlist,
+                        Array.FindAll(candidates, candidate => allowlist.Contains(candidate.TestClass)), hintsLimited, watch);
+
+                var exclusions = candidates.Length == 0 ? null : ReadClassRoster(repository, unchangedSince: startedUtc);
+                var hints = exclusions == null ? Array.Empty<FailureObservation>() :
+                    Array.FindAll(candidates, candidate => !exclusions.Contains(candidate.TestClass));
+                return Scan(repository, startedUtc, null, hints, hintsLimited, watch) with
+                {
+                    RosterUnavailable = candidates.Length > 0 && exclusions == null
+                };
             });
             if (work.Wait(Math.Min(WaitMilliseconds, waitMilliseconds)))
                 return work.Result;
-            return new ScanResult().Finish("time_limit", Array.Empty<string>());
+            return new ScanResult().Finish("time_limit", Array.Empty<FailureObservation>());
         }
         catch (Exception)
         {
-            return new ScanResult().Finish("reports_unavailable", Array.Empty<string>());
+            return new ScanResult().Finish("reports_unavailable", Array.Empty<FailureObservation>());
         }
     }
 
-    private static Result Scan(string repository, DateTime startedUtc, HashSet<string> allowlist, string[] hints,
+    private static Result Scan(string repository, DateTime startedUtc, HashSet<string> allowlist, FailureObservation[] hints,
         bool hintsLimited, Stopwatch watch)
     {
         var result = new ScanResult { EntriesLimited = hintsLimited };
-        var fallbackHints = allowlist == null ? Array.Empty<string>() : hints;
+        var fallbackHints = allowlist == null ? Array.Empty<FailureObservation>() : hints;
         var target = new DirectoryInfo(Path.Combine(repository, "target"));
         var reports = new DirectoryInfo(Path.Combine(target.FullName, "surefire-reports"));
         if (!target.Exists || !reports.Exists)
@@ -99,14 +124,14 @@ internal static class SurefireFailureSummary
         {
             var preferred = new HashSet<string>(StringComparer.Ordinal);
             // A failed class already observed in Maven's progress takes priority over passing reports.
-            foreach (string hint in hints)
+            foreach (var hint in hints)
             {
-                string name = $"TEST-{hint}.xml";
-                if (IsSafeClass(hint) && preferred.Add(name))
+                string name = $"TEST-{hint.TestClass}.xml";
+                if (IsSafeClass(hint.TestClass) && preferred.Add(name))
                 {
                     var file = new FileInfo(Path.Combine(reports.FullName, name));
                     if (file.Exists)
-                        ReadReport(file, startedUtc, allowlist, watch, result, observedClass: allowlist == null ? hint : null);
+                        ReadReport(file, startedUtc, allowlist, watch, result, observation: allowlist == null ? hint : null);
                 }
             }
             foreach (var file in reports.EnumerateFiles("TEST-*.xml"))
@@ -150,7 +175,7 @@ internal static class SurefireFailureSummary
     }
 
     private static void ReadReport(FileInfo file, DateTime startedUtc, HashSet<string> allowlist,
-        Stopwatch watch, ScanResult result, string observedClass = null)
+        Stopwatch watch, ScanResult result, FailureObservation? observation = null)
     {
         CheckTime(watch);
         result.SeenReports++;
@@ -192,6 +217,7 @@ internal static class SurefireFailureSummary
 
                 // The header does not establish that the report is complete, even with zero failures.
                 bool reportsFailure = failures || errors;
+                string observedClass = observation?.TestClass;
                 string suite = allowlist != null ? KnownClass(allowlist, reader.GetAttribute("name")) :
                     observedClass != null && ReportedClass(reader.GetAttribute("name")) == observedClass ? observedClass : null;
                 var entries = ReadDocument(reader, suite, includeExceptionType: allowlist != null, reportsFailure, watch, out bool limited);
@@ -205,9 +231,11 @@ internal static class SurefireFailureSummary
                 {
                     result.ReportsWithFailures += failures ? 1 : 0;
                     result.ReportsWithErrors += errors ? 1 : 0;
-                    // B names only a failure corroborated by the completed line and its report.
+                    // B requires agreement on both the class and the kind.
+                    var kinds = observation?.Kinds ?? FailureKind.None;
                     foreach (var entry in entries)
-                        if (entry.Kind == "failure" ? failures : errors)
+                        if (entry.Kind == "failure" ? failures && (kinds & FailureKind.Failure) != 0 :
+                            errors && (kinds & FailureKind.Error) != 0)
                             result.Add(entry);
                     return;
                 }
@@ -336,6 +364,7 @@ internal static class SurefireFailureSummary
         int UnverifiedReports, bool EntriesLimited, List<Entry> Entries)
     {
         internal ReportCounts Counts { get; init; }
+        internal bool RosterUnavailable { get; init; }
     }
     private sealed class DeadlineReached : Exception { }
 
@@ -357,12 +386,12 @@ internal static class SurefireFailureSummary
                 XmlEntries.Add(entry);
         }
 
-        internal Result Finish(string status, string[] hints)
+        internal Result Finish(string status, FailureObservation[] hints)
         {
             foreach (var hint in hints)
             {
-                if (IsSafeClass(hint) && !XmlEntries.Exists(entry => entry.TestClass == hint))
-                    Add(new Entry(hint, "test_failure", null, "maven-progress"));
+                if (IsSafeClass(hint.TestClass) && !XmlEntries.Exists(entry => entry.TestClass == hint.TestClass))
+                    Add(new Entry(hint.TestClass, "test_failure", null, "maven-progress"));
             }
             return new Result(status, SeenReports, ReadReports, InvalidReports, OversizedReports, StaleReports,
                 UnlistedReports, UnreadableReports, UnverifiedReports, EntriesLimited, XmlEntries)

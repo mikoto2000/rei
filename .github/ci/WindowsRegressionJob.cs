@@ -134,7 +134,7 @@ public sealed class SurefireProgress
         @"^\[(?:INFO|WARNING|ERROR)\] Tests run: (?<count>[0-9]{1,8}), Failures: (?<failures>[0-9]+), Errors: (?<errors>[0-9]+), Skipped: [0-9]+, Time elapsed: [0-9.,]+ s(?: <<< (?:FAILURE|ERROR)!)? -- in (?<type>[\w.$]+)$");
     private readonly string stdout;
     private readonly HashSet<string> sourceClasses = new HashSet<string>(StringComparer.Ordinal);
-    private readonly List<string> failureClasses = new List<string>();
+    private readonly List<FailureObservation> failures = new List<FailureObservation>();
     private readonly bool trackFailures;
     private readonly bool checkDefaultTestName;
     private readonly byte[] block = new byte[256 * 1024];
@@ -150,7 +150,7 @@ public sealed class SurefireProgress
     public long SkippedBytes { get; private set; }
     public long SkippedLongLines { get; private set; }
     public bool ReadAvailable { get; private set; }
-    internal string[] FailureClasses => failureClasses.ToArray();
+    internal FailureObservation[] Failures => failures.ToArray();
     internal bool FailureClassesLimited { get; private set; }
 
     public SurefireProgress(string stdout, string sourceRoot, bool trackFailures, bool checkDefaultTestName = false)
@@ -233,17 +233,29 @@ public sealed class SurefireProgress
         if (completed == null)
             return;
         LastCompleted = completed;
-        if (trackFailures && !failureClasses.Contains(completed) &&
-            (end.Groups["failures"].Value.Trim('0').Length > 0 || end.Groups["errors"].Value.Trim('0').Length > 0) &&
-            (!checkDefaultTestName || SurefireFailureSummary.IsReportableBClass(completed)))
-        {
-            if (failureClasses.Count == SurefireFailureSummary.MaxEntries)
-                FailureClassesLimited = true;
-            else
-                failureClasses.Add(completed);
-        }
+        if (trackFailures)
+            RememberFailure(completed, end);
         CompletedSuites++;
         CompletedTests += int.Parse(end.Groups["count"].Value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private void RememberFailure(string testClass, Match line)
+    {
+        FailureKind kinds = FailureKind.None;
+        if (line.Groups["failures"].Value.Trim('0').Length > 0)
+            kinds |= FailureKind.Failure;
+        if (line.Groups["errors"].Value.Trim('0').Length > 0)
+            kinds |= FailureKind.Error;
+        if (kinds == FailureKind.None || (checkDefaultTestName && !SurefireFailureSummary.IsReportableBClass(testClass)))
+            return;
+
+        int existing = failures.FindIndex(failure => failure.TestClass == testClass);
+        if (existing >= 0)
+            failures[existing] = new FailureObservation(testClass, failures[existing].Kinds | kinds);
+        else if (failures.Count == SurefireFailureSummary.MaxEntries)
+            FailureClassesLimited = true;
+        else
+            failures.Add(new FailureObservation(testClass, kinds));
     }
 
     private string KnownClass(Match entry)
@@ -253,3 +265,8 @@ public sealed class SurefireProgress
         return sourceClasses.Contains(name) ? name : null;
     }
 }
+
+[Flags]
+internal enum FailureKind { None = 0, Failure = 1, Error = 2 }
+
+internal readonly record struct FailureObservation(string TestClass, FailureKind Kinds);
