@@ -24,6 +24,18 @@ Windows B の失敗時に付く Surefire XML の無名集計は、既存の終�
 
 標準の起動条件には `actions/setup-java` が設定する単独の `MAVEN_ARGS=-ntp` を含む。ほかの Maven 引数、`MAVEN_DEBUG_OPTS`、追加の Maven 設定、想定外の JVM 設定、有効なユーザープロファイルの `mavenrc` フックがある場合は、元の起動設定のまま匿名集計を続ける。 [setup-java の `-ntp` 設定](https://github.com/actions/setup-java/blob/v6/src/maven-args.ts#L11-L24) · [Maven 3.10.2 の Windows 起動処理](https://github.com/apache/maven/blob/maven-3.10.2/apache-maven/src/bin/mvn.cmd)
 
+Maven の失敗候補があり、`surefireTestFailures.status` が `roster_unavailable` の場合は、`rosterUnavailableReason` で名前付き診断を出せなかった段階を確認する。
+
+| 固定値 | 確認できた段階 |
+| --- | --- |
+| `launch_unverified` | 標準の起動条件を確認できず、除外一覧のコピーを準備しなかった。 |
+| `snapshot_unavailable` | 起動時に一覧を取得・検証できなかったか、コピーの作成・検証に失敗した。 |
+| `snapshot_time_limit` | 起動時のコピー準備が既存の待機上限に達した。 |
+| `checkout_unavailable` | 終了時に元の一覧から、比較可能なサイズの内容を取得できなかった。 |
+| `checkout_mismatch` | 終了時に取得した元の一覧の内容が、起動時のコピーと一致しなかった。 |
+
+理由は名前付き診断を省略した段階を示す。XML の走査状態は `surefireReportCounts.status` で確認し、Maven の失敗原因は別の証拠で調べる。
+
 対応する XML を優先して確認し、最大 8 組を記録する。一つのクラスで両種別が一致すれば両方を記録し、一方だけ一致した場合は一致した種別だけを記録する。`status` で証拠の不足と走査上限を区別し、走査状態と `entriesLimited` で打ち切りの有無を確認する。出力が示すのは照合できた範囲であり、Maven の失敗原因や実行時の全テスト集合の確定には追加の証拠が必要となる。
 
 標準出力と標準エラーはパイプから読み、Windows の一時ディレクトリに実行ごとの `rei-ci-full-<実行ID>` を作って保存する。ディレクトリの作成時に DACL の継承を遮断し、実行者・組み込み Administrators・SYSTEM だけにアクセスを許可する。生ログはその権限を継承する。保存先を開けない場合や保存キューが満杯の場合はパイプを読み進め、保存できない分を破棄する。欠落は `droppedRawStdoutBytes` と `droppedRawStderrBytes` に記録する。CI ログと専用 artifact に含めるのは、引数、環境変数、テスト出力本文を除いた許可項目だけ。 [DACL を指定するディレクトリ作成 API](https://learn.microsoft.com/en-us/dotnet/api/system.io.filesystemaclextensions.create)
