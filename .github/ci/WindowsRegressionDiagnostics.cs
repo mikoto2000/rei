@@ -9,6 +9,12 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
+public enum MavenLaunchRejection
+{
+    None, MavenArguments, LauncherEnvironment, ProjectDirectory, ProjectConfiguration,
+    JvmConfiguration, RcPolicy, UserProfile, RcHook, ConfigurationUnavailable
+}
+
 public sealed class WindowsRegressionDiagnostics
 {
     private const int ChunkSize = 64 * 1024;
@@ -27,6 +33,7 @@ public sealed class WindowsRegressionDiagnostics
     private DateTime startedUtc;
     private SurefireFailureSummary.LaunchRoster launchRoster;
     private SurefireFailureSummary.RosterReason launchRosterReason = SurefireFailureSummary.RosterReason.LaunchUnverified;
+    private MavenLaunchRejection launchRejection;
 
     public WindowsRegressionDiagnostics(string repository, string runId, string shard, int deadlineSeconds, string stepOutput)
     {
@@ -57,6 +64,8 @@ public sealed class WindowsRegressionDiagnostics
 
     // Keep the private file leased until the Maven job has been closed.
     public Task ReleaseMavenSelection() => launchRoster == null ? null : Task.Run(launchRoster.Dispose);
+
+    public void RecordMavenLaunchRejection(MavenLaunchRejection reason) => launchRejection = reason;
 
     public void Post(string phase, long elapsedMs, long mavenMs, WindowsRegressionJob.Accounting? stats,
         uint? finalActiveProcesses, int? mavenExitCode, string cleanup, int? exitCode)
@@ -247,6 +256,12 @@ public sealed class WindowsRegressionDiagnostics
             cleanup = sample.Cleanup,
             exitCode = sample.ExitCode
         });
+        if (shard == "B" && sample.Phase == "starting" && launchRejection != MavenLaunchRejection.None && Enum.IsDefined(launchRejection))
+        {
+            var starting = JsonNode.Parse(json).AsObject();
+            starting["mavenLaunchRejection"] = JsonNamingPolicy.SnakeCaseLower.ConvertName(launchRejection.ToString());
+            json = starting.ToJsonString();
+        }
         if (shard == "A" && sample.Phase == "finished" && sample.MavenExitCode is int code && code != 0)
         {
             try

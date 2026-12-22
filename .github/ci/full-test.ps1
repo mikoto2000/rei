@@ -30,50 +30,61 @@ function Post-Diagnostic([string]$Phase) {
     } catch { }
 }
 
-function Test-StandardMavenLaunch {
+function Get-MavenLaunchRejection {
     param([Diagnostics.ProcessStartInfo]$Start)
 
     $options = $Start.Environment
     # setup-java adds -ntp. Accept that single logging option without interpreting an argument string.
-    if ($options['MAVEN_ARGS'] -and $options['MAVEN_ARGS'] -cne '-ntp') { return $false }
+    if ($options['MAVEN_ARGS'] -and $options['MAVEN_ARGS'] -cne '-ntp') { return [MavenLaunchRejection]::MavenArguments }
     foreach ($key in 'MAVEN_OPTS', 'MAVEN_DEBUG_OPTS', 'JVM_CONFIG_MAVEN_OPTS', 'JAVA_TOOL_OPTIONS',
         'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'MAVEN_BASEDIR', 'MAVEN_PROJECTBASEDIR', 'MAVEN_USER_HOME', 'MVNW_REPOURL') {
-        if ($options[$key]) { return $false }
+        if ($options[$key]) { return [MavenLaunchRejection]::LauncherEnvironment }
     }
 
     try {
         $mvn = Get-Item -LiteralPath (Join-Path $repository '.mvn') -Force -ErrorAction Stop
-        if (!$mvn.PSIsContainer -or ($mvn.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        if (!$mvn.PSIsContainer -or ($mvn.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            return [MavenLaunchRejection]::ProjectDirectory
+        }
         foreach ($name in 'maven.config', 'extensions.xml') {
-            if (Test-Path -LiteralPath (Join-Path $mvn.FullName $name) -ErrorAction Stop) { return $false }
+            if (Test-Path -LiteralPath (Join-Path $mvn.FullName $name) -ErrorAction Stop) {
+                return [MavenLaunchRejection]::ProjectConfiguration
+            }
         }
 
         $jvm = Join-Path $mvn.FullName 'jvm.config'
         if (Test-Path -LiteralPath $jvm -ErrorAction Stop) {
             $config = Get-Item -LiteralPath $jvm -Force -ErrorAction Stop
             if ($config.PSIsContainer -or ($config.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $config.Length -gt 4096) {
-                return $false
+                return [MavenLaunchRejection]::JvmConfiguration
             }
             # Only the repository's compiler-module and runtime access flags are recognized.
             $safeJvm = '\A(?:--add-(?:exports|opens) jdk\.compiler/com\.sun\.tools\.javac\.[a-z]+=' +
                 'ALL-UNNAMED|--enable-native-access=ALL-UNNAMED|--sun-misc-unsafe-memory-access=deny)\z'
             foreach ($line in Get-Content -LiteralPath $config.FullName -ErrorAction Stop) {
-                if ($line -and $line -cnotmatch $safeJvm) { return $false }
+                if ($line -and $line -cnotmatch $safeJvm) { return [MavenLaunchRejection]::JvmConfiguration }
             }
         }
 
         # Maven 3.10.2 mvn.cmd can run profile-local .bat and .cmd hooks before or after Maven.
-        if ($options['MAVEN_SKIP_RC']) { return $options['MAVEN_SKIP_RC'] -cmatch '\A[A-Za-z0-9_-]+\z' }
-        $profilePath = $options['USERPROFILE']
-        if (!$profilePath -or ![IO.Path]::IsPathFullyQualified($profilePath)) { return $false }
-        $userProfile = Get-Item -LiteralPath $profilePath -Force -ErrorAction Stop
-        if (!$userProfile.PSIsContainer -or ($userProfile.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
-        foreach ($name in 'mavenrc_pre.bat', 'mavenrc_pre.cmd', 'mavenrc_post.bat', 'mavenrc_post.cmd') {
-            if (Test-Path -LiteralPath (Join-Path $userProfile.FullName $name) -ErrorAction Stop) { return $false }
+        if ($options['MAVEN_SKIP_RC']) {
+            if ($options['MAVEN_SKIP_RC'] -cmatch '\A[A-Za-z0-9_-]+\z') { return [MavenLaunchRejection]::None }
+            return [MavenLaunchRejection]::RcPolicy
         }
-        return $true
+        $profilePath = $options['USERPROFILE']
+        if (!$profilePath -or ![IO.Path]::IsPathFullyQualified($profilePath)) { return [MavenLaunchRejection]::UserProfile }
+        $userProfile = Get-Item -LiteralPath $profilePath -Force -ErrorAction Stop
+        if (!$userProfile.PSIsContainer -or ($userProfile.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            return [MavenLaunchRejection]::UserProfile
+        }
+        foreach ($name in 'mavenrc_pre.bat', 'mavenrc_pre.cmd', 'mavenrc_post.bat', 'mavenrc_post.cmd') {
+            if (Test-Path -LiteralPath (Join-Path $userProfile.FullName $name) -ErrorAction Stop) {
+                return [MavenLaunchRejection]::RcHook
+            }
+        }
+        return [MavenLaunchRejection]::None
     } catch {
-        return $false
+        return [MavenLaunchRejection]::ConfigurationUnavailable
     }
 }
 
@@ -84,11 +95,16 @@ try {
     $diagnostics = [WindowsRegressionDiagnostics]::new($repository, [Guid]::NewGuid().ToString('N'),
         $Shard, $TimeoutSeconds, $env:GITHUB_OUTPUT)
     $start = [Diagnostics.ProcessStartInfo]::new($env:ComSpec)
-    if ($Shard -eq 'B' -and (Test-StandardMavenLaunch $start)) {
-        $snapshot = $diagnostics.PrepareMavenSelection()
-        if ($snapshot) {
-            $start.Environment['REI_CI_SHARD_B_EXCLUSIONS'] = $snapshot
-            $selection = ' "-Dsurefire.excludes=**/*$*" "-Dsurefire.excludesFile=%REI_CI_SHARD_B_EXCLUSIONS%"'
+    if ($Shard -eq 'B') {
+        $launchRejection = Get-MavenLaunchRejection $start
+        if ($launchRejection -eq [MavenLaunchRejection]::None) {
+            $snapshot = $diagnostics.PrepareMavenSelection()
+            if ($snapshot) {
+                $start.Environment['REI_CI_SHARD_B_EXCLUSIONS'] = $snapshot
+                $selection = ' "-Dsurefire.excludes=**/*$*" "-Dsurefire.excludesFile=%REI_CI_SHARD_B_EXCLUSIONS%"'
+            }
+        } else {
+            $diagnostics.RecordMavenLaunchRejection($launchRejection)
         }
     }
     # cmd reads one line before launching the wrapper, so no child can start before job assignment.

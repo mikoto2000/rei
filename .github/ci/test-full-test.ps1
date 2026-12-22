@@ -216,7 +216,12 @@ function New-Fixture([string]$Name, [string]$Mode) {
     if ($Mode -in 'summary-b-correlation-roster', 'summary-b-correlation-same-timestamps') { $allowed += 'dev/fixture/RosterATest.java' }
     if ($Mode -eq 'summary-b-correlation-malformed') { $allowed += 'dev/fixture/*Test.java' }
     if ($Mode -ne 'summary-b-correlation-missing') { Set-Content (Join-Path $ci 'java-shard-a.txt') $allowed }
-    $mvn = New-Item -ItemType Directory -Path (Join-Path $root '.mvn')
+    $mvnPath = Join-Path $root '.mvn'
+    $mvn = if ($Mode -eq 'summary-b-correlation-project-file') {
+        Set-Content -LiteralPath $mvnPath $secret
+    } else {
+        New-Item -ItemType Directory -Path $mvnPath
+    }
     if ($Mode -eq 'summary-b-correlation-extra-options') {
         Set-Content (Join-Path $mvn 'maven.config') '-Dtest=ZedTest'
     }
@@ -307,14 +312,19 @@ function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
 
 foreach ($case in @(
     @{ name = 'b-setup-java-ntp'; mode = 'summary-b-correlation-launch-ntp'; code = 7; shard = 'B'; evidence = 'correlated'; named = 1; kinds = 'failure'; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_ARGS = '-ntp' } }
-    @{ name = 'b-debug-options'; mode = 'summary-b-correlation-launch-debug'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_DEBUG_OPTS = '-Dtest=ZedTest' }; fallback = $true }
-    @{ name = 'b-mavenrc-pre-cmd'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.cmd'; fallback = $true }
-    @{ name = 'b-mavenrc-pre-bat'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.bat'; fallback = $true }
-    @{ name = 'b-ntp-plus-test-selector'; mode = 'summary-b-correlation-launch-args'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_ARGS = '-ntp -Dtest=ZedTest' }; fallback = $true }
-    @{ name = 'b-unverified-jvm-config'; mode = 'summary-b-correlation-launch-jvm'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; fallback = $true }
+    @{ name = 'b-debug-options'; mode = 'summary-b-correlation-launch-debug'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; rejection = 'launcher_environment'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_DEBUG_OPTS = '-Dtest=ZedTest' }; fallback = $true }
+    @{ name = 'b-mavenrc-pre-cmd'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; rejection = 'rc_hook'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.cmd'; fallback = $true }
+    @{ name = 'b-mavenrc-pre-bat'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; rejection = 'rc_hook'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.bat'; fallback = $true }
+    @{ name = 'b-ntp-plus-test-selector'; mode = 'summary-b-correlation-launch-args'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; rejection = 'maven_arguments'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_ARGS = '-ntp -Dtest=ZedTest' }; fallback = $true }
+    @{ name = 'b-unverified-jvm-config'; mode = 'summary-b-correlation-launch-jvm'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; rejection = 'jvm_configuration'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; fallback = $true }
+    @{ name = 'b-launch-project-file'; mode = 'summary-b-correlation-project-file'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; rejection = 'project_directory'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; fallback = $true }
+    @{ name = 'b-launch-invalid-rc-policy'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; rejection = 'rc_policy'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_SKIP_RC = "invalid $secret" }; fallback = $true }
+    @{ name = 'b-launch-relative-profile'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; rejection = 'user_profile'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; profile = "relative $secret"; fallback = $true }
+    @{ name = 'b-launch-config-read-error'; mode = 'summary-b-correlation-launch-ntp'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; rejection = 'configuration_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_ARGS = '-ntp' }; lockJvm = $true; fallback = $true }
+    @{ name = 'b-launch-reject-maven-success'; mode = 'orphan'; code = 0; shard = 'B'; rejection = 'launcher_environment'; launch = @{ MAVEN_DEBUG_OPTS = "-Dtest=$secret" }; fallback = $true }
     @{ name = 'b-mavenrc-pre-already-skipped'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'correlated'; named = 1; kinds = 'failure'; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.cmd'; launch = @{ MAVEN_SKIP_RC = '1' } }
     @{ name = 'b-roster-same-timestamps'; mode = 'summary-b-correlation-same-timestamps'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'checkout_mismatch'; named = 0; counts = 'failure_reports'; seen = 1; read = 1; failed = 1; errored = 0; completed = 1; last = 'RosterATest' }
-    @{ name = 'b-unverified-maven-options'; mode = 'summary-b-correlation-extra-options'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
+    @{ name = 'b-unverified-maven-options'; mode = 'summary-b-correlation-extra-options'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; rejection = 'project_configuration'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
     @{ name = 'b-a-roster-excluded'; mode = 'summary-b-correlation-roster'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'RosterATest' }
     @{ name = 'b-failure-kind-mismatch'; mode = 'summary-b-correlation-kind'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
     @{ name = 'b-failure-kind-partial'; mode = 'summary-b-correlation-partial'; code = 7; shard = 'B'; evidence = 'correlated'; named = 1; kinds = 'failure'; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
@@ -332,7 +342,7 @@ foreach ($case in @(
     @{ name = 'b-report-counts'; mode = 'summary-mixed'; code = 7; shard = 'B'; counts = 'failure_reports'; seen = 7; read = 3; failed = 3; errored = 3 }
     @{ name = 'b-empty-reports'; mode = 'summary-empty'; code = 7; shard = 'B'; counts = 'no_report_xml'; seen = 0; read = 0; failed = 0; errored = 0 }
     @{ name = 'b-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 16; read = 16; failed = 0; errored = 0; evidence = 'analysis_limited'; named = 0 }
-    @{ name = 'b-roster-unverified-at-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 16; read = 16; failed = 0; errored = 0; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; launch = @{ MAVEN_ARGS = '-ntp -Dtest=ExampleTest' }; fallback = $true }
+    @{ name = 'b-roster-unverified-at-report-limit'; mode = 'summary-counts-limit'; code = 7; shard = 'B'; counts = 'input_limit'; seen = 16; read = 16; failed = 0; errored = 0; evidence = 'roster_unavailable'; reason = 'launch_unverified'; rejection = 'maven_arguments'; named = 0; launch = @{ MAVEN_ARGS = '-ntp -Dtest=ExampleTest' }; fallback = $true }
     @{ name = 'b-report-delay'; mode = 'summary-missing'; code = 7; shard = 'B'; counts = 'time_limit'; seen = 0; read = 0; failed = 0; errored = 0; stage = 'summary'; slow = $true }
     @{ name = 'summary-boundaries'; mode = 'summary-boundaries'; code = 7; shard = 'A'; summary = 'failure_reports' }
     @{ name = 'summary-mixed'; mode = 'summary-mixed'; code = 7; shard = 'A'; summary = 'failure_reports' }
@@ -341,9 +351,9 @@ foreach ($case in @(
     @{ name = 'summary-output'; mode = 'summary-output'; code = 7; shard = 'A'; summary = 'failure_reports' }
     @{ name = 'summary-delay'; mode = 'summary-missing'; code = 7; shard = 'A'; summary = 'time_limit'; stage = 'summary'; slow = $true }
     @{ name = 'summary-deadline'; mode = 'timeout'; code = 124; shard = 'A' }
-    @{ name = 'success'; mode = 'success'; code = 0; shard = 'A' }
+    @{ name = 'success'; mode = 'success'; code = 0; shard = 'A'; launch = @{ MAVEN_DEBUG_OPTS = "-Dtest=$secret" } }
     @{ name = 'failure'; mode = 'failure'; code = 7; shard = 'B'; counts = 'reports_missing'; seen = 0; read = 0; failed = 0; errored = 0 }
-    @{ name = 'c-failure'; mode = 'failure'; code = 7; shard = 'C' }
+    @{ name = 'c-failure'; mode = 'failure'; code = 7; shard = 'C'; launch = @{ MAVEN_DEBUG_OPTS = "-Dtest=$secret" } }
     @{ name = 'volume'; mode = 'volume'; code = 0; shard = 'C' }
     @{ name = 'orphan'; mode = 'orphan'; code = 0; shard = 'B' }
     @{ name = 'timeout'; mode = 'timeout'; code = 124; shard = 'B'; counts = 'no_failed_test_observed'; seen = 1; read = 1; failed = 0; errored = 0 }
@@ -379,9 +389,13 @@ foreach ($case in @(
     $originalOutput = $env:GITHUB_OUTPUT
     $originalProfile = $env:USERPROFILE
     $originalLaunch = @{}
+    $jvmLock = $null
     try {
         $env:TEMP = $env:TMP = $fixtureTemp
-        $env:USERPROFILE = $fixtureProfile
+        $env:USERPROFILE = if ($case.profile) { $case.profile } else { $fixtureProfile }
+        if ($case.lockJvm) {
+            $jvmLock = [IO.File]::Open((Join-Path $root '.mvn/jvm.config'), 'Open', 'Read', 'None')
+        }
         foreach ($key in @('MAVEN_ARGS', 'MAVEN_DEBUG_OPTS', 'MAVEN_SKIP_RC')) {
             $originalLaunch[$key] = [Environment]::GetEnvironmentVariable($key)
             $value = if ($case.launch) { $case.launch[$key] }
@@ -410,6 +424,13 @@ foreach ($case in @(
         Require (!$console.Contains($secret) -and !$console.Contains('mvnw.cmd') -and
             !$console.Contains('-Djava.io.tmpdir=') -and !$console.Contains('REI_FIXTURE_SECRET')) "$name leaked credentials, arguments or the command"
         $records = @(Get-Content console.log | ConvertFrom-Json)
+        $launchRecords = @($records | Where-Object { $_.PSObject.Properties['mavenLaunchRejection'] })
+        if ($case.rejection) {
+            Require ($launchRecords.Count -eq 1 -and $launchRecords[0].phase -ceq 'starting' -and
+                $launchRecords[0].mavenLaunchRejection -ceq $case.rejection) "$name did not publish one fixed launch rejection on starting"
+        } else {
+            Require (!$launchRecords.Count) "$name published an unexpected launch rejection"
+        }
         $final = $records | Where-Object phase -CEQ 'finished' | Select-Object -Last 1
         $reports = @($records | Where-Object phase -CEQ 'surefire-report-counts')
         Require (!$final.surefireReportCounts) "$name changed the existing finished record schema"
@@ -596,6 +617,7 @@ foreach ($case in @(
             Require ($deadline.activeProcesses -gt 1 -and $null -eq $final.mavenExitCode) 'Deadline did not record the running tree'
         }
     } finally {
+        if ($jvmLock) { $jvmLock.Dispose() }
         $env:TEMP = $originalTemp
         $env:TMP = $originalTmp
         $env:GITHUB_OUTPUT = $originalOutput

@@ -24,6 +24,22 @@ Windows B の失敗時に付く Surefire XML の無名集計は、既存の終�
 
 標準の起動条件には `actions/setup-java` が設定する単独の `MAVEN_ARGS=-ntp` を含む。ほかの Maven 引数、`MAVEN_DEBUG_OPTS`、追加の Maven 設定、想定外の JVM 設定、有効なユーザープロファイルの `mavenrc` フックがある場合は、元の起動設定のまま匿名集計を続ける。 [setup-java の `-ntp` 設定](https://github.com/actions/setup-java/blob/v6/src/maven-args.ts#L11-L24) · [Maven 3.10.2 の Windows 起動処理](https://github.com/apache/maven/blob/maven-3.10.2/apache-maven/src/bin/mvn.cmd)
 
+Windows B の標準起動を確認できない場合、既存の `starting` レコードに最初に不成立になった段階を `mavenLaunchRejection` として一度記録する。標準起動を確認できた B と Windows A/C では、この項目を出さない。
+
+| 固定値 | 判定の段階 |
+| --- | --- |
+| `maven_arguments` | 継承した Maven 引数が未指定または単独の `-ntp` という条件を満たさなかった。 |
+| `launcher_environment` | Maven や JVM の起動を変え得る追加の環境設定を検知した。 |
+| `project_directory` | プロジェクトの Maven 設定場所が通常のディレクトリであることを確認できなかった。 |
+| `project_configuration` | 追加の Maven 設定ファイルまたは拡張設定を検知した。 |
+| `jvm_configuration` | プロジェクトの JVM 設定ファイルが想定した形式や制限を満たさなかった。 |
+| `rc_policy` | プロファイルの起動フックを無効化する設定が想定した形式を満たさなかった。 |
+| `user_profile` | ユーザープロファイルを通常の絶対ディレクトリとして確認できなかった。 |
+| `rc_hook` | 有効なユーザープロファイルの Maven フックを検知した。 |
+| `configuration_unavailable` | 設定の属性確認や読み取りで例外が発生した。 |
+
+この項目には設定値、ファイルのパス、例外本文を載せない。Maven が後で成功した場合も、起動時に記録済みの理由は残る。`mavenLaunchRejection` は診断の判定結果を示す。Maven の終了原因は別の証拠で確認する。
+
 Maven の失敗候補があり、`surefireTestFailures.status` が `roster_unavailable` の場合は、`rosterUnavailableReason` で名前付き診断を出せなかった段階を確認する。
 
 | 固定値 | 確認できた段階 |
