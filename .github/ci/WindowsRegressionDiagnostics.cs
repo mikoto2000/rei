@@ -7,6 +7,7 @@ using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
+using System.Threading.Tasks;
 
 public sealed class WindowsRegressionDiagnostics
 {
@@ -24,6 +25,7 @@ public sealed class WindowsRegressionDiagnostics
     private long droppedStdout, droppedStderr;
     private bool publishedArtifact;
     private DateTime startedUtc;
+    private SurefireFailureSummary.LaunchRoster launchRoster;
 
     public WindowsRegressionDiagnostics(string repository, string runId, string shard, int deadlineSeconds, string stepOutput)
     {
@@ -44,6 +46,15 @@ public sealed class WindowsRegressionDiagnostics
         StartBackground(() => ReadPipe(stderr, true));
         StartBackground(Collect);
     }
+
+    public string PrepareMavenSelection()
+    {
+        launchRoster = SurefireFailureSummary.LaunchRoster.Capture(repository, () => PreparePrivateDirectory($"rei-ci-selection-{runId}"));
+        return launchRoster?.Path;
+    }
+
+    // Keep the private file leased until the Maven job has been closed.
+    public Task ReleaseMavenSelection() => launchRoster == null ? null : Task.Run(launchRoster.Dispose);
 
     public void Post(string phase, long elapsedMs, long mavenMs, WindowsRegressionJob.Accounting? stats,
         uint? finalActiveProcesses, int? mavenExitCode, string cleanup, int? exitCode)
@@ -91,12 +102,12 @@ public sealed class WindowsRegressionDiagnostics
     {
         try
         {
-            var rawDirectory = Optional(PrepareRawDirectory);
+            var rawDirectory = Optional(() => PreparePrivateDirectory($"rei-ci-full-{runId}"));
             using var stdout = Optional(() => OpenLog(rawDirectory, "stdout.log"));
             using var stderr = Optional(() => OpenLog(rawDirectory, "stderr.log"));
             var progress = stdout == null ? null : Optional(() =>
                 new SurefireProgress(Path.Combine(rawDirectory, "stdout.log"), Path.Combine(repository, "src/test/java"),
-                    trackFailures: shard == "A"));
+                    trackFailures: shard is "A" or "B", checkDefaultTestName: shard == "B"));
             var artifactPath = Path.Combine(repository, artifact);
             Optional(() => Directory.CreateDirectory(Path.GetDirectoryName(artifactPath)));
             bool stdoutWritable = stdout != null;
@@ -125,7 +136,7 @@ public sealed class WindowsRegressionDiagnostics
                 if (final != null && Volatile.Read(ref readers) == 0 && chunks.Count == 0)
                 {
                     if (Report(artifactPath, final, progress) && shard == "B" && final.ExitCode is int code && code != 0)
-                        ReportCounts(artifactPath, final);
+                        ReportCounts(artifactPath, final, progress);
                     return;
                 }
                 if (written == 0)
@@ -142,7 +153,7 @@ public sealed class WindowsRegressionDiagnostics
         }
     }
 
-    private string PrepareRawDirectory()
+    private static string PreparePrivateDirectory(string name)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var user = identity.User;
@@ -161,7 +172,7 @@ public sealed class WindowsRegressionDiagnostics
                 InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
                 PropagationFlags.None, AccessControlType.Allow));
         }
-        var directory = new DirectoryInfo(Path.Combine(Path.GetTempPath(), $"rei-ci-full-{runId}"));
+        var directory = new DirectoryInfo(Path.Combine(Path.GetTempPath(), name));
         if (directory.Exists)
             throw new IOException("The raw log directory already exists.");
         FileSystemAclExtensions.Create(directory, acl);
@@ -248,20 +259,22 @@ public sealed class WindowsRegressionDiagnostics
         return WriteRecord(path, json);
     }
 
-    private void ReportCounts(string path, Snapshot sample)
+    private void ReportCounts(string path, Snapshot sample, SurefireProgress progress)
     {
         int remaining = (int)(ReportCountsWindowMilliseconds - Stopwatch.GetElapsedTime(sample.PostedAt).TotalMilliseconds);
         if (remaining <= 0)
             return;
         try
         {
-            var counts = SurefireFailureSummary.CollectReportCounts(repository, startedUtc, sample.Cleanup == "verified", remaining);
+            var evidence = SurefireFailureSummary.CollectReportEvidence(repository, startedUtc, sample.Cleanup == "verified",
+                progress, launchRoster, remaining);
             string json = JsonSerializer.Serialize(new
             {
                 timestampUtc = DateTimeOffset.UtcNow.ToString("o"),
                 shard,
                 phase = "surefire-report-counts",
-                surefireReportCounts = counts
+                surefireReportCounts = evidence.Counts,
+                surefireTestFailures = evidence.Failures
             }, SummaryJson);
             if (Stopwatch.GetElapsedTime(sample.PostedAt).TotalMilliseconds < ReportCountsWindowMilliseconds)
                 WriteRecord(path, json);

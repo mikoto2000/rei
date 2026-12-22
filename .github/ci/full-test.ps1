@@ -30,6 +30,53 @@ function Post-Diagnostic([string]$Phase) {
     } catch { }
 }
 
+function Test-StandardMavenLaunch {
+    param([Diagnostics.ProcessStartInfo]$Start)
+
+    $options = $Start.Environment
+    # setup-java adds -ntp. Accept that single logging option without interpreting an argument string.
+    if ($options['MAVEN_ARGS'] -and $options['MAVEN_ARGS'] -cne '-ntp') { return $false }
+    foreach ($key in 'MAVEN_OPTS', 'MAVEN_DEBUG_OPTS', 'JVM_CONFIG_MAVEN_OPTS', 'JAVA_TOOL_OPTIONS',
+        'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'MAVEN_BASEDIR', 'MAVEN_PROJECTBASEDIR', 'MAVEN_USER_HOME', 'MVNW_REPOURL') {
+        if ($options[$key]) { return $false }
+    }
+
+    try {
+        $mvn = Get-Item -LiteralPath (Join-Path $repository '.mvn') -Force -ErrorAction Stop
+        if (!$mvn.PSIsContainer -or ($mvn.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        foreach ($name in 'maven.config', 'extensions.xml') {
+            if (Test-Path -LiteralPath (Join-Path $mvn.FullName $name) -ErrorAction Stop) { return $false }
+        }
+
+        $jvm = Join-Path $mvn.FullName 'jvm.config'
+        if (Test-Path -LiteralPath $jvm -ErrorAction Stop) {
+            $config = Get-Item -LiteralPath $jvm -Force -ErrorAction Stop
+            if ($config.PSIsContainer -or ($config.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $config.Length -gt 4096) {
+                return $false
+            }
+            # Only the repository's compiler-module and runtime access flags are recognized.
+            $safeJvm = '\A(?:--add-(?:exports|opens) jdk\.compiler/com\.sun\.tools\.javac\.[a-z]+=' +
+                'ALL-UNNAMED|--enable-native-access=ALL-UNNAMED|--sun-misc-unsafe-memory-access=deny)\z'
+            foreach ($line in Get-Content -LiteralPath $config.FullName -ErrorAction Stop) {
+                if ($line -and $line -cnotmatch $safeJvm) { return $false }
+            }
+        }
+
+        # Maven 3.10.2 mvn.cmd can run profile-local .bat and .cmd hooks before or after Maven.
+        if ($options['MAVEN_SKIP_RC']) { return $options['MAVEN_SKIP_RC'] -cmatch '\A[A-Za-z0-9_-]+\z' }
+        $profilePath = $options['USERPROFILE']
+        if (!$profilePath -or ![IO.Path]::IsPathFullyQualified($profilePath)) { return $false }
+        $userProfile = Get-Item -LiteralPath $profilePath -Force -ErrorAction Stop
+        if (!$userProfile.PSIsContainer -or ($userProfile.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        foreach ($name in 'mavenrc_pre.bat', 'mavenrc_pre.cmd', 'mavenrc_post.bat', 'mavenrc_post.cmd') {
+            if (Test-Path -LiteralPath (Join-Path $userProfile.FullName $name) -ErrorAction Stop) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 try {
     Add-Type -Path (Join-Path $PSScriptRoot 'WindowsRegressionJob.cs'),
         (Join-Path $PSScriptRoot 'WindowsRegressionDiagnostics.cs'), (Join-Path $PSScriptRoot 'SurefireFailureSummary.cs')
@@ -37,6 +84,13 @@ try {
     $diagnostics = [WindowsRegressionDiagnostics]::new($repository, [Guid]::NewGuid().ToString('N'),
         $Shard, $TimeoutSeconds, $env:GITHUB_OUTPUT)
     $start = [Diagnostics.ProcessStartInfo]::new($env:ComSpec)
+    if ($Shard -eq 'B' -and (Test-StandardMavenLaunch $start)) {
+        $snapshot = $diagnostics.PrepareMavenSelection()
+        if ($snapshot) {
+            $start.Environment['REI_CI_SHARD_B_EXCLUSIONS'] = $snapshot
+            $selection = ' "-Dsurefire.excludes=**/*$*" "-Dsurefire.excludesFile=%REI_CI_SHARD_B_EXCLUSIONS%"'
+        }
+    }
     # cmd reads one line before launching the wrapper, so no child can start before job assignment.
     $start.Arguments = '/d /v:off /s /c "set /p REI_CI_START=&& .\mvnw.cmd -B -Pfull "-Djava.io.tmpdir=%TEMP%"' +
         $selection + ' test"'
@@ -114,11 +168,18 @@ try {
     }
     $assigned = $false
     if ($result -eq 0 -and $cleanup -eq 'incomplete') { $result = 125 }
+    $flush = [Diagnostics.Stopwatch]::StartNew()
+    $selectionCleanup = if ($null -ne $diagnostics) { $diagnostics.ReleaseMavenSelection() }
     Post-Diagnostic 'finished'
     try {
         # Give healthy sinks a short flush window only after the job has been closed.
         if ($null -ne $process -and (!$captureStarted -or $diagnostics.WaitForFinalRecord(1000))) {
             $process.Dispose()
+        }
+    } catch { }
+    try {
+        if ($null -ne $selectionCleanup) {
+            [void]$selectionCleanup.Wait([int][Math]::Max(0, (1000 - $flush.ElapsedMilliseconds)))
         }
     } catch { }
 }

@@ -20,6 +20,12 @@
 
 Windows B の失敗時に付く Surefire XML の無名集計は、既存の終了レコードを保存した後、`phase` が `surefire-report-counts` の別レコードに記録する。終了コードとプロセス回収の結果は `phase` が `finished` のレコードで確認する。無名集計が省略された場合、XML の有無や件数は未確認と扱う。
 
+同じレコードの `surefireTestFailures` には、Maven の失敗完了行と新しい XML の両方で一致したクラス名と種別 (`failure` / `error`) の組だけを載せる。Windows B の通常の起動では、検証した `java-shard-a.txt` の内容を専用の一時ファイルに複製し、Maven にそのパスを指定する。回収までファイルへの書き込みと置換を防ぎ、診断にもその除外内容を使う。終了後に元の一覧の内容が異なる場合、一覧を取得・検証できない場合、または追加の Maven 起動設定を検知して従来の引数を使った場合は、`roster_unavailable` として XML の件数だけを記録する。
+
+標準の起動条件には `actions/setup-java` が設定する単独の `MAVEN_ARGS=-ntp` を含む。ほかの Maven 引数、`MAVEN_DEBUG_OPTS`、追加の Maven 設定、想定外の JVM 設定、有効なユーザープロファイルの `mavenrc` フックがある場合は、元の起動設定のまま匿名集計を続ける。 [setup-java の `-ntp` 設定](https://github.com/actions/setup-java/blob/v6/src/maven-args.ts#L11-L24) · [Maven 3.10.2 の Windows 起動処理](https://github.com/apache/maven/blob/maven-3.10.2/apache-maven/src/bin/mvn.cmd)
+
+対応する XML を優先して確認し、最大 8 組を記録する。一つのクラスで両種別が一致すれば両方を記録し、一方だけ一致した場合は一致した種別だけを記録する。`status` で証拠の不足と走査上限を区別し、走査状態と `entriesLimited` で打ち切りの有無を確認する。出力が示すのは照合できた範囲であり、Maven の失敗原因や実行時の全テスト集合の確定には追加の証拠が必要となる。
+
 標準出力と標準エラーはパイプから読み、Windows の一時ディレクトリに実行ごとの `rei-ci-full-<実行ID>` を作って保存する。ディレクトリの作成時に DACL の継承を遮断し、実行者・組み込み Administrators・SYSTEM だけにアクセスを許可する。生ログはその権限を継承する。保存先を開けない場合や保存キューが満杯の場合はパイプを読み進め、保存できない分を破棄する。欠落は `droppedRawStdoutBytes` と `droppedRawStderrBytes` に記録する。CI ログと専用 artifact に含めるのは、引数、環境変数、テスト出力本文を除いた許可項目だけ。 [DACL を指定するディレクトリ作成 API](https://learn.microsoft.com/en-us/dotnet/api/system.io.filesystemaclextensions.create)
 
 Surefire の出力は 1 回につき最大 256 KiB を読み、クラス名はチェックアウトの Java テストソースと照合する。入れ子のクラス名は外側のソースクラスに揃える。追跡が追いつかない場合は直近の範囲を読み、`skippedStdoutBytes` と `skippedLongLines` を記録する。正確なテスト集合と結果は成功時の XML で確認する。
