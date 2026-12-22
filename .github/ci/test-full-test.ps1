@@ -17,6 +17,10 @@ $secret = $env:REI_FIXTURE_SECRET
 [Console]::Error.WriteLine("Credentials are synthetic: $secret")
 [Console]::WriteLine("[INFO] Running dev.fixture.$secret")
 $mavenArguments = [Environment]::GetCommandLineArgs() | Select-Object -Skip 4
+if ($mode -like 'summary-b-correlation-launch-*') {
+    [pscustomobject]@{MavenArgs = $env:MAVEN_ARGS; DebugOptions = $env:MAVEN_DEBUG_OPTS; SkipRc = $env:MAVEN_SKIP_RC} |
+        ConvertTo-Json -Compress | Set-Content -LiteralPath launch-env.json
+}
 $excluded = @($mavenArguments | Where-Object { $_.StartsWith('-Dsurefire.excludesFile=') })
 $snapshot = if ($excluded.Count -eq 1) { $excluded[0].Substring('-Dsurefire.excludesFile='.Length) }
 if ($snapshot -and [IO.Path]::IsPathFullyQualified($snapshot)) {
@@ -209,9 +213,16 @@ function New-Fixture([string]$Name, [string]$Mode) {
     if ($Mode -in 'summary-b-correlation-roster', 'summary-b-correlation-same-timestamps') { $allowed += 'dev/fixture/RosterATest.java' }
     if ($Mode -eq 'summary-b-correlation-malformed') { $allowed += 'dev/fixture/*Test.java' }
     if ($Mode -ne 'summary-b-correlation-missing') { Set-Content (Join-Path $ci 'java-shard-a.txt') $allowed }
+    $mvn = New-Item -ItemType Directory -Path (Join-Path $root '.mvn')
     if ($Mode -eq 'summary-b-correlation-extra-options') {
-        $mvn = New-Item -ItemType Directory -Path (Join-Path $root '.mvn')
         Set-Content (Join-Path $mvn 'maven.config') '-Dtest=ZedTest'
+    }
+    if ($Mode -eq 'summary-b-correlation-launch-ntp') {
+        Set-Content (Join-Path $mvn 'jvm.config') @('--add-opens jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED',
+            '--sun-misc-unsafe-memory-access=deny', '--enable-native-access=ALL-UNNAMED')
+    }
+    if ($Mode -eq 'summary-b-correlation-launch-jvm') {
+        Set-Content (Join-Path $mvn 'jvm.config') '-Dtest=ZedTest'
     }
     Set-Content (Join-Path $root 'mvnw.cmd') $wrapper -Encoding ascii
     Set-Content (Join-Path $root 'fixture.ps1') $fixture
@@ -290,6 +301,13 @@ function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
 }
 
 foreach ($case in @(
+    @{ name = 'b-setup-java-ntp'; mode = 'summary-b-correlation-launch-ntp'; code = 7; shard = 'B'; evidence = 'correlated'; named = 1; kinds = 'failure'; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_ARGS = '-ntp' } }
+    @{ name = 'b-debug-options'; mode = 'summary-b-correlation-launch-debug'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_DEBUG_OPTS = '-Dtest=ZedTest' }; fallback = $true }
+    @{ name = 'b-mavenrc-pre-cmd'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.cmd'; fallback = $true }
+    @{ name = 'b-mavenrc-pre-bat'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.bat'; fallback = $true }
+    @{ name = 'b-ntp-plus-test-selector'; mode = 'summary-b-correlation-launch-args'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; launch = @{ MAVEN_ARGS = '-ntp -Dtest=ZedTest' }; fallback = $true }
+    @{ name = 'b-unverified-jvm-config'; mode = 'summary-b-correlation-launch-jvm'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; fallback = $true }
+    @{ name = 'b-mavenrc-pre-already-skipped'; mode = 'summary-b-correlation-launch-rc'; code = 7; shard = 'B'; evidence = 'correlated'; named = 1; kinds = 'failure'; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest'; rc = 'mavenrc_pre.cmd'; launch = @{ MAVEN_SKIP_RC = '1' } }
     @{ name = 'b-roster-same-timestamps'; mode = 'summary-b-correlation-same-timestamps'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; counts = 'failure_reports'; seen = 1; read = 1; failed = 1; errored = 0; completed = 1; last = 'RosterATest' }
     @{ name = 'b-unverified-maven-options'; mode = 'summary-b-correlation-extra-options'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'ZedTest' }
     @{ name = 'b-a-roster-excluded'; mode = 'summary-b-correlation-roster'; code = 7; shard = 'B'; evidence = 'no_correlated_evidence'; named = 0; countsStatus = 'failure_reports'; completed = 1; last = 'RosterATest' }
@@ -344,12 +362,22 @@ foreach ($case in @(
         Add-FixtureFault @{ stage = 'final-read'; delayMs = 650; marker = 'progress-hit.txt' } $root
     }
     $fixtureTemp = (New-Item -ItemType Directory -Path (Join-Path $root "tmp $secret")).FullName
+    $fixtureProfile = (New-Item -ItemType Directory -Path (Join-Path $root 'fixture profile')).FullName
+    if ($case.rc) { Set-Content -LiteralPath (Join-Path $fixtureProfile $case.rc) '@set MAVEN_ARGS=-Dtest=ZedTest' }
     Push-Location $root
     $originalTemp = $env:TEMP
     $originalTmp = $env:TMP
     $originalOutput = $env:GITHUB_OUTPUT
+    $originalProfile = $env:USERPROFILE
+    $originalLaunch = @{}
     try {
         $env:TEMP = $env:TMP = $fixtureTemp
+        $env:USERPROFILE = $fixtureProfile
+        foreach ($key in @('MAVEN_ARGS', 'MAVEN_DEBUG_OPTS', 'MAVEN_SKIP_RC')) {
+            $originalLaunch[$key] = [Environment]::GetEnvironmentVariable($key)
+            $value = if ($case.launch) { $case.launch[$key] }
+            [Environment]::SetEnvironmentVariable($key, $value)
+        }
         $env:GITHUB_OUTPUT = Join-Path $root 'step-output.txt'
         [IO.File]::WriteAllText($env:GITHUB_OUTPUT, '')
         $timeout = if ($mode -eq 'timeout') { 5 } else { 12 }
@@ -404,6 +432,13 @@ foreach ($case in @(
             if ($case.kinds) {
                 Require ((($named.entries.kind | Sort-Object) -join ',') -ceq $case.kinds -and
                     $named.entries[0].testClass -ceq 'dev.fixture.ZedTest') "$name did not retain only the matching class and kind"
+            }
+            if ($mode -like 'summary-b-correlation-launch-*') {
+                $actual = Get-Content -LiteralPath launch-env.json | ConvertFrom-Json
+                $expected = if ($case.launch) { $case.launch } else { @{} }
+                Require ([string]$actual.MavenArgs -ceq [string]$expected.MAVEN_ARGS -and
+                    [string]$actual.DebugOptions -ceq [string]$expected.MAVEN_DEBUG_OPTS -and
+                    [string]$actual.SkipRc -ceq [string]$expected.MAVEN_SKIP_RC) "$name changed the Maven launch environment"
             }
         }
         if ($case.compound) {
@@ -524,7 +559,7 @@ foreach ($case in @(
             'B' {
                 $selection = @($arguments | Where-Object { $_.StartsWith('-Dsurefire.excludesFile=') })
                 Require ($selection.Count -eq 1 -and '-Dsurefire.excludes=**/*$*' -in $arguments) 'Shard B arguments changed'
-                if ($mode -in 'summary-b-correlation-missing', 'summary-b-correlation-malformed', 'summary-b-correlation-extra-options') {
+                if ($case.fallback -or $mode -in 'summary-b-correlation-missing', 'summary-b-correlation-malformed', 'summary-b-correlation-extra-options') {
                     Require ($selection[0] -ceq '-Dsurefire.excludesFile=.github/ci/java-shard-a.txt' -and !(Test-Path selection.txt)) "$name did not use the original argument when selection could not be verified"
                 } else {
                     $snapshot = Get-Content -LiteralPath selection.txt
@@ -547,6 +582,8 @@ foreach ($case in @(
         $env:TEMP = $originalTemp
         $env:TMP = $originalTmp
         $env:GITHUB_OUTPUT = $originalOutput
+        $env:USERPROFILE = $originalProfile
+        foreach ($key in $originalLaunch.Keys) { [Environment]::SetEnvironmentVariable($key, $originalLaunch[$key]) }
         Pop-Location
     }
     Write-Output ("{0} PASS, exit {1}, {2:N2}s" -f $name, $observedExit, $watch.Elapsed.TotalSeconds)
@@ -554,6 +591,7 @@ foreach ($case in @(
 
 $parallelRoot = New-Fixture 'parallel' 'parallel'
 $parallelTemp = (New-Item -ItemType Directory -Path (Join-Path $parallelRoot 'tmp')).FullName
+$parallelProfile = (New-Item -ItemType Directory -Path (Join-Path $parallelRoot 'fixture profile')).FullName
 $children = @{}
 try {
     foreach ($id in 'first', 'second') {
@@ -568,6 +606,7 @@ try {
         }
         $start.Environment['TEMP'] = $parallelTemp
         $start.Environment['TMP'] = $parallelTemp
+        $start.Environment['USERPROFILE'] = $parallelProfile
         $start.Environment['GITHUB_OUTPUT'] = Join-Path $parallelRoot "$id.output"
         $start.Environment['REI_FIXTURE_RUN'] = $id
         $children[$id] = [Diagnostics.Process]::Start($start)
