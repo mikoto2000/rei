@@ -2,7 +2,7 @@ name: Issue 732 Windows B direct comparison
 
 on:
   push:
-    branches: [codex/issue-732-windows-b-direct-once]
+    branches: [codex/issue-732-windows-b-direct-java-fix]
 
 permissions:
   contents: read
@@ -34,7 +34,6 @@ jobs:
         shell: pwsh
         env:
           SETUP_JAVA_VERSION: ${{ steps.java.outputs.version }}
-          SETUP_JAVA_DISTRIBUTION: ${{ steps.java.outputs.distribution }}
         run: |
           $ErrorActionPreference = 'Stop'
           $reason = 'runner_mismatch'
@@ -49,8 +48,7 @@ jobs:
                 $tree -cne '8246cfa52d018af0309f39e21951aa091b9e2708' -or $dirty) { throw 'preflight' }
 
             $reason = 'java_mismatch'
-            if ($env:SETUP_JAVA_DISTRIBUTION -cne 'temurin' -or
-                $env:SETUP_JAVA_VERSION -cne '25.0.5+100000002.0') { throw 'preflight' }
+            if ($env:SETUP_JAVA_VERSION -cne '25.0.5+100000002.0') { throw 'preflight' }
             $release = Get-Content -LiteralPath (Join-Path $env:JAVA_HOME 'release')
             if ('IMPLEMENTOR="Eclipse Adoptium"' -cnotin $release -or 'JAVA_VERSION="25.0.5"' -cnotin $release -or
                 'OS_ARCH="x86_64"' -cnotin $release) { throw 'preflight' }
