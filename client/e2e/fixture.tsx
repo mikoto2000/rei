@@ -142,6 +142,7 @@ let goalStatus =
     ? "RUNNING"
     : "READY";
 let goalCurrentRun = goalStatus === "RUNNING" ? "old-goal-run" : "";
+let goalGeneration = goalCurrentRun ? 1 : 0;
 let scheduleStatus =
   new URLSearchParams(location.search).get("schedule") === "uncertain"
     ? "RUNNING"
@@ -402,6 +403,9 @@ const call = (async (
       expectedVersion?: number;
       answer?: string;
       expectedRunId?: string;
+      expectedGeneration?: number;
+      generation?: number;
+      runId?: string | null;
       acknowledgeUncertainSideEffects?: boolean;
     };
     if (
@@ -459,6 +463,7 @@ const call = (async (
         "goalVerify",
         "goalRun",
         "goalCancel",
+        "goalCancelAt",
         "goalReconcile",
       ].includes(op.operation)
     ) {
@@ -467,12 +472,23 @@ const call = (async (
       if (op.operation === "goalRun") {
         goalStatus = "RUNNING";
         goalCurrentRun = "goal-run";
+        goalGeneration++;
       }
-      if (op.operation === "goalCancel") goalStatus = "CANCELLED";
+      if (op.operation === "goalCancel" || op.operation === "goalCancelAt") {
+        if (
+          op.operation === "goalCancelAt" &&
+          (op.generation !== goalGeneration ||
+            op.runId !==
+              (goalStatus === "RUNNING" ? goalCurrentRun || null : null))
+        )
+          throw "ResourceConflict";
+        goalStatus = "CANCELLED";
+      }
       if (op.operation === "goalVerify") goalStatus = "COMPLETED";
       if (op.operation === "goalReconcile") {
         if (
-          op.expectedRunId !== goalCurrentRun ||
+          op.expectedGeneration !== goalGeneration ||
+          op.expectedRunId !== (goalCurrentRun || "none") ||
           !op.acknowledgeUncertainSideEffects
         )
           throw "ResourceConflict";
@@ -483,6 +499,8 @@ const call = (async (
         ["Session", "session"],
         ["Status", goalStatus],
         ["Run", goalCurrentRun],
+        ["Stop generation", String(goalGeneration)],
+        ["Stop Run", goalStatus === "RUNNING" ? goalCurrentRun : ""],
         ["Runs", "1 / 3"],
         ["LLM calls", "2 / 20"],
         ["Criteria", "out.txt must match saved SHA-256"],

@@ -465,6 +465,8 @@ impl HttpReiClient {
             | WorkspaceOperation::GoalVerify { .. }
             | WorkspaceOperation::GoalRun { .. }
             | WorkspaceOperation::GoalCancel { .. }
+            | WorkspaceOperation::GoalCancelAt { .. }
+            | WorkspaceOperation::GoalStopStatus { .. }
             | WorkspaceOperation::GoalReconcile { .. }) => self.goal_operation(op).await,
             op @ (WorkspaceOperation::Dependencies { .. }
             | WorkspaceOperation::DependencyAnswer { .. }) => self.dependency_operation(op).await,

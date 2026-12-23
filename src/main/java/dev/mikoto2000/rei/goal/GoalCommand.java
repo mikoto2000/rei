@@ -2,6 +2,7 @@ package dev.mikoto2000.rei.goal;
 
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.project.ProjectService;
+import dev.mikoto2000.rei.goalstop.GoalStop;
 import dev.mikoto2000.rei.output.CommandOutput;
 import java.util.UUID;
 import java.util.function.BiFunction;
@@ -24,8 +25,7 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
   private final BiFunction<String, String, GoalStageService.Progress> readStages;
   private final BiFunction<String, String, GoalLoopService.Inspection> verifyGoal;
   private final BiFunction<String, String, GoalRepository.Goal> runGoal;
-  private final BiFunction<String, String, GoalRepository.Goal> cancelGoal;
-  private final BiFunction<GoalKey, String, GoalRepository.Goal> reconcileGoal;
+  private final GoalLoopService loop;
 
   private record GoalKey(String project, String id) {}
 
@@ -101,7 +101,7 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
       arity = "0..1",
       defaultValue = "list",
       paramLabel =
-          "list|create|show|progress|run|verify|cancel|history|reconcile|completion|wait|wait-activate|wait-resume|wait-cancel",
+          "list|create|show|progress|run|verify|cancel|stop-target|stop-status|history|reconcile|completion|wait|wait-activate|wait-resume|wait-cancel",
       completionCandidates = ActionCandidates.class)
   String action;
 
@@ -152,6 +152,12 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
   @Option(names = "--run-id", description = "結果が不明な実行の ID（実行を試みていない場合は none）")
   String expectedRunId;
 
+  @Option(names = "--stop-request-id")
+  UUID stopRequestId;
+
+  @Option(names = "--stop-generation")
+  Long stopGeneration;
+
   /** acknowledge不確実な。 */
   @Option(
       names = "--acknowledge-uncertain-side-effects",
@@ -176,14 +182,16 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
 
   /** 指定された値や利用先を使って、GoalCommandを初期化する。 */
   @org.springframework.beans.factory.annotation.Autowired
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "Shell and HTTP use the same injected Goal service.")
   public GoalCommand(GoalRepository goals, GoalLoopService loop, ProjectService projects) {
     this.goals = goals;
     this.readProgress = (project, id) -> loop.progress(project, id);
     this.readStages = (project, id) -> loop.stageProgress(project, id);
     this.verifyGoal = (project, id) -> loop.verify(project, id);
     this.runGoal = (project, id) -> loop.run(project, id);
-    this.cancelGoal = (project, id) -> loop.cancel(project, id);
-    this.reconcileGoal = (key, run) -> loop.reconcile(key.project(), key.id(), run);
+    this.loop = loop;
     this.defineStagePlan =
         (key, plan) -> loop.defineStages(key.project(), key.id(), plan.version(), plan.plan());
     this.attachStageProof =
@@ -302,14 +310,39 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
             case "run" -> runGoal.apply(project.id(), requiredValue());
             case "verify" -> verifyGoal.apply(project.id(), requiredValue());
             case "reconcile" -> {
-              if (!acknowledgeUncertain || expectedRunId == null || expectedRunId.isBlank())
+              if (!acknowledgeUncertain
+                  || expectedRunId == null
+                  || expectedRunId.isBlank()
+                  || stopGeneration == null
+                  || stopGeneration < 0)
                 throw new IllegalArgumentException(
-                    "Reconcile requires --run-id and --acknowledge-uncertain-side-effects; inspect current effects before resuming");
-              yield reconcileGoal.apply(
-                  new GoalKey(project.id(), requiredValue()),
-                  expectedRunId.equals("none") ? null : expectedRunId);
+                    "Inspect effects and supply --stop-generation, --run-id and --acknowledge-uncertain-side-effects");
+              yield loop.reconcile(
+                  project.id(),
+                  requiredValue(),
+                  new GoalStop.Target(
+                      stopGeneration, "none".equals(expectedRunId) ? null : expectedRunId));
             }
-            case "cancel" -> cancelGoal.apply(project.id(), requiredValue());
+            case "cancel" -> {
+              if ((stopRequestId == null) != (stopGeneration == null)
+                  || (stopGeneration != null && stopGeneration < 0))
+                throw new IllegalArgumentException(
+                    "Specify both --stop-request-id and --stop-generation");
+              yield loop.requestStop(
+                  project.id(),
+                  requiredValue(),
+                  stopRequestId == null ? UUID.randomUUID() : stopRequestId,
+                  stopGeneration == null
+                      ? null
+                      : new GoalStop.Target(
+                          stopGeneration, "none".equals(expectedRunId) ? null : expectedRunId));
+            }
+            case "stop-target" -> goals.stopTarget(project.id(), requiredValue());
+            case "stop-status" -> {
+              if (stopRequestId == null)
+                throw new IllegalArgumentException("--stop-request-id required");
+              yield loop.stopStatus(project.id(), requiredValue(), stopRequestId);
+            }
             case "completion" -> {
               var goal = goals.get(project.id(), requiredValue());
               var owner =
@@ -354,7 +387,7 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
             }
             default ->
                 throw new IllegalArgumentException(
-                    "Use /goal list|create|show|progress|run|verify|cancel|history|reconcile|completion|wait|wait-activate|wait-resume|wait-cancel");
+                    "Use /goal list|create|show|progress|run|verify|cancel|stop-target|stop-status|history|reconcile|completion|wait|wait-activate|wait-resume|wait-cancel");
           };
       writer.println(dev.mikoto2000.rei.event.CredentialRedactor.redact(String.valueOf(result)));
       return 0;
@@ -397,6 +430,8 @@ public class GoalCommand implements java.util.concurrent.Callable<Integer> {
           "run",
           "verify",
           "cancel",
+          "stop-target",
+          "stop-status",
           "history",
           "reconcile",
           "completion",

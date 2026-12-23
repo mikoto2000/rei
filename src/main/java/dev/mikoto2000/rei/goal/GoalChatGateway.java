@@ -70,6 +70,7 @@ public class GoalChatGateway
       enqueue;
 
   private final java.util.function.BiPredicate<String, String> queuedOrActive;
+  private final java.util.function.BiPredicate<String, String> cancellationFinished;
   private final java.util.function.Predicate<String> cancelQueued;
 
   /** チャット。 */
@@ -149,6 +150,7 @@ public class GoalChatGateway
     this.enqueue =
         owner -> (execution, lifecycle) -> router.submitOperation(owner, execution, lifecycle);
     this.queuedOrActive = (project, id) -> router.containsRun(project, id);
+    this.cancellationFinished = (project, run) -> cancellation.finishedInProject(project, run);
     this.cancelQueued = id -> router.cancelQueued(id);
     this.executeChat =
         (owner, call) -> {
@@ -411,17 +413,51 @@ public class GoalChatGateway
   @Override
   public void cancel(GoalRepository.Goal goal) {
     if (goal.currentRunId() == null) return;
+    cancel(goal, goal.currentRunId());
+  }
+
+  @Override
+  public void cancel(GoalRepository.Goal goal, String run) {
+    requestRunStop(goal, run);
+  }
+
+  @Override
+  public boolean requestRunStop(GoalRepository.Goal goal, String run) {
+    stopRunState(goal.projectId(), goal.sessionId(), run);
     if (runLifecycle != null)
       try {
-        runLifecycle.cancel(goal.currentRunId());
-        return;
+        runLifecycle.cancel(run);
+        return stopReady(goal, run);
       } catch (dev.mikoto2000.rei.application.run.RunNotFoundException missing) {
         /* Restored/expired Run has no live registry entry. */
       }
-    if (cancelQueued.test(goal.currentRunId())) {
-      forgetPendingCancellation.accept(goal.currentRunId());
-      // Queued operations never enter ChatExecutionService; the durable Goal is already CANCELLED.
-    } else cancelRegisteredRun.accept(goal.currentRunId());
+    if (cancelQueued.test(run)) {
+      forgetPendingCancellation.accept(run);
+      return true;
+    }
+    cancelRegisteredRun.accept(run);
+    return stopReady(goal, run);
+  }
+
+  @Override
+  public String stopRunState(String project, String session, String run) {
+    if (findRun == null) return cancellationFinished.test(project, run) ? "FINISHED" : "UNKNOWN";
+    try {
+      var state = findRun.apply(run);
+      if (!project.equals(state.context().projectId())
+          || !session.equals(state.context().conversationId()))
+        throw new IllegalArgumentException("Goal Run owner mismatch");
+      return state.status().name();
+    } catch (dev.mikoto2000.rei.application.run.RunNotFoundException absent) {
+      return "UNKNOWN";
+    }
+  }
+
+  @Override
+  public boolean stopReady(GoalRepository.Goal goal, String run) {
+    return !queuedOrActive.test(goal.projectId(), run)
+        && java.util.Set.of("CANCELLED", "FAILED", "COMPLETED", "FINISHED")
+            .contains(stopRunState(goal.projectId(), goal.sessionId(), run));
   }
 
   @org.springframework.beans.factory.annotation.Value(

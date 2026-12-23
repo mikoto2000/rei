@@ -459,6 +459,12 @@ public class CommandCancellationService implements RunCancellationStatus {
     }
   }
 
+  /** Observation for Shell callers without a Run registry. */
+  public synchronized boolean finishedInProject(String project, String runId) {
+    var state = finished.get(runId);
+    return state != null && project.equals(state.projectId);
+  }
+
   public List<Diagnostic> projectDiagnostics(String projectId) {
     validateProject(projectId);
     return runs.values().stream()

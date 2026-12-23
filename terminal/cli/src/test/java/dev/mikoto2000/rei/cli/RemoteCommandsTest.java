@@ -1059,6 +1059,38 @@ class RemoteCommandsTest {
                 null));
   }
 
+  @Test
+  void goalReconcileRequiresAndForwardsTheObservedGeneration() {
+    assertThrows(IllegalArgumentException.class, () -> RemoteCommands.route(
+        List.of("/goal", "reconcile", "goal", "--run-id", "old", "--acknowledge-uncertain-side-effects"),
+        "project", "session"));
+    var request = RemoteCommands.route(
+        List.of("/goal", "reconcile", "goal", "--run-id", "old", "--stop-generation", "2",
+            "--acknowledge-uncertain-side-effects"),
+        "project", "session");
+    assertEquals("/api/v1/projects/project/goals/goal/reconcile", request.path());
+    assertEquals(
+        Map.of("expectedRunId", "old", "expectedGeneration", 2L, "acknowledgeUncertainSideEffects", true),
+        request.body());
+  }
+
+  @Test
+  void goalStopReplayCarriesOriginalGenerationAndStatusIsReadOnly() {
+    String requestId = "bbfb4f37-cd5f-4dc7-8440-58163e869e7a";
+    var cancel =
+        RemoteCommands.route(
+            List.of("/goal", "cancel", "goal", "--stop-request-id", requestId,
+                "--stop-generation", "4", "--run-id", "none"),
+            "project", "session");
+    assertEquals("POST", cancel.method());
+    assertEquals("/api/v1/projects/project/goals/goal/cancel", cancel.path());
+    assertEquals(Map.of("requestId", requestId, "generation", 4L), cancel.body());
+    var status = RemoteCommands.route(
+        List.of("/goal", "stop-status", "goal", "--stop-request-id", requestId), "project", "session");
+    assertEquals("GET", status.method());
+    assertEquals("/api/v1/projects/project/goals/goal/stops/" + requestId, status.path());
+  }
+
   /** 目標完了について、JSON変換対象データを送信することを確認する。 */
   @Test
   void goalCompletionSendsJsonObjectAndRequiresExactlyOneDefinitionOrProof() {
@@ -1111,26 +1143,21 @@ class RemoteCommandsTest {
     assertEquals(
         Map.of("approved", false),
         RemoteCommands.route(List.of("/approval", "deny", "request"), "project", "session").body());
-    for (String command : List.of("/goal", "/timer")) {
-      var request =
-          RemoteCommands.route(
-              List.of(
-                  command,
-                  "reconcile",
-                  "item",
-                  "--run-id",
-                  "run",
-                  "--acknowledge-uncertain-side-effects"),
-              "project",
-              "session");
-      assertEquals(
-          Map.of("expectedRunId", "run", "acknowledgeUncertainSideEffects", true), request.body());
-      assertThrows(
-          IllegalArgumentException.class,
-          () ->
-              RemoteCommands.route(
-                  List.of(command, "reconcile", "item", "--run-id", "run"), "project", "session"));
-    }
+    var request =
+        RemoteCommands.route(
+            List.of("/timer", "reconcile", "item", "--run-id", "run",
+                "--acknowledge-uncertain-side-effects"), "project", "session");
+    assertEquals(
+        Map.of("expectedRunId", "run", "acknowledgeUncertainSideEffects", true), request.body());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RemoteCommands.route(
+            List.of("/timer", "reconcile", "item", "--run-id", "run"), "project", "session"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RemoteCommands.route(
+            List.of("/goal", "reconcile", "item", "--run-id", "run", "--stop-generation", "2"),
+            "project", "session"));
   }
 
   /** 目標待機中について、観測形式のバージョンを利用することを確認する。 */

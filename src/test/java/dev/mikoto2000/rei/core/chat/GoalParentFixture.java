@@ -1,6 +1,7 @@
 package dev.mikoto2000.rei.core.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -19,6 +20,7 @@ import dev.mikoto2000.rei.goal.GoalChatGateway;
 import dev.mikoto2000.rei.goal.GoalEvents;
 import dev.mikoto2000.rei.goal.GoalLoopService;
 import dev.mikoto2000.rei.goal.GoalRepository;
+import dev.mikoto2000.rei.goalstop.GoalStop;
 import dev.mikoto2000.rei.llm.FixedLlmChatClientProvider;
 import dev.mikoto2000.rei.llm.FixedLlmModelProvider;
 import dev.mikoto2000.rei.llm.LlmProperties;
@@ -30,11 +32,13 @@ import dev.mikoto2000.rei.subagent.SubAgentTools;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -269,8 +273,12 @@ public final class GoalParentFixture {
             3,
             slots + (mode.equals("unmet") ? 3 : 2));
     try (var boot =
-        new ParentBoot(
-            db, checkpoints.parentOrigin(), Files.createDirectory(root.resolve("goal-proof")))) {
+            new ParentBoot(
+                db, checkpoints.parentOrigin(), Files.createDirectory(root.resolve("goal-proof")));
+        AutoCloseable closeLoop =
+            () ->
+                org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                    loop, "closeStopConfirmations")) {
       goals
           .delegations()
           .select(
@@ -288,11 +296,18 @@ public final class GoalParentFixture {
               || mode.equals("ok")
               || mode.equals("last")
               || mode.equals("groups");
-      if (mode.equals("stop")) received.set(() -> loop.cancel(owner.projectId(), goal.id()));
+      UUID stopRequest = mode.equals("stop") ? UUID.randomUUID() : null;
       loop.run(owner.projectId(), goal.id());
+      if (stopRequest != null) {
+        var target = goals.stopTarget(owner.projectId(), goal.id());
+        received.set(() -> requestStopOnReceipt(loop, goal, stopRequest, target));
+      }
       jobs.remove().run();
       // The new inspection is a separate CLI request, outside the cancelled worker.
-      if (mode.equals("stop")) Thread.interrupted();
+      if (stopRequest != null) {
+        Thread.interrupted();
+        awaitStopConfirmation(loop, goal, stopRequest);
+      }
       var finalGoal = goals.get(owner.projectId(), goal.id());
       var output = new java.io.StringWriter();
       var cli =
@@ -394,6 +409,23 @@ public final class GoalParentFixture {
               () -> reopenedGoals.claim(owner.projectId(), goal.id()))
           .isInstanceOf(RuntimeException.class);
     }
+  }
+
+  static void requestStopOnReceipt(
+      GoalLoopService loop, GoalRepository.Goal goal, UUID request, GoalStop.Target target) {
+    // This callback must return before the Run can finish.
+    var result = loop.requestStop(goal.projectId(), goal.id(), request, target);
+    assertThat(result.acceptance()).isEqualTo("ACCEPTED");
+    assertThat(result.requestId()).isEqualTo(request.toString());
+    assertThat(result.target()).isEqualTo(target);
+  }
+
+  static void awaitStopConfirmation(GoalLoopService loop, GoalRepository.Goal goal, UUID request) {
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(() ->
+            assertThat(loop.stopStatus(goal.projectId(), goal.id(), request).requestResult())
+                .isEqualTo("CANCELLED"));
   }
 
   private static int count(javax.sql.DataSource data, String table) {

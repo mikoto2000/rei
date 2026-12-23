@@ -269,7 +269,7 @@ public sealed class WindowsRegressionDiagnostics
         try
         {
             var evidence = SurefireFailureSummary.CollectReportEvidence(repository, startedUtc, sample.Cleanup == "verified",
-                progress, launchRoster, launchRosterReason, remaining);
+                progress, launchRoster, launchRosterReason, remaining, mavenFailed: sample.MavenExitCode is int code && code != 0);
             string json = JsonSerializer.Serialize(new
             {
                 timestampUtc = DateTimeOffset.UtcNow.ToString("o"),

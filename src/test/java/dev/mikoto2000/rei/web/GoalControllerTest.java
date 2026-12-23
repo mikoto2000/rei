@@ -14,12 +14,40 @@ import dev.mikoto2000.rei.goal.GoalCompletionGate;
 import dev.mikoto2000.rei.goal.GoalLoopService;
 import dev.mikoto2000.rei.goal.GoalRepository;
 import dev.mikoto2000.rei.goal.GoalWaitService;
+import dev.mikoto2000.rei.goalstop.GoalStop;
 import org.junit.jupiter.api.Test;
 
 /** 目標受付窓口の結果と状態の契約を検証するテスト。 */
 class GoalControllerTest {
   /** 検証に使う作業ルート。 */
   @org.junit.jupiter.api.io.TempDir java.nio.file.Path root;
+
+  @Test
+  void pendingStopUsesAcceptedResponseAndRequestStatusNeverSubmits() {
+    var loop = mock(GoalLoopService.class);
+    var api = new GoalController(mock(GoalRepository.class), loop);
+    var id = java.util.UUID.randomUUID();
+    var target = new GoalStop.Target(2, "run");
+    var accepted =
+        new GoalStop.Result(
+            id.toString(),
+            target,
+            "ACCEPTED",
+            "RUNNING",
+            null,
+            "RUNNING",
+            "UNKNOWN",
+            "run_stop_unconfirmed");
+    when(loop.requestStop("p", "goal", id, target)).thenReturn(accepted);
+    when(loop.stopStatus("p", "goal", id)).thenReturn(accepted);
+    var pending = api.requestStop("p", "goal", new GoalController.StopInput(id, 2L, "run"));
+    assertEquals(202, pending.getStatusCode().value());
+    assertEquals(accepted, pending.getBody().stop());
+    assertEquals(accepted, api.stopStatus("p", "goal", id));
+    verify(loop).requestStop("p", "goal", id, target);
+    verify(loop).stopStatus("p", "goal", id);
+    verifyNoMoreInteractions(loop);
+  }
 
   /** 登録済みプロジェクト検証済み会話を利用することを確認する。 */
   @Test
@@ -102,10 +130,13 @@ class GoalControllerTest {
     verifyNoInteractions(loop);
     assertThrows(
         IllegalArgumentException.class,
-        () -> api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", false)));
+        () -> api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", false, 1L)));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", true, null)));
     verifyNoInteractions(loop);
-    api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", true));
-    verify(loop).reconcile("p", "goal", "old");
+    api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", true, 1L));
+    verify(loop).reconcile("p", "goal", new GoalStop.Target(1, "old"));
     verifyNoMoreInteractions(loop);
   }
 
@@ -114,12 +145,12 @@ class GoalControllerTest {
   void activeRunConflictsAreSafeAndNeverAutomaticallyRetried() {
     var loop = mock(GoalLoopService.class);
     var api = new GoalController(mock(GoalRepository.class), loop);
-    when(loop.reconcile("p", "goal", "old"))
+    when(loop.reconcile("p", "goal", new GoalStop.Target(1, "old")))
         .thenThrow(new IllegalStateException("queued or executing"));
     assertThrows(
         dev.mikoto2000.rei.application.state.OperationConflictException.class,
-        () -> api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", true)));
-    verify(loop, times(1)).reconcile("p", "goal", "old");
+        () -> api.reconcile("p", "goal", new GoalController.ReconcileRequest("old", true, 1L)));
+    verify(loop, times(1)).reconcile("p", "goal", new GoalStop.Target(1, "old"));
     verifyNoMoreInteractions(loop);
   }
 

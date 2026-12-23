@@ -36,7 +36,9 @@ function Test-StandardMavenLaunch {
     $options = $Start.Environment
     # setup-java adds -ntp. Accept that single logging option without interpreting an argument string.
     if ($options['MAVEN_ARGS'] -and $options['MAVEN_ARGS'] -cne '-ntp') { return $false }
-    foreach ($key in 'MAVEN_OPTS', 'MAVEN_DEBUG_OPTS', 'JVM_CONFIG_MAVEN_OPTS', 'JAVA_TOOL_OPTIONS',
+    # The hosted Windows runner sets this single JVM heap option. Leave the inherited value intact.
+    if ($options['MAVEN_OPTS'] -and $options['MAVEN_OPTS'] -cne '-Xms256m') { return $false }
+    foreach ($key in 'MAVEN_DEBUG_OPTS', 'JVM_CONFIG_MAVEN_OPTS', 'JAVA_TOOL_OPTIONS',
         'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'MAVEN_BASEDIR', 'MAVEN_PROJECTBASEDIR', 'MAVEN_USER_HOME', 'MVNW_REPOURL') {
         if ($options[$key]) { return $false }
     }
