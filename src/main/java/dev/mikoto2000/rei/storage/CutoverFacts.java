@@ -219,16 +219,17 @@ record CutoverFacts(
     boolean review = table.equals(REVIEWS);
     final String prefix =
         "SELECT *, (trim(project)<>'' AND trim(root)<>'' AND trim(session)<>'' AND previous IS NULL AND ";
-    String query =
-        review
-            ? prefix
-                + "agent IN ('codex','claude') AND trim(run)<>'' AND status IN ('SUCCESS','SUCCESS_WITH_WARNINGS') AND completed>=created AND CASE WHEN json_valid(result) THEN json_extract(result,'$.reviewId')=id AND json_extract(result,'$.status')=status END) FROM external_reviews"
-            : prefix
-                + "provider IN ('codex','claude') AND trim(origin_run)<>'' AND trim(origin_message)<>'' AND version=1 AND length(hash)=64 AND policy='NOT_EVALUATED' AND status='NEEDS_CLARIFICATION' AND authorization IS NULL AND claim_owner IS NULL AND receipt IS NULL AND result IS NULL) FROM implementation_requests";
     long bytes = 0, rows = 0;
     boolean safe = true;
     try (var s = c.createStatement();
-        var r = s.executeQuery(query)) {
+        var r =
+            review
+                ? s.executeQuery(
+                    prefix
+                        + "agent IN ('codex','claude') AND trim(run)<>'' AND status IN ('SUCCESS','SUCCESS_WITH_WARNINGS') AND completed>=created AND CASE WHEN json_valid(result) THEN json_extract(result,'$.reviewId')=id AND json_extract(result,'$.status')=status END) FROM external_reviews")
+                : s.executeQuery(
+                    prefix
+                        + "provider IN ('codex','claude') AND trim(origin_run)<>'' AND trim(origin_message)<>'' AND version=1 AND length(hash)=64 AND policy='NOT_EVALUATED' AND status='NEEDS_CLARIFICATION' AND authorization IS NULL AND claim_owner IS NULL AND receipt IS NULL AND result IS NULL) FROM implementation_requests")) {
       int cols = r.getMetaData().getColumnCount();
       while (r.next()) {
         rows++;
@@ -249,29 +250,33 @@ record CutoverFacts(
     return safe;
   }
 
-  private static List<String> tables(Connection c) throws SQLException, IOException {
-    var names = new ArrayList<String>();
-    try (var s = c.createStatement();
-        var r = s.executeQuery("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")) {
-      while (r.next()) {
-        String name = r.getString(1);
-        require(name.matches("[a-zA-Z0-9_]+"), "identifier");
-        names.add(name);
-      }
+  /** SQLite parameters bind values only. Use identifiers from main.sqlite_schema exclusively. */
+  private record SchemaTable(String name) {
+    SchemaTable {
+      if (!name.matches("[a-zA-Z0-9_]+")) throw new IllegalArgumentException("identifier");
     }
-    return names;
+
+    String toSqlString() {
+      return "SELECT * FROM main.\"" + name + "\"";
+    }
   }
 
-  // JDBC parameters cannot bind identifiers. Restrict them to schema identifiers, then quote.
-  private static String allColumns(java.sql.Statement statement, String name) throws SQLException {
-    if (!name.matches("[a-zA-Z0-9_]+")) throw new SQLException("identifier");
-    return "SELECT * FROM " + statement.enquoteIdentifier(name, true);
+  private static List<SchemaTable> tables(Connection c) throws SQLException {
+    var names = new ArrayList<SchemaTable>();
+    try (var s = c.createStatement();
+        var r =
+            s.executeQuery(
+                "SELECT name FROM main.sqlite_schema WHERE type='table' ORDER BY name")) {
+      while (r.next()) names.add(new SchemaTable(r.getString(1)));
+    }
+    return names;
   }
 
   private static boolean referenced(Connection c, Set<String> ids)
       throws SQLException, IOException {
     if (ids.isEmpty()) return false;
-    for (String name : tables(c)) {
+    for (SchemaTable table : tables(c)) {
+      var name = table.name();
       try (var q =
           c.prepareStatement(
               "SELECT 1 FROM pragma_foreign_key_list(?) WHERE lower([table]) IN ('external_reviews','implementation_requests') LIMIT 1")) {
@@ -281,7 +286,7 @@ record CutoverFacts(
         }
       }
       try (var s = c.createStatement();
-          var r = s.executeQuery(allColumns(s, name))) {
+          var r = s.executeQuery(table.toSqlString())) {
         var meta = r.getMetaData();
         while (r.next()) {
           for (int k = 1; k <= meta.getColumnCount(); k++) {
@@ -307,14 +312,15 @@ record CutoverFacts(
       throws SQLException, IOException {
     var h = hash();
     var names = tables(c);
-    names.add("sqlite_schema");
-    for (String name : names) {
+    names.add(new SchemaTable("sqlite_schema"));
+    for (SchemaTable table : names) {
+      var name = table.name();
       if (name.equals(REVIEWS) && a.get("deleteReviews") > 0
           || name.equals(REQUESTS) && a.get("deleteRequests") > 0) continue;
       h.update((name.length() + ":" + name + ":").getBytes(StandardCharsets.UTF_8));
       var rows = new ArrayList<String>();
       try (var s = c.createStatement();
-          var r = s.executeQuery(allColumns(s, name))) {
+          var r = s.executeQuery(table.toSqlString())) {
         int n = r.getMetaData().getColumnCount();
         while (r.next()) {
           require(rows.size() < 500000, "size");
