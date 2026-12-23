@@ -12,7 +12,8 @@ public class DelegationLinux {
     for (String test : java.util.List.of(
         "storage.DirectCutoverTest",
         "subagent.SubAgentManualCommandTest",
-        "subagent.delegation.DelegationShellIntegrationTest#reloadPlanAndRunReachOnePinnedLocalRunnerFromTheShell",
+        "subagent.SubAgentCommandTest",
+        "web.SubAgentControllerTest",
         "subagent.inventory.InventoryTest",
         "fixedreview.ReviewReportTest",
         "implementation.SelectionTest",
