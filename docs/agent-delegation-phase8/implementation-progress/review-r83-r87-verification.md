@@ -138,7 +138,7 @@ Windows は `6d625a64bbb3ca974743fa50bac08f149ec27f7d` の Maven と Surefire XM
 
 - WSL2 Linux x64 は前回比 +50件。78 containers、706件、失敗・中断・Skip 0。JUnit 1,145.713秒。クラス ZIP の Windows と Linux 側 SHA-256 は `c96e4b9f368ce958c8ffe25ebf71b7113b3bcf16813fdaad9b4354e7b38871bd`。依存 jar、テスト用 Runtime とクラスを Linux 側の一時領域へ転送。[正式なセレクタ](../../../scripts/DelegationLinux.java)が管理 Local・Plan の各条件と新たな ScheduleWriterTest を含む。
 - 軽量 CLI は 218＋6件、22.902秒、失敗・エラー・Skip 0。Native 設定静的照合は main=292、test=16、commands=39、fields=86、records=15。Native バイナリのビルド・実行や実環境での能力は確認していない。
-- PR 側と main 側では [Java](../../../.github/workflows/java.yml) 4ジョブ、[Client](../../../.github/workflows/clients.yml) 3ジョブ、[静的解析](../../../.github/workflows/static-analysis.yml) 1ジョブを確認する。Windows A/B のプロセス上限は [1,200秒](../../../.github/ci/full-test.ps1) のまま。[Linux GLib](../../../.github/workflows/linux-glib.yml) は指定 vendor、Tauri の Cargo.toml、同 workflow の変更なし。[dependency-scan](../../../.github/workflows/dependency-scan.yml) は定期・手動のみ。実際の run URL・各結果は統合報告に記す。
+- PR 側と main 側では [Java](../../../.github/workflows/java.yml) 4ジョブ、[Client](../../../.github/workflows/clients.yml) 3ジョブ、[静的解析](../../../.github/workflows/static-analysis.yml) 1ジョブを確認する。Windows A/B のプロセス上限は [当時の1,200秒](https://github.com/mikoto2000/rei/blob/d98cf8c9b01c62252c96adb2fed1c52cdcba09c3/.github/ci/full-test.ps1) のまま。[Linux GLib](../../../.github/workflows/linux-glib.yml) は指定 vendor、Tauri の Cargo.toml、同 workflow の変更なし。[dependency-scan](../../../.github/workflows/dependency-scan.yml) は定期・手動のみ。実際の run URL・各結果は統合報告に記す。
 
 ## 変更一覧
 

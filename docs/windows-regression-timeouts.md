@@ -14,7 +14,19 @@
 
 #726 の初回と 3 回目で共通の 945 クラス中、794 クラスで初回の所要時間が長かった。`WindowsShellExecutionTest` は 142.70 秒と 86.38 秒、`PdfDeliveryTest` は 93.06 秒と 43.73 秒だった。最後の開始行は観測の境界を示す。停止箇所、ホスト負荷の寄与、#702 の回収状況、DAG の失敗原因はこの記録から特定できない。 [初回](https://github.com/mikoto2000/rei/actions/runs/50570640309/job/156041569376)・[3 回目](https://github.com/mikoto2000/rei/actions/runs/50570640309/job/156053261425)
 
-## Windows 回帰の診断
+#746 は PR と main が同一 tree で、B は PR で 1,077.208 秒で成功し、main では旧スクリプトの 1,200.004 秒で終了コード `124` になった。遅れは複数の区間で観測され、元の期限超過の原因は未確定。 [#746 の B](https://github.com/mikoto2000/rei/actions/runs/51217622382/job/158199442129) · [main の B](https://github.com/mikoto2000/rei/actions/runs/51224175710/job/158221259883)
+
+## 現行の Windows 回帰
+
+[Java ワークフロー](../.github/workflows/java.yml) は、Windows A/B/C で Maven Wrapper の `test` を PowerShell から直接実行し、Maven の終了コードを返す。期限は GitHub Actions のジョブ全体に適用する 30 分。Maven は `-Pfull`、専用 TEMP/TMP、既存のシャード割当で実行する。
+
+Surefire はテストの標準出力・標準エラーをランナー内の `target/surefire-reports/*-output.txt` に保存する。公開の回帰ログには、Surefire の開始行をもとに照合した追跡済みテストクラス名と Maven の終了コードだけを出す。アサーションや例外の本文はランナー内の Surefire レポートに留める。成功したシャードがアップロードするテスト証拠は、プロパティ・テスト出力本文等を取り除いた `target/regression-tests/*.xml`。A のアーキテクチャ成果物も回収する。CSV の分析には取得した XML を [テスト性能集計](../scripts/test-performance-report.ps1) に渡す。 [Surefire の出力設定](https://maven.apache.org/surefire/maven-surefire-plugin/test-mojo.html#redirectTestOutputToFile)
+
+次の通常 PR では、Windows A/B/C、POSIX、静的解析、最終集約と A のアーキテクチャ成果物を確認する。成功時 XML の基準は A/B/C が 4,184 / 6,622 / 411 件。#746 の成功した PR とテスト ID、欠落・重複、予定 Skip 13 件の ID と理由を突き合わせる。B の一括完走と通常ログの内容はこの run で確認する。実行時間を比較する場合は run・attempt・job、runner イメージ、キャッシュ、準備・アップロード時間を併記する。 [基準の Java 回帰](https://github.com/mikoto2000/rei/actions/runs/51217622382)
+
+## 以前の Windows 監視と診断の記録
+
+以下は過去の実行で使った Windows 専用ハーネスの記録。 [旧ハーネスのソース](https://github.com/mikoto2000/rei/blob/69e543064f53ece934b8cb6e2686bfac93caabca/.github/ci/full-test.ps1)
 
 `full-test.ps1` は開始時、実行中の約 15 秒ごと、既定の期限のおよそ 30 秒前、ラッパー終了または期限到達時、回収後に観測値を診断ワーカーへ渡す。ワーカーは `target/ci-full-diagnostics/<実行ID>/ci-full-diagnostics.jsonl` と CI ログに記録する。ジョブの成果物に指定するのは、その実行が保存できた JSONL だけ。完了件数、直近の開始・完了クラス、実行時間、Windows Job Object 内のプロセス数と累積 CPU 時間、読み書きバイト数を記録する。I/O 値は対象プロセスのカウンタで、ホスト全体の負荷や物理ディスクの転送量は runner 側で確認する。
 
@@ -47,12 +59,6 @@ Windows Job Object への登録後に Maven を開始する。1,200 秒の期限
 同一 SHA・同一シャードで比較するときは、run・attempt・job、runner イメージ、リージョン、キャッシュ、準備とアップロードの所要時間をジョブ情報で照合する。JSONL の経過時間と進捗で、回帰中の遅延とラッパー終了後の回収を追う。完走した試行の XML は [テスト性能集計](../scripts/test-performance-report.ps1) と [シャード検査](../scripts/check-test-partition.ps1) で比較する。
 
 合成フィクスチャは Windows 上の PowerShell 7 で `./.github/ci/test-full-test.ps1` を実行する。通常の入口から終了コード 0・7・124、子孫の回収、大量出力、診断 I/O の例外と 15 秒の滞留、同一チェックアウト内の同時実行を検証する。生ログと親ディレクトリについて、所有者、DACL の継承、許可される三つのプリンシパルを照合する。
-
-## 通常の PR で残る確認
-
-1. レビュー済みの SHA に対応する通常の PR run で、Windows A/B/C、POSIX、静的解析、最終集約の結果を確認する。A のアーキテクチャ成果物と成功時のテスト XML を取得し、基点の 4,156 / 6,556 / 411 件、テスト ID、重複・欠落、予定 Skip 13 件の ID と理由を照合する。B の一括完走はこの run の結果で判定する。
-2. Windows 各シャードの診断 artifact を開き、当該 run・attempt・shard の JSONL だけが含まれることを確認する。`running` と `finished` のプロセス数、`cleanup`、Maven の終了コードをジョブ結果と照合する。`stdoutReadable` と破棄バイト数でログ採取を確認する。自然に失敗や期限到達が生じた run では、期限前後の行、子の回収、30 分のジョブ上限までにアップロードできたかも確認する。
-3. ホスト上での Job Object への登録と回収、および監視の負荷を、同じシャードとテスト集合の結果で比較する。Maven 時間、診断ファイルの大きさ、破棄バイト数、回収・アップロードの所要時間を記録し、runner イメージやキャッシュ等の違いを併記する。
 
 ## DAG の期限と再開
 

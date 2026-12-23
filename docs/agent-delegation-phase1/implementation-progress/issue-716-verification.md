@@ -69,6 +69,8 @@ Get-FileHash "$proof/*.json","$proof/*.csv","target/summary.csv","target/waves.c
 
 ## 回帰を再現する条件
 
+旧 Windows 診断の16件を再現する場合は、[評価版 1f0d0e26 の専用テスト](https://github.com/mikoto2000/rei/blob/1f0d0e266530c2bbe6f1e108fe84c2f8fef60277/.github/ci/test-full-test.ps1) を含む当時の専用 checkout で `./.github/ci/test-full-test.ps1` を実行する。
+
 - 初期値を含まない別の専用 checkout を使う。テスト専用 Windows Codex 版確認用 exe の SHA-256 は `dd13bdb162a184fa04039488b234a8258ef9b76f84e926c505d5742b19249a6a`、Copilot 2.0.12 の win32-x64 ツリーは `bde303c41534a0390cd9d6562d7d85b037f3af651d64832fadd8775f56d716ce`。既存の検証専用コピーから target/codex.exe、target/win32-x64 を用意した。実ユーザーのログインは使わない。WSL の転送は [既存手順](../../../scripts/delegation-wsl.py) に従う。コンパイル済み Windows の current と test、専用 Linux runtime と launcher を渡す。
 - [9-B の再現手順](review-r118-r122-verification.md)の旧 S28（df502f9a4d4357448a03656ebc5259048196c9e8）の使い捨てビルドと現行 S43 と peer を使う。測定手順の最初の test-compile、build.py までを先に行い、v28 は下記コマンドで初めて作る。保存された両環境各85件の照合と、今回の単体20件の新規実行を分けた。全旧世代の再実行は含まない。
 
@@ -81,7 +83,6 @@ $tree='bde303c41534a0390cd9d6562d7d85b037f3af651d64832fadd8775f56d716ce'
 ./.github/ci/test-static-analysis-gate.ps1
 ./scripts/test-check-test-partition.ps1
 ./scripts/test-test-performance-report.ps1
-./.github/ci/test-full-test.ps1
 .\mvnw.cmd -o -f terminal/pom.xml clean verify
 python -B scripts/delegation-wsl.py bundle
 $repo='/mnt/c/Users/mikoto/.m2/repository'

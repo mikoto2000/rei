@@ -31,19 +31,36 @@ jobs:
           New-Item -ItemType Directory -Force -Path $testTemp | Out-Null
           "TMP=$testTemp" >> $env:GITHUB_ENV
           "TEMP=$testTemp" >> $env:GITHUB_ENV
-      - name: Full regression with process deadline
-        id: full-regression
-        run: ./.github/ci/full-test.ps1 -Shard ${{ matrix.shard }}
-      - name: Preserve Windows regression diagnostics
-        if: always() && steps.full-regression.outputs.diagnostics-path != ''
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-regression-diagnostics-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 7
-          if-no-files-found: warn
-          path: ${{ steps.full-regression.outputs.diagnostics-path }}
+      - name: Full regression
+        run: |
+          $selection = @(switch ('${{ matrix.shard }}') {
+            'A' {
+              '-Dsurefire.includesFile=.github/ci/java-shard-a.txt'
+              '-Dsurefire.excludes=**/*$*'
+              '-Dsurefire.excludesFile=.github/ci/java-shard-c.txt'
+              '-Darchitecture.report=true'
+            }
+            'B' {
+              '-Dsurefire.excludes=**/*$*'
+              '-Dsurefire.excludesFile=.github/ci/java-shard-a.txt'
+            }
+            'C' { '-Dsurefire.includesFile=.github/ci/java-shard-c.txt' }
+            default { throw 'Unknown Windows regression shard' }
+          })
+          $PSNativeCommandUseErrorActionPreference = $false
+          $testSources = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          git ls-files -- 'src/test/java/*.java' 2>$null | ForEach-Object { [void]$testSources.Add($_) }
+          # Reconstruct only tracked test class names. Maven assertions can contain test data.
+          .\mvnw.cmd -B -Pfull "-Djava.io.tmpdir=$env:TEMP" '-Dmaven.test.redirectTestOutputToFile=true' @selection test *>&1 |
+            ForEach-Object {
+              if ([string]$_ -cmatch '\A\[INFO\] Running (?<suite>(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*)(?:\$[A-Za-z0-9_$]+)?\z') {
+                $suite = $Matches.suite
+                if ($testSources.Contains("src/test/java/$($suite.Replace('.', '/')).java")) { Write-Output "Running $suite" }
+              }
+            }
+          $mavenExitCode = $LASTEXITCODE
+          Write-Output "Maven exit code: $mavenExitCode"
+          exit $mavenExitCode
       - name: Preserve architecture evidence
         if: always() && matrix.shard == 'A'
         uses: actions/upload-artifact@v7

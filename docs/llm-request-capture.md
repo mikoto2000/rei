@@ -120,12 +120,12 @@ Phase 1/2/3はStore、HTTP interceptor、CLIの順に先に失敗するテスト
 
 ```powershell
 .\mvnw.cmd -q -Pfull "-Dtest=RequestCapturePhaseZeroTest,CapturingChatModelHttpTest,CaptureStoreTest,CaptureInterceptorTest,CaptureCommandTest,CaptureAdmissionTest,CaptureLifecycleTest" test
-.\.github\ci\full-test.ps1
+.\mvnw.cmd -B -Pfull "-Djava.io.tmpdir=$env:TEMP" '-Dmaven.test.redirectTestOutputToFile=true' test
 ```
 
 `CapturingChatModelHttpTest`は実ContextAssembler圧縮、実StagnationChatModelのTool往復、503 retry、並行A/B/background、分割stream/first chunk/取消/HTTP error、機密sentinelの非ログ出力を検証します。捕捉した完全本文は`Arrays.equals`相当のbyte[] equalityとSHA-256で照合します。Store/CLI試験は容量、件数、TTL、予約scope、ID、原本不変、明示確認、export byte一致、上書き防止、削除後非取得を確認します。
 
-最終全回帰はCIと同じ `full-test.ps1` で4,266件、Failures 0、Errors 0、Skipped 1、BUILD SUCCESS（12分09秒）。新規capture関連32件もすべて成功しました。既存のDocumentRendererProcessTest 1件はPlantUML jar未設定によるassumption skipです。必須CIを無効化したりテストを削除したりしていません。
+最終全回帰は当時の CI と同じ `full-test.ps1` で4,266件、Failures 0、Errors 0、Skipped 1、BUILD SUCCESS（12分09秒）。新規capture関連32件もすべて成功しました。既存のDocumentRendererProcessTest 1件はPlantUML jar未設定によるassumption skipです。必須CIを無効化したりテストを削除したりしていません。
 
 SSE/監査へのcapture本文イベントは実装していません。capture自身が追加するログもありません。既存チャットのメッセージ/ツール結果イベント・運用側の独自HTTPログ設定は別の仕組みです。
 
