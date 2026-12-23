@@ -46,3 +46,5 @@
 ## 変更しない判定
 
 [Phase 8 総括](../../agent-delegation-phase8/phase-08-final-assessment.md)・[要求と証拠](../../agent-delegation-phase8/phase-08-evidence.md)・[R108〜112](../../agent-delegation-phase8/implementation-progress/review-r108-r112.md)の限定範囲は正式完了。8-D 全体と旧機能全体の同等性は PARTIAL。production Host と実 Runtime 追加開示は無効。OS 強制隔離・Native 実バイナリは UNVERIFIED。実環境有効化 NOT READY、実移行・撤去 HOLD、旧データ処分 HOLD・別承認。Release U0/U1 GO、U2/U3 HOLD、U4 HOLD・別承認。利用者方針 U1=B、U2=B、U3=B、U4=C、P8-U1=C と配備段階は別。正式依頼書の変更なし。
+
+**追補（#755 統合後）** [一件置換提案の再判定](phase-09-c-readiness-reassessment.md)・[実測](phase-09-proposal-scenarios.md)・[検証記録](phase-09-proposal-verification.md)。正規の二 UUID を同時に隔離復元できた。業務条件、旧 writer 排除、復帰先の現権限が揃わず 9-C は HOLD。
