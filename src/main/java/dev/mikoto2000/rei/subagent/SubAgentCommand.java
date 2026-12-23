@@ -4,9 +4,7 @@ import dev.mikoto2000.rei.output.CommandOutput;
 import dev.mikoto2000.rei.subagent.delegation.DelegationAdministration;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import org.springframework.stereotype.Component;
@@ -547,7 +545,7 @@ public class SubAgentCommand implements Callable<Integer> {
   }
 
   /** 補助エージェントへの委譲のうち、初期化の操作を利用者コマンドとして受け付ける。 */
-  @Command(name = "init", description = "指定 ID の SubAgent 設定ファイルの雛形を作成します")
+  @Command(name = "init", description = "旧定義の新規作成は提供終了。config init を利用してください")
   public static class InitCommand implements Callable<Integer> {
     /** 親。 */
     @ParentCommand SubAgentCommand parent;
@@ -560,33 +558,7 @@ public class SubAgentCommand implements Callable<Integer> {
     public Integer call() {
       return requireParent(parent)
           .execute(() -> {
-            var command = requireParent(parent);
-            if (id == null || !id.matches("[a-z][a-z0-9-]{0,63}"))
-              throw new IllegalArgumentException("id: expected [a-z][a-z0-9-]{0,63}");
-            Path directory = command.registry.directory();
-            Files.createDirectories(directory);
-            Path target = directory.resolve(id + ".yaml").normalize();
-            if (!directory.equals(target.getParent()))
-              throw new IllegalArgumentException("id: invalid path");
-            Files.writeString(
-                target,
-                "id: "
-                    + id
-                    + "\nname: "
-                    + id
-                    + """
-
-                    description: TODO
-                    systemPrompt: |
-                      TODO
-                    tools: []
-                    maxSteps: 10
-                    timeout:\s\
-                    """
-                    + (id.equals("reviewer") ? "30m" : "120s")
-                    + "\n",
-                StandardOpenOption.CREATE_NEW);
-            command.out("Created: " + target + " (edit, validate, then reload)");
+            throw new IllegalArgumentException("REMOVED: use /subagent config init for v1");
           });
     }
   }

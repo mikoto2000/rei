@@ -31,7 +31,11 @@ class SubAgentControllerTest {
         controller
             .initialize(new SubAgentController.Identity("reviewer"))
             .text()
-            .contains("Created:"));
+            .contains("REMOVED"));
+    assertFalse(Files.exists(directory.resolve("reviewer.yaml")));
+    Files.writeString(
+        directory.resolve("reviewer.yaml"),
+        "id: reviewer\nname: Review\ndescription: Check\nsystemPrompt: Review\ntools: []\nmaxSteps: 10\ntimeout: 30m\n");
     var content = Files.readString(directory.resolve("reviewer.yaml"));
     assertTrue(
         controller

@@ -589,9 +589,9 @@ class RemoteCommandsTest {
     assertEquals(
         "/api/v1/subagents/reload",
         RemoteCommands.route(List.of("/subagent", "reload"), null, null).path());
-    assertEquals(
-        Map.of("id", "reviewer"),
-        RemoteCommands.route(List.of("/subagent", "init", "reviewer"), null, null).body());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RemoteCommands.route(List.of("/subagent", "init", "reviewer"), null, null));
     assertEquals(
         Map.of(
             "file", java.nio.file.Path.of("reviewer.yaml").toAbsolutePath().normalize().toString()),

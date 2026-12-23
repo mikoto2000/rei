@@ -890,7 +890,7 @@ public final class RemoteCommands {
       }
       if (action.equals("init")) {
         exact(words, 3);
-        return post(base + "/initialize", Map.of("id", words.get(2)));
+        throw new IllegalArgumentException("REMOVED: /subagent init");
       }
       if (action.equals("validate")) {
         exact(words, 3);
