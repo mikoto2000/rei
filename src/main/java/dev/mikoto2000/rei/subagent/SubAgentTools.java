@@ -166,8 +166,8 @@ public class SubAgentTools {
 
   /** 指定された値や利用先を使って、SubAgentToolsを初期化する。 */
   public SubAgentTools(SubAgentRunner runner, SubAgentRegistry registry) {
-    legacy = runner::rejectLegacy;
-    installed = runner::installed;
+    legacy = () -> runner.rejectLegacy();
+    installed = () -> runner.installed();
     this.listChildren =
         (run, page) -> runner.durableChildren(run.runContext(), page.offset(), page.limit());
     this.readChild = (run, id) -> runner.durableChild(run.runContext(), id);

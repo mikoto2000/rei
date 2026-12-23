@@ -558,6 +558,7 @@ public class SubAgentCommand implements Callable<Integer> {
     public Integer call() {
       return requireParent(parent)
           .execute(() -> {
+            if (id == null || id.isBlank()) throw new IllegalArgumentException("id required");
             throw new IllegalArgumentException("REMOVED: use /subagent config init for v1");
           });
     }

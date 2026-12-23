@@ -135,7 +135,9 @@ final class CutoverFiles {
           }
 
           private void check(Path p, BasicFileAttributes a) throws IOException {
-            var name = p.getFileName().toString().toLowerCase(Locale.ROOT);
+            var entry = p.getFileName();
+            if (entry == null) throw new Hold("root");
+            var name = entry.toString().toLowerCase(Locale.ROOT);
             require(
                 !EXCLUDED.contains(name),
                 "linked installation, Git, parent witness or legacy isolation");

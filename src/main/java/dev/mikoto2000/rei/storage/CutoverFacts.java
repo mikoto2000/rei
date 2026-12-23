@@ -39,10 +39,6 @@ record CutoverFacts(
     }
   }
 
-  private static long count(Connection db, String table) throws SQLException {
-    return number(db, "SELECT count(*) FROM " + table);
-  }
-
   static void check(Connection db) throws SQLException, IOException {
     try (var s = db.createStatement()) {
       try (var r = s.executeQuery("pragma integrity_check")) {
@@ -56,37 +52,37 @@ record CutoverFacts(
 
   private static void shape(Connection c, String table, String columns)
       throws SQLException, IOException {
-    try (var s = c.createStatement();
-        var r =
-            s.executeQuery(
-                "SELECT name,pk,hidden,type,[notnull] FROM pragma_table_xinfo('"
-                    + table
-                    + "') ORDER BY cid")) {
-      var nullable =
-          table.equals(REVIEWS)
-              ? Set.of("id", "target", "previous", "completed", "result")
-              : Set.of("id", "previous", "authorization", "receipt", "result", "claim_owner");
-      var numeric = Set.of("created", "completed", "updated", "version");
-      for (var col : columns.split(",")) {
-        require(
-            r.next()
-                && col.equals(r.getString(1))
-                && r.getInt(2) == (col.equals("id") ? 1 : 0)
-                && r.getInt(3) == 0
-                && (numeric.contains(col) ? "INTEGER" : "TEXT").equals(r.getString(4))
-                && r.getInt(5) == (nullable.contains(col) ? 0 : 1),
-            "shape");
+    try (var q =
+        c.prepareStatement(
+            "SELECT name,pk,hidden,type,[notnull] FROM pragma_table_xinfo(?) ORDER BY cid")) {
+      q.setString(1, table);
+      try (var r = q.executeQuery()) {
+        var nullable =
+            table.equals(REVIEWS)
+                ? Set.of("id", "target", "previous", "completed", "result")
+                : Set.of("id", "previous", "authorization", "receipt", "result", "claim_owner");
+        var numeric = Set.of("created", "completed", "updated", "version");
+        for (var col : columns.split(",")) {
+          require(
+              r.next()
+                  && col.equals(r.getString(1))
+                  && r.getInt(2) == (col.equals("id") ? 1 : 0)
+                  && r.getInt(3) == 0
+                  && (numeric.contains(col) ? "INTEGER" : "TEXT").equals(r.getString(4))
+                  && r.getInt(5) == (nullable.contains(col) ? 0 : 1),
+              "shape");
+        }
+        require(!r.next(), "shape");
       }
-      require(!r.next(), "shape");
     }
-    require(
-        count(
-                c,
-                "sqlite_schema WHERE type='table' AND name='"
-                    + table
-                    + "' AND sql LIKE 'CREATE TABLE %'")
-            == 1,
-        "table");
+    try (var q =
+        c.prepareStatement(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=? AND sql LIKE 'CREATE TABLE %'")) {
+      q.setString(1, table);
+      try (var r = q.executeQuery()) {
+        require(r.next() && r.getLong(1) == 1, "table");
+      }
+    }
   }
 
   static CutoverFacts inspect(Connection s, Connection c, Connection m)
@@ -98,71 +94,97 @@ record CutoverFacts(
     shape(c, REVIEWS, REVIEW_FIELDS);
     shape(c, REQUESTS, REQUEST_FIELDS);
     require(
-        count(
+        number(
                 c,
-                "sqlite_schema WHERE type='trigger' AND lower(tbl_name) IN ('external_reviews','implementation_requests')")
+                "SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND lower(tbl_name) IN ('external_reviews','implementation_requests')")
             == 0,
         "trigger");
     var a = new TreeMap<String, Long>();
-    a.put("deniedScopes", count(s, "delegation_exposure WHERE denied<>0"));
-    a.put("operations", count(s, "delegation_operations"));
-    a.put("possible", count(s, "delegation_operations WHERE state<>'TERMINAL'"));
+    a.put("deniedScopes", number(s, "SELECT count(*) FROM delegation_exposure WHERE denied<>0"));
+    a.put("operations", number(s, "SELECT count(*) FROM delegation_operations"));
+    a.put(
+        "possible",
+        number(s, "SELECT count(*) FROM delegation_operations WHERE state<>'TERMINAL'"));
     a.put(
         "tokensKnownSubtotal",
         number(s, "SELECT coalesce(sum(observed_tokens),0) FROM delegation_operations"));
-    a.put("usageUnknown", count(s, "delegation_operations WHERE observed_tokens IS NULL"));
-    a.put("attempts", count(s, "delegation_attempts"));
-    a.put("unsettled", count(s, "delegation_attempts WHERE state IN ('ACTIVE','UNKNOWN')"));
-    a.put("approvalConsumed", count(s, "delegation_attempts WHERE approval_consumed=1"));
-    a.put("decisions", count(s, "delegation_decisions"));
-    a.put("debits", count(s, "delegation_grant_debits"));
-    a.put("reserved", count(s, "delegation_shell_activations WHERE reserved<>0"));
-    a.put("exposureScopes", count(s, "delegation_exposure"));
-    a.put("approvals", count(c, "tool_approvals"));
-    a.put("pending", count(c, "tool_approvals WHERE status='PENDING'"));
     a.put(
-        "approved", count(c, "tool_approvals WHERE status IN ('APPROVED','DELEGATION_PREPARED')"));
-    a.put("sharedChanges", count(c, "text_change_sets"));
+        "usageUnknown",
+        number(s, "SELECT count(*) FROM delegation_operations WHERE observed_tokens IS NULL"));
+    a.put("attempts", number(s, "SELECT count(*) FROM delegation_attempts"));
+    a.put(
+        "unsettled",
+        number(s, "SELECT count(*) FROM delegation_attempts WHERE state IN ('ACTIVE','UNKNOWN')"));
+    a.put(
+        "approvalConsumed",
+        number(s, "SELECT count(*) FROM delegation_attempts WHERE approval_consumed=1"));
+    a.put("decisions", number(s, "SELECT count(*) FROM delegation_decisions"));
+    a.put("debits", number(s, "SELECT count(*) FROM delegation_grant_debits"));
+    a.put(
+        "reserved",
+        number(s, "SELECT count(*) FROM delegation_shell_activations WHERE reserved<>0"));
+    a.put("exposureScopes", number(s, "SELECT count(*) FROM delegation_exposure"));
+    a.put("approvals", number(c, "SELECT count(*) FROM tool_approvals"));
+    a.put("pending", number(c, "SELECT count(*) FROM tool_approvals WHERE status='PENDING'"));
+    a.put(
+        "approved",
+        number(
+            c,
+            "SELECT count(*) FROM tool_approvals WHERE status IN ('APPROVED','DELEGATION_PREPARED')"));
+    a.put("sharedChanges", number(c, "SELECT count(*) FROM text_change_sets"));
     // Durable was opt-in. Its table is absent on an ordinary installation.
-    boolean durable = count(m, "sqlite_schema WHERE lower(name)='subagent_checkpoints'") != 0;
+    boolean durable =
+        number(m, "SELECT count(*) FROM sqlite_schema WHERE lower(name)='subagent_checkpoints'")
+            != 0;
     a.put("durablePresent", durable ? 1L : 0L);
-    a.put("legacyCheckpoints", durable ? count(m, "subagent_checkpoints") : 0L);
+    a.put(
+        "legacyCheckpoints", durable ? number(m, "SELECT count(*) FROM subagent_checkpoints") : 0L);
     a.put(
         "uncertainReviews",
-        count(
+        number(
             c,
-            "external_reviews WHERE status IS NULL OR status NOT IN ('SUCCESS','SUCCESS_WITH_WARNINGS','UNAVAILABLE','REJECTED') OR completed IS NULL OR result IS NULL"));
+            "SELECT count(*) FROM external_reviews WHERE status IS NULL OR status NOT IN ('SUCCESS','SUCCESS_WITH_WARNINGS','UNAVAILABLE','REJECTED') OR completed IS NULL OR result IS NULL"));
     a.put(
         "uncertainRequests",
-        count(
+        number(
             c,
-            "implementation_requests WHERE status IS NULL OR status NOT IN ('NEEDS_CLARIFICATION','AWAITING_APPROVAL','AUTHORIZED','RESULT_AVAILABLE','REJECTED') OR (claim_owner IS NOT NULL AND status<>'RESULT_AVAILABLE')"));
-    long witnesses = 0;
-    for (var name :
-        List.of(
-            "delegation_dispatch_routes",
-            "delegation_verified_plan_routes",
-            "delegation_parent_roots",
-            "delegation_shell_activations",
-            "delegation_grant_books",
-            "delegation_grant_authorities",
-            "delegation_budget_actions",
-            "delegation_preparations",
-            "delegation_host_limits")) witnesses += count(s, name);
+            "SELECT count(*) FROM implementation_requests WHERE status IS NULL OR status NOT IN ('NEEDS_CLARIFICATION','AWAITING_APPROVAL','AUTHORIZED','RESULT_AVAILABLE','REJECTED') OR (claim_owner IS NOT NULL AND status<>'RESULT_AVAILABLE')"));
+    long witnesses =
+        number(
+            s,
+            """
+            SELECT (SELECT count(*) FROM delegation_dispatch_routes)
+            + (SELECT count(*) FROM delegation_verified_plan_routes)
+            + (SELECT count(*) FROM delegation_parent_roots)
+            + (SELECT count(*) FROM delegation_shell_activations)
+            + (SELECT count(*) FROM delegation_grant_books)
+            + (SELECT count(*) FROM delegation_grant_authorities)
+            + (SELECT count(*) FROM delegation_budget_actions)
+            + (SELECT count(*) FROM delegation_preparations)
+            + (SELECT count(*) FROM delegation_host_limits)
+            """);
     a.put("witnessRecords", witnesses);
     var ids = new HashSet<String>();
-    long reviews = count(c, REVIEWS), requests = count(c, REQUESTS);
+    long reviews = number(c, "SELECT count(*) FROM external_reviews"),
+        requests = number(c, "SELECT count(*) FROM implementation_requests");
     require(reviews + requests <= 50000, "size");
     boolean removeReviews =
-        candidates(c, REVIEWS, a, ids) && count(c, "external_review_continuations") == 0;
+        candidates(c, REVIEWS, a, ids)
+            && number(c, "SELECT count(*) FROM external_review_continuations") == 0;
     boolean removeRequests =
-        candidates(c, REQUESTS, a, ids) && count(c, "implementation_acceptance_evaluations") == 0;
-    boolean shared = count(c, "tool_discovery_runs") > 0 || referenced(c, ids);
+        candidates(c, REQUESTS, a, ids)
+            && number(c, "SELECT count(*) FROM implementation_acceptance_evaluations") == 0;
+    boolean shared =
+        number(c, "SELECT count(*) FROM tool_discovery_runs") > 0 || referenced(c, ids);
     a.put("reverseOrUnclear", shared ? 1L : 0L);
     a.put("deleteReviews", removeReviews && !shared ? reviews : 0);
     a.put("deleteRequests", removeRequests && !shared ? requests : 0);
-    a.put("deleteReviewBytes", a.get("deleteReviews") == 0 ? 0L : a.get(REVIEWS + "Bytes"));
-    a.put("deleteRequestBytes", a.get("deleteRequests") == 0 ? 0L : a.get(REQUESTS + "Bytes"));
+    a.put(
+        "deleteReviewBytes",
+        a.get("deleteReviews") == 0 ? Long.valueOf(0L) : a.get(REVIEWS + "Bytes"));
+    a.put(
+        "deleteRequestBytes",
+        a.get("deleteRequests") == 0 ? Long.valueOf(0L) : a.get(REQUESTS + "Bytes"));
     a.put("retainReviews", reviews - a.get("deleteReviews"));
     a.put("retainRequests", requests - a.get("deleteRequests"));
     var stop =
@@ -186,8 +208,8 @@ record CutoverFacts(
         retained(c, a),
         retained(c, Map.of("deleteReviews", 0L, "deleteRequests", 0L)),
         reviews + requests > 0
-            || count(c, "external_review_continuations")
-                    + count(c, "implementation_acceptance_evaluations")
+            || number(c, "SELECT count(*) FROM external_review_continuations")
+                    + number(c, "SELECT count(*) FROM implementation_acceptance_evaluations")
                 > 0,
         stop);
   }
@@ -195,19 +217,18 @@ record CutoverFacts(
   private static boolean candidates(
       Connection c, String table, Map<String, Long> a, Set<String> ids) throws SQLException {
     boolean review = table.equals(REVIEWS);
-    String criteria =
+    final String prefix =
+        "SELECT *, (trim(project)<>'' AND trim(root)<>'' AND trim(session)<>'' AND previous IS NULL AND ";
+    String query =
         review
-            ? "agent IN ('codex','claude') AND trim(run)<>'' AND status IN ('SUCCESS','SUCCESS_WITH_WARNINGS') AND completed>=created AND CASE WHEN json_valid(result) THEN json_extract(result,'$.reviewId')=id AND json_extract(result,'$.status')=status END"
-            : "provider IN ('codex','claude') AND trim(origin_run)<>'' AND trim(origin_message)<>'' AND version=1 AND length(hash)=64 AND policy='NOT_EVALUATED' AND status='NEEDS_CLARIFICATION' AND authorization IS NULL AND claim_owner IS NULL AND receipt IS NULL AND result IS NULL";
+            ? prefix
+                + "agent IN ('codex','claude') AND trim(run)<>'' AND status IN ('SUCCESS','SUCCESS_WITH_WARNINGS') AND completed>=created AND CASE WHEN json_valid(result) THEN json_extract(result,'$.reviewId')=id AND json_extract(result,'$.status')=status END) FROM external_reviews"
+            : prefix
+                + "provider IN ('codex','claude') AND trim(origin_run)<>'' AND trim(origin_message)<>'' AND version=1 AND length(hash)=64 AND policy='NOT_EVALUATED' AND status='NEEDS_CLARIFICATION' AND authorization IS NULL AND claim_owner IS NULL AND receipt IS NULL AND result IS NULL) FROM implementation_requests";
     long bytes = 0, rows = 0;
     boolean safe = true;
     try (var s = c.createStatement();
-        var r =
-            s.executeQuery(
-                "SELECT *, (trim(project)<>'' AND trim(root)<>'' AND trim(session)<>'' AND previous IS NULL AND "
-                    + criteria
-                    + ") FROM "
-                    + table)) {
+        var r = s.executeQuery(query)) {
       int cols = r.getMetaData().getColumnCount();
       while (r.next()) {
         rows++;
@@ -241,18 +262,26 @@ record CutoverFacts(
     return names;
   }
 
+  // JDBC parameters cannot bind identifiers. Restrict them to schema identifiers, then quote.
+  private static String allColumns(java.sql.Statement statement, String name) throws SQLException {
+    if (!name.matches("[a-zA-Z0-9_]+")) throw new SQLException("identifier");
+    return "SELECT * FROM " + statement.enquoteIdentifier(name, true);
+  }
+
   private static boolean referenced(Connection c, Set<String> ids)
       throws SQLException, IOException {
     if (ids.isEmpty()) return false;
     for (String name : tables(c)) {
-      if (count(
-              c,
-              "pragma_foreign_key_list('"
-                  + name
-                  + "') WHERE lower([table]) IN ('external_reviews','implementation_requests')")
-          > 0) return true;
+      try (var q =
+          c.prepareStatement(
+              "SELECT 1 FROM pragma_foreign_key_list(?) WHERE lower([table]) IN ('external_reviews','implementation_requests') LIMIT 1")) {
+        q.setString(1, name);
+        try (var refs = q.executeQuery()) {
+          if (refs.next()) return true;
+        }
+      }
       try (var s = c.createStatement();
-          var r = s.executeQuery("SELECT * FROM \"" + name + "\"")) {
+          var r = s.executeQuery(allColumns(s, name))) {
         var meta = r.getMetaData();
         while (r.next()) {
           for (int k = 1; k <= meta.getColumnCount(); k++) {
@@ -285,7 +314,7 @@ record CutoverFacts(
       h.update((name.length() + ":" + name + ":").getBytes(StandardCharsets.UTF_8));
       var rows = new ArrayList<String>();
       try (var s = c.createStatement();
-          var r = s.executeQuery("SELECT * FROM \"" + name + "\"")) {
+          var r = s.executeQuery(allColumns(s, name))) {
         int n = r.getMetaData().getColumnCount();
         while (r.next()) {
           require(rows.size() < 500000, "size");
@@ -312,8 +341,10 @@ record CutoverFacts(
   void verify(Connection c) throws SQLException, IOException {
     check(c);
     require(
-        count(c, REVIEWS) == counts.get(REVIEWS) - counts.get("deleteReviews")
-            && count(c, REQUESTS) == counts.get(REQUESTS) - counts.get("deleteRequests")
+        number(c, "SELECT count(*) FROM external_reviews")
+                == counts.get(REVIEWS) - counts.get("deleteReviews")
+            && number(c, "SELECT count(*) FROM implementation_requests")
+                == counts.get(REQUESTS) - counts.get("deleteRequests")
             && retained(c, counts).equals(preserved),
         "unexpected change");
   }

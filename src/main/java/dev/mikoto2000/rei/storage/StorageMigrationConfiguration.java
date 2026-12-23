@@ -137,7 +137,7 @@ public class StorageMigrationConfiguration {
               DirectCutover.startup(root);
               coordinator.prepare();
               shared = new Shared(coordinator, new StorageDatabase(root).keepWalOpen());
-            } catch (Exception error) {
+            } catch (IOException | java.sql.SQLException | RuntimeException error) {
               coordinator.close();
               throw error;
             }
