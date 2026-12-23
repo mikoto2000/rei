@@ -134,6 +134,7 @@ public class StorageMigrationConfiguration {
           if (shared == null) {
             var coordinator = new StorageMigrationCoordinator(root);
             try {
+              DirectCutover.startup(root);
               coordinator.prepare();
               shared = new Shared(coordinator, new StorageDatabase(root).keepWalOpen());
             } catch (Exception error) {

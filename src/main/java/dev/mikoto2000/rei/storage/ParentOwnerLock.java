@@ -70,7 +70,7 @@ final class ParentOwnerLock implements AutoCloseable {
     return java.io.File.separatorChar == '\\';
   }
 
-  private static String identity(Path path) throws IOException {
+  static String identity(Path path) throws IOException {
     require(
         path.getFileSystem() == java.nio.file.FileSystems.getDefault()
             && path.equals(path.toRealPath())
@@ -93,6 +93,18 @@ final class ParentOwnerLock implements AutoCloseable {
         major,
         minor,
         Long.toUnsignedString((Long) attrs.get("ino")));
+  }
+
+  // FileStandardInfo includes NumberOfLinks (DWORD) at offset 16.
+  static void requirePrivateFile(Path path) throws IOException {
+    if (windows()) {
+      try (var file = new Windows(path, false); var info = new Memory(24)) {
+        require(Kernel32.INSTANCE.GetFileInformationByHandleEx(file.handle, 1, info, new WinDef.DWORD(24))
+            && info.getInt(16) == 1);
+      }
+    } else {
+      require(Integer.valueOf(1).equals(Files.getAttribute(path, "unix:nlink", java.nio.file.LinkOption.NOFOLLOW_LINKS)));
+    }
   }
 
   String binding(Path storage, Path independent) throws IOException {

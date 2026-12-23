@@ -223,6 +223,12 @@ public class ReiApplication {
 
   /** れいの起動の起動要求を受け付け、実行を開始する。 */
   public static void main(String[] args) throws IOException {
+    if (java.util.Arrays.asList(args).contains("--delegation-cutover")) {
+      if (!args[0].equals("--delegation-cutover")) throw new IllegalArgumentException("Standalone cutover command required");
+      System.exit(dev.mikoto2000.rei.storage.DirectCutover.run(
+          dev.mikoto2000.rei.core.datasource.ReiDataDirectory.current(),args,System.out));
+      return;
+    }
     var inventory = dev.mikoto2000.rei.subagent.SubAgentCommand.offlineInventory(args, System.out);
     if (inventory.isPresent()) {
       System.exit(inventory.getAsInt());
