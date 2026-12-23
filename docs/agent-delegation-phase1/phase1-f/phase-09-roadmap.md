@@ -5,6 +5,10 @@
 単独利用で旧案件の継続を求めないため、段階移行・完全互換を終了。9-A・B 正式完了を維持。9-C で停止・初期化・一括切替、9-D で残存のみ照合、9-E で旧専用受付と依存を撤去する。三工程を同一版で検証する。以下の旧判定と要件は変更履歴として残す。旧 HOLD を遡及変更しない。
 [新旧要求対応と提供範囲](../implementation-progress/phase-09-direct-cutover.md)・[設計](../implementation-progress/phase-09-direct-design.md)・[完了条件](../implementation-progress/phase-09-direct-acceptance.md) を参照。
 
+9-C〜E の[製品変更・受入試験と独立レビュー](../implementation-progress/phase-09-direct-verification.md)を記録した。実配備と実データの初期化は別途判断する。[事前診断・切替・障害時の手順](../implementation-progress/phase-09-direct-operations.md)に従う。
+
+## 改訂前の工程と判定（経緯参照用）
+
 [9-B の独立レビュー R118〜R122](../implementation-progress/review-r118-r122.md)と[資材・再検証記録](../implementation-progress/review-r118-r122-verification.md)を参照。別配置の所有権、実環境への移行、旧受付の撤去は保留。
 
 [上位依頼書](implementation-briefs/phase-09.md)と[運用上の条件](workflow-and-rollout.md)を全工程に適用する。R111 は作業を五つに分けた。9-A は[隔離コピーの診断と比較](../implementation-progress/phase-09-a-inventory.md)を実装。[検証と独立判定](../implementation-progress/phase-09-a-verification.md)を参照。9-B の[合成環境の復元演習](../implementation-progress/phase-09-b.md)と[検証範囲](../implementation-progress/phase-09-b-verification.md)を記録。9-C〜E は未着手。[Phase 8 の限定合格範囲](../../agent-delegation-phase8/phase-08-final-assessment.md)ごとに比較し、証明と承認の揃った対象だけを次へ進める。上位依頼の同等性と復元実証は切替の前提。9-A と B でその根拠を作る。
