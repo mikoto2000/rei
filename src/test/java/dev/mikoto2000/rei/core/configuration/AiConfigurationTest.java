@@ -230,14 +230,14 @@ class AiConfigurationTest {
   /** 機能の組み立てで、実施してはいけない操作や影響が、指定された条件で発生しないことを確認する。 */
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
-    "false,false,false,false,delegateTask|delegateTasks",
-    "false,true,true,true,delegateTask|delegateTasks",
-    "true,false,false,false,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent",
-    "true,false,false,true,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent",
-    "true,true,false,false,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent|delegateTaskGraph|getSubAgentGraph|resumeSubAgentGraph",
-    "true,false,true,false,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent|compareSubAgentAnswers",
-    "true,false,true,true,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent|compareSubAgentAnswers|judgeSubAgentAnswers",
-    "true,true,true,true,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent|delegateTaskGraph|getSubAgentGraph|resumeSubAgentGraph|compareSubAgentAnswers|judgeSubAgentAnswers"
+    "false,false,false,false,delegateTask",
+    "false,true,true,true,delegateTask",
+    "true,false,false,false,delegateTask",
+    "true,false,false,true,delegateTask",
+    "true,true,false,false,delegateTask|getSubAgentGraph",
+    "true,false,true,false,delegateTask",
+    "true,false,true,true,delegateTask",
+    "true,true,true,true,delegateTask|getSubAgentGraph"
   })
   void chatClientOffersOnlyEnabledSubAgentToolsWithoutResolvingRunnerDuringConstruction(
       boolean durable, boolean dag, boolean consensus, boolean judge, String expectedNames)
@@ -385,33 +385,15 @@ class AiConfigurationTest {
             mockProviderReturning(null),
             provider);
 
-    var external = Mockito.mock(dev.mikoto2000.rei.externalagent.ExternalAgentTools.class);
-    var first = Mockito.mock(org.springframework.ai.tool.ToolCallback.class);
-    var second = Mockito.mock(org.springframework.ai.tool.ToolCallback.class);
-    when(first.getToolDefinition())
-        .thenReturn(
-            org.springframework.ai.tool.definition.ToolDefinition.builder()
-                .name("firstExternal")
-                .description("first")
-                .inputSchema("{}")
-                .build());
-    when(second.getToolDefinition())
-        .thenReturn(
-            org.springframework.ai.tool.definition.ToolDefinition.builder()
-                .name("secondExternal")
-                .description("second")
-                .inputSchema("{}")
-                .build());
-    when(external.callbacks())
-        .thenReturn(new org.springframework.ai.tool.ToolCallback[] {first, second});
-    configuration.setExternalAgentTools(external, null);
     ChatClient chatClient = configuration.chatClient();
     Object defaultRequest = getDefaultChatClientRequest(chatClient);
     Field directCallbacks = defaultRequest.getClass().getDeclaredField("toolCallbacks");
     directCallbacks.setAccessible(true);
     var registered = (List<?>) directCallbacks.get(defaultRequest);
-    assertEquals(
-        List.of(first, second), registered.subList(registered.size() - 2, registered.size()));
+    org.junit.jupiter.api.Assertions.assertTrue(
+        registered.stream()
+            .noneMatch(
+                dev.mikoto2000.rei.externalagent.ExternalAgentToolCallback.class::isInstance));
 
     List<?> toolCallbackProviders = getDefaultToolCallbackProviders(chatClient);
     assertEquals(1, toolCallbackProviders.size());

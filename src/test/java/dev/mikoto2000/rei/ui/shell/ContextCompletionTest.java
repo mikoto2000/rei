@@ -252,27 +252,16 @@ class ContextCompletionTest {
 
   /** 外部エージェントおよび操作について、ドメイン定義一覧を利用することを確認する。 */
   @Test
-  void externalAgentAndActionUseDomainDefinitions() {
-    assertThat(values(command(), "/agent ")).containsExactlyInAnyOrder("codex", "claude");
-    assertThat(values(command(), "/agent codex "))
-        .containsExactlyInAnyOrder(
-            "review", "material-review", "implement", "implementation", "merge");
-    assertThat(values(command(), "/agent claude "))
-        .containsExactlyInAnyOrder("review", "implement", "implementation", "merge");
-    assertThat(values(command(), "/agent unknown ")).isEmpty();
+  void retiredOperationsAreNotOffered() {
+    for (var prefix : List.of("/agent ", "/agent codex ", "/agent claude ", "/agent unknown "))
+      assertThat(values(command(), prefix)).isEmpty();
   }
 
-  /** ターミナルでの対話で、指定した条件に対する結果と状態の変化を確認する。 */
   @Test
-  void reviewCompletesFilesAndDirectories() throws Exception {
+  void retiredReviewDoesNotEnumerateProjectFiles() throws Exception {
     Files.createFile(root.resolve("report.txt"));
-    Files.createDirectory(root.resolve("reports"));
-    assertThat(values(command(), "/agent codex review ./rep"))
-        .containsExactly("./report.txt", "./reports/");
-    assertThat(values(command(), "/agent codex material-review ./rep"))
-        .containsExactly("./report.txt", "./reports/");
-    assertThat(values(command(), "/agent codex implement ./rep"))
-        .containsExactly("./report.txt", "./reports/");
+    for (var op : List.of("review", "material-review", "implement"))
+      assertThat(values(command(), "/agent codex " + op + " ./rep")).isEmpty();
   }
 
   /** 現在トークンなし直近トークンを利用することを確認する。 */
@@ -287,10 +276,10 @@ class ContextCompletionTest {
   @Test
   void quotedPathsAndWindowsBackslashesStayIntact() throws Exception {
     Files.createDirectories(root.resolve("My Documents"));
-    Files.createFile(root.resolve("My Documents/report.txt"));
+    Files.createDirectories(root.resolve("My Documents/report.txt"));
     for (String quote : List.of("\"", "'")) {
-      assertThat(values(command(), "/agent codex review " + quote + "./My Documents/rep"))
-          .containsExactly("./My Documents/report.txt");
+      assertThat(values(command(), "/project add " + quote + "./My Documents/rep"))
+          .containsExactly("./My Documents/report.txt/");
     }
     var line = "/agent codex review \"F:\\My Documents\\rep";
     var parsed =

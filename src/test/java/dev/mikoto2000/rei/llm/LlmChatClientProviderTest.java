@@ -156,14 +156,14 @@ class LlmChatClientProviderTest {
   /** 用途に応じたモデル利用で、指定した条件に対する結果と状態の変化を確認する。 */
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
-    "false,false,false,false,delegateTask|delegateTasks",
-    "false,true,true,true,delegateTask|delegateTasks",
-    "true,false,false,false,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent",
-    "true,false,false,true,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent",
-    "true,true,false,false,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent|delegateTaskGraph|getSubAgentGraph|resumeSubAgentGraph",
-    "true,false,true,false,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent|compareSubAgentAnswers",
-    "true,false,true,true,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent|compareSubAgentAnswers|judgeSubAgentAnswers",
-    "true,true,true,true,delegateTask|delegateTasks|listDurableSubAgents|getDurableSubAgent|resumeSubAgent|reconcileSubAgent|delegateTaskGraph|getSubAgentGraph|resumeSubAgentGraph|compareSubAgentAnswers|judgeSubAgentAnswers"
+    "false,false,false,false,delegateTask",
+    "false,true,true,true,delegateTask",
+    "true,false,false,false,delegateTask",
+    "true,false,false,true,delegateTask",
+    "true,true,false,false,delegateTask|getSubAgentGraph",
+    "true,false,true,false,delegateTask",
+    "true,false,true,true,delegateTask",
+    "true,true,true,true,delegateTask|getSubAgentGraph"
   })
   void chatClientOffersOnlyEnabledSubAgentTools(
       boolean durable, boolean dag, boolean consensus, boolean judge, String expectedNames)
@@ -699,20 +699,13 @@ class LlmChatClientProviderTest {
             null);
     provider.setSummaryTools(optional(mock(SummaryTools.class)));
 
-    var external = mock(dev.mikoto2000.rei.externalagent.ExternalAgentTools.class);
-    var first = mock(org.springframework.ai.tool.ToolCallback.class);
-    var second = mock(org.springframework.ai.tool.ToolCallback.class);
-    when(external.callbacks())
-        .thenReturn(new org.springframework.ai.tool.ToolCallback[] {first, second});
-    provider.setExternalAgentTools(external, null);
-
     var client = provider.chatClient(LlmFeature.CHAT);
     var requestField = client.getClass().getDeclaredField("defaultChatClientRequest");
     requestField.setAccessible(true);
     var request = requestField.get(client);
     var directCallbacks = request.getClass().getDeclaredField("toolCallbacks");
     directCallbacks.setAccessible(true);
-    assertThat(directCallbacks.get(request)).isEqualTo(List.of(first, second));
+    assertThat((List<?>) directCallbacks.get(request)).isEmpty();
     var callbacksField = request.getClass().getDeclaredField("toolCallbackProviders");
     callbacksField.setAccessible(true);
     var callbacks =

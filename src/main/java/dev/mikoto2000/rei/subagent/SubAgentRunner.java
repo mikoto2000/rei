@@ -56,6 +56,27 @@ import reactor.core.scheduler.Schedulers;
  * and an optional shared call reservation.
  */
 public final class SubAgentRunner {
+  private dev.mikoto2000.rei.toolcontract.DelegationAccess access;
+
+  /** The installed runner may only execute an authorized, pinned Local request. */
+  @org.springframework.beans.factory.annotation.Autowired
+  public void install(dev.mikoto2000.rei.toolcontract.DelegationAccess gate) {
+    if (access != null) throw new IllegalStateException("Already installed");
+    access = Objects.requireNonNull(gate);
+  }
+
+  void checkLocal() {
+    if (access != null) access.requireLocal();
+  }
+
+  boolean installed() {
+    return access != null;
+  }
+
+  void rejectLegacy() {
+    if (access != null) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
+  }
+
   /** 計画バックエンド。 */
   private org.springframework.beans.factory.ObjectProvider<ChatGptSubAgentBackend> planBackend;
 
@@ -82,6 +103,7 @@ public final class SubAgentRunner {
       ChatGptSubAgentBackend.Request request,
       AgentRunContext owner,
       dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation reservation) {
+    rejectLegacy();
     if ("codex-app-server".equals(request.backendId())) {
       var external = appServerBackend == null ? null : appServerBackend.getIfAvailable();
       if (external == null)
@@ -103,6 +125,7 @@ public final class SubAgentRunner {
       AgentRunContext owner,
       boolean standalone,
       dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation reservation) {
+    rejectLegacy();
     if ("codex-app-server".equals(request.backendId())) {
       var external = appServerBackend == null ? null : appServerBackend.getIfAvailable();
       if (external == null)
@@ -171,6 +194,7 @@ public final class SubAgentRunner {
       String status,
       String note,
       String actualRequest) {
+    rejectLegacy();
     if (durable == null
         || !explicit(
             "reconcile " + id + " " + revision + " " + operation + " " + status, actualRequest))
@@ -185,6 +209,7 @@ public final class SubAgentRunner {
       long revision,
       String actualRequest,
       dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation reservation) {
+    rejectLegacy();
     if (durable == null
         || reservation == null
         || owner == null
@@ -657,6 +682,8 @@ public final class SubAgentRunner {
       AgentRunContext parent,
       ExecutionLimits executionLimits,
       PinnedLocal pinned) {
+    if (pinned == null) rejectLegacy();
+    else checkLocal();
     var taskRuns = taskRunsProvider == null ? this.taskRuns : taskRunsProvider.get();
     var taskLifecycle =
         taskLifecycleProvider == null ? this.taskLifecycle : taskLifecycleProvider.get();

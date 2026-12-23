@@ -338,12 +338,6 @@ public final class BackendClient implements AutoCloseable {
     return submitAdmitted("/api/v1/material-reviews", body, receiptKey);
   }
 
-  /** 依頼を実行経路へ渡すため、外部エージェントを受け付ける。 */
-  public JsonNode submitExternalAgent(Object body, String receiptKey)
-      throws IOException, InterruptedException {
-    return submitAdmitted("/api/v1/external-agent/operations", body, receiptKey);
-  }
-
   /** 依頼を実行経路へ渡すため、記憶待機を受け付ける。 */
   public JsonNode submitMemorySleep(String project, Object body, String receiptKey)
       throws IOException, InterruptedException {

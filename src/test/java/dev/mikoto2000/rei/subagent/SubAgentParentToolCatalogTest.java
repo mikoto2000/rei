@@ -13,8 +13,7 @@ class SubAgentParentToolCatalogTest {
   @Test
   void defaultsKeepOrdinaryDelegationAndHideDisabledManagementFeatures() {
     assertEquals(
-        List.of("delegateTask", "delegateTasks"),
-        SubAgentParentToolCatalog.names(new SubAgentProperties()));
+        List.of("delegateTask"), SubAgentParentToolCatalog.names(new SubAgentProperties()));
   }
 
   /** 補助エージェントへの委譲で、記録した情報を、定められた分類と集約の規則に従ってまとめることを確認する。 */
@@ -24,19 +23,18 @@ class SubAgentParentToolCatalogTest {
     settings.setDagEnabled(true);
     settings.setConsensusEnabled(true);
     settings.setConsensusJudgeEnabled(true);
-    assertEquals(
-        List.of("delegateTask", "delegateTasks"), SubAgentParentToolCatalog.names(settings));
+    assertEquals(List.of("delegateTask"), SubAgentParentToolCatalog.names(settings));
     settings.setDurableEnabled(true);
     var names = SubAgentParentToolCatalog.names(settings);
-    assertEquals(11, names.size());
-    assertTrue(names.contains("judgeSubAgentAnswers"));
+    assertEquals(2, names.size());
+    assertFalse(names.contains("judgeSubAgentAnswers"));
     assertTrue(names.contains("getSubAgentGraph"));
     settings.setConsensusEnabled(false);
     assertFalse(SubAgentParentToolCatalog.names(settings).contains("compareSubAgentAnswers"));
     assertFalse(SubAgentParentToolCatalog.names(settings).contains("judgeSubAgentAnswers"));
     settings.setConsensusEnabled(true);
     settings.setConsensusJudgeEnabled(false);
-    assertTrue(SubAgentParentToolCatalog.names(settings).contains("compareSubAgentAnswers"));
+    assertFalse(SubAgentParentToolCatalog.names(settings).contains("compareSubAgentAnswers"));
     assertFalse(SubAgentParentToolCatalog.names(settings).contains("judgeSubAgentAnswers"));
     settings.setDagEnabled(false);
     assertFalse(SubAgentParentToolCatalog.names(settings).contains("delegateTaskGraph"));

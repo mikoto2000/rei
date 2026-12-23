@@ -43,7 +43,7 @@ class AcceptanceEvaluationTest {
   /** 外部エージェントへの委譲で、実施してはいけない操作や影響が、指定された条件で発生しないことを確認する。 */
   @Test
   void readinessAndSuccessfulTestsDoNotEstablishBusinessAcceptance() {
-    var result = AcceptanceEvaluation.unverified(specification, receipt);
+    var result = LegacyAcceptance.unverified(specification, receipt);
     assertEquals("NOT_VERIFIED", result.getFirst().status());
     assertEquals(receipt.patchHash(), result.getFirst().evaluatedPatchSha256());
   }
@@ -61,7 +61,7 @@ class AcceptanceEvaluationTest {
             receipt.patchHash());
     assertEquals(
         "NOT_VERIFIED",
-        AcceptanceEvaluation.parent(specification, receipt, List.of(claim)).getFirst().status());
+        LegacyAcceptance.parent(specification, receipt, List.of(claim)).getFirst().status());
     var failure =
         new AcceptanceEvaluation(
             "greeting",
@@ -72,7 +72,7 @@ class AcceptanceEvaluationTest {
             receipt.patchHash());
     assertEquals(
         "FAILED",
-        AcceptanceEvaluation.parent(specification, receipt, List.of(failure)).getFirst().status());
+        LegacyAcceptance.parent(specification, receipt, List.of(failure)).getFirst().status());
   }
 
   /** 外部エージェントへの委譲で、実施してはいけない操作や影響が、指定された条件で発生しないことを確認する。 */
@@ -88,7 +88,7 @@ class AcceptanceEvaluationTest {
             "b".repeat(64));
     assertThrows(
         IllegalArgumentException.class,
-        () -> AcceptanceEvaluation.parent(specification, receipt, List.of(wrong)));
+        () -> LegacyAcceptance.parent(specification, receipt, List.of(wrong)));
     var objective =
         new AcceptanceEvaluation(
             "greeting",
@@ -99,6 +99,6 @@ class AcceptanceEvaluationTest {
             receipt.patchHash());
     assertThrows(
         IllegalArgumentException.class,
-        () -> AcceptanceEvaluation.parent(specification, receipt, List.of(objective)));
+        () -> LegacyAcceptance.parent(specification, receipt, List.of(objective)));
   }
 }

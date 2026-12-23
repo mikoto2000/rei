@@ -247,21 +247,6 @@ public class AiConfiguration {
     dotTools = tools;
   }
 
-  /** 外部エージェントツール一覧。 */
-  private dev.mikoto2000.rei.externalagent.ExternalAgentTools externalAgentTools;
-
-  /** 外部委譲。 */
-  private dev.mikoto2000.rei.externalagent.ExternalAgentDelegationService externalDelegation;
-
-  /** 機能の組み立てで使用する外部エージェントツール一覧を設定する。 */
-  @org.springframework.beans.factory.annotation.Autowired
-  void setExternalAgentTools(
-      dev.mikoto2000.rei.externalagent.ExternalAgentTools tools,
-      dev.mikoto2000.rei.externalagent.ExternalAgentDelegationService service) {
-    this.externalAgentTools = tools;
-    this.externalDelegation = service;
-  }
-
   /** 画面操作利用ツール一覧。 */
   private ObjectProvider<dev.mikoto2000.rei.computeruse.ComputerUseTools> computerUseTools;
 
@@ -416,10 +401,7 @@ public class AiConfiguration {
     advisors.add(checkpointAdvisor);
     advisors.add(actionPlanAdvisor);
     advisors.add(stagnationAdvisor);
-    if (externalDelegation != null)
-      advisors.add(
-          new dev.mikoto2000.rei.externalagent.ExternalAgentReviewAdvisor(
-              externalDelegation, chatMemory));
+
     AgentSkillAdvisor skillAdvisor = agentSkillAdvisor.getIfAvailable();
     if (skillAdvisor != null) {
       advisors.add(skillAdvisor);
@@ -514,7 +496,6 @@ public class AiConfiguration {
     }
 
     // Lazy callback avoids a bean cycle through the model provider during ChatClient construction.
-    if (externalAgentTools != null) builder.defaultTools((Object[]) externalAgentTools.callbacks());
     if (dotTools != null && dotTools.getIfAvailable() != null)
       builder.defaultTools(java.util.Arrays.asList(dotTools.getObject().callbacks()));
     if (subAgentTools != null)

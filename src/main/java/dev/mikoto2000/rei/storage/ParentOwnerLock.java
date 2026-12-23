@@ -98,12 +98,18 @@ final class ParentOwnerLock implements AutoCloseable {
   // FileStandardInfo includes NumberOfLinks (DWORD) at offset 16.
   static void requirePrivateFile(Path path) throws IOException {
     if (windows()) {
-      try (var file = new Windows(path, false); var info = new Memory(24)) {
-        require(Kernel32.INSTANCE.GetFileInformationByHandleEx(file.handle, 1, info, new WinDef.DWORD(24))
-            && info.getInt(16) == 1);
+      try (var file = new Windows(path, false);
+          var info = new Memory(24)) {
+        require(
+            Kernel32.INSTANCE.GetFileInformationByHandleEx(
+                    file.handle, 1, info, new WinDef.DWORD(24))
+                && info.getInt(16) == 1);
       }
     } else {
-      require(Integer.valueOf(1).equals(Files.getAttribute(path, "unix:nlink", java.nio.file.LinkOption.NOFOLLOW_LINKS)));
+      require(
+          Integer.valueOf(1)
+              .equals(
+                  Files.getAttribute(path, "unix:nlink", java.nio.file.LinkOption.NOFOLLOW_LINKS)));
     }
   }
 

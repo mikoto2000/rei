@@ -116,7 +116,7 @@ public final class ResearchOperationsController {
     var parsed = ExternalAgentCommandRequest.parse(command);
     if (!parsed.agent().equals(request.agent()) || !parsed.action().equals(request.action()))
       throw new IllegalArgumentException("Invalid external agent request");
-    return submit(command, request.projectId(), request.sessionId(), key);
+    throw new IllegalArgumentException("REMOVED: /agent");
   }
 
   /** 利用条件に合わない指定を受け付けないよう、入力内容を検証する。 */

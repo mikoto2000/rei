@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 
 import org.junit.jupiter.api.Test;
 import picocli.CommandLine;
@@ -35,12 +34,10 @@ class MaterialReviewCommandTest {
 
   /** 外部エージェントへの委譲で、指定した条件に対する結果と状態の変化を確認する。 */
   @Test
-  void shellQueuesMaterialReview() {
+  void shellRefusesRetiredMaterialReview() {
     var shell = mock(dev.mikoto2000.rei.application.session.ShellConversationService.class);
     assertEquals(
-        0,
-        new CommandLine(new ExternalAgentCommand(shell))
-            .execute("codex", "material-review", "docs"));
-    verify(shell).submit("/agent codex material-review docs");
+        4, new CommandLine(new ExternalAgentCommand()).execute("codex", "material-review", "docs"));
+    org.mockito.Mockito.verifyNoInteractions(shell);
   }
 }

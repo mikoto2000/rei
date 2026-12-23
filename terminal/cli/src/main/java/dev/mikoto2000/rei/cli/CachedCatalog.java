@@ -224,11 +224,7 @@ final class CachedCatalog {
     if (type.endsWith("$Any") || type.equals("java.nio.file.Path") || type.equals("java.io.File"))
       return Set.of("file-or-directory");
     // 扱える量を超える要求を検出し、上限に応じた扱いを選ぶ。
-    if (words.size() > 2
-        && words.getFirst().equals("/agent")
-        && wordIndex >= 3
-        && Set.of("review", "implement", "implementation", "merge", "material-review")
-            .contains(words.get(2))) return Set.of("file-or-directory");
+    if (!words.isEmpty() && words.getFirst().equals("/agent")) return Set.of();
     if (type.isEmpty()
         && (prefix.startsWith("./")
             || prefix.startsWith("../")

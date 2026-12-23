@@ -122,7 +122,14 @@ public final class SqliteDelegationLedger
 
   @org.springframework.beans.factory.annotation.Autowired
   public SqliteDelegationLedger(StorageObjectRegistry registry) {
-    this(new StorageDatabase(registry.root()));
+    this(new StorageDatabase(registry.root()), null, null, true);
+  }
+
+  private final boolean installed;
+
+  private void admission() {
+    if (installed && !DirectCutover.allowed(database.storageFile().getParent(), true))
+      throw refused("Delegation cutover: external issuance on hold");
   }
 
   private final ParentActivation.Command parent;
@@ -144,7 +151,8 @@ public final class SqliteDelegationLedger
     return new SqliteDelegationLedger(
         database,
         null,
-        new HostDisclosure(database, root, lease, clock, instance, payer, digest, deadline));
+        new HostDisclosure(database, root, lease, clock, instance, payer, digest, deadline),
+        installed);
   }
 
   public HostDisclosure disclosure() {
@@ -152,6 +160,7 @@ public final class SqliteDelegationLedger
   }
 
   void claimResponse(HostDisclosure original, Lease lease, String digest, Instant now) {
+    admission();
     if (disclosure != original) throw refused("Missing source ownership");
     attemptHeld(
         lease.attempt(),
@@ -170,22 +179,23 @@ public final class SqliteDelegationLedger
   }
 
   public SqliteDelegationLedger(StorageDatabase database) {
-    this(database, null);
-  }
-
-  private SqliteDelegationLedger(StorageDatabase database, ParentActivation.Command parent) {
-    this(database, parent, null);
+    this(database, null, null, false);
   }
 
   private SqliteDelegationLedger(
-      StorageDatabase database, ParentActivation.Command parent, HostDisclosure disclosure) {
+      StorageDatabase database,
+      ParentActivation.Command parent,
+      HostDisclosure disclosure,
+      boolean installed) {
+    this.installed = installed;
     this.database = database;
     this.parent = parent;
     this.disclosure = disclosure;
   }
 
   public SqliteDelegationLedger forParent(ParentActivation.Command command) {
-    return new SqliteDelegationLedger(database, java.util.Objects.requireNonNull(command));
+    return new SqliteDelegationLedger(
+        database, java.util.Objects.requireNonNull(command), null, installed);
   }
 
   private <T> T startFence(java.util.function.Supplier<T> work) {
@@ -261,6 +271,7 @@ public final class SqliteDelegationLedger
 
   public Attempt prepareParent(
       Scope scope, Plan plan, String agent, String profile, String lineage, String grant) {
+    admission();
     if (parent == null
         || !plan.admissionKey().equals(parent.child())
         || lineage == null
@@ -320,6 +331,7 @@ public final class SqliteDelegationLedger
 
   private Attempt prepare(
       Scope scope, Plan plan, boolean protectedSnapshot, ParentBinding binding) {
+    admission();
     var payloads = String.join("\",\"", plan.payloadDigests());
     var payloadJson = "[\"" + payloads + "\"]";
     var digest = digest(scope, plan);
@@ -393,6 +405,7 @@ public final class SqliteDelegationLedger
    * charge.
    */
   public void requireAdmission(Scope owner, String exposure) {
+    admission();
     boolean held =
         database.read(db -> {
           try (var sql =
@@ -427,6 +440,7 @@ public final class SqliteDelegationLedger
 
   /** Accepts a decision reference from the host's human authorization boundary. */
   public void approve(Scope scope, String id, String digest, String approval, Instant now) {
+    admission();
     requireReference(approval);
     database.transaction(db -> {
       var row = owned(db, scope, id);
@@ -492,6 +506,7 @@ public final class SqliteDelegationLedger
       String budgetReceipt,
       Instant validUntil,
       Instant now) {
+    admission();
     requireReference(approvalReceipt);
     requireReference(budgetReceipt);
     database.transaction(db -> {
@@ -786,6 +801,7 @@ public final class SqliteDelegationLedger
       String validationRun,
       String budget,
       Instant now) {
+    admission();
     fencedAttempt(
         id,
         db -> {
@@ -841,6 +857,7 @@ public final class SqliteDelegationLedger
   /** Binds one prepared attempt to a standing authority and an existing host activation. */
   public void useGrant(
       Scope scope, String id, String digest, String lineage, String activation, Instant now) {
+    admission();
     requireReference(activation);
     database.transaction(db -> {
       var row = owned(db, scope, id);
@@ -884,6 +901,7 @@ public final class SqliteDelegationLedger
   }
 
   public Lease acquire(Scope scope, String id, String worker, Instant now, Duration duration) {
+    admission();
     requireReference(worker);
     if (duration.isZero() || duration.isNegative() || duration.compareTo(Duration.ofMinutes(5)) > 0)
       throw new IllegalArgumentException("Invalid lease duration");
@@ -954,6 +972,7 @@ public final class SqliteDelegationLedger
       java.time.Clock clock,
       Runnable checkCurrentPolicy,
       java.util.function.Supplier<T> startTransport) {
+    admission();
     return startFence(() -> {
       checkCurrentPolicy.run();
       var operation = claimHeld(lease, ordinal, payloadDigest, clock.instant());
@@ -1134,6 +1153,7 @@ public final class SqliteDelegationLedger
       java.time.Clock clock,
       java.util.function.Consumer<Runnable> approvalFence,
       Runnable submit) {
+    admission();
     database.withWriterLock(() -> {
       approvalFence.accept(() -> {
         requireLiveLease(lease, clock.instant());
@@ -1458,6 +1478,7 @@ public final class SqliteDelegationLedger
 
   /** Records possible transmission, approval consumption and exposure in the same commit. */
   public Operation claim(Lease lease, int ordinal, String payloadDigest, Instant now) {
+    admission();
     return parent == null
         ? claimHeld(lease, ordinal, payloadDigest, now)
         : parent.fenced(() -> claimHeld(lease, ordinal, payloadDigest, now));
@@ -1674,6 +1695,7 @@ public final class SqliteDelegationLedger
   }
 
   public void requireLiveLease(Lease lease, Instant now) {
+    admission();
     database.read(db -> {
       var row = owned(db, lease.scope(), lease.attempt());
       if (!current(row, lease, now)) throw refused("Lease expired before transport or adoption");

@@ -62,13 +62,6 @@ public class SubAgentCommand implements Callable<Integer> {
   /** 判断基準。 */
   private final SubAgentToolPolicy policy;
 
-  /** 実行の担当。 */
-  private LocalDelegation runLocal;
-
-  private java.util.function.BiFunction<
-          ChatGptSubAgentBackend.Request, OwnerSelection, ChatGptSubAgentBackend.Receipt>
-      runExternal;
-
   private java.util.function.Supplier<OwnerSelection> selectedOwner;
   private DelegationAdministration administration;
   private dev.mikoto2000.rei.toolcontract.FixedPlanShell fixedPlans;
@@ -162,19 +155,12 @@ public class SubAgentCommand implements Callable<Integer> {
     }
   }
 
-  @FunctionalInterface
-  private interface LocalDelegation {
-    SubAgentResult run(String role, String task, String context);
-  }
-
   private record OwnerSelection(String session, java.nio.file.Path root, String project) {}
 
   /** 補助エージェントへの委譲に関する設定実行を処理する。 */
   @org.springframework.beans.factory.annotation.Autowired
   public void configureExecution(
       SubAgentRunner runner, dev.mikoto2000.rei.core.project.ProjectService projects) {
-    this.runLocal = runner == null ? null : runner::run;
-    this.runExternal = (request, selection) -> RunCommand.runExternal(runner, request, selection);
     this.selectedOwner = () -> RunCommand.selectedOwner(projects);
   }
 
@@ -371,17 +357,6 @@ public class SubAgentCommand implements Callable<Integer> {
       }
     }
 
-    private static ChatGptSubAgentBackend.Receipt runExternal(
-        SubAgentRunner runner, ChatGptSubAgentBackend.Request request, OwnerSelection selection) {
-      var owner =
-          new dev.mikoto2000.rei.core.chat.AgentRunContext(
-              java.util.UUID.randomUUID().toString(),
-              selection.session(),
-              selection.root(),
-              selection.project());
-      return runner.runManualBackend(request, owner, true, null);
-    }
-
     /** 親。 */
     @ParentCommand SubAgentCommand parent;
 
@@ -455,49 +430,8 @@ public class SubAgentCommand implements Callable<Integer> {
               .run(role, task, profile, model, parent.manualDelegationOwner());
         });
       }
-      return parent.execute(() -> {
-        if (parent.runLocal == null)
-          throw new IllegalArgumentException("SubAgent runtime unavailable");
-        if (backend.equals("local")) {
-          if (model != null)
-            throw new IllegalArgumentException(
-                "Local model is selected by the existing role definition");
-          var result = parent.runLocal.run(role, task, context);
-          parent.out(
-              result.status()
-                  + " | "
-                  + dev.mikoto2000.rei.event.CredentialRedactor.redact(result.output()));
-          if (result.status() != SubAgentResult.Status.COMPLETED)
-            throw new IllegalArgumentException("SubAgent did not complete");
-          return;
-        }
-        if (!java.util.Set.of("chatgpt-plan", "codex-app-server").contains(backend)
-            || model == null
-            || expected == null
-            || context != null)
-          throw new IllegalArgumentException(
-              "External backend requires --model and --expected-result; material is supplied by --source");
-        var selection = parent.selectedOwner.get();
-        var request =
-            new ChatGptSubAgentBackend.Request(
-                role, backend, model, account, task, sources, expected);
-        var receipt = parent.runExternal.apply(request, selection);
-        parent.out(
-            "ChatGPT plan usage | "
-                + receipt.backendId()
-                + " | "
-                + receipt.requestId()
-                + " | "
-                + receipt.state()
-                + " | tokens="
-                + receipt.totalTokens()
-                + " | error="
-                + receipt.error());
-        if (!receipt.result().output().isBlank())
-          parent.out(dev.mikoto2000.rei.event.CredentialRedactor.redact(receipt.result().output()));
-        if (receipt.state() != ChatGptSubAgentBackend.State.COMPLETED)
-          throw new IllegalArgumentException(
-              "SubAgent did not complete; inspect Run status before retrying");
+      return parent.delegationOutput(() -> {
+        throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
       });
     }
   }

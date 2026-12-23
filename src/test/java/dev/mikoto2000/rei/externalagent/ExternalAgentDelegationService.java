@@ -35,7 +35,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
-import org.springframework.stereotype.Service;
 import reactor.core.Disposable;
 
 /**
@@ -43,7 +42,6 @@ import reactor.core.Disposable;
  *
  * <p>Owns authorization, request selection, one-shot run budget and terminal event semantics.
  */
-@Service
 public class ExternalAgentDelegationService implements AutoCloseable {
   /** 対象範囲。 */
   private dev.mikoto2000.rei.review.ReviewCoverageLedger coverage;

@@ -23,7 +23,6 @@ import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
-import org.springframework.stereotype.Service;
 
 /**
  * 実装要求のユースケースを実現する。
@@ -31,18 +30,7 @@ import org.springframework.stereotype.Service;
  * <p>Specifications and permission are separate: only persisted server data may reach the common
  * engine.
  */
-@Service
 public class ImplementationRequestService {
-  /** Canonicalize the selected synthetic manifest without issuing a legacy authorization. */
-  public static ImplementationSpecificationValidator.Validated fixedSpecification(
-      java.nio.file.Path seed, ImplementationSpecification input) {
-    if (input == null
-        || !java.util.List.of("note.txt").equals(input.allowedPaths())
-        || !"note.txt".equals(input.target()))
-      throw new IllegalArgumentException("One registered text target required");
-    return ImplementationSpecificationValidator.validate(seed, input);
-  }
-
   /** ツール。 */
   static final String TOOL = "requestCodexImplementation";
 
@@ -546,7 +534,7 @@ public class ImplementationRequestService {
       ImplementationRequestRepository.Request saved,
       ImplementationSpecification specification,
       IsolatedImplementationService.Receipt receipt) {
-    var evaluations = AcceptanceEvaluation.unverified(specification, receipt);
+    var evaluations = LegacyAcceptance.unverified(specification, receipt);
     String status =
         switch (receipt.status()) {
           case "READY_FOR_APPROVAL" -> "RESULT_AVAILABLE";
@@ -604,7 +592,7 @@ public class ImplementationRequestService {
     if (!Objects.equals(receipt.patchHash(), patch))
       throw new IllegalArgumentException("Receipt patch changed");
     var values =
-        AcceptanceEvaluation.parent(
+        LegacyAcceptance.parent(
             read(saved.canonicalSpecification(), ImplementationSpecification.class),
             receipt,
             input);

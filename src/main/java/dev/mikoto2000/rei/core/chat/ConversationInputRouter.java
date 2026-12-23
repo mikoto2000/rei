@@ -335,6 +335,7 @@ public final class ConversationInputRouter {
 
   /** 依頼を受け付け、実行を担当する処理へ引き渡す。 */
   public Disposition submit(Path root, String conversation, String prompt) {
+    rejectRetiredCommand(prompt);
     Slot created;
     synchronized (mailboxes) {
       var existing = mailboxes.get(conversation);
@@ -371,6 +372,7 @@ public final class ConversationInputRouter {
       String prompt,
       Consumer<Runnable> lifecycle,
       Consumer<Boolean> completed) {
+    rejectRetiredCommand(prompt);
     var failed = new java.util.concurrent.atomic.AtomicBoolean();
     var slot =
         new Slot(
@@ -555,7 +557,13 @@ public final class ConversationInputRouter {
   }
 
   /** 続行処理にも通常実行と同じ追加入力キューを用意する。 */
+  private static void rejectRetiredCommand(String prompt) {
+    if (prompt != null && prompt.stripLeading().matches("(?is)/agent(?:\\s.*)?"))
+      throw new IllegalArgumentException("REMOVED: /agent");
+  }
+
   private Slot slot(AgentRunContext context, String prompt, Runner execution) {
+    rejectRetiredCommand(prompt);
     return new Slot(
         context,
         prompt,

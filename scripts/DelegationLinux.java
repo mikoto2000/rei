@@ -10,6 +10,9 @@ public class DelegationLinux {
     var request = LauncherDiscoveryRequestBuilder.request()
         .filters(EngineFilter.includeEngines("junit-jupiter"));
     for (String test : java.util.List.of(
+        "storage.DirectCutoverTest",
+        "subagent.SubAgentManualCommandTest",
+        "subagent.delegation.DelegationShellIntegrationTest#reloadPlanAndRunReachOnePinnedLocalRunnerFromTheShell",
         "subagent.inventory.InventoryTest",
         "fixedreview.ReviewReportTest",
         "implementation.SelectionTest",

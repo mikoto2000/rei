@@ -179,4 +179,14 @@ public final class ImplementationSpecificationValidator {
       throw new IllegalArgumentException(label + " requires " + min + " to " + max + " entries");
     return values.stream().map(value -> text(value, length, label)).toList();
   }
+
+  /** Validate the single fixed target of the managed workflow. */
+  public static ImplementationSpecificationValidator.Validated fixedSpecification(
+      java.nio.file.Path seed, ImplementationSpecification input) {
+    if (input == null
+        || !java.util.List.of("note.txt").equals(input.allowedPaths())
+        || !"note.txt".equals(input.target()))
+      throw new IllegalArgumentException("One registered text target required");
+    return ImplementationSpecificationValidator.validate(seed, input);
+  }
 }
