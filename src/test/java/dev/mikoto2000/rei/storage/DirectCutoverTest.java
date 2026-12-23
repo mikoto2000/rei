@@ -328,4 +328,43 @@ public class DirectCutoverTest {
     apply(plan());
     assertArrayEquals(before, Files.readAllBytes(root.resolve(M)));
   }
+
+  @Test
+  void damagedBackupBlocksRestartStatusAndReplay() throws Exception {
+    legacy();
+    var pin = plan();
+    apply(pin);
+    Files.writeString(root.resolve(".storage/phase9-cutover/backup/knowledge"), "other");
+    assertThrows(java.io.IOException.class, () -> DirectCutover.startup(root));
+    assertThrows(java.io.IOException.class, () -> apply(pin));
+    var out = new java.io.ByteArrayOutputStream();
+    try (var report = new java.io.PrintStream(out, true, java.nio.charset.StandardCharsets.UTF_8)) {
+      assertEquals(
+          4, DirectCutover.run(root, new String[] {"--delegation-cutover", "status"}, report));
+      assertTrue(out.toString(java.nio.charset.StandardCharsets.UTF_8).contains("HOLD"));
+    }
+    assertEquals("0", value(root.resolve(C), "select count(*) from external_reviews"));
+  }
+
+  @Test
+  void unexpectedTypeAndNullableOwnerAreNotTheProductionSchema() throws Exception {
+    legacy();
+    sql(C, "alter table external_reviews rename to original");
+    sql(
+        C,
+        "create table external_reviews(id TEXT PRIMARY KEY,project TEXT,root TEXT,session TEXT,run TEXT,target TEXT,previous TEXT,status TEXT,created TEXT,completed TEXT,result TEXT,agent TEXT)");
+    sql(C, "insert into external_reviews select * from original");
+    sql(C, "drop table original");
+    assertThrows(java.io.IOException.class, this::plan);
+  }
+
+  @Test
+  void sharedReferenceOutsideLegacyTablesPreservesTheProjection() throws Exception {
+    legacy();
+    sql(C, "create table shared_ref(projection text)");
+    sql(C, "insert into shared_ref values('ref-" + REVIEW + "')");
+    apply(plan());
+    assertEquals(REVIEW, value(root.resolve(C), "select id from external_reviews"));
+    assertEquals("ref-" + REVIEW, value(root.resolve(C), "select projection from shared_ref"));
+  }
 }

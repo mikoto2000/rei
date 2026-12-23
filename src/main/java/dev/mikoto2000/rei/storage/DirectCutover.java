@@ -121,6 +121,17 @@ public final class DirectCutover {
   }
 
   static String status(Path root) throws IOException {
+    var state = markers(root);
+    if (state.startsWith("COMPLETE")) {
+      var expected = read(root.resolve(FENCE)).split(" ")[2];
+      var backup = root.resolve(CONTROL).resolve("backup");
+      require(scan(backup, false).seal().equals(expected), "backup mismatch");
+    }
+    return state;
+  }
+
+  // Only the offline CLI and startup traverse the entire cold backup.
+  private static String markers(Path root) throws IOException {
     var directory = root.resolve(CONTROL);
     var fence = root.resolve(FENCE);
     StorageBackup.requireSafePath(directory);
@@ -152,7 +163,7 @@ public final class DirectCutover {
 
   static boolean allowed(Path root, boolean external) {
     try {
-      var state = status(root);
+      var state = markers(root);
       return "COMPLETE".equals(state) || !external && "COMPLETE_LOCAL_ONLY".equals(state);
     } catch (IOException | RuntimeException e) {
       return false;

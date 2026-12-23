@@ -59,13 +59,22 @@ record CutoverFacts(
     try (var s = c.createStatement();
         var r =
             s.executeQuery(
-                "SELECT name,pk,hidden FROM pragma_table_xinfo('" + table + "') ORDER BY cid")) {
+                "SELECT name,pk,hidden,type,[notnull] FROM pragma_table_xinfo('"
+                    + table
+                    + "') ORDER BY cid")) {
+      var nullable =
+          table.equals(REVIEWS)
+              ? Set.of("id", "target", "previous", "completed", "result")
+              : Set.of("id", "previous", "authorization", "receipt", "result", "claim_owner");
+      var numeric = Set.of("created", "completed", "updated", "version");
       for (var col : columns.split(",")) {
         require(
             r.next()
                 && col.equals(r.getString(1))
                 && r.getInt(2) == (col.equals("id") ? 1 : 0)
-                && r.getInt(3) == 0,
+                && r.getInt(3) == 0
+                && (numeric.contains(col) ? "INTEGER" : "TEXT").equals(r.getString(4))
+                && r.getInt(5) == (nullable.contains(col) ? 0 : 1),
             "shape");
       }
       require(!r.next(), "shape");
