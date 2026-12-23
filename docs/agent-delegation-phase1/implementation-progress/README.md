@@ -58,3 +58,5 @@ Windows x64 の公式 Runtime 起動と、公式 Java SDK を通す固定 Snapsh
 [Phase 9-C 開始再評価](phase-09-c-readiness.md)（2026-12-23、`67724bd66`）は **HOLD**。保存済み一件置換の束縛は隔離比較まで。正規の二 ID と元担当・権限・旧 writer 排除を同じ整合点で結ぶ復元・切り戻し証拠が不足。合成切替の許可表は空。Release U0/U1 のみ GO。
 
 [候補・18シナリオ](phase-09-c-candidates.md) · [性能課題](phase-09-c-performance-impact.md) · [追加立証と限定範囲案](phase-09-c-scope-proposal.md) · [検証と独立レビュー](phase-09-c-readiness-verification.md)
+
+**追補（#755 統合後）** [一件置換提案の再判定](phase-09-c-readiness-reassessment.md)・[実測](phase-09-proposal-scenarios.md)・[検証記録](phase-09-proposal-verification.md)。正規の二 UUID を同時に隔離復元できた。業務条件、旧 writer 排除、復帰先の現権限が揃わず 9-C は HOLD。
