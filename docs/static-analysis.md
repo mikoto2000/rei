@@ -27,7 +27,7 @@ Run from the repository root (PowerShell):
 # Include existing integration/e2e tests, excluding live external-service tests.
 .\mvnw.cmd -B '-Pfull,quality' verify
 
-# Full local regression using the Windows CI profile and output settings.
+# Full local regression with the Windows CI profile and local Surefire output files.
 .\mvnw.cmd -B -Pfull "-Djava.io.tmpdir=$env:TEMP" '-Dmaven.test.redirectTestOutputToFile=true' test
 ```
 

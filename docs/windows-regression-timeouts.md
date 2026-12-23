@@ -20,7 +20,7 @@
 
 [Java ワークフロー](../.github/workflows/java.yml) は、Windows A/B/C で Maven Wrapper の `test` を PowerShell から直接実行し、Maven の終了コードを返す。期限は GitHub Actions のジョブ全体に適用する 30 分。Maven は `-Pfull`、専用 TEMP/TMP、既存のシャード割当で実行する。
 
-Surefire はテストの標準出力・標準エラーをランナー内の `target/surefire-reports/*-output.txt` に保存する。Maven の通常ログには進捗や失敗要約が残る。成功したシャードがアップロードするテスト証拠は、プロパティ・テスト出力本文等を取り除いた `target/regression-tests/*.xml`。A のアーキテクチャ成果物も回収する。CSV の分析には取得した XML を [テスト性能集計](../scripts/test-performance-report.ps1) に渡す。 [Surefire の出力設定](https://maven.apache.org/surefire/maven-surefire-plugin/test-mojo.html#redirectTestOutputToFile)
+Surefire はテストの標準出力・標準エラーをランナー内の `target/surefire-reports/*-output.txt` に保存する。公開の回帰ログには、Surefire の開始行をもとに照合した追跡済みテストクラス名と Maven の終了コードだけを出す。アサーションや例外の本文はランナー内の Surefire レポートに留める。成功したシャードがアップロードするテスト証拠は、プロパティ・テスト出力本文等を取り除いた `target/regression-tests/*.xml`。A のアーキテクチャ成果物も回収する。CSV の分析には取得した XML を [テスト性能集計](../scripts/test-performance-report.ps1) に渡す。 [Surefire の出力設定](https://maven.apache.org/surefire/maven-surefire-plugin/test-mojo.html#redirectTestOutputToFile)
 
 次の通常 PR では、Windows A/B/C、POSIX、静的解析、最終集約と A のアーキテクチャ成果物を確認する。成功時 XML の基準は A/B/C が 4,184 / 6,622 / 411 件。#746 の成功した PR とテスト ID、欠落・重複、予定 Skip 13 件の ID と理由を突き合わせる。B の一括完走と通常ログの内容はこの run で確認する。実行時間を比較する場合は run・attempt・job、runner イメージ、キャッシュ、準備・アップロード時間を併記する。 [基準の Java 回帰](https://github.com/mikoto2000/rei/actions/runs/51217622382)
 
