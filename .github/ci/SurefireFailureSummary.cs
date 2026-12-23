@@ -547,7 +547,7 @@ internal static class SurefireFailureSummary
         private static readonly Regex Package = new Regex(
             @"\bpackage\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;", RegexOptions.NonBacktracking);
         private static readonly Regex Declaration = new Regex(
-            @"\b(?:class|record|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b[^;{}]*\{|\bvoid\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(|[{}]",
+            @"\b(?:class|record|enum)\s+(?<type>[A-Za-z_][A-Za-z0-9_]*)\b[^;{}]*\{|(?:(?<void>\bvoid)\s+|\b)(?<member>[A-Za-z_][A-Za-z0-9_]*)\s*\(|[{}]",
             RegexOptions.NonBacktracking);
         private static readonly Regex TestcaseName = new Regex(
             @"\A([A-Za-z_][A-Za-z0-9_]{0,63})(?:\(\))?(?:\[[0-9]{1,8}\])?\z", RegexOptions.NonBacktracking);
@@ -656,15 +656,16 @@ internal static class SurefireFailureSummary
                     return null;
 
                 var methods = new HashSet<string>(StringComparer.Ordinal);
+                var memberNames = new HashSet<string>(StringComparer.Ordinal);
                 var duplicates = new HashSet<string>(StringComparer.Ordinal);
                 int depth = 0;
                 bool found = false;
                 bool inside = false;
                 foreach (Match token in Declaration.Matches(source))
                 {
-                    if (token.Groups[1].Success)
+                    if (token.Groups["type"].Success)
                     {
-                        if (depth == 0 && token.Groups[1].Value == name[(separator + 1)..])
+                        if (depth == 0 && token.Groups["type"].Value == name[(separator + 1)..])
                         {
                             if (found)
                                 return null;
@@ -672,10 +673,17 @@ internal static class SurefireFailureSummary
                         }
                         depth++;
                     }
-                    else if (token.Groups[2].Success)
+                    else if (token.Groups["member"].Success)
                     {
-                        if (inside && depth == 1 && !methods.Add(token.Groups[2].Value))
-                            duplicates.Add(token.Groups[2].Value);
+                        if (inside && depth == 1)
+                        {
+                            // A possible overload with any return type makes the report name insufficient.
+                            string member = token.Groups["member"].Value;
+                            if (!memberNames.Add(member))
+                                duplicates.Add(member);
+                            if (token.Groups["void"].Success)
+                                methods.Add(member);
+                        }
                     }
                     else if (token.Value == "{")
                         depth++;

@@ -17,8 +17,8 @@ $secret = $env:REI_FIXTURE_SECRET
 [Console]::Error.WriteLine("Credentials are synthetic: $secret")
 [Console]::WriteLine("[INFO] Running dev.fixture.$secret")
 $mavenArguments = [Environment]::GetCommandLineArgs() | Select-Object -Skip 4
-if ($mode -like 'summary-b-correlation-launch-*') {
-    [pscustomobject]@{MavenArgs = $env:MAVEN_ARGS; DebugOptions = $env:MAVEN_DEBUG_OPTS; SkipRc = $env:MAVEN_SKIP_RC} |
+if ($mode -like 'summary-b-correlation-launch-*' -or $mode -like 'summary-b-targeted-*') {
+    [pscustomobject]@{MavenArgs = $env:MAVEN_ARGS; MavenOpts = $env:MAVEN_OPTS; DebugOptions = $env:MAVEN_DEBUG_OPTS; SkipRc = $env:MAVEN_SKIP_RC} |
         ConvertTo-Json -Compress | Set-Content -LiteralPath launch-env.json
 }
 $excluded = @($mavenArguments | Where-Object { $_.StartsWith('-Dsurefire.excludesFile=') })
@@ -238,7 +238,7 @@ function New-Fixture([string]$Name, [string]$Mode) {
         }
     }
     if ($Mode -like 'summary-b-targeted-*') {
-        Set-Content (Join-Path $package 'ZedTest.java') @'
+        $source = @'
 package dev.fixture;
 class ZedTest {
     void breaksAfterMany() {}
@@ -247,6 +247,10 @@ class ZedTest {
     /* void breaksAfterMany(String commented) {} */
 }
 '@
+        if ($Mode -eq 'summary-b-targeted-nonvoid-overload') {
+            $source = $source.Replace('    void overloaded() {}', '    private static <T> T breaksAfterMany(T input) { return input; }')
+        }
+        Set-Content (Join-Path $package 'ZedTest.java') $source
         Set-Content (Join-Path $package 'TwinTest.java') 'package dev.fixture; class TwinTest { void breaksAfterMany() {} }'
         $other = New-Item -ItemType Directory -Path (Join-Path $root 'src/test/java/dev/other')
         Set-Content (Join-Path $other 'TwinTest.java') 'package dev.other; class TwinTest { void breaksAfterMany() {} }'
@@ -351,6 +355,11 @@ function Assert-PrivateLogs([IO.DirectoryInfo]$Directory, [string]$Evidence) {
 }
 
 foreach ($case in @(
+    @{ name = 'b-targeted-image-heap'; mode = 'summary-b-targeted-fallback'; code = 7; shard = 'B'; targeted = 'failure'; method = 'breaksAfterMany'; launch = @{ MAVEN_ARGS = '-ntp'; MAVEN_OPTS = '-Xms256m' } }
+    @{ name = 'b-targeted-nonvoid-overload'; mode = 'summary-b-targeted-nonvoid-overload'; code = 7; shard = 'B'; targeted = 'failure' }
+    @{ name = 'b-targeted-alternate-heap'; mode = 'summary-b-targeted-fallback'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; launch = @{ MAVEN_OPTS = '-Xms512m' }; fallback = $true }
+    @{ name = 'b-targeted-combined-heap'; mode = 'summary-b-targeted-fallback'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; launch = @{ MAVEN_OPTS = "-Xms256m -Dsynthetic=$secret" }; fallback = $true }
+    @{ name = 'b-targeted-noncanonical-heap'; mode = 'summary-b-targeted-fallback'; code = 7; shard = 'B'; evidence = 'roster_unavailable'; reason = 'launch_unverified'; named = 0; countsStatus = 'failure_reports'; launch = @{ MAVEN_OPTS = '-Xms256m ' }; fallback = $true }
     @{ name = 'b-targeted-final-summary'; mode = 'summary-b-targeted-tail'; code = 7; shard = 'B'; targeted = 'failure'; method = 'breaksAfterMany'; totals = 111 }
     @{ name = 'b-targeted-no-summary'; mode = 'summary-b-targeted-fallback'; code = 7; shard = 'B'; targeted = 'failure'; method = 'breaksAfterMany' }
     @{ name = 'b-targeted-ambiguous-method'; mode = 'summary-b-targeted-ambiguous'; code = 7; shard = 'B'; targeted = 'error' }
@@ -431,7 +440,7 @@ foreach ($case in @(
     try {
         $env:TEMP = $env:TMP = $fixtureTemp
         $env:USERPROFILE = $fixtureProfile
-        foreach ($key in @('MAVEN_ARGS', 'MAVEN_DEBUG_OPTS', 'MAVEN_SKIP_RC')) {
+        foreach ($key in @('MAVEN_ARGS', 'MAVEN_OPTS', 'MAVEN_DEBUG_OPTS', 'MAVEN_SKIP_RC')) {
             $originalLaunch[$key] = [Environment]::GetEnvironmentVariable($key)
             $value = if ($case.launch) { $case.launch[$key] }
             [Environment]::SetEnvironmentVariable($key, $value)
@@ -477,6 +486,14 @@ foreach ($case in @(
             }
             Require ($reports[0].surefireReportCounts.readReports -eq 1) "$name did not keep incomplete report evidence separate"
         }
+        if ($mode -like 'summary-b-correlation-launch-*' -or $mode -like 'summary-b-targeted-*') {
+            $actual = Get-Content -LiteralPath launch-env.json | ConvertFrom-Json
+            $expected = if ($case.launch) { $case.launch } else { @{} }
+            Require ([string]$actual.MavenArgs -ceq [string]$expected.MAVEN_ARGS -and
+                [string]$actual.MavenOpts -ceq [string]$expected.MAVEN_OPTS -and
+                [string]$actual.DebugOptions -ceq [string]$expected.MAVEN_DEBUG_OPTS -and
+                [string]$actual.SkipRc -ceq [string]$expected.MAVEN_SKIP_RC) "$name changed the Maven launch environment"
+        }
         if ($case.returned124) {
             Require ($final.mavenExitCode -eq 124 -and $final.exitCode -eq 124 -and $null -ne $reports[0]) "$name did not distinguish the real Maven return from watchdog expiry"
         }
@@ -521,13 +538,6 @@ foreach ($case in @(
             if ($case.kinds) {
                 Require ((($named.entries.kind | Sort-Object) -join ',') -ceq $case.kinds -and
                     $named.entries[0].testClass -ceq 'dev.fixture.ZedTest') "$name did not retain only the matching class and kind"
-            }
-            if ($mode -like 'summary-b-correlation-launch-*') {
-                $actual = Get-Content -LiteralPath launch-env.json | ConvertFrom-Json
-                $expected = if ($case.launch) { $case.launch } else { @{} }
-                Require ([string]$actual.MavenArgs -ceq [string]$expected.MAVEN_ARGS -and
-                    [string]$actual.DebugOptions -ceq [string]$expected.MAVEN_DEBUG_OPTS -and
-                    [string]$actual.SkipRc -ceq [string]$expected.MAVEN_SKIP_RC) "$name changed the Maven launch environment"
             }
         }
         if ($case.compound) {
@@ -615,7 +625,7 @@ foreach ($case in @(
         } elseif (!$case.stage) {
             Require ($null -eq $final.failureSummary) "$name published a summary without a Shard A Maven failure"
         }
-        if ((!$case.stage -or $case.stage -eq 'selection-init') -and !$case.targeted) {
+        if ((!$case.stage -or $case.stage -eq 'selection-init') -and $mode -notlike 'summary-b-targeted-*') {
             $artifact = Get-Artifacts $env:GITHUB_OUTPUT
             $diagnostics = Get-Content -LiteralPath $artifact.Path -Raw
             Require ($console.TrimEnd() -ceq $diagnostics.TrimEnd()) "$name console contains unexpected output"
