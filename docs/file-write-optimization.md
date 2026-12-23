@@ -123,8 +123,8 @@ TDD記録: 旧ツールの重なる一致とBOM保持は2件Red→Green。
 ```powershell
 # integrationを含む関連回帰
 .\mvnw.cmd -B -Dtest.excludedGroups=live '-Dtest=LegacyWriteSafetyTest,FileWriteExtensionTest,TextDiffContractTest,WriteDiffResultTest,WriteVerificationTest,MultiHunkChangeSetTest,TextChangeSetTest,TextChangeSetToolTest,TextDocumentChangeSetTest,TextDocumentChangeSetToolTest,ToolEventCallbackDecoratorTest' test
-# 全体回帰（既存の時間上限付きrunner）
-.\.github\ci\full-test.ps1
+# ローカルの全体回帰
+.\mvnw.cmd -B -Pfull "-Djava.io.tmpdir=$env:TEMP" '-Dmaven.test.redirectTestOutputToFile=true' test
 # 現版ベンチマーク
 .\mvnw.cmd -B -Dtest.excludedGroups=live -Dtest=FileWriteBenchmarkTest test
 ```

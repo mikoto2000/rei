@@ -27,8 +27,8 @@ Run from the repository root (PowerShell):
 # Include existing integration/e2e tests, excluding live external-service tests.
 .\mvnw.cmd -B '-Pfull,quality' verify
 
-# Existing CI regression command (with its process deadline).
-.\.github\ci\full-test.ps1
+# Full local regression using the Windows CI profile and output settings.
+.\mvnw.cmd -B -Pfull "-Djava.io.tmpdir=$env:TEMP" '-Dmaven.test.redirectTestOutputToFile=true' test
 ```
 
 On Linux/macOS use `./mvnw` for Maven commands. The summary script requires
