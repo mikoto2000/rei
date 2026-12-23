@@ -33,6 +33,11 @@ class DurableSubAgentConfigurationTest {
                 () ->
                     org.mockito.Mockito.mock(
                         dev.mikoto2000.rei.core.policy.ToolPermissionGuard.class))
+            .withBean(
+                dev.mikoto2000.rei.toolcontract.DelegationAccess.class,
+                () ->
+                    org.mockito.Mockito.mock(
+                        dev.mikoto2000.rei.toolcontract.DelegationAccess.class))
             .withBean(SubAgentRunner.class, () -> org.mockito.Mockito.mock(SubAgentRunner.class))
             .withBean(
                 SubAgentRegistry.class, () -> org.mockito.Mockito.mock(SubAgentRegistry.class));

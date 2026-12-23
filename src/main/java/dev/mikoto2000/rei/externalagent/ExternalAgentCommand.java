@@ -7,7 +7,7 @@ import picocli.CommandLine;
 @Component
 @CommandLine.Command(name = "agent", description = "旧外部委譲は提供終了。/subagent を参照してください。")
 public class ExternalAgentCommand implements java.util.concurrent.Callable<Integer> {
-  @CommandLine.Parameters(arity = "0..*", hidden = true)
+  @CommandLine.Parameters(arity = "0..*", description = "旧形式の引数は実行されません。")
   private String[] arguments;
 
   @CommandLine.Spec private CommandLine.Model.CommandSpec spec;
