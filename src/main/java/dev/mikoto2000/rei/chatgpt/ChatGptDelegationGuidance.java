@@ -5,14 +5,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.stereotype.Component;
 
 /**
  * ChatGPTとの連携に必要なチャットGPT委譲案内を扱う。
  *
  * <p>Describes effective host configuration without sending credentials or contacting a provider.
  */
-@Component
 public final class ChatGptDelegationGuidance {
   /** 設定。 */
   private final ObjectProvider<PlanProperties> settings;

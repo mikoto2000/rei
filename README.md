@@ -232,9 +232,9 @@ Shell と Native Client は同じ Backend の Session History を利用します
 | Bluesky | [投稿・自動返信の設定](docs/configuration.md#bluesky-投稿自動返信) |
 | Bluesky の自発投稿案 | [公開用話題の許可・定期生成・ドラフト確認・明示公開](docs/autonomous-action.md)（既定で無効。生成だけでは公開しません） |
 | MCP | [外部 MCP ツールへの接続](docs/configuration.md#mcp)・[本人専用 MCP サーバーの設定と 6 ツール](docs/mcp-server.md)（サーバーは既定で無効） |
-| SubAgent | [作業を委譲する設定と使い方](docs/subagents.md) |
-| 外部レビュー | `/agent codex review [target]` または明示的な自然言語依頼で読み取り専用レビューを実行します。Claude Code CLI を使う場合は明示的に有効化して `/agent claude review [target]` を使います。[Codex・Claude の設定と権限](docs/external-agent-delegation.md)・[Claude Code の利用準備](docs/claude-code-reviews.md) |
-| 教材レビュー | `/material-review beginner --root training --entry intro.md` で学習順に沿う静的レビュー、`/agent codex material-review [target]` で技術教材の読み取り専用レビューを実行します。[初学者向け教材](docs/beginner-material-review.md)・[技術教材](docs/material-review.md) |
+| SubAgent | [共通委譲の設定・初回切替・停止時の手順](docs/agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)。実環境は未有効。旧定義は照会・検査のみです。 |
+| 外部レビュー | 旧 `/agent` と自然言語からの直送は提供を終了しました。共通基盤の固定計画と承認に対応する範囲は[提供一覧](docs/agent-delegation-phase1/implementation-progress/phase-09-direct-cutover.md)を参照してください。 |
+| 教材レビュー | `/material-review beginner --root training --entry intro.md` で学習順に沿う[静的レビュー](docs/beginner-material-review.md)を実行します。旧 `/agent codex material-review` は提供終了です。 |
 | Windows の画面操作 | [Computer Use の有効化と設定](docs/computer-use.md) |
 
 本人専用 MCP サーバーの詳細は [安全境界](docs/mcp-server-security.md)、[運用](docs/mcp-server-operations.md)、[検証](docs/mcp-server-testing.md)を参照してください。
@@ -334,7 +334,7 @@ GitHubからのReview通知、CI失敗trigger、PR merge待ちは [GitHub Event 
 
 [MIT ライセンス](LICENSE)で提供しています。作者: mikoto2000 <mikoto2000@gmail.com>
 
-自然言語による Codex 隔離実装と詳細要件・承認・条件別評価は[要件付き隔離実装ガイド](docs/llm-codex-implementation-delegation.md)を参照してください。対象だけの /agent codex implement は要件確認から進みます。
+旧 Codex・Claude への直接委譲、旧案件の再開・受領・統合は終了しました。共有の変更案や利用者の Git 作業領域は初期化しません。
 
 LLM送信本文の明示記録は [LLM Request Capture](docs/llm-request-capture.md) を参照してください。
 
@@ -344,6 +344,6 @@ LLM送信本文の明示記録は [LLM Request Capture](docs/llm-request-capture
 
 対話Shell起動時の音声入力は、[自動開始設定](docs/configuration.md#音声入力の自動開始)で明示的に有効化できます。既定はOFFです。
 
-Sign in with ChatGPT の手動 SubAgent は [利用・設計ドキュメント](docs/chatgpt-plan-subagents.md) を参照してください。
+既存の [ChatGPT 認証と利用枠](docs/chatgpt-plan-subagents.md)は、旧 SubAgent 直送の利用許可を与えません。
 
 承認待ちの強調枠・入力欄付近の件数表示と端末フォールバックは [承認待ちの端末表示](docs/approval-display.md) を参照してください。

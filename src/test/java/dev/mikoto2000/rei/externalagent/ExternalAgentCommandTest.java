@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -21,7 +20,7 @@ class ExternalAgentCommandTest {
 
   /** 外部エージェントへの委譲で、指定した条件に対する結果と状態の変化を確認する。 */
   @Test
-  void slashDuringActiveChatGetsItsOwnQueuedRun() {
+  void retiredSlashNeverEnqueuesDuringActiveChat() {
     var tasks = new java.util.ArrayList<Runnable>();
     var requests = new java.util.ArrayList<String>();
     var router =
@@ -42,22 +41,22 @@ class ExternalAgentCommandTest {
     var scope = projects.newClient().open();
     try (scope) {
       shell.submit("active chat");
-      assertEquals(0, new CommandLine(new ExternalAgentCommand(shell)).execute("codex", "review"));
+      assertEquals(4, new CommandLine(new ExternalAgentCommand()).execute("codex", "review"));
       tasks.getFirst().run();
-      assertEquals(2, tasks.size());
-      tasks.getLast().run();
-      assertEquals(java.util.List.of("active chat", "/agent codex review"), requests);
+      assertEquals(1, tasks.size());
+      org.junit.jupiter.api.Assertions.assertThrows(
+          IllegalArgumentException.class, () -> router.submit(temp, "s", "/agent codex review"));
+      assertEquals(java.util.List.of("active chat"), requests);
     }
   }
 
   /** 未対応の値一覧を受け付けないことを確認する。 */
   @Test
-  void slashAdapterSubmitsCanonicalRequestAndRejectsUnsupportedValues() {
+  void retiredCommandsFailExplicitly() {
     var router = mock(dev.mikoto2000.rei.application.session.ShellConversationService.class);
-    var command = new CommandLine(new ExternalAgentCommand(router));
-    assertEquals(0, command.execute("codex", "review", "docs/design.md"));
-    verify(router).submit("/agent codex review docs/design.md");
-    reset(router);
+    var command = new CommandLine(new ExternalAgentCommand());
+    assertEquals(4, command.execute("codex", "review", "docs/design.md"));
+
     for (String[] args : new String[][] {{}, {"codex"}, {"foo", "review"}, {"codex", "implement"}})
       assertNotEquals(0, command.execute(args));
     // 追加の処理を依頼していないことも確認し、想定外の副作用を防ぐ。

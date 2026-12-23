@@ -859,6 +859,16 @@ class DelegationShellIntegrationTest {
       assertThat(shared.usageUnknown()).isEqualTo(incomplete);
       return;
     }
+    var switchOver =
+        dev.mikoto2000.rei.storage.DirectCutoverTest.prepareShell(
+            root.resolve("installation"), runner);
+    assertThat(shell.execute("run", "review", "--task", "Inspect", "--format", "json")).isNotZero();
+    assertThat(calls).hasValue(0);
+    switchOver.run();
+    org.junit.jupiter.api.Assertions.assertThrows(
+        dev.mikoto2000.rei.toolcontract.DelegationProblem.class,
+        () -> runner.run("review", "Inspect", null));
+    output.getBuffer().setLength(0);
     assertThat(shell.execute("plan", "review", "--task", "Inspect"))
         .withFailMessage(output.toString())
         .isZero();

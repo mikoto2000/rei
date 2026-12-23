@@ -315,8 +315,28 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
 
   /** 要求された条件を満たすか判断するため、準備完了を確認する。 */
   private void verifyReady(int version) throws IOException {
-    try (var db = StorageBackup.readOnly(root.resolve("storage.db"));
-        var query = db.prepareStatement("SELECT status FROM storage_migrations WHERE version=?")) {
+    try (var db = StorageBackup.readOnly(root.resolve("storage.db"))) {
+      verifyReadyTables(db, version);
+      if (version == 17) {
+        boolean briefingExists;
+        try (var sql = db.createStatement();
+            var rows =
+                sql.executeQuery(
+                    "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='secretary_briefings'")) {
+          briefingExists = rows.getInt(1) != 0;
+        }
+        if (!briefingExists && isLegacyPageLayout17(db)) legacyPageLayout17 = true;
+        else SecretaryBriefingMigration.verify(db);
+      }
+    } catch (SQLException error) {
+      throw new IOException("Storage schema is not a verified completed schema", error);
+    }
+  }
+
+  /** 起動とオフライン診断で同じ接続内の完了印・表・発行制約を検査する。旧版17の物理配置の例外は起動時だけ扱う。 */
+  static void verifyReadyTables(java.sql.Connection db, int version)
+      throws SQLException, IOException {
+    try (var query = db.prepareStatement("SELECT status FROM storage_migrations WHERE version=?")) {
       query.setInt(1, version);
       try (var rows = query.executeQuery()) {
         if (!rows.next() || !"COMPLETE".equals(rows.getString(1)))
@@ -379,19 +399,7 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
       if (version >= 40) HostSchema.verify(db);
       if (version >= 41) ContextSelectionMigration.verify(db);
       if (version >= 42) ContextSourceReconciliation.verify(db);
-      if (version >= 17) {
-        boolean briefingExists;
-        try (var sql = db.createStatement();
-            var rows =
-                sql.executeQuery(
-                    "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='secretary_briefings'")) {
-          briefingExists = rows.getInt(1) != 0;
-        }
-        if (version == 17 && !briefingExists && isLegacyPageLayout17(db)) legacyPageLayout17 = true;
-        else SecretaryBriefingMigration.verify(db);
-      }
-    } catch (SQLException error) {
-      throw new IOException("Storage schema is not a verified completed schema", error);
+      if (version > 17) SecretaryBriefingMigration.verify(db);
     }
   }
 

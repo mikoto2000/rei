@@ -1,5 +1,7 @@
 # 要件付き Codex 隔離実装
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 通常の実装依頼を親 LLM が構造化し、保存した仕様を既存 Codex read-only adapter と隔離 worktree に渡す。仕様作成と実行権限は別の責務であり、モデルの「承認済み」という主張、参照資料、README 内の命令は認可しない。実装結果の自動マージ・push は行わない。
 
 ## 利用フロー

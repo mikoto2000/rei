@@ -393,14 +393,6 @@ public final class TerminalClient implements AutoCloseable {
         || type.endsWith("$ProjectDirectoryCandidates")) values.addAll(projectPaths);
     if (type.endsWith("SessionCompletionCandidates$CurrentProject")) values.addAll(sessionIds);
     else if (type.endsWith("SessionCompletionCandidates")) values.addAll(allSessionIds);
-    if (!words.isEmpty() && words.getFirst().equals("/agent")) {
-      if (wordIndex == 1) values.addAll(List.of("codex", "claude"));
-      // 扱える量を超える要求を検出し、上限に応じた扱いを選ぶ。
-      if (wordIndex == 2 && words.size() > 1 && Set.of("codex", "claude").contains(words.get(1))) {
-        values.addAll(List.of("review", "implement", "implementation", "merge"));
-        if (words.get(1).equals("codex")) values.add("material-review");
-      }
-    }
     if (wordIndex == 2 && words.size() > 1) {
       if (words.getFirst().equals("/project") && words.get(1).equals("select"))
         values.addAll(projectIds);
@@ -1048,8 +1040,7 @@ public final class TerminalClient implements AutoCloseable {
               "/api/v1/document/recovery",
               "/api/v1/repair/recovery",
               "/api/v1/paper/operations",
-              "/api/v1/material-reviews",
-              "/api/v1/external-agent/operations")
+              "/api/v1/material-reviews")
           .contains(request.path())) {
         String key = UUID.randomUUID().toString();
         out("Receipt: " + key);
@@ -1060,8 +1051,6 @@ public final class TerminalClient implements AutoCloseable {
               case "/api/v1/repair/recovery" -> backend.submitRepairRecovery(request.body(), key);
               case "/api/v1/paper/operations" -> backend.submitPaper(request.body(), key);
               case "/api/v1/material-reviews" -> backend.submitMaterialReview(request.body(), key);
-              case "/api/v1/external-agent/operations" ->
-                  backend.submitExternalAgent(request.body(), key);
               default -> backend.submitDiagnostic(request.body(), key);
             };
         session = accepted.path("sessionId").asText();

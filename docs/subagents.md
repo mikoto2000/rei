@@ -1,5 +1,7 @@
 # SubAgent
 
+> **Phase 9 の変更**　旧 `/subagent init` と旧定義からの実行は終了しました。旧定義の照会・検査は利用できます。新規設定は `/subagent config init` を使います。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 SubAgent は、目的・独立コンテキスト・制限された Tool 権限を持つ一時的な実行環境です。
 親「れい」は `delegateTask` で処理を委譲し、型付きの最終結果だけを受け取ります。
 例えば「researcher に調べさせて」「reviewer にこのコードをレビューさせて」と依頼できます。

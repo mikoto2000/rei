@@ -191,9 +191,6 @@ dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.epis
 dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.event.AgentEventFactory
 dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.event.AgentEventPublisher
 dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.event.ToolEventCallbackProvider
-dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.externalagent.ExternalAgentDelegationService
-dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.externalagent.ExternalAgentReviewAdvisor
-dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.externalagent.ExternalAgentTools
 dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.feed.FeedProperties
 dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.feed.FeedTools
 dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.googlecalendar.GoogleCalendarProperties
@@ -278,9 +275,6 @@ dev.mikoto2000.rei.episode.EpisodeDenseConfiguration -> dev.mikoto2000.rei.vecto
 dev.mikoto2000.rei.event.EventStorageConfiguration -> dev.mikoto2000.rei.storage.SqliteEventCursorStore
 dev.mikoto2000.rei.event.EventStorageConfiguration -> dev.mikoto2000.rei.storage.StorageMigrationConfiguration
 dev.mikoto2000.rei.event.EventStorageConfiguration -> dev.mikoto2000.rei.storage.StorageObjectRegistry
-dev.mikoto2000.rei.externalagent.ExternalAgentConfiguration -> dev.mikoto2000.rei.core.SelfPatchReviewService
-dev.mikoto2000.rei.externalagent.ExternalAgentConfiguration -> dev.mikoto2000.rei.core.datasource.ReiDataDirectory
-dev.mikoto2000.rei.externalagent.ExternalAgentConfiguration -> dev.mikoto2000.rei.core.service.SystemShellService
 dev.mikoto2000.rei.github.GitHubWebhookConfiguration -> dev.mikoto2000.rei.application.session.SessionLifecycle
 dev.mikoto2000.rei.github.GitHubWebhookConfiguration -> dev.mikoto2000.rei.attention.AttentionRepository
 dev.mikoto2000.rei.github.GitHubWebhookConfiguration -> dev.mikoto2000.rei.core.project.ProjectRegistry

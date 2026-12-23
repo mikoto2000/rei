@@ -1,6 +1,5 @@
 package dev.mikoto2000.rei.subagent;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -14,18 +13,8 @@ public final class SubAgentParentToolCatalog {
 
   /** 補助エージェントへの委譲で用いる名前一覧を返す。 */
   public static List<String> names(SubAgentProperties settings) {
-    var names = new ArrayList<>(List.of("delegateTask", "delegateTasks"));
-    if (settings.isDurableEnabled()) {
-      names.addAll(
-          List.of(
-              "listDurableSubAgents", "getDurableSubAgent", "resumeSubAgent", "reconcileSubAgent"));
-      if (settings.isDagEnabled())
-        names.addAll(List.of("delegateTaskGraph", "getSubAgentGraph", "resumeSubAgentGraph"));
-      if (settings.isConsensusEnabled()) {
-        names.add("compareSubAgentAnswers");
-        if (settings.isConsensusJudgeEnabled()) names.add("judgeSubAgentAnswers");
-      }
-    }
-    return List.copyOf(names);
+    return settings.isDurableEnabled() && settings.isDagEnabled()
+        ? List.of("delegateTask", "getSubAgentGraph")
+        : List.of("delegateTask");
   }
 }

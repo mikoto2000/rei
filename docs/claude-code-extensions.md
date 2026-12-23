@@ -1,5 +1,7 @@
 # Claude Code continuation, proposals and parallel review
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 These extensions reuse External Agent authorization, history, shared Run/Goal budgets, bounded process execution,
 single delegation claims, Change Sets and the same parallel worker pool as Codex. Native CLI flags, subscription authentication,
 session storage and JSON parsing remain inside the Claude adapter.

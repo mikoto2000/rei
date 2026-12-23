@@ -62,6 +62,16 @@ class ResearchOperationsControllerTest {
                 new ResearchOperationsController.Arguments(
                     "project", "session", List.of("beginner", "--execute", "arbitrary")),
                 "receipt"));
+    assertTrue(
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                    controller.agent(
+                        new ResearchOperationsController.Agent(
+                            "project", "session", "codex", "review", "docs"),
+                        "receipt"))
+            .getMessage()
+            .contains("REMOVED"));
     assertThrows(
         IllegalArgumentException.class,
         () ->

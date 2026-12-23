@@ -21,7 +21,7 @@
 
 型付きの正規化形式を版管理し、曖昧さなく直列化して計画 fingerprint を生成する。承認は発行者、対象操作、計画、期限、承認世代と one-shot claim に束縛。固定 Snapshot は審査した保護済みバイト列から送信し、実ファイルを後から開き直して代用しない。外部送信直前に実効設定・登録世代・現行 Policy・対象の hash と所有 lease を再確認する。正当なアクセストークン更新では同一登録と宛先を再確認し、生値の変更だけで承認を変えない。別登録・スコープ拡大・宛先や課金経路の変更は新計画。固定モデルの条件と異なるモデルが観測された場合は、証拠を保存して後続の派遣と成果採用を止め、計画と課金経路を照合する。古い決定の使い回しや暗黙の別接続への切替を拒否する。承認待ちに Role／Profile が編集された場合、旧版を使う意図と現行権限を人間が確認できる場合だけ同計画を扱い、再解決した別計画には新決定を要求する。
 
-監査には参照、境界、マスク済みプレビュー、判定理由、digest の方式と版を保持する。資格情報、生の prompt・資料・環境変数を通常ログへ出さない。低エントロピーな機密内容の指紋も外部公開せず、内容参照はアクセス制御されたストアへ保存する。証拠に不足があれば停止する。[RunLlmConnectionFactory:344](../../src/main/java/dev/mikoto2000/rei/llm/RunLlmConnectionFactory.java#L344) [ChatGptSubAgentBackend:704](../../src/main/java/dev/mikoto2000/rei/subagent/ChatGptSubAgentBackend.java#L704) [ChatGptSubAgentBackendTest:515](../../src/test/java/dev/mikoto2000/rei/subagent/ChatGptSubAgentBackendTest.java#L515) [ImplementationRequestService:398](../../src/main/java/dev/mikoto2000/rei/externalagent/ImplementationRequestService.java#L398)
+監査には参照、境界、マスク済みプレビュー、判定理由、digest の方式と版を保持する。資格情報、生の prompt・資料・環境変数を通常ログへ出さない。低エントロピーな機密内容の指紋も外部公開せず、内容参照はアクセス制御されたストアへ保存する。証拠に不足があれば停止する。[RunLlmConnectionFactory:344](../../src/main/java/dev/mikoto2000/rei/llm/RunLlmConnectionFactory.java#L344) [ChatGptSubAgentBackend:704](../../src/main/java/dev/mikoto2000/rei/subagent/ChatGptSubAgentBackend.java#L704) [ChatGptSubAgentBackendTest:515](../../src/test/java/dev/mikoto2000/rei/subagent/ChatGptSubAgentBackendTest.java#L515) [ImplementationRequestService:398](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/ImplementationRequestService.java#L398)
 
 ## 自動委譲の確定方針
 

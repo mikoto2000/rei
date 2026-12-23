@@ -1,5 +1,7 @@
 # 外部レビューの保存と明示再レビュー
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 外部Codexレビューを開始する前に、既存SQLiteへレビューID、Project ID/canonical root、Session/Run ID、対象の相対パス、開始時刻を保存する。終了時に構造化結果・完了時刻を一度だけ更新する。返却結果のreviewIdから記録を参照できる。保存結果は外部観測であり、承認・Memory・検証済み事実には昇格しない。
 
 CHAT Tool:

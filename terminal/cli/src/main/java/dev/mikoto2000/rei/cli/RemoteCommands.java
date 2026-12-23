@@ -890,7 +890,7 @@ public final class RemoteCommands {
       }
       if (action.equals("init")) {
         exact(words, 3);
-        return post(base + "/initialize", Map.of("id", words.get(2)));
+        throw new IllegalArgumentException("REMOVED: /subagent init");
       }
       if (action.equals("validate")) {
         exact(words, 3);
@@ -929,7 +929,8 @@ public final class RemoteCommands {
       }
       throw invalid();
     }
-    if (name.equals("/paper") || name.equals("/material-review") || name.equals("/agent")) {
+    if (name.equals("/agent")) throw new IllegalArgumentException("REMOVED: /agent");
+    if (name.equals("/paper") || name.equals("/material-review")) {
       if (project == null) throw new IllegalArgumentException("Select a Project first");
       if (words.size() > 2049
           || words.stream().mapToLong(String::length).sum() > 16384
@@ -938,15 +939,6 @@ public final class RemoteCommands {
       var body = new LinkedHashMap<String, Object>();
       body.put("projectId", project);
       body.put("sessionId", session);
-      if (name.equals("/agent")) {
-        var parsed =
-            dev.mikoto2000.rei.externalagent.ExternalAgentCommandRequest.parse(
-                String.join(" ", words));
-        body.put("agent", parsed.agent());
-        body.put("action", parsed.action());
-        body.put("target", parsed.target());
-        return post("/api/v1/external-agent/operations", body);
-      }
       var args = words.subList(1, words.size());
       if (name.equals("/paper")) {
         try {

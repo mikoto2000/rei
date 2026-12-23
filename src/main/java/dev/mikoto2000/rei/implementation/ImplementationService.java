@@ -12,8 +12,8 @@ import static dev.mikoto2000.rei.implementation.Evidence.valid;
 
 import dev.mikoto2000.rei.externalagent.ImplementationProposal;
 import dev.mikoto2000.rei.externalagent.ImplementationRequestRepository;
-import dev.mikoto2000.rei.externalagent.ImplementationRequestService;
 import dev.mikoto2000.rei.externalagent.ImplementationSpecification;
+import dev.mikoto2000.rei.externalagent.ImplementationSpecificationValidator;
 import dev.mikoto2000.rei.fixedreview.ReviewService;
 import dev.mikoto2000.rei.implementation.ImplementationHistory.History;
 import dev.mikoto2000.rei.implementation.ImplementationHistory.Turn;
@@ -210,7 +210,7 @@ public final class ImplementationService {
             ManagedGit.identity(git.seed, true);
             ManagedGit.read(git.seed.resolve("note.txt"));
             try {
-              return ImplementationRequestService.fixedSpecification(git.seed, input);
+              return ImplementationSpecificationValidator.fixedSpecification(git.seed, input);
             } catch (IllegalArgumentException invalid) {
               throw new Failure(2);
             }

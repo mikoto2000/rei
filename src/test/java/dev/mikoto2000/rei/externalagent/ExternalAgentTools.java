@@ -4,10 +4,8 @@ import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
-import org.springframework.stereotype.Component;
 
 /** 外部エージェントをモデルから呼び出せるツールとして提供する。 */
-@Component
 public class ExternalAgentTools {
   /** サービス。 */
   private final java.util.function.BiFunction<

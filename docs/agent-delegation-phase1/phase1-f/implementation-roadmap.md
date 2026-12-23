@@ -1,5 +1,10 @@
 # Phase 2 以降の実装ロードマップ
 
+## Phase 9 改訂　案C''（優先）
+
+単独利用で旧案件の継続を求めないため、段階移行・完全互換を終了。9-A・B 正式完了を維持。9-C で停止・初期化・一括切替、9-D で残存のみ照合、9-E で旧専用受付と依存を撤去する。三工程を同一版で検証する。以下の旧判定と要件は変更履歴として残す。旧 HOLD を遡及変更しない。
+[新旧要求対応と提供範囲](../implementation-progress/phase-09-direct-cutover.md)・[設計](../implementation-progress/phase-09-direct-design.md)・[完了条件](../implementation-progress/phase-09-direct-acceptance.md) を参照。
+
 Phase 8 の[限定範囲の判定](../../agent-delegation-phase8/phase-08-final-assessment.md)を前提に、Phase 9 は[9-A〜E の五工程](phase-09-roadmap.md)に分ける。Release U0・U1 だけが GO。[9-A の診断と比較](../implementation-progress/phase-09-a-inventory.md)を実装。9-B の[合成環境の復元演習](../implementation-progress/phase-09-b.md)と[検証範囲](../implementation-progress/phase-09-b-verification.md)を記録。9-C〜E は未着手。
 
 **推奨は最小の共通基盤を Rei Local に縦につなぎ、次に Plan HTTP で外部契約を検証する順序。** 基盤を先に完成させる方法は抽象型を早く安定させられるが、現実の入力・外部不明・停止と乖離しやすい。Local の成功だけでは発行・照合・sandbox を保証できないため、外部派遣は Phase 5 まで無効にする。

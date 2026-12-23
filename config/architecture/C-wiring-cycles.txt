@@ -609,9 +609,6 @@ wiring: dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.
 wiring: dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.event.AgentEventFactory
 wiring: dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.event.AgentEventPublisher
 wiring: dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.event.ToolEventCallbackProvider
-wiring: dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.externalagent.ExternalAgentDelegationService
-wiring: dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.externalagent.ExternalAgentReviewAdvisor
-wiring: dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.externalagent.ExternalAgentTools
 wiring: dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.feed.FeedProperties
 wiring: dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.feed.FeedTools
 wiring: dev.mikoto2000.rei.core.configuration.AiConfiguration -> dev.mikoto2000.rei.googlecalendar.GoogleCalendarProperties
@@ -682,8 +679,6 @@ wiring: dev.mikoto2000.rei.episode.EpisodeDenseConfiguration -> dev.mikoto2000.r
 wiring: dev.mikoto2000.rei.event.EventStorageConfiguration -> dev.mikoto2000.rei.storage.SqliteEventCursorStore
 wiring: dev.mikoto2000.rei.event.EventStorageConfiguration -> dev.mikoto2000.rei.storage.StorageMigrationConfiguration
 wiring: dev.mikoto2000.rei.event.EventStorageConfiguration -> dev.mikoto2000.rei.storage.StorageObjectRegistry
-wiring: dev.mikoto2000.rei.externalagent.ExternalAgentConfiguration -> dev.mikoto2000.rei.core.SelfPatchReviewService
-wiring: dev.mikoto2000.rei.externalagent.ExternalAgentConfiguration -> dev.mikoto2000.rei.core.service.SystemShellService
 wiring: dev.mikoto2000.rei.github.GitHubWebhookConfiguration -> dev.mikoto2000.rei.application.session.SessionLifecycle
 wiring: dev.mikoto2000.rei.github.GitHubWebhookConfiguration -> dev.mikoto2000.rei.attention.AttentionRepository
 wiring: dev.mikoto2000.rei.github.GitHubWebhookConfiguration -> dev.mikoto2000.rei.core.project.ProjectRegistry

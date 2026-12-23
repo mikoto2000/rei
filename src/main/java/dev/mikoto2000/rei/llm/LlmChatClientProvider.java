@@ -13,7 +13,6 @@ import dev.mikoto2000.rei.core.working.WorkingSetAdvisor;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventPublisher;
 import dev.mikoto2000.rei.event.ToolEventCallbackProvider;
-import dev.mikoto2000.rei.externalagent.ExternalAgentDelegationService;
 import dev.mikoto2000.rei.feed.FeedTools;
 import dev.mikoto2000.rei.googlecalendar.GoogleCalendarTools;
 import dev.mikoto2000.rei.reminder.ReminderTools;
@@ -192,21 +191,6 @@ public class LlmChatClientProvider {
     dotTools = tools;
   }
 
-  /** 外部エージェントツール一覧。 */
-  private dev.mikoto2000.rei.externalagent.ExternalAgentTools externalAgentTools;
-
-  /** 外部委譲。 */
-  private dev.mikoto2000.rei.externalagent.ExternalAgentDelegationService externalDelegation;
-
-  /** 用途に応じたモデル利用で使用する外部エージェントツール一覧を設定する。 */
-  @org.springframework.beans.factory.annotation.Autowired
-  void setExternalAgentTools(
-      dev.mikoto2000.rei.externalagent.ExternalAgentTools tools,
-      dev.mikoto2000.rei.externalagent.ExternalAgentDelegationService service) {
-    this.externalAgentTools = tools;
-    this.externalDelegation = service;
-  }
-
   /** モデル提供元。 */
   private final Function<String, ToolCallingChatOptions> featureOptions;
 
@@ -220,8 +204,6 @@ public class LlmChatClientProvider {
 
   /** チャット記憶。 */
   private final Supplier<Advisor> newMemoryAdvisor;
-
-  private final Function<ExternalAgentDelegationService, Advisor> newReviewAdvisor;
 
   /** ツール一覧。 */
   private final ObjectProvider<Tools> tools;
@@ -412,9 +394,7 @@ public class LlmChatClientProvider {
             ConversationMemoryAdvisor.builder(chatMemory)
                 .scheduler(BaseAdvisor.DEFAULT_SCHEDULER)
                 .build();
-    this.newReviewAdvisor =
-        service ->
-            new dev.mikoto2000.rei.externalagent.ExternalAgentReviewAdvisor(service, chatMemory);
+
     this.tools = tools;
     this.googleCalendarTools = googleCalendarTools;
     this.taskTools = taskTools;
@@ -589,8 +569,6 @@ public class LlmChatClientProvider {
     if (LlmFeature.CHAT.equals(feature)
         && memoryContext != null
         && memoryContext.getIfAvailable() != null) advisors.add(memoryContext.getObject());
-    if (LlmFeature.CHAT.equals(feature) && externalDelegation != null)
-      advisors.add(newReviewAdvisor.apply(externalDelegation));
     if (LlmFeature.CHAT.equals(feature) && contextHistory != null) advisors.add(contextHistory);
     else advisors.add(newMemoryAdvisor.get());
     RuntimeContextAdvisor runtimeContextAdvisorInstance = runtimeContextAdvisor.getIfAvailable();
@@ -687,8 +665,6 @@ public class LlmChatClientProvider {
     if (toolCallbackProvider != null) {
       builder.defaultTools(toolCallbackProvider);
     }
-    if (LlmFeature.CHAT.equals(feature) && externalAgentTools != null)
-      builder.defaultTools((Object[]) externalAgentTools.callbacks());
     if (LlmFeature.CHAT.equals(feature) && dotTools != null && dotTools.getIfAvailable() != null)
       builder.defaultTools(java.util.Arrays.asList(dotTools.getObject().callbacks()));
     if (LlmFeature.CHAT.equals(feature)

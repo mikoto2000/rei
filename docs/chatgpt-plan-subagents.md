@@ -1,5 +1,7 @@
 # Sign in with ChatGPT を利用する SubAgent
 
+> **Phase 9 の変更**　通常の認証と利用枠の説明は引き続き参照できます。旧 `/subagent run --backend` による直送は終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 ChatGPTへの通常の `delegateTask` / `delegateTasks` は永続SubAgent機能に依存しません。`listDurableSubAgents` はChatGPT設定の確認コマンドではなく、有効化された永続子タスクの一覧です。永続・DAG・consensusが無効な場合、対応する管理ツールを親LLMへ提示しません。ChatGPTの許可先はRunの案内、`/chatgpt status` と設定で確認します。`sourceRefs` のファイルはホストが読み取りsnapshotを送信します。
 
 引数の不足・型・ローカル/外部の矛盾・出力条件とロールスキーマの不整合は、最初の1件で止めず一括表示します。`delegateTasks` では `requests[0].accountRef` のように要求位置と項目を示します。LLMは列挙された問題をまとめて修正してください。アカウント許可などの管理者ポリシー拒否は自動修正対象にしません。

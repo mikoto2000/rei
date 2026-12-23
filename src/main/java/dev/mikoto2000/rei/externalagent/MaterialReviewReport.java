@@ -209,7 +209,7 @@ final class MaterialReviewReport {
   }
 
   /** 利用先の制約に合わせて、指定された値を扱える形に整える。 */
-  private static String safe(String text) {
+  static String safe(String text) {
     return dev.mikoto2000.rei.event.CredentialRedactor.redact(text);
   }
 }

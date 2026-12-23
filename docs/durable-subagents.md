@@ -1,5 +1,7 @@
 # Durable SubAgent checkpoints
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 Set `rei.subagents.durable-enabled=true` / `REI_SUBAGENTS_DURABLE_ENABLED=true` deliberately (default false).
 The existing `delegateTask` and bounded `delegateTasks` runner then persist children belonging to a human Project/root/session.
 They require the parent's existing shared Run/Goal model reservation; standalone executions remain subject to the existing standalone budget policy.

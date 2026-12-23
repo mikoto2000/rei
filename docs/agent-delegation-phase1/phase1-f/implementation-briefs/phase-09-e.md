@@ -1,5 +1,12 @@
 # Phase 9-E 正式実装依頼書　旧データ処分の準備
 
+## 改訂指示　案C''
+
+互換条件を外し、旧専用配線・公開・直送を撤去する。通常業務と共有機構を維持し、C16〜20 と独立実装 GO を要する。
+[確定判断と要求の変更](../../implementation-progress/phase-09-direct-cutover.md)、[切替設計](../../implementation-progress/phase-09-direct-design.md)、[受入基準](../../implementation-progress/phase-09-direct-acceptance.md) を正とする。実環境の操作は別承認。
+
+## 以下は変更前の依頼書（経緯参照用）
+
 [Phase 9 上位依頼書](phase-09.md)と[共通手順・段階ゲート](../phase-09-roadmap.md)を全て適用する。今回の分割時点では未着手。後続の個別依頼で次を実施する。
 
 ## 着手条件

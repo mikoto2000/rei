@@ -10,10 +10,18 @@ import dev.mikoto2000.rei.core.chat.AgentRunScope;
 import dev.mikoto2000.rei.core.working.WorkingSet;
 import dev.mikoto2000.rei.llm.LlmChatClientProvider;
 import dev.mikoto2000.rei.llm.LlmFeature;
+import dev.mikoto2000.rei.modeloptions.LocalDelegationModels;
+import dev.mikoto2000.rei.subagent.delegation.BackendRegistry;
+import dev.mikoto2000.rei.subagent.delegation.DelegationDefinitions;
+import dev.mikoto2000.rei.subagent.delegation.DelegationService;
+import dev.mikoto2000.rei.toolcontract.DelegationAccess;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
 import dev.mikoto2000.rei.vectordocument.VectorDocumentRepository;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
@@ -58,6 +66,69 @@ class SubAgentIntegrationTest {
 
   /** 検証に使う実行の担当。 */
   @Autowired SubAgentRunner runner;
+
+  @MockitoBean DelegationAccess admission;
+
+  private SubAgentResult review(String main) throws Exception {
+    var connections = org.mockito.Mockito.mock(LocalDelegationModels.class);
+    when(connections.bindLocalModel("loopback", null))
+        .thenReturn(
+            new LocalDelegationModels.Bound(
+                "loopback",
+                "test-model",
+                "fixed",
+                Set.of("local-only", "tool-callback", "structured-result", "cancel"),
+                () -> model,
+                owner -> ToolCallingChatOptions.builder().model("test-model").build(),
+                List::of));
+    var local = new LocalAgentBackend(runner, connections);
+    var delegation =
+        new DelegationService(
+            new BackendRegistry(List.of(local)),
+            local::resolve,
+            new SubAgentToolPolicy(Set.of("readMultiFile")));
+    var role =
+        new SubAgentDefinition(
+            "review",
+            "Review",
+            "Fixture",
+            "Read exactly one note",
+            List.of("readMultiFile"),
+            null,
+            2,
+            java.time.Duration.ofSeconds(120),
+            directory.resolve("local.yaml"),
+            null,
+            List.of(),
+            0,
+            List.of(),
+            false);
+    var definitions =
+        new DelegationDefinitions(
+            "v1",
+            Map.of("review", new DelegationDefinitions.Role(role, Set.of(), true, false, null)),
+            Map.of(
+                "local",
+                new DelegationDefinitions.Profile(
+                    "local", "rei", "loopback", null, Set.of(), true)),
+            Map.of(
+                "read",
+                new DelegationDefinitions.Policy(
+                    "read", Set.of("readMultiFile"), 2, role.timeout(), false, true)),
+            Map.of(
+                "managed",
+                new DelegationDefinitions.Agent(
+                    "managed", "review", "read", "local", Set.of("local"), false, true)));
+    var plan = delegation.plan(definitions, "managed", "review note.txt", null, null);
+    var owner =
+        SubAgentRunner.shellDelegationOwner(
+            UUID.randomUUID().toString(), main, directory, UUID.randomUUID().toString());
+    return delegation
+        .start(plan, owner, null, null, () -> {}, state -> {})
+        .thenCompose(run -> run.result())
+        .toCompletableFuture()
+        .get(30, java.util.concurrent.TimeUnit.SECONDS);
+  }
 
   /** 検証に使う並列。 */
   @Autowired ParallelSubAgentDelegator parallel;
@@ -131,7 +202,12 @@ class SubAgentIntegrationTest {
       var scope = AgentRunScope.open(new AgentRunContext("parent", main, directory));
       try (scope) {
         var before = workingSet.getFiles();
-        var result = runner.run("reviewer", "review note.txt", null);
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> runner.run("reviewer", "review note.txt", null))
+            .isInstanceOf(DelegationProblem.class);
+        assertThat(requests).isEmpty();
+        var result = review(main);
+        org.mockito.Mockito.verify(admission, org.mockito.Mockito.atLeastOnce()).requireLocal();
         assertThat(result.status()).isEqualTo(SubAgentResult.Status.COMPLETED);
         assertThat(requests).allMatch(p -> !p.getContents().contains("parent private reasoning"));
         assertThat(requests.getLast().getInstructions())
@@ -146,15 +222,16 @@ class SubAgentIntegrationTest {
             .extracting(Message::getText)
             .containsExactly("parent private reasoning");
         assertThat(history.get("subagent:" + result.subAgentRunId())).isEmpty();
+        int observed = requests.size();
         var batch =
             parallel.delegate(
                 List.of(
                     new ParallelSubAgentDelegator.Request("first", "reviewer", "review A", null),
                     new ParallelSubAgentDelegator.Request("second", "reviewer", "review B", null)));
-        assertThat(batch.status()).isEqualTo(ParallelSubAgentDelegator.Status.COMPLETED);
+        assertThat(batch.status()).isEqualTo(ParallelSubAgentDelegator.Status.FAILED);
         assertThat(batch.items()).hasSize(2);
-        assertThat(batch.items().stream().map(i -> i.result().subAgentRunId()).distinct())
-            .hasSize(2);
+        assertThat(batch.items()).allMatch(item -> item.result() == null);
+        assertThat(requests).hasSize(observed);
         assertThat(workingSet.getFiles()).isEqualTo(before);
         assertThat(history.get(main))
             .extracting(Message::getText)
@@ -187,10 +264,11 @@ class SubAgentIntegrationTest {
     assertThat(callbacks)
         .anyMatch(c ->
             c.getToolDefinition().name().equals("delegateTask")
-                && c.getToolDefinition().description().contains("reviewer")
+                && c.getToolDefinition().description().contains("rei-local")
+                && !c.getToolDefinition().description().contains("reviewer")
                 && !c.getToolDefinition().description().contains("Review independently."));
     assertThat(callbacks)
         .filteredOn(c -> c.getToolDefinition().name().equals("delegateTasks"))
-        .hasSize(1);
+        .isEmpty();
   }
 }

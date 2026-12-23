@@ -1,5 +1,7 @@
 # SubAgent answer/evidence comparison
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 `rei.subagents.durable-enabled` と `rei.subagents.consensus-enabled` は既定false。
 両方を有効にすると `compareSubAgentAnswers` が保存childの回答を比較する。
 入力は2–8件の `{childId,resultHash}`。同じ保存taskを回答した、別のCOMPLETED child runが必要。

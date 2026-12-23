@@ -22,7 +22,9 @@ public final class PathFallbackCompletionProvider implements CompletionProvider 
   @Override
   public boolean supports(CompletionContext context) {
     String word = context.currentToken();
-    return context.types().isEmpty()
+    return context.commandPath().stream()
+            .noneMatch(name -> name.equals("agent") || name.equals("/agent"))
+        && context.types().isEmpty()
         && (word.startsWith("./")
             || word.startsWith("../")
             || word.startsWith("~/")

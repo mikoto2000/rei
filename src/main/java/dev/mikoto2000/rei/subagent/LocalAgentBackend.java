@@ -78,6 +78,7 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
 
   @Override
   public CompletionStage<Run> start(AuthorizedRequest<Config> request, ObservationSink sink) {
+    runner.checkLocal();
     request.checkActive();
     if (!request.definition().requestedTools().stream()
         .allMatch(LocalAgentBackend::supportsLocalTool))
@@ -115,7 +116,7 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
         new Run(result.minimalCompletionStage(), worker::interrupt, observed::get));
   }
 
-  private static ChatModel observeModel(
+  private ChatModel observeModel(
       ChatModel delegate, Consumer<String> observation, AuthorizedRequest<Config> request) {
     var calls = new java.util.concurrent.atomic.AtomicInteger();
     return new ChatModel() {
@@ -128,6 +129,7 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
                 .map(org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse::name)
                 .distinct()
                 .toList();
+        runner.checkLocal();
         request.checkModel(tools, calls.incrementAndGet());
       }
 

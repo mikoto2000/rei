@@ -20,7 +20,7 @@ A と対象となる手動固定経路の承認があること。静的な一件
 
 ## 実装順と提出範囲
 
-1. [ExternalReviewRepository](../../../src/main/java/dev/mikoto2000/rei/externalagent/ExternalReviewRepository.java) の旧 ID・継続 claim、[ExternalAgentDelegationService](../../../src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java) の履歴と提案を特性化。C に request、revision、finding、結果・受領版を追加し、旧履歴の adapter を用意します。
+1. [ExternalReviewRepository](../../../src/main/java/dev/mikoto2000/rei/externalagent/ExternalReviewRepository.java) の旧 ID・継続 claim、[ExternalAgentDelegationService](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java) の履歴と提案を特性化。C に request、revision、finding、結果・受領版を追加し、旧履歴の adapter を用意します。
 2. 新しい /review request・plan・run・status・accept を同じ Application Service に接続。承認済み固定一件を Plan HTTP 製品経路で検証し、委譲の採用、必要な別評価、人の受領を独立にします。
 3. 通常資料・固定 repo・tutorial request について manifest、評価基準、ページ順と静的検査、未実施項目を保存。rerun で旧指摘 ID と新しい根拠を照合します。
 4. propose-fix は新しい送信決定と [TextChangeSetService](../../../src/main/java/dev/mikoto2000/rei/core/TextChangeSetService.java) の保存まで。approved review を実装へ転用しません。親 Tool は起票、状態・許可済み結果、提案依頼だけに制限します。

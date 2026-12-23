@@ -291,6 +291,7 @@ public class ExternalReviewRepository {
 
   /** 利用先の上限を超えない量へ、指定された内容を調整する。 */
   private static String bounded(String text, int limit) {
-    return ExternalAgentDelegationService.bounded(text, limit);
+    String safe = MaterialReviewReport.safe(text);
+    return safe.length() <= limit ? safe : safe.substring(0, limit);
   }
 }
