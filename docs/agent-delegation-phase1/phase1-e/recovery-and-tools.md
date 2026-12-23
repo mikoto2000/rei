@@ -33,4 +33,4 @@
 | 旧履歴 List/Get、旧 CLI セッション継続 | U4 に従い廃止候補。未確定の保全は別工程 |
 | 承認・認証・ひな形・追加枠 | 人間向け管理 API/CLI。親から直接実行できない |
 
-[現行 SubAgent Tool](../../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentTools.java) · [現行外部委譲 Tool](../../../src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentTools.java) · [CLI と API](cli-and-api.md)
+[現行 SubAgent Tool](../../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentTools.java) · [現行外部委譲 Tool](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentTools.java) · [CLI と API](cli-and-api.md)

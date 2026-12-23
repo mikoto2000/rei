@@ -33,7 +33,7 @@
 
 ## 起票と現在性
 
-単独仕様は [ImplementationRequestService](../../../src/main/java/dev/mikoto2000/rei/externalagent/ImplementationRequestService.java).fixedSpecification を通し、登録済み seed で既存 validator を使う。canonical 仕様、基準 ID と本文、起点 Run、登録全体を固定する。計画は起票の証拠を参照し、実 repo の identity、両 ref の同一 base OID、seed と blob・tree の照合結果、領域 ID、固定本文と入力、検証環境、評価方針、期待出力を束縛する。承認は plan digest、前イベント、本人 Run、epoch、期限を含む。旧 AUTHORIZED、自動許可、Standing Grant、親コメントは入口にならない。
+単独仕様は [ImplementationRequestService](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/ImplementationRequestService.java).fixedSpecification を通し、登録済み seed で既存 validator を使う。canonical 仕様、基準 ID と本文、起点 Run、登録全体を固定する。計画は起票の証拠を参照し、実 repo の identity、両 ref の同一 base OID、seed と blob・tree の照合結果、領域 ID、固定本文と入力、検証環境、評価方針、期待出力を束縛する。承認は plan digest、前イベント、本人 Run、epoch、期限を含む。旧 AUTHORIZED、自動許可、Standing Grant、親コメントは入口にならない。
 
 8-E 起点では JSON の後に `<review-id> <review-rev> <result-digest> <finding-id>` を付ける。[ReviewService](../../../src/main/java/dev/mikoto2000/rei/fixedreview/ReviewService.java).implementationCandidate が同じ所有者、最新の原レビュー、評価、人の受領 receipt、提案、Change Set を再読する。対象は NEW / CONTINUING / CHANGED / REOPENED のみ。固定 manifest、引用・位置・資料系列・実 digest、基準、評価参照、Change Set 参照と baseline、元二記録の証拠を引き継ぐ。本文の似た別指摘、解消報告だけの指摘、宣言 SHA から権限を導出しない。別名の資料には仕様の CODE_FACT に元 locator と baseline digest の明示対応が必要。実 blob と同じ版だけを計画可能にし、次の判断でも元証拠を再検証する。[R98〜R102](review-r98-r102.md) の確認済み解消との区別を維持する。引き継ぎ後も実装の承認は未発行。
 

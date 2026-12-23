@@ -18,8 +18,8 @@ A と Local の対象経路が承認済みであること。E はレビュー起
 
 ## 実装順と提出範囲
 
-1. [ImplementationRequestService](../../../src/main/java/dev/mikoto2000/rei/externalagent/ImplementationRequestService.java) と [ImplementationRequestRepository](../../../src/main/java/dev/mikoto2000/rei/externalagent/ImplementationRequestRepository.java) に /implementation request・plan・status・approve-run を接続。仕様、base、許可 manifest、recipe、actor と実効権限を固定し、旧自動許可を使わないでください。
-2. [IsolatedImplementationService](../../../src/main/java/dev/mikoto2000/rei/externalagent/IsolatedImplementationService.java) のテスト後 commit を旧経路に残し、新入口は専用 Worktree の作成、run、cancel、diff、test へ段階分割。Local 提案を [ImplementationProposal](../../../src/main/java/dev/mikoto2000/rei/externalagent/ImplementationProposal.java) とホスト検査で適用。外部へ直接編集・テスト・Git 権限を与えません。
+1. [ImplementationRequestService](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/ImplementationRequestService.java) と [ImplementationRequestRepository](../../../src/main/java/dev/mikoto2000/rei/externalagent/ImplementationRequestRepository.java) に /implementation request・plan・status・approve-run を接続。仕様、base、許可 manifest、recipe、actor と実効権限を固定し、旧自動許可を使わないでください。
+2. [IsolatedImplementationService](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/IsolatedImplementationService.java) のテスト後 commit を旧経路に残し、新入口は専用 Worktree の作成、run、cancel、diff、test へ段階分割。Local 提案を [ImplementationProposal](../../../src/main/java/dev/mikoto2000/rei/externalagent/ImplementationProposal.java) とホスト検査で適用。外部へ直接編集・テスト・Git 権限を与えません。
 3. evaluate、accept、reject を個別決定にし、C の artifact に固定差分・テスト・独立性証拠を関連付けます。受領後の変更で Git 権限を失効させてください。
 4. commit / merge は別の人間確認、専用 ref、永続 claim と独立証跡、期待 OID と保護条件の CAS で各一回。reconcile は ref と意図から結果だけ補記。既存 .merge-claim を解除しないでください。
 

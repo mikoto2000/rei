@@ -9,7 +9,7 @@
 3. Project、入口、親、管理者の Policy を適用し、許可された操作と範囲を得る。必須能力が未確認または拒否なら dispatch 前に停止。任意能力は確認済み範囲だけを Tool 登録と送信計画に反映し、成功条件をこっそり変更しない。
 4. 実行中にリース・権限・実効制約が失効した場合は、後続の外部送信と Tool 応答を拒否し、必要なら停止要求と照合へ移る。
 
-[LlmEndpointCapabilities:9](../../src/main/java/dev/mikoto2000/rei/llm/LlmEndpointCapabilities.java#L9) [SubAgentToolPolicy:11](../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentToolPolicy.java#L11) [PlanAppServerRpc:230](../../src/main/java/dev/mikoto2000/rei/chatgpt/PlanAppServerRpc.java#L230) [ClaudeCodeExternalAgentExecutor:537](../../src/main/java/dev/mikoto2000/rei/externalagent/ClaudeCodeExternalAgentExecutor.java#L537)
+[LlmEndpointCapabilities:9](../../src/main/java/dev/mikoto2000/rei/llm/LlmEndpointCapabilities.java#L9) [SubAgentToolPolicy:11](../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentToolPolicy.java#L11) [PlanAppServerRpc:230](../../src/main/java/dev/mikoto2000/rei/chatgpt/PlanAppServerRpc.java#L230) [ClaudeCodeExternalAgentExecutor:537](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/ClaudeCodeExternalAgentExecutor.java#L537)
 
 ## 外部から見える範囲
 
@@ -22,7 +22,7 @@
 | 隔離 Workspace 参照 | 親 Project のアクセスは個別制約、Workspace の実体と基準版を固定。外部へ見える内容と Git 分離を別評価 |
 | 書き込み可能な隔離 Runtime | 書込範囲・実行ファイル・ネットワークを実効強制し、終了後に manifest と差分を検査。親の commit／merge はホストが独立して認可 |
 
-動的アクセスでは、ホストがファイルを列挙するだけでは実効制約にならない。禁止データの除外を証明できない場合は動的経路を拒否し、承認可能な固定範囲の計画を利用者が明示的に選ぶ。固定方式への切替も新計画として扱う。[ExternalAgentSourceSnapshot:31](../../src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentSourceSnapshot.java#L31) [ChatGptSubAgentBackend:1306](../../src/main/java/dev/mikoto2000/rei/subagent/ChatGptSubAgentBackend.java#L1306) [PlanAppServerClient:220](../../src/main/java/dev/mikoto2000/rei/chatgpt/PlanAppServerClient.java#L220) [CodexExternalAgentExecutor:346](../../src/main/java/dev/mikoto2000/rei/externalagent/CodexExternalAgentExecutor.java#L346)
+動的アクセスでは、ホストがファイルを列挙するだけでは実効制約にならない。禁止データの除外を証明できない場合は動的経路を拒否し、承認可能な固定範囲の計画を利用者が明示的に選ぶ。固定方式への切替も新計画として扱う。[ExternalAgentSourceSnapshot:31](../../src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentSourceSnapshot.java#L31) [ChatGptSubAgentBackend:1306](../../src/main/java/dev/mikoto2000/rei/subagent/ChatGptSubAgentBackend.java#L1306) [PlanAppServerClient:220](../../src/main/java/dev/mikoto2000/rei/chatgpt/PlanAppServerClient.java#L220) [CodexExternalAgentExecutor:346](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/CodexExternalAgentExecutor.java#L346)
 
 ## 強制の境界と不変条件
 
@@ -39,7 +39,7 @@
 - 受け入れと merge を分離し、評価した hash と commit を merge 時に再読取する。claim 後の結果不明は照合する。秘密・生例外・外部未信頼結果を権限の根拠にしない。
 - 複数の worker が同じ claim・承認・枠を二重消費できない。観測の訂正を残し、過去の申告を消して履歴を作り替えない。
 
-[ExternalAgentPolicyTest:59](../../src/test/java/dev/mikoto2000/rei/externalagent/ExternalAgentPolicyTest.java#L59) [SubAgentParentApprovalTest:30](../../src/test/java/dev/mikoto2000/rei/subagent/SubAgentParentApprovalTest.java#L30) [PlanAppServerClientTest:98](../../src/test/java/dev/mikoto2000/rei/chatgpt/PlanAppServerClientTest.java#L98) [IsolatedImplementationService:496](../../src/main/java/dev/mikoto2000/rei/externalagent/IsolatedImplementationService.java#L496)
+[ExternalAgentPolicyTest:59](../../src/test/java/dev/mikoto2000/rei/externalagent/ExternalAgentPolicyTest.java#L59) [SubAgentParentApprovalTest:30](../../src/test/java/dev/mikoto2000/rei/subagent/SubAgentParentApprovalTest.java#L30) [PlanAppServerClientTest:98](../../src/test/java/dev/mikoto2000/rei/chatgpt/PlanAppServerClientTest.java#L98) [IsolatedImplementationService:496](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/IsolatedImplementationService.java#L496)
 
 ## レビュー反映
 

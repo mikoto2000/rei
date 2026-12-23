@@ -1,5 +1,7 @@
 # 外部レビューから修正案・明示適用・再レビューへ
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 既存の保存レビューとText Change Setを接続する。Codexには読み取り専用で単一ファイルの修正案を生成させ、対象ファイルの変更はReiの既存Apply経路で行う。書込sandboxを外部CLIへ付与しない。
 
 例えば現在のユーザー入力で「Codex に保存レビューの修正案を提案して」と依頼する。CHAT Tool `requestCodexFixProposal(previousReviewId, task, context?)` は、現在Project/canonical rootにある成功済みレビューを取得し、その対象と指摘を再確認させる。モデルのtask/contextだけ、通常のレビュー依頼だけ、過去の許可、他ProjectのID、STARTED/失敗結果は修正案作成の認可にならない。

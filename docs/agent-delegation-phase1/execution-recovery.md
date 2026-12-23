@@ -55,7 +55,7 @@ flowchart TD
 | CLI exit、外部受領後で永続化前に障害 | exit で応答が取得できるとは限らない。外部再取得または検証可能な作業記録から照合する |
 | 副作用、使用量、merge が不明 | 影響範囲ごとの報告を分離。Git の ref・対象 commit・blocker・claim を読み取り照合。usage はサービス側の相関付き情報がなければ未知 |
 
-正確な operation key、宛先・登録世代、期間、同一 payload まで提供者が保証する範囲では、同じ操作の照合や冪等な再提示が可能。キーは照会能力や課金重複防止を自動的に意味しない。契約の期限切れ・不明・利用不能では、読み取りの手動照合と不明表示を維持する。対象の実行 ID を知らない場合は、事前操作キーで検索できることを能力として別に確認する。外部データから終端を再取得しても、取消済み成果を通常採用へ戻す根拠にはしない。[DurableSubAgentRepository:489](../../src/main/java/dev/mikoto2000/rei/subagent/DurableSubAgentRepository.java#L489) [IsolatedImplementationService:516](../../src/main/java/dev/mikoto2000/rei/externalagent/IsolatedImplementationService.java#L516)
+正確な operation key、宛先・登録世代、期間、同一 payload まで提供者が保証する範囲では、同じ操作の照合や冪等な再提示が可能。キーは照会能力や課金重複防止を自動的に意味しない。契約の期限切れ・不明・利用不能では、読み取りの手動照合と不明表示を維持する。対象の実行 ID を知らない場合は、事前操作キーで検索できることを能力として別に確認する。外部データから終端を再取得しても、取消済み成果を通常採用へ戻す根拠にはしない。[DurableSubAgentRepository:489](../../src/main/java/dev/mikoto2000/rei/subagent/DurableSubAgentRepository.java#L489) [IsolatedImplementationService:516](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/IsolatedImplementationService.java#L516)
 
 ## 再開・継続・再試行
 
@@ -80,7 +80,7 @@ flowchart LR
 | Retry | 未送信が証明済み、または既知の終端で副作用の重複を排除できる | 新しいキーと試行。計画を再認可し新たな予約。変更がある場合は人間の許可と再承認。消費を返金した前提にしない | 同じ論理委譲の新規試行として以前の診断を保持 |
 | Reconcile | 送信・停止・成果・副作用・使用量が不明。照会能力が無ければ読み取りによる手動確認 | 読取り権限で照会。課金を伴う照会は予算・承認の対象。派遣・merge を発行せず、確認者と根拠を保存 | 元の試行に観測を追加して表示。外部状態、利用量、採否を個別表示 |
 
-通常チャットの `/resume` は既存の Run／Checkpoint 操作。委譲の四操作を同じ文字列や単一操作に割り当てる詳細は Phase 1-E 以降へ引き継ぐ。[ResumeCommand:24](../../src/main/java/dev/mikoto2000/rei/checkpoint/ResumeCommand.java#L24) [SubAgentDagService:218](../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentDagService.java#L218) [ExternalAgentDelegationService:620](../../src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java#L620)
+通常チャットの `/resume` は既存の Run／Checkpoint 操作。委譲の四操作を同じ文字列や単一操作に割り当てる詳細は Phase 1-E 以降へ引き継ぐ。[ResumeCommand:24](../../src/main/java/dev/mikoto2000/rei/checkpoint/ResumeCommand.java#L24) [SubAgentDagService:218](../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentDagService.java#L218) [ExternalAgentDelegationService:620](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java#L620)
 
 ## 再起動から照合まで
 

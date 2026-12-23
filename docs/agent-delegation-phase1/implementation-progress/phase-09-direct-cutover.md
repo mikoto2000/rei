@@ -17,7 +17,7 @@
 
 ## 廃止・提供・依存の境界
 
-分類は [旧経路表](phase-09-a-routes.md) と [保存境界の実測](phase-09-proposal-scenarios.md) を基準に、新版の受付に適用する。設計時点の目標。実証範囲は検証記録で確定する。
+分類は [旧経路表](phase-09-a-routes.md) と [保存境界の実測](phase-09-proposal-scenarios.md) を基準に、新版の受付に適用する。[切替と復旧の手順](phase-09-direct-operations.md)を参照。実証範囲は検証記録で確定する。
 
 |入口・要素|分類|実施方針|
 |---|---|---|
@@ -26,6 +26,7 @@
 |/subagent plan・run --plan|LIMITED|既存5外部 Backend に限定。計画、明示承認、原資・予約、claim、期限、停止・台帳を維持。旧外部の精算を証明できない設置は外部発行 HOLD|
 |Goal、DAG、Scheduler、Dot の通常業務、固定レビュー、隔離実装|LIMITED|そのまま維持。8-A〜F の明示した親・管理枠・本人判断の条件を変えない。旧 Tool の動的な代替を追加しない|
 |旧 /agent、Web の旧外部操作、外部 Tool、Advisor、旧 Codex・Claude 直結|REMOVED|受付と Spring 配線を撤去。入力に終了理由を返す。通常 Backend や診断の executable 設定、Git の process runner、教材の通常処理は共用なので維持|
+|旧 /subagent init と対応する Web・軽量 CLI の新規作成|REMOVED|利用者の追加確認により旧形式の生成のみ終了。既存定義の参照・検査・再読込、v1 config init を保持|
 |旧 /subagent run の直接定義、--backend 直送、旧親子・再開・動的並列の発行|REMOVED|旧定義の検査・管理は既存データの安全な照会用のみ。共通 Runner に残る旧実行を製品構成で閉じ、管理経路を維持。旧チェックポイントを再発行しない|
 |旧 Session の移送、旧判断での受領・適用・merge、自由な CLI、旧機能の暗黙代替|UNSUPPORTED|通常の編集・Git 機能と切り離す。旧 Proposal は新しい本人受領ではない|
 |実 Host Tool、Session 継続、隔離機能拡張、Native リリース|DEFERRED|10-D〜F、11 へ。今回着手しない|

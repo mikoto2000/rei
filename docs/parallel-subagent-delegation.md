@@ -1,5 +1,7 @@
 # 複数SubAgentへの並列委譲
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 CHATの `delegateTasks` は、独立した1〜8件の依頼を最大2workerで実行し、入力順の個別結果を返す。単独の `delegateTask` は維持する。親は明示された委譲意図を尊重し、依存関係がある作業を並列化しない。
 
 ```json

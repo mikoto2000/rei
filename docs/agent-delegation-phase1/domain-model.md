@@ -19,7 +19,7 @@
 | Result / Receipt / Evidence | Result は未信頼の回答や成果参照。Receipt は何を観測・送信・記録したかをホストが提示する受領記録。Evidence はソース・対応 ID・時刻・観測範囲・内容 hash を持つ根拠 | `SubAgentResult`、Plan Receipt、外部レビュー・隔離 receipt |
 | Validation / Acceptance | Validation は結果の形式・根拠・完了条件をホストで評価する処理と判定。Acceptance は Workflow が特定の検証済み成果に下す業務判断。merge は独立した副作用 | `SubAgentResultValidator`、`SubAgentEvidence`、`ImplementationRequestService` の評価 |
 
-[SubAgentDefinition:28](../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentDefinition.java#L28) [LlmModelProvider:17](../../src/main/java/dev/mikoto2000/rei/llm/LlmModelProvider.java#L17) [RunLlmConnection:6](../../src/main/java/dev/mikoto2000/rei/llm/RunLlmConnection.java#L6) [RunRegistry:21](../../src/main/java/dev/mikoto2000/rei/application/run/RunRegistry.java#L21) [SubAgentResultValidator:11](../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentResultValidator.java#L11) [IsolatedImplementationService:52](../../src/main/java/dev/mikoto2000/rei/externalagent/IsolatedImplementationService.java#L52)
+[SubAgentDefinition:28](../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentDefinition.java#L28) [LlmModelProvider:17](../../src/main/java/dev/mikoto2000/rei/llm/LlmModelProvider.java#L17) [RunLlmConnection:6](../../src/main/java/dev/mikoto2000/rei/llm/RunLlmConnection.java#L6) [RunRegistry:21](../../src/main/java/dev/mikoto2000/rei/application/run/RunRegistry.java#L21) [SubAgentResultValidator:11](../../src/main/java/dev/mikoto2000/rei/subagent/SubAgentResultValidator.java#L11) [IsolatedImplementationService:52](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/IsolatedImplementationService.java#L52)
 
 ## 現行 YAML からの責務配分
 

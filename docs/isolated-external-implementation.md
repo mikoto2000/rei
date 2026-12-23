@@ -1,5 +1,7 @@
 # Isolated external implementation
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 Codex and Claude implementation are opt-in. Existing read-only review behavior remains available.
 The parent creates a generated `codex/rei-implementation-<UUID>` branch and worktree under the Rei data directory,
 outside the parent repository. Codex proposes structured replacements with read-only CLI permissions;

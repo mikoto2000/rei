@@ -1,5 +1,7 @@
 # Claude Code CLI による外部レビュー
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 `/agent claude review path/to/file.md` または当該Runで「Claude Code に path/to/file.md をレビューして」と明示依頼する。Claude用Toolは `requestClaudeCodeReview`。Codex用の既存command/Toolは維持し、providerをモデル引数で任意の実行ファイルへ置換しない。
 
 ## 利用準備とサブスクリプション

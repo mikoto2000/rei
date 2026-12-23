@@ -1,5 +1,7 @@
 # External Agent Delegation (Phase 1)
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 明示的に Codex にレビューを依頼したときだけ、現在のプロジェクトに対して外部レビューを実行します。
 
 ```text

@@ -88,7 +88,7 @@ ASTのtypesはネスト・匿名クラスを含む宣言数。bytecode数はLomb
 | [src/main/java/dev/mikoto2000/rei/core/chat/ChatExecutionService.java](../../src/main/java/dev/mikoto2000/rei/core/chat/ChatExecutionService.java#L1) | 1636 | 4 |
 | [src/main/java/dev/mikoto2000/rei/subagent/ChatGptSubAgentBackend.java](../../src/main/java/dev/mikoto2000/rei/subagent/ChatGptSubAgentBackend.java#L1) | 1437 | 9 |
 | [src/main/java/dev/mikoto2000/rei/ui/shell/ShellAgentEventRenderer.java](../../src/main/java/dev/mikoto2000/rei/ui/shell/ShellAgentEventRenderer.java#L1) | 1392 | 5 |
-| [src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java](../../src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java#L1) | 1319 | 7 |
+| [src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java#L1) | 1319 | 7 |
 | [src/main/java/dev/mikoto2000/rei/goal/GoalRepository.java](../../src/main/java/dev/mikoto2000/rei/goal/GoalRepository.java#L1) | 1149 | 8 |
 | [src/main/java/dev/mikoto2000/rei/checkpoint/PersistentCheckpointService.java](../../src/main/java/dev/mikoto2000/rei/checkpoint/PersistentCheckpointService.java#L1) | 1142 | 2 |
 | [src/main/java/dev/mikoto2000/rei/activity/ActivityEvidencePipeline.java](../../src/main/java/dev/mikoto2000/rei/activity/ActivityEvidencePipeline.java#L1) | 1097 | 4 |
@@ -115,7 +115,7 @@ ASTのtypesはネスト・匿名クラスを含む宣言数。bytecode数はLomb
 | core.chat.ChatExecutionService | [src/main/java/dev/mikoto2000/rei/core/chat/ChatExecutionService.java](../../src/main/java/dev/mikoto2000/rei/core/chat/ChatExecutionService.java#L63) | 1574 |
 | subagent.ChatGptSubAgentBackend | [src/main/java/dev/mikoto2000/rei/subagent/ChatGptSubAgentBackend.java](../../src/main/java/dev/mikoto2000/rei/subagent/ChatGptSubAgentBackend.java#L66) | 1372 |
 | ui.shell.ShellAgentEventRenderer | [src/main/java/dev/mikoto2000/rei/ui/shell/ShellAgentEventRenderer.java](../../src/main/java/dev/mikoto2000/rei/ui/shell/ShellAgentEventRenderer.java#L66) | 1327 |
-| externalagent.ExternalAgentDelegationService | [src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java](../../src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java#L44) | 1276 |
+| externalagent.ExternalAgentDelegationService | [src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java#L44) | 1276 |
 | goal.GoalRepository | [src/main/java/dev/mikoto2000/rei/goal/GoalRepository.java](../../src/main/java/dev/mikoto2000/rei/goal/GoalRepository.java#L27) | 1123 |
 | checkpoint.PersistentCheckpointService | [src/main/java/dev/mikoto2000/rei/checkpoint/PersistentCheckpointService.java](../../src/main/java/dev/mikoto2000/rei/checkpoint/PersistentCheckpointService.java#L51) | 1092 |
 | activity.ActivityEvidencePipeline | [src/main/java/dev/mikoto2000/rei/activity/ActivityEvidencePipeline.java](../../src/main/java/dev/mikoto2000/rei/activity/ActivityEvidencePipeline.java#L23) | 1075 |

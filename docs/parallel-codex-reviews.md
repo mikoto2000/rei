@@ -1,5 +1,7 @@
 # 並列 Codex レビュー
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 `rei.external-agents.codex.parallel-review-enabled=true`（`REI_CODEX_PARALLEL_REVIEW_ENABLED`）で、実際のユーザーが明示的に依頼した並列レビューを `requestParallelCodexReviews` から実行する。既定false。通常のレビュー依頼・引用された parallel・否定・単一レビュー用slash commandではbatchを許可しない。
 
 入力は1〜4件の独立した `{requestId,task,target,context}`。一意のID（英数/underscore/hyphen、64文字以内）、focus 4000文字、context 6000文字、target 1024文字まで。全対象を現在の登録Project/root内の既存pathとして事前検査する。root/agent/native sessionをTool引数で変更しない。固定2 worker、queue2、受付batch1。BUSYは他Runの委譲権を消費せず、queueを増やさない。

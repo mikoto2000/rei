@@ -1,5 +1,7 @@
 # Durable child DAG
 
+> **Phase 9 の変更**　旧 `/agent`、旧案件の実行・継続と旧 SubAgent 直送の手順は提供を終了しました。 以下の旧操作は履歴です。現行の範囲と前提は[共通委譲の手順](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)を参照してください。
+
 以下は従来の SavedPlan v1 の利用手順。別途 [管理 Host が選択する単独 DAG v2](agent-delegation-phase8/implementation-progress/phase-08-c2.md) があり、同じ照会と明示的 resume を利用する。v2 の resume は照合だけを行う。通常配布ではこの Host は無効で、実環境は NOT READY。
 
 `rei.subagents.durable-enabled` と `rei.subagents.dag-enabled` は既定false。

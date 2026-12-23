@@ -9,7 +9,7 @@
 検証対象は 9-A [経路別評価](phase-09-a-routes.md) の `changeBinding` と、その供給元のうち旧 Codex の単発提案・8-E の固定レビュー一版だけ。現行 S43 の空の隔離設置、同一合成 Project、未コミットの docs/a.md に対し次を順に生成した。応答の文言と資料は試料。受付、UUID、承認処理、受領、保存・停止は実サービスの結果である。本人操作は試験が正規コマンドで代行し、実在ユーザーの意思を証明しない。
 
 1. [固定側の試験](../../../src/test/java/dev/mikoto2000/rei/fixedreview/ReviewFixture.java) の proposal を [Shell](../../../src/test/java/dev/mikoto2000/rei/subagent/delegation/PlanShellExecutionTest.java) から実行。依頼、計画、承認、固定資料レビュー、本人受領、指摘指定、別計画、別承認、提案の順。Plan HTTP は loopback 限定。発行2回、S の terminal 2、完了 Attempt と消費済み承認各2、利用記録各34、Grant debit 0。C の DELEGATION_PREPARED と S の消費を別々に照合した。
-2. [旧側の制御応答](../../../scripts/proposal/LegacyProposal.java) と [業務サービス](../../../src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java) を同じ Project・C で使用。名指しレビュー、別 Run の明示的な修正案依頼を実行。未指定の提案と同じ Run の再試行を拒否。executor は2回、external_reviews は SUCCESS 2行。実 Codex、外部 Session 継続、実課金は使わない。旧側に固定側の予約や承認を作り足していない。
+2. [旧側の制御応答](../../../scripts/proposal/LegacyProposal.java) と [業務サービス](https://github.com/mikoto2000/rei/blob/d9253a2de31bfcae5ebd0184197bdf313210167a/src/main/java/dev/mikoto2000/rei/externalagent/ExternalAgentDelegationService.java) を同じ Project・C で使用。名指しレビュー、別 Run の明示的な修正案依頼を実行。未指定の提案と同じ Run の再試行を拒否。executor は2回、external_reviews は SUCCESS 2行。実 Codex、外部 Session 継続、実課金は使わない。旧側に固定側の予約や承認を作り足していない。
 
 ## 束縛と履歴
 
