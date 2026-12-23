@@ -1,5 +1,10 @@
 # Phase 2〜4 実装記録
 
+## Phase 9 改訂　案C''（優先）
+
+単独利用で旧案件の継続を求めないため、段階移行・完全互換を終了。9-A・B 正式完了を維持。9-C で停止・初期化・一括切替、9-D で残存のみ照合、9-E で旧専用受付と依存を撤去する。三工程を同一版で検証する。以下の旧判定と要件は変更履歴として残す。旧 HOLD を遡及変更しない。
+[新旧要求対応と提供範囲](../implementation-progress/phase-09-direct-cutover.md)・[設計](../implementation-progress/phase-09-direct-design.md)・[完了条件](../implementation-progress/phase-09-direct-acceptance.md) を参照。
+
 | 工程 | 記録 |
 | --- | --- |
 | 設計準備 | [PR #686 と resume](resume-delta.md) · [R16〜R18](review-r16-r18.md) |

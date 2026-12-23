@@ -1,5 +1,12 @@
 # Phase 9-C 正式実装依頼書　対象別の切替機構
 
+## 改訂指示　案C''
+
+停止と排他、読取専用診断、明示確認、退避、旧専用行の初期化、新基盤の発行境界を実装する。C01〜15、18 を確認する。
+[確定判断と要求の変更](../../implementation-progress/phase-09-direct-cutover.md)、[切替設計](../../implementation-progress/phase-09-direct-design.md)、[受入基準](../../implementation-progress/phase-09-direct-acceptance.md) を正とする。実環境の操作は別承認。
+
+## 以下は変更前の依頼書（経緯参照用）
+
 [9-B の独立レビュー R118〜R122](../../implementation-progress/review-r118-r122.md)と[資材・再検証記録](../../implementation-progress/review-r118-r122-verification.md)を引き継ぐ。最新の停止証明、旧 owner・担当・履歴・独立証跡が欠ける場合は HOLD。隔離照合の成功から受領、再公開、発行や経路切替を許可しない。
 
 [Phase 9 上位依頼書](phase-09.md)と[共通手順・段階ゲート](../phase-09-roadmap.md)を全て適用する。今回の分割時点では未着手。後続の個別依頼で次を実施する。
