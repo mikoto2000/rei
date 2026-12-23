@@ -67,6 +67,9 @@ def bundle(sha):
     subprocess.run(['git','merge-base','--is-ancestor',BASE,sha], check=True)
     subprocess.run(['git','diff','--exit-code',BASE,sha,'--','src','pom.xml','scripts/rehearsal',
                     'scripts/test_rehearsal_custody_offline.py','scripts/rehearsal-versions.txt'], check=True)
+    for p in sources():
+        require(p.read_bytes() == subprocess.check_output(['git','show',sha+':'+p.as_posix()]),
+                'checkout bytes differ from commit: '+p.as_posix())
     lock = dict(base=BASE, sha=sha, batch=uuid.uuid4().hex, expected=IDS, material=material(),
                 compiler=manifest.output(peer.TOOLS/'javac','-version'))
     publish(LOCK,lock)
@@ -140,14 +143,14 @@ def run(pin, sha):
     records = [
         ('B01', dict(project=pair['project'], legacy=pair['legacy'], fixed=pair['fixed'])),
         ('B02', dict(binding=pair['binding'], before=pair['before'], after=pair['after'],
-                     reference=pair['fixedReference'], **evidence.pop('comparison'))),
+                     verified=evidence['verified'], reference=pair['fixedReference'], **evidence.pop('comparison'))),
         ('B03', {k:pair[k] for k in ('revision','review','finding','findings','history','receipt','approvals')}),
-        ('B04', {k:evidence[k] for k in ('first','seedInventory','foreign','tables','media')}),
+        ('B04', {k:evidence[k] for k in ('first','seedInventory','foreign','tables','seedEntries')}),
         ('B05', dict(locked=evidence['locks'], competingJvm=74, legacyUpdate=evidence['unguarded'])),
         ('B06', dict(accounting=pair['accounting'], approvals=pair['approvals'], calls=[2,2], tokens=[34,34])),
         ('B07', lines),
         ('B08', {k:evidence[k] for k in ('latest','inventory','closure','recoveredInventory',
-                                        'stale','stops','added','eventCounts')}),
+                                        'stale','stops','added','media','eventCounts')}),
         ('B09', dict(kind='assessment', eligibility='NOT_READY', basis=['B03','B05','B07','B08']))
     ]
     data = dict(run=identity, environment=env, time=datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -172,6 +175,10 @@ def audit(pin, sha):
         measured = [r['result'] for r in results]
         pairs.update(measured[0][k] for k in ('legacy','fixed'))
         require(measured[1]['equivalence'] == 'EQUIVALENT' and measured[1]['migration'] == 'HOLD'
+                and measured[1]['verified'] == 2 and measured[1]['rehearsal'] == 'HOLD'
+                and measured[7]['eventCounts'] == [11,12] and measured[7]['added'] == 5
+                and measured[7]['media'] - measured[3]['seedEntries'] == 5
+                and measured[7]['inventory'] == measured[7]['recoveredInventory']
                 and measured[2]['approvals'] == measured[5]['approvals']
                 and measured[4]['legacyUpdate'] == 2 and len(set(measured[6])) == 16
                 and 'LIMIT 128 terminal fixed refused-twice 128' in measured[6]

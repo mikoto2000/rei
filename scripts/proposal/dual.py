@@ -223,7 +223,9 @@ def examine():
         reject(lambda: store.recover(first), 'no sealed point')
         island = store.recover(sealed)
         require(rows(island) == final and check(island,True) == witness, 'sealed recovery')
-        return dict(closure=store.tip, seedInventory=digest(encode(pristine)),
+        require(files(island) == new, 'sealed inventory changed')
+        return dict(closure=store.tip, verified=diagnostic['metrics']['verifiedChangeBindings'],
+                    seedEntries=len(pristine), seedInventory=digest(encode(pristine)),
                     recoveredInventory=digest(encode(files(island))), stale='HOLD', foreign='HOLD',
                     locks=len(DBS), unguarded=changed, stops=len(stops), added=len(additions),
                     eventCounts=[x[C,'review_events'][1].total() for x in (before,final)],
