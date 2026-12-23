@@ -54,3 +54,7 @@ Windows x64 の公式 Runtime 起動と、公式 Java SDK を通す固定 Snapsh
 [9-B の独立レビュー R118〜R122](review-r118-r122.md)と[資材・再検証記録](review-r118-r122-verification.md)を参照。別配置の所有権、実環境への移行、旧受付の撤去は保留。
 
 [#716 共通基盤の混在負荷・履歴と復元の評価](issue-716-final-assessment.md)・[測定と再現手順](issue-716-verification.md)。9-C の開始は対象ごとに判定する。
+
+[Phase 9-C 開始再評価](phase-09-c-readiness.md)（2026-12-23、`67724bd66`）は **HOLD**。保存済み一件置換の束縛は隔離比較まで。正規の二 ID と元担当・権限・旧 writer 排除を同じ整合点で結ぶ復元・切り戻し証拠が不足。合成切替の許可表は空。Release U0/U1 のみ GO。
+
+[候補・18シナリオ](phase-09-c-candidates.md) · [性能課題](phase-09-c-performance-impact.md) · [追加立証と限定範囲案](phase-09-c-scope-proposal.md) · [検証と独立レビュー](phase-09-c-readiness-verification.md)
