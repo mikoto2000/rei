@@ -551,6 +551,7 @@ public final class SubAgentRunner {
       String task,
       String context,
       dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation reservation) {
+    rejectLegacy();
     var parent = AgentRunScope.current();
     DurableSubAgentRepository.Checkpoint checkpoint = null;
     var executionLimits = currentExecutionLimits.get();
