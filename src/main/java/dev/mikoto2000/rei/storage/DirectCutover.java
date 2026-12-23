@@ -205,6 +205,7 @@ public final class DirectCutover {
         var c = open(root, C, false);
         var m = open(root, M, false)) {
       CutoverFacts.check(s);
+      StorageMigrationCoordinator.verifyReadyTables(s, StorageMigrationCoordinator.SCHEMA_VERSION);
       CutoverFacts.check(m);
       plan.facts().verify(c);
     }

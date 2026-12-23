@@ -30,6 +30,7 @@ final class CutoverFiles {
           "isolated-implementations",
           ".parent-owner",
           ".parent-owner.identity",
+          "plan-route-witnesses",
           "delegation-witnesses");
 
   private CutoverFiles() {}

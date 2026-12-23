@@ -91,6 +91,7 @@ record CutoverFacts(
     require(
         number(s, "PRAGMA user_version") == 43 && StorageMigrationCoordinator.SCHEMA_VERSION == 43,
         "schema");
+    StorageMigrationCoordinator.verifyReadyTables(s, StorageMigrationCoordinator.SCHEMA_VERSION);
     shape(c, REVIEWS, REVIEW_FIELDS);
     shape(c, REQUESTS, REQUEST_FIELDS);
     require(
@@ -214,11 +215,21 @@ record CutoverFacts(
         stop);
   }
 
+  private static boolean owner(String value) {
+    return value != null
+        && !value.isBlank()
+        && value
+            .codePoints()
+            .noneMatch(
+                ch -> Character.isISOControl(ch) || Character.getType(ch) == Character.FORMAT)
+        && value.codePoints().anyMatch(ch -> !Character.isSpaceChar(ch));
+  }
+
   private static boolean candidates(
       Connection c, String table, Map<String, Long> a, Set<String> ids) throws SQLException {
     boolean review = table.equals(REVIEWS);
     final String prefix =
-        "SELECT *, (trim(project)<>'' AND trim(root)<>'' AND trim(session)<>'' AND previous IS NULL AND ";
+        "SELECT *, (typeof(id)='text' AND typeof(project)='text' AND typeof(root)='text' AND typeof(session)='text' AND typeof(created)='integer' AND created>=0 AND previous IS NULL AND ";
     long bytes = 0, rows = 0;
     boolean safe = true;
     try (var s = c.createStatement();
@@ -226,10 +237,10 @@ record CutoverFacts(
             review
                 ? s.executeQuery(
                     prefix
-                        + "agent IN ('codex','claude') AND trim(run)<>'' AND status IN ('SUCCESS','SUCCESS_WITH_WARNINGS') AND completed>=created AND CASE WHEN json_valid(result) THEN json_extract(result,'$.reviewId')=id AND json_extract(result,'$.status')=status END) FROM external_reviews")
+                        + "agent IN ('codex','claude') AND typeof(run)='text' AND typeof(completed)='integer' AND typeof(result)='text' AND status IN ('SUCCESS','SUCCESS_WITH_WARNINGS') AND completed>=created AND CASE WHEN json_valid(result) THEN json_extract(result,'$.reviewId')=id AND json_extract(result,'$.status')=status END) FROM external_reviews")
                 : s.executeQuery(
                     prefix
-                        + "provider IN ('codex','claude') AND trim(origin_run)<>'' AND trim(origin_message)<>'' AND version=1 AND length(hash)=64 AND policy='NOT_EVALUATED' AND status='NEEDS_CLARIFICATION' AND authorization IS NULL AND claim_owner IS NULL AND receipt IS NULL AND result IS NULL) FROM implementation_requests")) {
+                        + "provider IN ('codex','claude') AND typeof(origin_run)='text' AND typeof(origin_message)='text' AND typeof(updated)='integer' AND updated>=created AND typeof(version)='integer' AND version=1 AND typeof(hash)='text' AND length(hash)=64 AND policy='NOT_EVALUATED' AND status='NEEDS_CLARIFICATION' AND authorization IS NULL AND claim_owner IS NULL AND receipt IS NULL AND result IS NULL) FROM implementation_requests")) {
       int cols = r.getMetaData().getColumnCount();
       while (r.next()) {
         rows++;
@@ -238,7 +249,15 @@ record CutoverFacts(
             id != null
                 && UUID.matcher(id).matches()
                 && ids.add(id.toLowerCase(Locale.ROOT))
-                && r.getInt(cols) == 1;
+                && r.getInt(cols) == 1
+                && owner(r.getString("project"))
+                && owner(r.getString("root"))
+                && owner(r.getString("session"))
+                && (review
+                    ? owner(r.getString("run"))
+                    : owner(r.getString("origin_run"))
+                        && owner(r.getString("origin_message"))
+                        && r.getString("hash").matches("[a-f0-9]{64}"));
         for (int k = 1; k < cols; k++) {
           var data = r.getBytes(k);
           if (data != null) bytes = Math.addExact(bytes, data.length);

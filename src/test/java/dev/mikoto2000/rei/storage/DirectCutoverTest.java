@@ -367,4 +367,69 @@ public class DirectCutoverTest {
     assertEquals(REVIEW, value(root.resolve(C), "select id from external_reviews"));
     assertEquals("ref-" + REVIEW, value(root.resolve(C), "select projection from shared_ref"));
   }
+
+  @Test
+  void legacyWitnessWithoutSqliteOwnerBlocksCutover() throws Exception {
+    legacy();
+    var pin = plan();
+    // permitLegacy writes a witness before the SQLite ownership transaction commits.
+    var witness = root.resolve(".storage/plan-route-witnesses/plan-" + "a".repeat(64) + "/legacy");
+    Files.createDirectories(witness.getParent());
+    Files.writeString(witness, "legacy");
+    var before = Files.readAllBytes(root.resolve(C));
+    var report = new java.io.ByteArrayOutputStream();
+    try (var out = new java.io.PrintStream(report, true, java.nio.charset.StandardCharsets.UTF_8)) {
+      assertEquals(
+          4, DirectCutover.run(root, new String[] {"--delegation-cutover", "dry-run"}, out));
+      assertTrue(report.toString(java.nio.charset.StandardCharsets.UTF_8).contains("witness"));
+    }
+    assertThrows(java.io.IOException.class, this::plan);
+    assertThrows(java.io.IOException.class, () -> apply(pin));
+    assertFalse(DirectCutover.allowed(root, true));
+    assertEquals("NOT_STARTED", DirectCutover.status(root));
+    assertEquals("legacy", Files.readString(witness));
+    assertArrayEquals(before, Files.readAllBytes(root.resolve(C)));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "DELETE FROM storage_migrations WHERE version=43",
+        "DELETE FROM delegation_rollout_origin"
+      })
+  void userVersionAloneCannotAuthorizeReset(String corruption) throws Exception {
+    legacy();
+    var pin = plan();
+    sql(S, corruption);
+    var before = Files.readAllBytes(root.resolve(C));
+    var buffer = new java.io.ByteArrayOutputStream();
+    try (var out = new java.io.PrintStream(buffer, true, java.nio.charset.StandardCharsets.UTF_8)) {
+      assertEquals(
+          4, DirectCutover.run(root, new String[] {"--delegation-cutover", "dry-run"}, out));
+      assertFalse(buffer.toString(java.nio.charset.StandardCharsets.UTF_8).contains("digest="));
+    }
+    assertThrows(Exception.class, () -> apply(pin));
+    assertEquals("NOT_STARTED", DirectCutover.status(root));
+    assertArrayEquals(before, Files.readAllBytes(root.resolve(C)));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "project=char(9), session=char(10)",
+    "completed='unknown', hash='zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz'",
+    "run=char(0), origin_message=char(160)",
+    "root=x'61', updated='unknown'"
+  })
+  void ambiguousLegacyRecordsAreRetained(String review, String request) throws Exception {
+    legacy();
+    sql(C, "UPDATE external_reviews SET " + review);
+    sql(C, "UPDATE implementation_requests SET " + request);
+    var p = DirectCutover.inspect(root);
+    assertEquals(0L, p.facts().counts().get("deleteReviews"));
+    assertEquals(0L, p.facts().counts().get("deleteRequests"));
+    apply(p.digest());
+    assertEquals(REVIEW, value(root.resolve(C), "select id from external_reviews"));
+    assertEquals(REQUEST, value(root.resolve(C), "select id from implementation_requests"));
+    assertFalse(DirectCutover.allowed(root, true));
+  }
 }
