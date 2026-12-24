@@ -584,6 +584,34 @@ class PlanShellExecutionTest {
     scenario(false, false, false, "product-parent-" + mode);
   }
 
+  private String proposalMode;
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "ok",
+        "invalid",
+        "disconnect",
+        "revoke",
+        "interrupted",
+        "reject",
+        "no-approval",
+        "stop",
+        "origin-race",
+        "lost-managed",
+        "changed-managed",
+        "evaluator-race",
+        "launch-loss"
+      })
+  void copilotImplementation(String mode) throws Exception {
+    proposalMode = "product-implementation-" + mode;
+    reviewFixture =
+        new dev.mikoto2000.rei.fixedreview.ReviewFixture(
+            mode.equals("interrupted") ? "proposal-audit-interrupted" : "proposal-audit-merge",
+            mode);
+    scenario(false, false, false, null, null, false);
+  }
+
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
       throws Exception {
     scenario(disconnect, grouped, stopped, appMode, null);
@@ -1059,6 +1087,18 @@ class PlanShellExecutionTest {
                         + window.policy()
                         + "s}\n    approval: {external: per-run}"));
       }
+      if (proposalMode != null) {
+        var yaml = configDir.resolve("plan.yaml");
+        Files.writeString(
+            yaml,
+            Files.readString(yaml)
+                .replace(
+                    "profiles:\n",
+                    "profiles:\n  - {id: maker, type: copilot, settings: {environment-ref: fixture}, auth: {method: credential-ref, ref: default}, billing-route: fixture-plan, model: {mode: explicit, id: fixture-model}}\n")
+                .replace(
+                    "agents: [{id: audit",
+                    "agents: [{id: maker, role: inspect, policy: docs, backend: {default: maker}}, {id: audit"));
+      }
       var policy = new SubAgentToolPolicy(Set.of("readMultiFile"));
       boolean mixed = dagMode != null && dagMode.startsWith("mixed");
       var local = mixed ? DagFixture.local(root, policy, clock) : null;
@@ -1136,9 +1176,11 @@ class PlanShellExecutionTest {
         command.configureDelegation(administration);
         command.configureAttempts(new PlanAttemptAdministration(ledger, clock));
         var copilotBackend =
-            copilotMode
-                ? dev.mikoto2000.rei.copilot.CopilotFixture.provider(root, clock, appMode)
-                : null;
+            proposalMode != null
+                ? dev.mikoto2000.rei.copilot.CopilotFixture.provider(root, clock, proposalMode)
+                : copilotMode
+                    ? dev.mikoto2000.rei.copilot.CopilotFixture.provider(root, clock, appMode)
+                    : null;
         var fixedPlans =
             new PlanShellExecution(
                 administration,
@@ -1246,6 +1288,7 @@ class PlanShellExecutionTest {
           if (sourceHost != null) sourceHost.install(fixedPlans, launcher);
           if (appMode.startsWith("source-p-")) onReceipt.set(sourceHost::loseInitialProof);
         }
+        if (proposalMode != null) administration.configureCopilotCatalog(copilotBackend);
         command.configureFixedPlans(fixedPlans);
         var output = new StringWriter();
         var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
@@ -1479,6 +1522,24 @@ class PlanShellExecutionTest {
           return;
         }
         if (reviewFixture != null) {
+          if (proposalMode != null) {
+            assertThat(
+                    shell.execute(
+                        "backend",
+                        "models",
+                        "--type",
+                        "copilot",
+                        "--environment",
+                        "fixture",
+                        "--account",
+                        "default",
+                        "--refresh"))
+                .as(output.toString())
+                .isZero();
+            assertThat(shell.execute("backend", "route", "activate", "maker"))
+                .as(output.toString())
+                .isZero();
+          }
           reviewFixture.exercise(
               root,
               db,

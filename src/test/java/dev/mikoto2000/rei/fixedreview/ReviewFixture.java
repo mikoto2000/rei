@@ -52,6 +52,13 @@ public final class ReviewFixture {
   private ApprovalCommand approvals;
   private final AtomicReference<Boolean> enabled = new AtomicReference<>(true);
 
+  private String proposalMode;
+
+  public ReviewFixture(String mode, String proposalMode) {
+    this(mode);
+    this.proposalMode = proposalMode;
+  }
+
   public ReviewFixture(String mode) {
     this.mode = mode;
   }
@@ -879,7 +886,26 @@ public final class ReviewFixture {
               .contains(mode)) {
             var delivery =
                 ImplementationWorkflowTest.handoff(
-                    selected, root, db, source, boot, service, id, digest, finding);
+                    selected,
+                    root,
+                    db,
+                    source,
+                    boot,
+                    service,
+                    id,
+                    digest,
+                    finding,
+                    proposalMode == null ? null : plans);
+            if (proposalMode != null) {
+              var disclosure = delivery.external();
+              assertThat(shell.execute("run", "--plan", disclosure.get("plan").asText()))
+                  .isNotZero();
+              if (!proposalMode.equals("no-approval"))
+                assertThat(
+                        new CommandLine(approvals)
+                            .execute("approve", disclosure.get("approval").asText()))
+                    .isZero();
+            }
             if (!mode.equals("proposal-audit-stop")) {
               var receipt = call(0, "status", id).get("receipt").asString();
               var change = call(0, "status", proposalId).get("change").asString();
@@ -894,6 +920,12 @@ public final class ReviewFixture {
                     .isZero();
                 ledger(3, 1, 1);
               } else {
+                if (proposalMode != null && !proposalMode.equals("ok")) {
+                  var linkId = id;
+                  delivery.exerciseProposal(
+                      proposalMode, approvalId, () -> call(0, "stop", linkId, "--rev", "1"));
+                  return;
+                }
                 delivery.deliver(approvalId, dir);
                 assertThat(call(0, "status", id).get("receipt").asString()).isEqualTo(receipt);
                 assertThat(
@@ -1233,6 +1265,16 @@ public final class ReviewFixture {
         assertThat(Files.readString(path)).isEqualTo("original");
       }
     } finally {
+      if (completed == null && "disconnect".equals(proposalMode)) {
+        storage = new StorageDatabase(root.resolve("data"));
+        try (var reopened = new ParentBoot(storage, repo.parentOrigin(), dir)) {
+          assertThat(reopened.installed()).isTrue();
+          assertThat(count("SELECT count(*) FROM delegation_operations WHERE state='POSSIBLE'"))
+              .isOne();
+          assertThat(count("SELECT count(*) FROM delegation_attempts WHERE state='UNKNOWN'"))
+              .isOne();
+        }
+      }
       if (completed != null) {
         storage = new StorageDatabase(root.resolve("data"));
         try (var again = new ParentBoot(storage, repo.parentOrigin(), dir)) {
@@ -1242,7 +1284,7 @@ public final class ReviewFixture {
           var saved = call(0, "status", completedId);
           assertThat(saved.get("digest").asString()).isEqualTo(reviewed);
           assertThat(saved.get("proof").asString()).isEqualTo("MATCHED");
-          completed.verifyReopened(storage, again, service);
+
           assertThat(wire).hasSize(3);
           assertThat(total("SELECT count(*) FROM review_events WHERE state='ACCEPTED'")).isOne();
           assertThat(total("SELECT count(*) FROM checkpoint_parent_commands WHERE state='SAVED'"))
@@ -1257,8 +1299,17 @@ public final class ReviewFixture {
               .isEqualTo(3);
           assertThat(count("SELECT count(*) FROM delegation_operations WHERE state='POSSIBLE'"))
               .isZero();
-          System.out.println(
-              "handoff-ledger review=3 observed=102 local=2 tokens=20 adopted=5 possible=0 merged=1");
+          if (proposalMode != null) {
+            assertThat(
+                    count(
+                        "SELECT count(*) FROM delegation_copilot_sessions c JOIN delegation_operations o ON c.operation=o.id JOIN delegation_parent_admissions a ON a.attempt=o.attempt_id WHERE a.path='implementation' AND a.adopted=1 AND a.local_reserved=0 AND c.observed_tokens=14 AND c.idle_event IS NOT NULL AND o.validated_ref IS NOT NULL AND o.observed_tokens IS NULL"))
+                .isOne();
+            System.out.println(
+                "copilot-implementation-ledger review=3 sdk=1 sdkSubtotal=14 local=1 adopted=5 possible=0 merged=1");
+          } else
+            System.out.println(
+                "handoff-ledger review=3 observed=102 local=2 tokens=20 adopted=5 possible=0 merged=1");
+          completed.verifyReopened(storage, again, service);
         }
       }
     }

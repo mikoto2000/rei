@@ -46,6 +46,16 @@ public final class CopilotRuntimePeer {
       if (length < 0 || length > 1048576) throw new IllegalArgumentException("frame");
       var req = JSON.readTree(in.readNBytes(length));
       if (!req.has("method") || !req.has("id")) continue;
+      if (mode.equals("product-implementation-launch-loss")
+          && req.path("method").asText().equals("auth.getStatus")) {
+        var route = java.nio.file.Path.of(args[1]);
+        if (java.nio.file.Files.isDirectory(route))
+          try (var ops = java.nio.file.Files.newDirectoryStream(route, "op-*")) {
+            if (ops.iterator().hasNext())
+              java.nio.file.Files.move(
+                  route.resolve("managed"), route.resolve("lost-during-launch"));
+          }
+      }
       var params = req.path("params");
       String session = params.path("sessionId").asText();
       boolean resume = req.path("method").asText().equals("session.resume");
@@ -252,7 +262,18 @@ public final class CopilotRuntimePeer {
                           "summary",
                           "checked",
                           "result",
-                          Map.of("checked", true),
+                          mode.startsWith("product-implementation-")
+                              ? Map.of(
+                                  "edits",
+                                  List.of(
+                                      Map.of(
+                                          "path",
+                                          mode.endsWith("invalid") ? "other.txt" : "note.txt",
+                                          "expectedSha256",
+                                          source.path("sha256").asText(),
+                                          "replacement",
+                                          "after\n")))
+                              : Map.of("checked", true),
                           "warnings",
                           List.of()),
                       "findings",

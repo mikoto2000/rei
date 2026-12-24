@@ -113,7 +113,14 @@ public class ImplementationWorkflowTest {
             "allowed",
             null,
             "v1",
-            actor("write"),
+            proposals == null
+                ? actor("write")
+                : ImplementationHost.proposalAuthor(
+                    proposals.proposalIdentity(owner, "maker", "maker"),
+                    admin.safetyRevision(false),
+                    "sdk-author",
+                    "sdk-controller",
+                    "copilot"),
             List.of(actor("judge")));
     git = new ManagedGit(host, () -> {});
     git.git(
@@ -233,6 +240,10 @@ public class ImplementationWorkflowTest {
             clock,
             admin,
             new ImplementationHost() {
+              public dev.mikoto2000.rei.delegationplan.PlanShellExecution proposalHost() {
+                return proposals;
+              }
+
               public dev.mikoto2000.rei.toolcontract.FixedPatchChecks checks(
                   dev.mikoto2000.rei.externalagent.ExternalAgentProcessRunner runner) {
                 return new dev.mikoto2000.rei.core.GitPatchInspector(runner)::verifyFixed;
@@ -370,7 +381,7 @@ public class ImplementationWorkflowTest {
     git.refs(commit, merge);
     assertThat(git.bare("rev-list", "--parents", "-n", "1", merge))
         .isEqualTo(merge + " " + base + " " + commit);
-    assertThat(calls.get()).isEqualTo(2);
+    assertThat(calls.get()).isEqualTo(proposals == null ? 2 : 1);
     assertThat(
             c.sql(
                     "SELECT count(*) FROM implementation_events WHERE state IN ('ACCEPTED','COMMIT_CLAIMED','MERGE_CLAIMED','COMMITTED','MERGED')")
@@ -425,7 +436,8 @@ public class ImplementationWorkflowTest {
     assertThat(evaluationJob.selection().reason()).isEqualTo("DISTINCT_FIRST");
     assertThat(Evidence.hash(history.event("EVALUATED").as(Assessment.class)))
         .isEqualTo(evaluation);
-    System.out.println("implementation-ledger roots=2 local=2 tokens=20 accepted=1 git=2");
+    if (proposals == null)
+      System.out.println("implementation-ledger roots=2 local=2 tokens=20 accepted=1 git=2");
 
     var status = cli(0, "status");
     assertThat(status.get("state").asText()).isEqualTo("MERGED");
@@ -457,7 +469,7 @@ public class ImplementationWorkflowTest {
                 return row.getInt(1);
               }
             }))
-        .isEqualTo(2);
+        .isEqualTo(proposals == null ? 2 : 1);
   }
 
   @Test
@@ -499,9 +511,11 @@ public class ImplementationWorkflowTest {
       dev.mikoto2000.rei.fixedreview.ReviewService service,
       String id,
       String digest,
-      String finding)
+      String finding,
+      dev.mikoto2000.rei.delegationplan.PlanShellExecution plans)
       throws Exception {
     var test = new ImplementationWorkflowTest();
+    test.proposals = plans;
     test.root = Files.createDirectory(fixture.resolve("isolated")).toRealPath();
     test.repo = test.root.resolve("synthetic.git");
     test.owner = selected;
@@ -529,6 +543,135 @@ public class ImplementationWorkflowTest {
 
   private com.fasterxml.jackson.databind.JsonNode origin;
   private String completedMerge;
+
+  private dev.mikoto2000.rei.delegationplan.PlanShellExecution proposals;
+
+  public com.fasterxml.jackson.databind.JsonNode external() throws Exception {
+    var ticket = cli(0, "status").path("proposal");
+    assertThat(ticket.path("approval").asText()).isNotBlank();
+    return ticket;
+  }
+
+  public void exerciseProposal(String mode, String approval, Runnable stopOrigin) throws Exception {
+    if (mode.endsWith("-race")) {
+      var trigger = mode.equals("origin-race") ? "RUNNING" : "EVALUATING";
+      probe =
+          point -> {
+            if (point.equals(trigger)) stopOrigin.run();
+          };
+    }
+    if (mode.endsWith("-managed") || mode.equals("evaluator-race")) {
+      var patch = cli(0, "run", approval).path("patch").asText();
+      artifact = cli(0, "test", patch).path("artifact").asText();
+      boolean publish = mode.equals("changed-managed");
+      if (publish) {
+        var verdict = cli(0, "evaluate", artifact).path("evaluation").asText();
+        cli(0, "accept", artifact, verdict);
+      }
+      if (mode.endsWith("-managed")) {
+        var marker = managed();
+        if (publish) Files.writeString(marker, "foreign");
+        else Files.move(marker, root.resolve("lost-managed"));
+        assertThat(cli(0, "status").path("usageEvidence").asText()).isEqualTo("HELD");
+      }
+      if (publish) cli(6, "commit", artifact, ManagedGit.SOURCE, base);
+      else cli(6, "evaluate", artifact);
+      assertThat(calls.get()).isEqualTo(publish ? 1 : 0);
+      git.refs(base, base);
+      assertThat(issued("1")).isOne();
+      return;
+    }
+    if (mode.equals("reject")) {
+      var patch = cli(0, "run", approval).path("patch").asText();
+      artifact = cli(0, "test", patch).path("artifact").asText();
+      var verdict = cli(0, "evaluate", artifact).path("evaluation").asText();
+      cli(0, "reject", artifact, verdict);
+      cli(6, "commit", artifact, ManagedGit.SOURCE, base);
+      assertThat(calls.get()).isOne();
+    } else {
+      if (mode.equals("revoke")) denied = "run";
+      var stopping = new java.util.concurrent.CompletableFuture<Void>();
+      if (mode.equals("stop"))
+        Thread.ofVirtual()
+            .start(() -> {
+              try {
+                org.awaitility.Awaitility.await()
+                    .atMost(java.time.Duration.ofSeconds(30))
+                    .until(() -> issued("stage='RECEIVED'") == 1);
+                assertThat(cli(0, "cancel").path("stopped").asBoolean()).isTrue();
+                stopping.complete(null);
+              } catch (Throwable failure) {
+                stopping.completeExceptionally(failure);
+              }
+            });
+      else stopping.complete(null);
+      int expected =
+          switch (mode) {
+            case "invalid" -> 5;
+            case "no-approval", "revoke" -> 3;
+            default -> 6;
+          };
+      cli(expected, "run", approval);
+      stopping.get(32, java.util.concurrent.TimeUnit.SECONDS);
+      assertThat(calls.get()).isZero();
+      var status = cli(0, "status");
+      assertThat(status.has("patch")).isFalse();
+      if (mode.equals("launch-loss")) {
+        assertThat(managed().resolveSibling("lost-during-launch")).isRegularFile();
+        assertThat(issued("message IS NULL AND stage='LAUNCH'")).isOne();
+      }
+      if (mode.equals("disconnect")) {
+        assertThat(status.path("outcome").asText()).isEqualTo("UNKNOWN");
+        assertThat(issued("message IS NULL AND stage='SEND_INTENT'")).isOne();
+        cli(6, "run", approval);
+      }
+      if (mode.equals("invalid") || mode.equals("stop"))
+        assertThat(issued("observed_tokens=14")).isOne();
+      if (mode.equals("stop")) assertThat(issued("abort_requested=1")).isOne();
+    }
+    assertThat(issued("1"))
+        .isEqualTo(java.util.Set.of("revoke", "no-approval", "origin-race").contains(mode) ? 0 : 1);
+    git.refs(base, base);
+    assertThat(
+            c.sql(
+                    "SELECT count(*) FROM implementation_events WHERE state IN ('ACCEPTED','COMMITTED','MERGED')")
+                .query(Integer.class)
+                .single())
+        .isZero();
+  }
+
+  private Path managed() {
+    var scope =
+        db.read(conn -> {
+          try (var st = conn.createStatement();
+              var rows =
+                  st.executeQuery(
+                      "SELECT exposure_scope FROM delegation_attempts WHERE plan_ref LIKE 'copilot-v1:proposal:%'")) {
+            assertThat(rows.next()).isTrue();
+            String id = rows.getString(1);
+            assertThat(rows.next()).isFalse();
+            return id;
+          }
+        });
+    var marker =
+        root.getParent()
+            .resolve("credentials/delegation-witnesses")
+            .resolve(scope)
+            .resolve("managed");
+    return marker;
+  }
+
+  private int issued(String condition) {
+    return db.read(c1 -> {
+      try (var st = c1.createStatement();
+          var rs =
+              st.executeQuery(
+                  "SELECT count(*) FROM delegation_copilot_sessions WHERE " + condition)) {
+        rs.next();
+        return rs.getInt(1);
+      }
+    });
+  }
 
   public String approveHandoff(
       String id, String digest, String finding, String receipt, String change) throws Exception {
@@ -588,7 +731,27 @@ public class ImplementationWorkflowTest {
     assertThat(saved.get("merge").asText()).isEqualTo(completedMerge);
     assertThat(saved.get("artifact").asText()).isEqualTo(artifact);
     assertThat(saved.has("usageEvidence")).isFalse();
-    assertThat(calls.get()).isEqualTo(2);
+    if (proposals != null) {
+      var marker = managed();
+      var held = root.resolve("after-merge");
+      Files.move(marker, held);
+      var changed = cli(0, "status");
+      assertThat(changed.path("usageEvidence").asText()).isEqualTo("HELD");
+      assertThat(changed.path("merge").asText()).isEqualTo(completedMerge);
+      Files.move(held, marker);
+      db.transaction(conn -> {
+        try (var st = conn.createStatement()) {
+          assertThat(st.executeUpdate("UPDATE delegation_copilot_sessions SET observed_tokens=13"))
+              .isOne();
+          return null;
+        }
+      });
+      var drift = cli(0, "status");
+      assertThat(drift.path("usageEvidence").asText()).isEqualTo("HELD");
+      assertThat(drift.path("merge").asText()).isEqualTo(completedMerge);
+      assertThat(issued("1")).isOne();
+    }
+    assertThat(calls.get()).isEqualTo(proposals == null ? 2 : 1);
   }
 
   @Test

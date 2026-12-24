@@ -100,6 +100,10 @@ public class DelegationLinux {
         "subagent.delegation.PlanShellExecutionTest#codexCliUsesOnlyItsApprovedProcess(java.lang.String)",
         "copilot.CopilotRuntimeTest",
         "copilot.CopilotManagementTest",
+        "subagent.delegation.PlanShellExecutionTest#copilotDisclosure(java.lang.String)",
+        "subagent.delegation.PlanShellExecutionTest#copilotContinue(java.lang.String)",
+        "subagent.delegation.PlanShellExecutionTest#copilotParent(java.lang.String)",
+        "subagent.delegation.PlanShellExecutionTest#copilotImplementation(java.lang.String)",
         "subagent.delegation.PlanShellExecutionTest#copilotDisconnectAfterIdleKeepsEvidenceAndExposure",
         "subagent.delegation.PlanShellExecutionTest#copilotUsesApprovedSnapshotAndRetainsUncertainCharges(java.lang.String)")) {
       String name = "dev.mikoto2000.rei." + test;
