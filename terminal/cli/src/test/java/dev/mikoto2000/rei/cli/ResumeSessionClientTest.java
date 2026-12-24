@@ -35,6 +35,11 @@ class ResumeSessionClientTest {
   }
 
   @Test
+  void reconciliationResponseShowsTheOriginalRevisionAndPreservesSession() throws Exception {
+    verifyResume(true, null, false, true);
+  }
+
+  @Test
   void keyboardSelectionResumesSecondTaskAndUsesItsSession() throws Exception {
     verifyResume(false, "\033[B\r");
   }
@@ -143,6 +148,11 @@ class ResumeSessionClientTest {
   }
 
   private void verifyResume(boolean fail, String keys, boolean across) throws Exception {
+    verifyResume(fail, keys, across, false);
+  }
+
+  private void verifyResume(boolean fail, String keys, boolean across, boolean reconciliation)
+      throws Exception {
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     var submittedSession = new AtomicReference<String>();
     var output = new ByteArrayOutputStream();
@@ -178,8 +188,12 @@ class ResumeSessionClientTest {
             var revision = BackendClient.JSON.readTree(e.getRequestBody()).path("expectedRevision");
             if (revision.isIntegralNumber()) submittedRevision.set(revision.longValue());
             if (fail) {
-              e.sendResponseHeaders(409, -1);
-              e.close();
+              reply(
+                  e,
+                  409,
+                  reconciliation
+                      ? "{\"message\":\"Checkpoint: RECONCILIATION_REQUIRED\"}"
+                      : "{\"message\":\"Resource conflict\"}");
             } else reply(e, "{\"runId\":\"resumed\",\"sessionId\":\"target\"}");
           } else if (e.getRequestURI().getPath().endsWith("/checkpoints")) {
             reply(
@@ -240,9 +254,17 @@ class ResumeSessionClientTest {
         return;
       }
       if (fail) {
-        assertThrows(
-            BackendClient.ApiException.class, () -> client.command("/resume task --revision 7"));
+        var rejected =
+            assertThrows(
+                BackendClient.ApiException.class,
+                () -> client.command("/resume task --revision 7"));
+        assertEquals(409, rejected.status());
+        assertEquals(reconciliation, rejected.requiresCheckpointReconciliation());
         assertEquals(7L, submittedRevision.get());
+        var notice = output.toString(StandardCharsets.UTF_8);
+        assertEquals(reconciliation, notice.contains("サーバーが再開状態の照合を要求しました。"), notice);
+        assertEquals(reconciliation, notice.contains("/resume show task"), notice);
+        assertEquals(reconciliation, notice.contains("/resume task --revision 7"), notice);
       } else {
         client.command(
             across
@@ -300,8 +322,12 @@ class ResumeSessionClientTest {
 
   /** サーバー応答を UTF-8 で返す。 */
   private static void reply(HttpExchange exchange, String body) throws IOException {
+    reply(exchange, 200, body);
+  }
+
+  private static void reply(HttpExchange exchange, int status, String body) throws IOException {
     byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-    exchange.sendResponseHeaders(200, bytes.length);
+    exchange.sendResponseHeaders(status, bytes.length);
     exchange.getResponseBody().write(bytes);
     exchange.close();
   }

@@ -7,6 +7,7 @@ import java.net.*;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Flow;
@@ -17,6 +18,28 @@ import org.junit.jupiter.api.Test;
 
 /** バックエンドクライアントの結果と状態の契約を検証するテスト。 */
 class BackendClientTest {
+  @Test
+  void checkpointReconciliationIsRecognizedFromTheExactConflictMessage() throws Exception {
+    var reconciliation =
+        BackendClient.decodeConflict(
+            "{\"message\":\"Checkpoint: RECONCILIATION_REQUIRED\"}"
+                .getBytes(StandardCharsets.UTF_8));
+    assertEquals(409, reconciliation.status());
+    assertTrue(reconciliation.requiresCheckpointReconciliation());
+    for (String response :
+        new String[] {
+          "{\"message\":\"Resource conflict\"}",
+          "{\"message\":\"other Checkpoint: RECONCILIATION_REQUIRED\"}",
+          "{\"other\":\"Checkpoint: RECONCILIATION_REQUIRED\"}",
+          "{"
+        }) {
+      var conflict = BackendClient.decodeConflict(response.getBytes(StandardCharsets.UTF_8));
+      assertEquals(409, conflict.status());
+      assertFalse(conflict.requiresCheckpointReconciliation(), response);
+      assertEquals("Backend rejected request (HTTP 409)", conflict.getMessage());
+    }
+  }
+
   @Test
   void publishingErrorBodyDoesNotCancelTheHttpSubscription() throws Exception {
     HttpResponse.BodySubscriber<?> subscriber = BackendClient.responseBodySubscriber(503, 1024);

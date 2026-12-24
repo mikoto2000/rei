@@ -816,20 +816,24 @@ public final class TerminalClient implements AutoCloseable {
           || response.path("runId").asText().isBlank())
         throw new IOException("Invalid resume response");
     } catch (IOException | InterruptedException error) {
-      if (!(error instanceof BackendClient.ApiException api)
-          || api.status() == 408
-          || api.status() >= 500)
-        out(
-            "再開の受付結果を確認できません。Project "
-                + owner
-                + " で /resume show "
-                + task
-                + " を実行し、保存版と Run ID を確認してください。\n"
-                + "同じ操作を再提示する場合は /resume "
-                + task
-                + " --revision "
-                + body.expectedRevision()
-                + " を使用してください。別の再開を行う場合は、照合後に使う版を確認してください。");
+      boolean reconciliation =
+          error instanceof BackendClient.ApiException api && api.requiresCheckpointReconciliation();
+      if (error instanceof BackendClient.ApiException api
+          && !reconciliation
+          && api.status() != 408
+          && api.status() < 500) throw error;
+      out(
+          (reconciliation ? "サーバーが再開状態の照合を要求しました。" : "再開の受付結果を確認できません。")
+              + "Project "
+              + owner
+              + " で /resume show "
+              + task
+              + " を実行し、保存版と Run ID を確認してください。\n"
+              + "同じ操作を再提示する場合は /resume "
+              + task
+              + " --revision "
+              + body.expectedRevision()
+              + " を使用してください。別の再開を行う場合は、照合後に使う版を確認してください。");
       throw error;
     }
     String resumedSession = response.path("sessionId").asText();

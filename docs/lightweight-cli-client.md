@@ -136,7 +136,7 @@ JLine の入力編集、履歴、prompt、completion、末尾 `\` の複数行�
 
 SSE は sequence を処理し `Last-Event-ID` を付けて最大3回再接続、重複は捨てる。接続待ち中の detach も古い購読を復活させない。409 gap は output incomplete と表示し、Run status を最大60秒 polling、terminal 後に保存 turns を照会する。通常のストリーム・JSON 応答は1MiBに制限。確認済み capture 原本表示は control escape 後の上限を8MiBにする。resume / POST / cancellation を SSE reconnect と連動させない。
 
-保存タスクの直接再開は `/resume <taskId> --revision <revision>` を使う。`/resume show <taskId>` で版を確認し、応答が不明な場合は同じ表示で保存版と Run ID を照合する。同じ操作の再提示には元の版を使い、別の再開を行うときは使う版を確認して指定する。対話の `/resume` では候補に表示された版を送る。詳細は[チェックポイントの再開](persistent-checkpoint-resume.md)を参照。
+保存タスクの直接再開は `/resume <taskId> --revision <revision>` を使う。`/resume show <taskId>` で版を確認する。受付結果が不明な場合やサーバーが照合を求めた場合は、CLI に表示される `/resume show <taskId>` で保存版と Run ID を照合する。同じ操作の再提示には案内に記載された元の版を使い、別の再開を行うときは使う版を確認して指定する。対話の `/resume` では候補に表示された版を送る。詳細は[チェックポイントの再開](persistent-checkpoint-resume.md)を参照。
 
 Goal create は現在選択した registered Project/Session を Backend で検証し、WEB の RequestSource で既存 GoalLoopService に渡す。`--file` と `--sha256`、または `--criteria-json` の一方を指定し、任意の `--completion-json`、`--max-runs`（既定3、1..10）、`--max-llm-calls`（既定20、1..100）を使用する。completion は `--completion-json` / `--proof-json` のどちらか一方。wait は `--dependency-id` と任意の `--wait-reason`、wait-activate/resume/cancel は観測した `--wait-version` が必要。重複 option、JSON の重複キー・末尾・過大入力は拒否する。
 
