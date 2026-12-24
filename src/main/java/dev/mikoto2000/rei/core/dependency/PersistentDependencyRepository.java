@@ -178,13 +178,16 @@ public class PersistentDependencyRepository
   private JdbcClient.StatementSpec selectWithPrerequisites(String selection, String order) {
     // Limit dependency rows before expanding prerequisites to keep page boundaries stable.
     return db.sql(
-        """
-        WITH selected AS (%s)
-        SELECT d.*, e.parent AS prerequisite_id
-        FROM selected d LEFT JOIN agent_dependency_edges e ON e.child=d.id
-        ORDER BY %s, e.ordinal
-        """
-            .formatted(selection, order));
+        "WITH selected AS ("
+            + selection
+            + ") "
+            + """
+            SELECT d.*, e.parent AS prerequisite_id
+            FROM selected d LEFT JOIN agent_dependency_edges e ON e.child=d.id
+            """
+            + "ORDER BY "
+            + order
+            + ", e.ordinal");
   }
 
   private static final ResultSetExtractor<List<Entry>> ENTRIES =

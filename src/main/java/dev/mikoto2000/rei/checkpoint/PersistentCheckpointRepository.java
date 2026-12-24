@@ -667,6 +667,9 @@ public class PersistentCheckpointRepository {
     }
   }
 
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification = "Preserve the caller's original failure when no save could have committed.")
   private SaveResult saveResult(
       PersistentCheckpoint state, long expected, String event, String lease) {
     var next = state.revision(expected + 1);
@@ -684,28 +687,8 @@ public class PersistentCheckpointRepository {
           saveManager.execute(
               attempt,
               () ->
-                  saveTransaction.execute(tx -> {
-                    attempt.participates = !tx.isNewTransaction();
-                    try {
-                      var status =
-                          writeRevision(
-                              write, expected, incomingBytes, lease, tx.isNewTransaction());
-                      if (!tx.isNewTransaction() && !write.removed.isEmpty()) {
-                        TransactionSynchronizationManager.registerSynchronization(
-                            new TransactionSynchronization() {
-                              @Override
-                              public void afterCompletion(int completion) {
-                                if (completion == STATUS_COMMITTED)
-                                  releaseReferences(write.removed);
-                              }
-                            });
-                      }
-                      return status;
-                    } catch (RuntimeException failure) {
-                      attempt.failed(failure);
-                      throw failure;
-                    }
-                  }));
+                  saveTransaction.execute(tx ->
+                      writeInTransaction(write, attempt, expected, incomingBytes, lease, tx)));
     } catch (RuntimeException failure) {
       // A failed rollback can replace the application or commit exception in Spring.
       if (attempt.failure == null) attempt.failed(failure);
@@ -720,6 +703,36 @@ public class PersistentCheckpointRepository {
     }
     if (result.status() == SaveStatus.COMMITTED) releaseReferences(write.removed);
     return result;
+  }
+
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification = "Retain and propagate the original failure into Spring's rollback.")
+  private SaveResult writeInTransaction(
+      SaveWrite write,
+      CheckpointSaveTransaction.Attempt attempt,
+      long expected,
+      long incomingBytes,
+      String lease,
+      org.springframework.transaction.TransactionStatus transaction) {
+    boolean newTransaction = transaction.isNewTransaction();
+    attempt.participates = !newTransaction;
+    try {
+      var result = writeRevision(write, expected, incomingBytes, lease, newTransaction);
+      if (!newTransaction && !write.removed.isEmpty()) {
+        TransactionSynchronizationManager.registerSynchronization(
+            new TransactionSynchronization() {
+              @Override
+              public void afterCompletion(int completion) {
+                if (completion == STATUS_COMMITTED) releaseReferences(write.removed);
+              }
+            });
+      }
+      return result;
+    } catch (RuntimeException failure) {
+      attempt.failed(failure);
+      throw failure;
+    }
   }
 
   private void protectReferences(PersistentCheckpoint next, long expected) {
@@ -858,6 +871,9 @@ public class PersistentCheckpointRepository {
     }
   }
 
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification = "Preserve the original failure if read-back confirms the write was absent.")
   private SaveResult reconcileWrite(SaveWrite write, CheckpointSaveTransaction.Attempt attempt) {
     SaveResult confirmed = null;
     var removed = new ArrayList<HistoricalRow>();

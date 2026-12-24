@@ -13,7 +13,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 /** Transaction manager for checkpoint saves on the non-pooled shared SQLite data source. */
 final class CheckpointSaveTransaction extends DataSourceTransactionManager {
-  private final ScopedValue<Attempt> current = ScopedValue.newInstance();
+  @java.io.Serial private static final long serialVersionUID = 1L;
+
+  private static final ScopedValue<Attempt> CURRENT = ScopedValue.newInstance();
 
   CheckpointSaveTransaction(DataSource source) {
     super(source);
@@ -36,7 +38,7 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
   }
 
   <T> T execute(Attempt attempt, java.util.function.Supplier<T> work) {
-    return ScopedValue.where(current, attempt).call(work::get);
+    return ScopedValue.where(CURRENT, attempt).call(work::get);
   }
 
   private static final class SaveConnection extends ConnectionHolder {
@@ -58,19 +60,23 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
       holder.setSynchronizedWithTransaction(true);
       TransactionSynchronizationManager.bindResource(source, holder);
       jdbc.setConnectionHolder(holder);
-      current.get().began = true;
+      CURRENT.get().began = true;
     } catch (SQLException | RuntimeException failure) {
       var error = new CannotCreateTransactionException("Could not start checkpoint save", failure);
-      current.get().failed(error);
-      if (connection != null) close(connection, current.get());
-      else current.get().closed = true;
+      var attempt = CURRENT.get();
+      attempt.failed(error);
+      if (connection != null) close(connection, attempt);
+      else attempt.closed = true;
       throw error;
     }
   }
 
   @Override
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification = "Record and propagate Spring's original commit failure before rollback.")
   protected void doCommit(DefaultTransactionStatus status) {
-    var attempt = current.get();
+    var attempt = CURRENT.get();
     attempt.commitStarted = true;
     try {
       super.doCommit(status);
@@ -82,8 +88,11 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
   }
 
   @Override
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification = "Record and propagate Spring's original rollback failure.")
   protected void doRollback(DefaultTransactionStatus status) {
-    var attempt = current.get();
+    var attempt = CURRENT.get();
     try {
       super.doRollback(status);
       attempt.rolledBack = true;
@@ -96,7 +105,7 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
   @Override
   protected void doCleanupAfterCompletion(Object transaction) {
     var holder = ((JdbcTransactionObjectSupport) transaction).getConnectionHolder();
-    var attempt = current.get();
+    var attempt = CURRENT.get();
     var connection = holder.getConnection();
     try {
       TransactionSynchronizationManager.unbindResource(obtainDataSource());

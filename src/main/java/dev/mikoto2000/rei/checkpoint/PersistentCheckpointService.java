@@ -846,6 +846,7 @@ public class PersistentCheckpointService implements AutoCloseable {
     if (!repository.acquire(project, task, run))
       throw new CheckpointException(CheckpointException.Code.TASK_BUSY, "Task already executing");
     boolean submitted = false;
+    var workerEntry = new Object();
     var workerStarted = new java.util.concurrent.atomic.AtomicBoolean();
     Throwable primary = null;
     try {
@@ -958,7 +959,7 @@ public class PersistentCheckpointService implements AutoCloseable {
         beforeSubmit.accept(next.sessionId());
         java.util.function.Consumer<Runnable> resumeWork =
             work -> {
-              synchronized (workerStarted) {
+              synchronized (workerEntry) {
                 if (workerStarted.get() || !active.containsKey(run)) throw changedCheckpoint();
                 workerStarted.set(true);
               }
@@ -1041,7 +1042,7 @@ public class PersistentCheckpointService implements AutoCloseable {
       primary = error;
       throw error;
     } finally {
-      synchronized (workerStarted) {
+      synchronized (workerEntry) {
         if (!submitted && !workerStarted.get()) {
           active.remove(run);
           try {
