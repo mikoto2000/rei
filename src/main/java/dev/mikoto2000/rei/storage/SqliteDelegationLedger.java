@@ -940,7 +940,7 @@ public final class SqliteDelegationLedger
           requireAllowed(db, row.exposureScope());
           if (GrantBook.count(
                   db,
-                  "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",
+                  "SELECT count(*) FROM delegation_attempts WHERE id=? AND (plan_ref LIKE 'app-v1:source:%' OR plan_ref LIKE 'copilot-v1:source:%')",
                   row.id())
               != 0) throw refused("Single turn cannot renew its lease");
           if (!current(row, lease, now)) throw refused("Lease is not current");
@@ -1019,28 +1019,54 @@ public final class SqliteDelegationLedger
     });
   }
 
+  /** A dependent SDK response must extend the same independently checked state history. */
+  public void recordCopilot(
+      Lease lease, String instance, Long subtotal, StorageDatabase.Work<Void> update) {
+    if (disclosure == null) {
+      database.transaction(c -> {
+        requireObservationOwner(c, lease, instance);
+        return update.run(c);
+      });
+      return;
+    }
+    hostTransition(
+        lease.attempt(),
+        new HostState.Observation(subtotal),
+        c -> {
+          requireObservationOwner(c, lease, instance);
+          return update.run(c);
+        });
+  }
+
   /** Already acquired SDK callback crossed teardown. Preserve adoption, fence further issue. */
   public void quarantineCopilotCallback(Lease lease, String instance, String kind, String event) {
-    database.transaction(db -> {
-      var row = owned(db, lease.scope(), lease.attempt());
-      requireChanged(
-          update(
-              db,
-              """
-              UPDATE delegation_copilot_sessions SET usage_samples=json_set(COALESCE(usage_samples,'{}'),
-                '$.afterClose',json_object('type',?,'event',?))
-              WHERE instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)
-              """,
-              kind,
-              event,
-              instance,
-              lease.attempt(),
-              lease.epoch()));
-      requireChanged(
-          update(db, "UPDATE delegation_exposure SET denied=1 WHERE scope=?", row.exposureScope()));
-      if (row.state() == State.ACTIVE) fence(db, row, State.UNKNOWN);
-      return null;
-    });
+    recordCopilot(
+        lease,
+        instance,
+        null,
+        db -> {
+          var row = owned(db, lease.scope(), lease.attempt());
+          requireChanged(
+              update(
+                  db,
+                  """
+                  UPDATE delegation_copilot_sessions SET usage_samples=json_set(COALESCE(usage_samples,'{}'),
+                    '$.afterClose',json_object('type',?,'event',?))
+                  WHERE instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)
+                  """,
+                  kind,
+                  event,
+                  instance,
+                  lease.attempt(),
+                  lease.epoch()));
+          requireChanged(
+              update(
+                  db,
+                  "UPDATE delegation_exposure SET denied=1 WHERE scope=?",
+                  row.exposureScope()));
+          if (row.state() == State.ACTIVE) fence(db, row, State.UNKNOWN);
+          return null;
+        });
   }
 
   public java.util.Map<String, String> cliProcess(Scope scope, String attempt) {
@@ -1269,7 +1295,7 @@ public final class SqliteDelegationLedger
       throw refused("Invalid runtime observation");
     hostTransition(
         lease.attempt(),
-        new HostState.Observation(tokens),
+        new HostState.Observation(tokens == null ? null : tokens.longValue()),
         db -> {
           owned(db, lease.scope(), lease.attempt());
           requireObservationOwner(db, lease, instance);
@@ -1499,7 +1525,7 @@ public final class SqliteDelegationLedger
           boolean source =
               GrantBook.count(
                       db,
-                      "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",
+                      "SELECT count(*) FROM delegation_attempts WHERE id=? AND (plan_ref LIKE 'app-v1:source:%' OR plan_ref LIKE 'copilot-v1:source:%')",
                       row.id())
                   == 1;
           if (source != (disclosure != null)) throw refused("Disclosure owner required");
@@ -1755,7 +1781,7 @@ public final class SqliteDelegationLedger
           boolean source =
               GrantBook.count(
                       db,
-                      "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",
+                      "SELECT count(*) FROM delegation_attempts WHERE id=? AND (plan_ref LIKE 'app-v1:source:%' OR plan_ref LIKE 'copilot-v1:source:%')",
                       row.id())
                   == 1;
           if (source != (disclosure != null)) throw refused("Disclosure owner required");

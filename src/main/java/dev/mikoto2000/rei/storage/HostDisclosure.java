@@ -70,7 +70,7 @@ public final class HostDisclosure {
                 c,
                 """
                 SELECT count(*) FROM delegation_attempts a WHERE a.exposure_scope=?
-                  AND (a.plan_ref LIKE 'app-v1:source:%'
+                  AND ((a.plan_ref LIKE 'app-v1:source:%' OR a.plan_ref LIKE 'copilot-v1:source:%')
                     OR a.id IN (SELECT attempt FROM delegation_host_calls)
                     OR a.admission IN (SELECT parent FROM delegation_parent_roots WHERE authority LIKE 'source/v1/%'))
                 """,
@@ -140,7 +140,7 @@ public final class HostDisclosure {
                       c,
                       """
                       SELECT count(*) FROM delegation_attempts a JOIN delegation_shell_activations s ON s.attempt=a.id
-                      WHERE a.id=? AND a.digest=? AND a.exposure_scope=? AND a.plan_ref LIKE 'app-v1:source:%'
+                      WHERE a.id=? AND a.digest=? AND a.exposure_scope=? AND (a.plan_ref LIKE 'app-v1:source:%' OR a.plan_ref LIKE 'copilot-v1:source:%')
                       AND a.project=? AND a.session=? AND a.principal=? AND a.admission=? AND a.approval=s.approval AND a.grant_lineage IS NULL
                       AND s.reserved=1 AND s.call_slots=2 AND s.predecessor IS NULL
                       """,
@@ -308,8 +308,12 @@ public final class HostDisclosure {
           count(
                   c,
                   """
-                  SELECT count(*) FROM delegation_app_sessions s JOIN delegation_operations o ON s.operation=o.id
-                  WHERE o.attempt_id=? AND o.epoch=? AND o.ordinal=1 AND s.operation=? AND s.instance=? AND s.thread=? AND s.turn=? AND s.stage='TURN' AND s.interrupt_requested=0
+                  SELECT count(*) FROM (
+                    SELECT operation,instance,thread,turn,stage,interrupt_requested,0 sdk FROM delegation_app_sessions
+                    UNION ALL
+                    SELECT operation,instance,session,turn,'TURN',abort_requested,1 FROM delegation_copilot_sessions WHERE stage='RECEIVED'
+                  ) s JOIN delegation_operations o ON s.operation=o.id JOIN delegation_attempts a ON o.attempt_id=a.id
+                  WHERE s.sdk=(a.plan_ref LIKE 'copilot-v1:source:%') AND o.attempt_id=? AND o.epoch=? AND o.ordinal=1 AND s.operation=? AND s.instance=? AND s.thread=? AND s.turn=? AND s.stage='TURN' AND s.interrupt_requested=0
                   """,
                   id,
                   lease.epoch(),
@@ -448,6 +452,16 @@ public final class HostDisclosure {
     new PlanRouteWitness(root.sourceBoot().db.planWitnessDirectory(), payer)
         .issue(installation, child);
     append(c, "CLAIMED", digest(List.of(request, 1, decision, payload)));
+  }
+
+  public void requireInitial() {
+    root.sourceBoot()
+        .db
+        .read(c -> {
+          verify(c, "RESERVED");
+          HostReceipts.requireScope(root.sourceBoot().db, c, payer);
+          return null;
+        });
   }
 
   public void requireWriting() {

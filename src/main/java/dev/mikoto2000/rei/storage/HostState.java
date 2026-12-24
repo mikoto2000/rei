@@ -22,6 +22,16 @@ final class HostState {
 
   private record Tail(String root, int count, String proof, String image) {}
 
+  private static String sessions(Connection c, String id) throws SQLException {
+    return GrantBook.count(
+                c,
+                "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'copilot-v1:source:%'",
+                id)
+            == 1
+        ? "delegation_copilot_sessions"
+        : "delegation_app_sessions";
+  }
+
   private static String projection(Connection c, String id) throws SQLException {
     var fields = new ArrayList<String>();
     try (var header =
@@ -32,7 +42,9 @@ final class HostState {
         var ops =
             statement(
                 c,
-                "SELECT o.*,t.* FROM delegation_operations o LEFT JOIN delegation_app_sessions t ON t.operation=o.id WHERE o.attempt_id=? ORDER BY o.ordinal",
+                "SELECT o.*,t.* FROM delegation_operations o LEFT JOIN "
+                    + sessions(c, id)
+                    + " t ON t.operation=o.id WHERE o.attempt_id=? ORDER BY o.ordinal",
                 id)) {
       for (var q : List.of(header, ops)) {
         try (var rows = q.executeQuery()) {
@@ -79,7 +91,9 @@ final class HostState {
     String value =
         GrantBook.text(
             c,
-            "SELECT s.observed_tokens FROM delegation_app_sessions s JOIN delegation_operations o ON s.operation=o.id WHERE o.attempt_id=?",
+            "SELECT s.observed_tokens FROM "
+                + sessions(c, id)
+                + " s JOIN delegation_operations o ON s.operation=o.id WHERE o.attempt_id=?",
             id);
     return image
         + "."
@@ -106,7 +120,7 @@ final class HostState {
     String scope = owner(c, id);
     String previous = "";
     int operations = 0;
-    int tokens = -1;
+    long tokens = -1;
     for (int n = 1; ; n++) {
       String line = boot.sourceState(root, n);
       if (line == null) {
@@ -125,8 +139,8 @@ final class HostState {
       previous = digest(List.of("host-state/v1", scope, id, root, n, previous, line.substring(65)));
       require(previous.equals(parts[0]));
       operations = Math.max(operations, Integer.parseInt(parts[3]));
-      if (!parts[2].equals("unknown")) tokens = Math.max(tokens, Integer.parseInt(parts[2]));
-      if (tokens >= 0) state.put("preservedTokens", Integer.toString(tokens));
+      if (!parts[2].equals("unknown")) tokens = Math.max(tokens, Long.parseLong(parts[2]));
+      if (tokens >= 0) state.put("preservedTokens", Long.toString(tokens));
     }
   }
 
@@ -173,7 +187,7 @@ final class HostState {
   }
 
   /** The original connection may still be interrupted and report usage after a fence. */
-  record Observation(Integer tokens) {}
+  record Observation(Long tokens) {}
 
   static <T> StorageDatabase.Work<T> transition(
       StorageDatabase db,
@@ -209,7 +223,7 @@ final class HostState {
         T observed = change.run(c);
         if (notice.tokens() != null) {
           var parts = prefix.image().split("[.]");
-          if ("unknown".equals(parts[1]) || notice.tokens() > Integer.parseInt(parts[1]))
+          if ("unknown".equals(parts[1]) || notice.tokens() > Long.parseLong(parts[1]))
             commit(boot, c, id, prefix, "observed." + notice.tokens() + "." + parts[2]);
         }
         return observed;
