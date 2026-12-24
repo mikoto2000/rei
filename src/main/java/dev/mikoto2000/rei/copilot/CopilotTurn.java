@@ -410,7 +410,11 @@ public final class CopilotTurn {
     }
 
     synchronized Result result(String receipt) {
-      if (rejected || !ended || !receipt.equals(message) || finalMessage == null)
+      if (rejected
+          || !ended
+          || !receipt.equals(message)
+          || finalMessage == null
+          || journal.continuation() != null && requests.isEmpty())
         throw CopilotRuntime.unavailable();
       // Per-call samples cannot establish a final provider bill.
       return new Result(text, session, clientTurn, message, turn, finalMessage, null);
@@ -672,6 +676,8 @@ public final class CopilotTurn {
       return old != null && observed != null && !old.equals(observed);
     }
 
+    private String generation;
+
     private void usage(AssistantUsageEvent event) {
       var d = event.getData();
       var accounting = d.accounting();
@@ -685,6 +691,11 @@ public final class CopilotTurn {
                   || accounting.sequence() < 0)
           || d.inputTokens() != null && d.inputTokens() < 0
           || d.outputTokens() != null && d.outputTokens() < 0) throw CopilotRuntime.unavailable();
+      if (journal.continuation() != null) {
+        if (changed(generation, d.resumeGeneration())) throw CopilotRuntime.unavailable();
+        generation = d.resumeGeneration();
+        journal.evidence("resume", Map.of("generation", generation, "afterResume", true));
+      }
       var quota = new java.util.TreeMap<String, Long>();
       if (d.quotaSnapshots() != null) {
         if (d.quotaSnapshots().size() > 16) throw CopilotRuntime.unavailable();
@@ -775,7 +786,11 @@ public final class CopilotTurn {
           || d.retryIndex() != null && d.retryIndex() != 0
           || Boolean.TRUE.equals(d.websocketFallbackReconnectAttempted())
           || Boolean.TRUE.equals(d.websocketFallbackStartedThisCall())
-          || Boolean.TRUE.equals(d.afterResume())) throw CopilotRuntime.unavailable();
+          || source == null
+              && (d.toolCounts() != null && !d.toolCounts().isEmpty()
+                  || "tool_calls".equals(d.finishReason()))
+          || journal.continuation() == null && Boolean.TRUE.equals(d.afterResume()))
+        throw CopilotRuntime.unavailable();
     }
 
     private void aggregate(

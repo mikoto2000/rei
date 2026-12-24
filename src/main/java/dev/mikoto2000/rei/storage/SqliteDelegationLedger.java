@@ -1019,6 +1019,20 @@ public final class SqliteDelegationLedger
     });
   }
 
+  /** Keep subsequent process RPC handoffs under the same parent stop fence as launch. */
+  public void withCopilotParent(Lease lease, Runnable issue) {
+    if (parent == null) issue.run();
+    else
+      parent.fenced(() -> {
+        database.transaction(c -> {
+          parent.check(c, lease.attempt());
+          return null;
+        });
+        issue.run();
+        return null;
+      });
+  }
+
   /** A dependent SDK response must extend the same independently checked state history. */
   public void recordCopilot(
       Lease lease, String instance, Long subtotal, StorageDatabase.Work<Void> update) {
@@ -1074,6 +1088,33 @@ public final class SqliteDelegationLedger
       var id = owned(db, scope, attempt).id();
       var codex = CodexCliJournal.read(db, id);
       return codex.isEmpty() ? ClaudeCodeJournal.read(db, id) : codex;
+    });
+  }
+
+  /** Positive proof for the exact operation, including a missing independent-side marker. */
+  public void requireCopilotIssue(Scope scope, String attempt, String operation) {
+    database.read(c -> {
+      var row = owned(c, scope, attempt);
+      try (var query =
+              statement(
+                  c,
+                  """
+                  SELECT v.installation FROM delegation_verified_plan_routes v
+                  JOIN delegation_shell_activations s ON s.boot=v.boot
+                  JOIN delegation_operations o ON o.attempt_id=s.attempt
+                  JOIN delegation_copilot_sessions cs ON cs.operation=o.id
+                  WHERE v.scope=? AND s.attempt=? AND o.id=? AND v.enabled=1
+                  """,
+                  row.exposureScope(),
+                  attempt,
+                  operation);
+          var result = query.executeQuery()) {
+        if (!result.next()) throw refused("Missing originating issue");
+        var witness = new PlanRouteWitness(database.planWitnessDirectory(), row.exposureScope());
+        witness.requireManaged(result.getString(1));
+        witness.requireIssued(operation);
+      }
+      return null;
     });
   }
 

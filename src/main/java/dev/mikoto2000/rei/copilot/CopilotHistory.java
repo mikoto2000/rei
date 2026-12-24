@@ -19,6 +19,11 @@ public final class CopilotHistory {
   private final java.util.Set<java.util.UUID> ids = new java.util.HashSet<>();
   private boolean invalid;
   private String call;
+  private String provider;
+  private String logical;
+  private String service;
+  private String usageId;
+  private long sequence;
   private String turn;
   private String user;
   private String answer;
@@ -60,8 +65,23 @@ public final class CopilotHistory {
           answer = message.getData().messageId();
           call = message.getData().apiCallId();
         }
-        case AssistantUsageEvent usage ->
-            invalid = call == null || !call.equals(usage.getData().apiCallId());
+        case AssistantUsageEvent usage -> {
+          var d = usage.getData();
+          invalid =
+              call == null
+                  || !call.equals(d.apiCallId())
+                  || d.resumeGeneration() != null
+                  || d.accounting() == null
+                  || d.providerCallId() == null
+                  || d.providerCallId().isBlank();
+          if (!invalid) {
+            provider = d.providerCallId();
+            service = d.serviceRequestId();
+            logical = d.logicalRequestId();
+            usageId = d.accounting().usageId();
+            sequence = d.accounting().sequence();
+          }
+        }
         default -> {}
       }
     } catch (RuntimeException failure) {
@@ -91,8 +111,23 @@ public final class CopilotHistory {
           case AssistantMessageEvent message ->
               answer.equals(message.getData().messageId())
                   || call.equals(message.getData().apiCallId());
-          case AssistantUsageEvent usage ->
-              usage.getData().apiCallId() == null || call.equals(usage.getData().apiCallId());
+          case AssistantUsageEvent usage -> {
+            var d = usage.getData();
+            yield d.apiCallId() == null
+                || call.equals(d.apiCallId())
+                || d.providerCallId() == null
+                || d.providerCallId().isBlank()
+                || provider.equals(d.providerCallId())
+                || service != null && service.equals(d.serviceRequestId())
+                || logical != null && logical.equals(d.logicalRequestId())
+                || d.accounting() == null
+                || usageId.equals(d.accounting().usageId())
+                || d.accounting().sequence() == null
+                || sequence >= d.accounting().sequence()
+                || !Boolean.TRUE.equals(d.afterResume())
+                || d.resumeGeneration() == null
+                || !d.resumeGeneration().matches("[a-zA-Z0-9_.-]{1,128}");
+          }
           default -> false;
         }) throw CopilotRuntime.unavailable();
   }
