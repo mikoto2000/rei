@@ -60,7 +60,8 @@ final class PlanStandingGrants {
       DelegationAdministration.External resolved,
       PlanDisclosure.Profile profile,
       DelegationDefinitions.Grant grant) {
-    if (resolved.profile().spawned() || !grant.projects().contains(owner.projectId()))
+    if (resolved.profile().spawned() && !"copilot".equals(resolved.profile().type())
+        || !grant.projects().contains(owner.projectId()))
       throw new DelegationProblem(Code.PROFILE_DENIED);
     var fields = new java.util.TreeMap<String, Object>();
     fields.put(
@@ -80,7 +81,7 @@ final class PlanStandingGrants {
     fields.put(
         "destination",
         List.of(
-            "plan-http",
+            resolved.profile().type(),
             profile.account(),
             profile.registration(),
             profile.billingScope(),
@@ -161,7 +162,9 @@ final class PlanStandingGrants {
     String summary =
         String.join(
             " | ",
-            "Standing Plan HTTP authorization",
+            "copilot".equals(resolved.profile().type())
+                ? "Standing Copilot authorization. One isolated tool-free turn per root, provider calls and cost unknown"
+                : "Standing Plan HTTP authorization",
             grant.id(),
             "purpose " + selection.purpose(),
             "lineage " + lineage,
@@ -184,7 +187,9 @@ final class PlanStandingGrants {
             "already consumed " + usage.getOrDefault("consumed", 0),
             "still exposed " + usage.getOrDefault("exposed", 0),
             "until " + grant.expires(),
-            "fixed snapshot reviews and bounded repairs; observed tokens and costs");
+            "copilot".equals(resolved.profile().type())
+                ? "fixed snapshot review only, no repairs, no session continuation"
+                : "fixed snapshot reviews and bounded repairs; observed tokens and costs");
     String approval = approvals.requestFixed(approver, binding, summary);
     if (!create && !ledger.grantApproved(lineage, digest, approval, clock.instant()))
       throw new DelegationProblem(Code.APPROVAL_REQUIRED);

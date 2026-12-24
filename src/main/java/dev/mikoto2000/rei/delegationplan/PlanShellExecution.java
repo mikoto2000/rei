@@ -932,7 +932,9 @@ public final class PlanShellExecution
             workflow ? rules.slots() : List.of(payload));
     var command = dev.mikoto2000.rei.storage.ParentActivation.current();
     if (command != null
-        && (standing == null || nativeTurn || !command.child().equals(owner.runId())))
+        && (standing == null
+            || nativeTurn && !isCopilot(resolved.profile())
+            || !command.child().equals(owner.runId())))
       throw new DelegationProblem(Code.PROFILE_DENIED);
     var saved =
         command != null
@@ -1038,7 +1040,11 @@ public final class PlanShellExecution
       if (callCeiling.getAsInt() > 0
           || resolved.policy().strictCalls()
           || resolved.policy().strictConcurrency()
-          || !resolved.policy().grants().isEmpty())
+          || !resolved.policy().grants().isEmpty()
+              && !(isCopilot(resolved.profile())
+                  && copilot.isolated()
+                  && "parent-run".equals(doc.goal())
+                  && !limited(resolved.profile())))
         throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
       if (claude(resolved.profile())) {
         String digest =
@@ -1341,6 +1347,11 @@ public final class PlanShellExecution
     if (!target.profile().account().equals(input.account())
         || !target.profile().model().equals(input.model()))
       throw new DelegationProblem(Code.PROFILE_DENIED);
+    if (isCopilot(target.profile())) {
+      if (command == null || copilot == null || !copilot.isolated() || limited(target.profile()))
+        throw new DelegationProblem(Code.PROFILE_DENIED);
+      command.requireCopilot(input);
+    }
     var selected = command == null ? parent : SubAgentRunner.standingChild(parent, command.child());
     var review =
         prepare(
@@ -1629,9 +1640,22 @@ public final class PlanShellExecution
         activation.approval().equals("standing-" + id)
             ? grants.matching(owner, resolved, frozen.profile(), frozen)
             : null;
+    if (isCopilot(resolved.profile())
+        && (parentBudget != null || standing != null)
+        && (command == null
+            || !command.subject().equals("parent-run")
+            || !copilot.isolated()
+            || !frozen.goal().equals("parent-run")))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
     if (parentBudget != null && standing == null) throw new DelegationProblem(Code.PROFILE_DENIED);
+    var parentSession = new java.util.concurrent.atomic.AtomicReference<Map<String, String>>();
     if (command != null)
       command.requireProjection(() -> {
+        if (isCopilot(resolved.profile()))
+          ledger.requireCopilotIssue(scope, id, ledger.copilotSession(scope, id).get("operation"));
+        if (isCopilot(resolved.profile())
+            && !ledger.copilotSession(scope, id).equals(parentSession.get()))
+          throw new DelegationProblem(Code.CONFLICT);
         recheck.run();
         if (business) approvals.requirePrepared(owner, decision, activation.approval());
         else grants.withFence(standing, () -> {});
@@ -1663,6 +1687,8 @@ public final class PlanShellExecution
           receipt.deadline(),
           clock.instant());
     } else {
+      if (nativeTurn && standing.grant().expires().isBefore(authorizedUntil))
+        authorizedUntil = standing.grant().expires();
       approvals.prepareFixed(standing.approver(), standing.binding(), standing.decision());
       var reservation = activations.reserve(activation, slots, counters);
       ledger.prepareGranted(
@@ -1724,7 +1750,8 @@ public final class PlanShellExecution
     Runnable currentPolicy =
         () -> {
           recheck.run();
-          approvals.requirePrepared(owner, decision, activation.approval());
+          if (standing == null) approvals.requirePrepared(owner, decision, activation.approval());
+          else grants.withFence(standing, () -> {});
         };
     if (extra != null) {
       boolean ready = false;
@@ -1879,6 +1906,14 @@ public final class PlanShellExecution
               : pending.get();
       if (command != null) {
         recheck.run();
+        if (isCopilot(resolved.profile())) {
+          var proof = ledger.copilotSession(scope, id);
+          if (proof.containsKey("observationAfterClose")
+              || !proof.containsKey("idle_event")
+              || !"RECEIVED".equals(proof.get("stage"))) throw new DelegationProblem(Code.CONFLICT);
+          ledger.requireCopilotIssue(scope, id, proof.get("operation"));
+          parentSession.set(proof);
+        }
         command.adopt();
       }
       if (extra != null) extra.requireDelivery();

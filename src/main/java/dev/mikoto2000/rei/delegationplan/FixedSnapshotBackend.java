@@ -65,7 +65,13 @@ abstract class FixedSnapshotBackend implements AgentBackend<FixedSnapshotBackend
     ReadingRun owner = request.parent() == null ? request.manualOwner() : request.parent();
     if (!type.equals(plan.backend())
         || (Set.of("copilot", "codex-cli", "claude-code").contains(type)
-            && request.parent() != null)
+            && request.parent() != null
+            && !(type.equals("copilot")
+                && plan.operation() instanceof FixedSnapshotOperation
+                && dev.mikoto2000.rei.storage.ParentActivation.current() != null
+                && dev.mikoto2000.rei.storage.ParentActivation.current()
+                    .subject()
+                    .equals("parent-run")))
         || owner == null
         || (request.parent() != null) != (request.reservation() != null)
         || (request.parent() != null && request.manualOwner() != null)

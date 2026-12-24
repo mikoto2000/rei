@@ -128,7 +128,8 @@ final class CopilotSnapshot {
                           ledger.requireLiveLease(lease, clock.instant());
                           send.run();
                         }));
-            if (extra == null || "launch".equals(stage)) issue.run();
+            if ("launch".equals(stage)) issue.run();
+            else if (extra == null) ledger.withCopilotParent(lease, issue);
             else ledger.disclosure().run(issue);
           }
 
