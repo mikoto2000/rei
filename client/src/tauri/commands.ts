@@ -119,7 +119,12 @@ interface Commands {
     Run,
   ];
   checkpoint_resume: [
-    { serverId: string; projectId: string; taskId: string },
+    {
+      serverId: string;
+      projectId: string;
+      taskId: string;
+      expectedRevision: number;
+    },
     Run,
   ];
   checkpoint_track: [

@@ -805,7 +805,7 @@ public final class TerminalClient implements AutoCloseable {
                 + "/checkpoints/"
                 + BackendClient.segment(row.path("taskId").asText())
                 + "/resume",
-            Map.of("current", true));
+            checkpointResumeBody(row));
     String resumedSession = response.path("sessionId").asText();
     String resumedRun = response.path("runId").asText();
     if (resumedSession.isBlank() || resumedRun.isBlank())
@@ -817,6 +817,13 @@ public final class TerminalClient implements AutoCloseable {
     run = resumedRun;
     out("Run: " + run);
     watch(run);
+  }
+
+  private static Map<String, Object> checkpointResumeBody(JsonNode checkpoint) throws IOException {
+    var revision = checkpoint.path("revision");
+    if (!revision.isIntegralNumber() || !revision.canConvertToLong() || revision.asLong() < 0)
+      throw new IOException("Checkpoint revision unavailable");
+    return Map.of("current", true, "expectedRevision", revision.asLong());
   }
 
   private void chatEndpointCommand(List<String> words) throws IOException, InterruptedException {
@@ -974,6 +981,13 @@ public final class TerminalClient implements AutoCloseable {
               project,
               session,
               projectDirectory == null ? Path.of("").toAbsolutePath() : projectDirectory);
+      if (name.equals("/resume") && request.path().endsWith("/resume")) {
+        String checkpointPath = request.path().substring(0, request.path().lastIndexOf('/'));
+        var body = checkpointResumeBody(backend.get(checkpointPath));
+        request =
+            new RemoteCommands.Request(
+                request.method(), request.path(), body, request.mutationTimeout());
+      }
       if (Set.of(
               "/api/v1/activity/commands/coaching/settings",
               "/api/v1/activity/commands/coaching/enabled")

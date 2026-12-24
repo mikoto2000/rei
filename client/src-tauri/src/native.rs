@@ -69,8 +69,9 @@ async fn checkpoint_resume(
     server_id: String,
     project_id: String,
     task_id: String,
+    expected_revision: u64,
 ) -> Result<RunView> {
-    app.checkpoint(&server_id, &project_id, &task_id, true)
+    app.checkpoint(&server_id, &project_id, &task_id, Some(expected_revision))
         .await
 }
 #[tauri::command]
@@ -80,7 +81,7 @@ async fn checkpoint_track(
     project_id: String,
     task_id: String,
 ) -> Result<RunView> {
-    app.checkpoint(&server_id, &project_id, &task_id, false)
+    app.checkpoint(&server_id, &project_id, &task_id, None)
         .await
 }
 #[tauri::command]

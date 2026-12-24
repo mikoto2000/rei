@@ -71,7 +71,8 @@ class RunManagementServiceTest {
         .resumeForUser(
             org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.any(),
-            org.mockito.ArgumentMatchers.any());
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.anyLong());
   }
 
   @Test

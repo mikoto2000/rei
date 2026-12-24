@@ -285,7 +285,8 @@ Compression、自動再計画ではリセットしない。`RequestSource.SHELL`
 旧形式で連続停滞情報がない保存状態には、新しい進捗や復元枠を作らずそのまま互換復元する。
 
 クライアント CLI は `ResumeCommand` を直接実行せず、
-`POST /api/v1/projects/{projectId}/checkpoints/{taskId}/resume` を呼ぶ。
+`POST /api/v1/projects/{projectId}/checkpoints/{taskId}/resume` に
+選択したチェックポイントの版を `expectedRevision` として送る。
 `CheckpointController` はこの明示再開操作を `resumeForUser` へ渡し、組み込み Shell と同じ
 連続停滞と保存試行枠のリセットを適用する。HTTP の認証・照合・所有権確認は維持する。
 Shell と HTTP の双方を実 SQLite と既存進捗評価器へ接続したテストで検証し、

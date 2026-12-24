@@ -240,14 +240,16 @@ class CheckpointHttpSmokeTest {
           assertEquals(401, request(client, port, base, null, false).statusCode());
           var listed = request(client, port, base, null, true);
           assertEquals(200, listed.statusCode());
-          assertEquals(task, json.readTree(listed.body()).get(0).path("taskId").asText());
+          var checkpoint = json.readTree(listed.body()).get(0);
+          assertEquals(task, checkpoint.path("taskId").asText());
           var inspection = request(client, port, base + "/" + task + "/reconciliation", null, true);
           assertEquals(200, inspection.statusCode());
           var check = json.readTree(inspection.body());
           assertFalse(check.path("changed").isEmpty());
           assertEquals("CONFIRMATION_REQUIRED", check.path("decision").asText());
           assertFalse(context.getBean(CompletableFuture.class).isDone());
-          var accepted = request(client, port, base + "/" + task + "/resume", "{}", true);
+          String resume = "{\"expectedRevision\":" + checkpoint.path("revision").longValue() + "}";
+          var accepted = request(client, port, base + "/" + task + "/resume", resume, true);
           assertEquals(202, accepted.statusCode());
           String resumed = json.readTree(accepted.body()).path("runId").asText();
           assertNotEquals(previousRun, resumed);

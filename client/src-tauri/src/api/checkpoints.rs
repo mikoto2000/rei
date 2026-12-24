@@ -75,6 +75,14 @@ impl Checkpoint {
         }
         Ok(())
     }
+
+    fn resume_payload(&self, expected_revision: u64) -> Result<Value> {
+        if self.revision != expected_revision {
+            return Err(AppError::Conflict);
+        }
+        Ok(serde_json::json!({ "current": true, "expectedRevision": expected_revision }))
+    }
+
     fn item(self) -> WorkspaceItem {
         WorkspaceItem {
             id: Some(self.task_id),
@@ -141,10 +149,11 @@ impl HttpReiClient {
         &self,
         project: &str,
         task: &str,
-        resume: bool,
+        expected_revision: Option<u64>,
     ) -> Result<CheckpointReceipt> {
         let saved = self.saved_checkpoint(project, task).await?;
-        let (run, revision) = if resume {
+        let (run, revision) = if let Some(expected_revision) = expected_revision {
+            let payload = saved.resume_payload(expected_revision)?;
             let response = Self::checked(
                 self.request(
                     Method::POST,
@@ -156,7 +165,7 @@ impl HttpReiClient {
                     true,
                 )?
                 .timeout(Duration::from_secs(30))
-                .json(&serde_json::json!({ "current": true })),
+                .json(&payload),
                 Operation::Resource,
             )
             .await?;
@@ -165,6 +174,7 @@ impl HttpReiClient {
             }
             let receipt: Resume = Self::decode_json(response, RUN_RECEIPT_JSON_LIMIT).await?;
             if receipt.task_id != task
+                || receipt.checkpoint_revision != expected_revision
                 || receipt.run_id.is_empty()
                 || receipt.previous_run_id.is_empty()
                 || !["CONTINUE", "CONFIRMATION_REQUIRED"]
@@ -348,5 +358,28 @@ impl HttpReiClient {
             }
             _ => Err(AppError::InvalidInput),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resume_payload_is_pinned_to_the_selected_revision() {
+        let checkpoint: Checkpoint = serde_json::from_value(serde_json::json!({
+            "schemaVersion":1, "revision":3, "taskId":"task", "projectId":"p",
+            "sessionId":"session", "runId":"old", "request":"inspect", "status":"INTERRUPTED",
+            "blockers":[], "operations":[]
+        }))
+        .unwrap();
+        assert_eq!(
+            checkpoint.resume_payload(3).unwrap(),
+            serde_json::json!({ "current": true, "expectedRevision": 3 })
+        );
+        assert!(matches!(
+            checkpoint.resume_payload(2),
+            Err(AppError::Conflict)
+        ));
     }
 }

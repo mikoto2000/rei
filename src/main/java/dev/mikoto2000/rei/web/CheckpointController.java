@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 /** 再開用の記録をWeb APIの操作として受け付ける。 */
 @RestController
@@ -32,12 +33,13 @@ public final class CheckpointController {
   private final java.util.function.BiFunction<String, String, PersistentCheckpoint>
       abandonCheckpoint;
   private final java.util.function.BiFunction<String, String, PersistentCheckpoint> saveCheckpoint;
-  private final java.util.function.BiFunction<
-          String, String, PersistentCheckpointService.ResumeResult>
-      resumeCheckpoint;
-  private final java.util.function.BiFunction<
-          String, String, PersistentCheckpointService.ResumeResult>
-      resumeCurrentCheckpoint;
+  private final RevisionResume resumeCheckpoint;
+  private final RevisionResume resumeCurrentCheckpoint;
+
+  private interface RevisionResume {
+    PersistentCheckpointService.ResumeResult apply(
+        String project, String task, long expectedRevision);
+  }
 
   /** 指定された値や利用先を使って、CheckpointControllerを初期化する。 */
   public CheckpointController(PersistentCheckpointService service) {
@@ -47,7 +49,8 @@ public final class CheckpointController {
     this.abandonCheckpoint = (project, task) -> service.abandon(project, task);
     this.saveCheckpoint = (project, session) -> service.saveCurrent(project, session);
     this.resumeCheckpoint =
-        (project, task) -> service.resumeForUser(project, task, AgentRunContext.RequestSource.WEB);
+        (project, task, revision) ->
+            service.resumeForUser(project, task, AgentRunContext.RequestSource.WEB, revision);
     this.resumeCurrentCheckpoint = service::resumeWithCurrentChat;
   }
 
@@ -136,13 +139,23 @@ public final class CheckpointController {
   public PersistentCheckpointService.ResumeResult resume(
       @PathVariable String projectId,
       @PathVariable String taskId,
-      @RequestBody(required = false) ResumeRequest request) {
-    if (request != null && Boolean.TRUE.equals(request.current()))
-      return resumeCurrentCheckpoint.apply(projectId, taskId);
-    return resumeCheckpoint.apply(projectId, taskId);
+      @RequestBody ResumeRequest request) {
+    long revision = request.requiredRevision();
+    if (Boolean.TRUE.equals(request.current()))
+      return resumeCurrentCheckpoint.apply(projectId, taskId, revision);
+    return resumeCheckpoint.apply(projectId, taskId, revision);
   }
 
-  public record ResumeRequest(Boolean current) {}
+  public record ResumeRequest(Boolean current, JsonNode expectedRevision) {
+    private long requiredRevision() {
+      if (expectedRevision == null
+          || !expectedRevision.isIntegralNumber()
+          || !expectedRevision.canConvertToLong()
+          || expectedRevision.asLong() < 0)
+        throw new IllegalArgumentException("Expected checkpoint revision required");
+      return expectedRevision.asLong();
+    }
+  }
 
   /** Web APIによる操作で用いるabandonを返す。 */
   @PostMapping("/{taskId}/abandon")

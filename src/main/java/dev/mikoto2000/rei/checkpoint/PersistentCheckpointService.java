@@ -692,16 +692,17 @@ public class PersistentCheckpointService implements AutoCloseable {
 
   /** Explicit user resume from the authenticated HTTP control used by the client CLI. */
   public ResumeResult resumeForUser(
-      String project, String task, AgentRunContext.RequestSource source) {
-    return resumeChecked(project, task, source, null, null, null, null, true, false, context -> {});
+      String project, String task, AgentRunContext.RequestSource source, long expectedRevision) {
+    return resumeChecked(
+        project, task, source, expectedRevision, null, null, null, true, false, context -> {});
   }
 
-  public ResumeResult resumeWithCurrentChat(String project, String task) {
+  public ResumeResult resumeWithCurrentChat(String project, String task, long expectedRevision) {
     return resumeChecked(
         project,
         task,
         AgentRunContext.RequestSource.WEB,
-        null,
+        expectedRevision,
         null,
         null,
         null,

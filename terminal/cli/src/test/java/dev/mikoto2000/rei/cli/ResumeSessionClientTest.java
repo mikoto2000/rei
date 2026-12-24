@@ -61,13 +61,15 @@ class ResumeSessionClientTest {
     var output = new ByteArrayOutputStream();
     var resumedTask = new AtomicReference<String>();
     var resumedProject = new AtomicReference<String>();
+    var submittedRevision = new AtomicReference<Long>();
     server.createContext(
         "/api/v1/checkpoints/candidates",
         e -> {
           assertEquals("status=failed", e.getRequestURI().getQuery());
           reply(
               e,
-              "[{\"projectId\":\"two\",\"projectName\":\"Two\",\"taskId\":\"second\",\"status\":\"FAILED\",\"request\":\"Cross project request\"}]");
+              "[{\"projectId\":\"two\",\"projectName\":\"Two\",\"taskId\":\"second\",\"status\":\"FAILED\",\"request\":\"Cross"
+                  + " project request\",\"revision\":9}]");
         });
     server.createContext("/api/v1/cli/catalog", e -> reply(e, "{\"commands\":[]}"));
     server.createContext("/api/v1/models/current", e -> reply(e, "{}"));
@@ -86,6 +88,8 @@ class ResumeSessionClientTest {
           if (e.getRequestURI().getPath().endsWith("/resume")) {
             resumedProject.set(e.getRequestURI().getPath().split("/")[4]);
             resumedTask.set(e.getRequestURI().getPath().split("/")[6]);
+            var revision = BackendClient.JSON.readTree(e.getRequestBody()).path("expectedRevision");
+            if (revision.isIntegralNumber()) submittedRevision.set(revision.longValue());
             if (fail) {
               e.sendResponseHeaders(409, -1);
               e.close();
@@ -93,8 +97,10 @@ class ResumeSessionClientTest {
           } else if (e.getRequestURI().getPath().endsWith("/checkpoints")) {
             reply(
                 e,
-                "[{\"taskId\":\"first\",\"status\":\"INTERRUPTED\",\"request\":\"First\"},"
-                    + "{\"taskId\":\"second\",\"status\":\"INTERRUPTED\",\"request\":\"Second\"}]");
+                "[{\"taskId\":\"first\",\"status\":\"INTERRUPTED\",\"request\":\"First\",\"revision\":3},"
+                    + "{\"taskId\":\"second\",\"status\":\"INTERRUPTED\",\"request\":\"Second\",\"revision\":5}]");
+          } else if (e.getRequestURI().getPath().endsWith("/checkpoints/task")) {
+            reply(e, "{\"taskId\":\"task\",\"revision\":7}");
           } else reply(e, "[{\"id\":\"one\",\"name\":\"One\"},{\"id\":\"two\",\"name\":\"Two\"}]");
         });
     server.createContext(
@@ -140,6 +146,7 @@ class ResumeSessionClientTest {
       if (across && keys == null) {
         client.command("/resume --status failed --all");
         assertNull(resumedTask.get());
+        assertNull(submittedRevision.get());
         assertTrue(
             output
                 .toString(StandardCharsets.UTF_8)
@@ -147,13 +154,15 @@ class ResumeSessionClientTest {
         assertEquals("previous", client.sessionId());
         return;
       }
-      if (fail)
+      if (fail) {
         assertThrows(BackendClient.ApiException.class, () -> client.command("/resume task"));
-      else {
+        assertEquals(7L, submittedRevision.get());
+      } else {
         client.command(
             across ? "/resume --status failed --all" : keys == null ? "/resume task" : "/resume");
         assertEquals(across ? "two" : "one", resumedProject.get());
         assertEquals(keys == null ? "task" : "second", resumedTask.get());
+        assertEquals(across ? 9L : keys == null ? 7L : 5L, submittedRevision.get());
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!output.toString(StandardCharsets.UTF_8).contains("resumed output")
             && System.nanoTime() < deadline) Thread.sleep(10);

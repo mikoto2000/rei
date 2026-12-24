@@ -240,8 +240,14 @@ impl ReiClient for HttpReiClient {
     async fn control_task(&self, control: TaskControl<'_>) -> Result<ManagedTask> {
         self.task_control(control).await
     }
-    async fn resume_checkpoint(&self, project: &str, task: &str) -> Result<CheckpointReceipt> {
-        self.saved_checkpoint_run(project, task, true).await
+    async fn resume_checkpoint(
+        &self,
+        project: &str,
+        task: &str,
+        expected_revision: u64,
+    ) -> Result<CheckpointReceipt> {
+        self.saved_checkpoint_run(project, task, Some(expected_revision))
+            .await
     }
     async fn goal_snapshot(&self, project: &str, goal: &str) -> Result<RunSnapshot> {
         self.saved_goal_snapshot(project, goal).await
@@ -250,7 +256,7 @@ impl ReiClient for HttpReiClient {
         self.saved_schedule_snapshot(project, schedule).await
     }
     async fn checkpoint_run(&self, project: &str, task: &str) -> Result<CheckpointReceipt> {
-        self.saved_checkpoint_run(project, task, false).await
+        self.saved_checkpoint_run(project, task, None).await
     }
     async fn background(
         &self,

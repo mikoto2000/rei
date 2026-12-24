@@ -88,7 +88,7 @@ class ShellReportAdviceTest {
             "target-session",
             new CheckpointReconciler.Result(
                 "CONTINUE", List.of(), List.of(), List.of(), List.of(), List.of(), "continue"));
-    when(service.resumeForUser("project", "task", AgentRunContext.RequestSource.WEB))
+    when(service.resumeForUser("project", "task", AgentRunContext.RequestSource.WEB, 113))
         .thenReturn(result);
     var mvc =
         MockMvcBuilders.standaloneSetup(new CheckpointController(service))
@@ -96,12 +96,17 @@ class ShellReportAdviceTest {
             .build();
     mvc.perform(
             post("/api/v1/projects/project/checkpoints/task/resume")
-                .header("X-Rei-Shell-Output", "true"))
+                .header("X-Rei-Shell-Output", "true")
+                .contentType("application/json")
+                .content("{\"expectedRevision\":113}"))
         .andExpect(status().isAccepted())
         .andExpect(jsonPath("$.text").value(result.toString()))
         .andExpect(jsonPath("$.runId").value("run"))
         .andExpect(jsonPath("$.sessionId").value("target-session"));
-    mvc.perform(post("/api/v1/projects/project/checkpoints/task/resume"))
+    mvc.perform(
+            post("/api/v1/projects/project/checkpoints/task/resume")
+                .contentType("application/json")
+                .content("{\"expectedRevision\":113}"))
         .andExpect(status().isAccepted())
         .andExpect(jsonPath("$.taskId").value("task"))
         .andExpect(jsonPath("$.runId").value("run"))

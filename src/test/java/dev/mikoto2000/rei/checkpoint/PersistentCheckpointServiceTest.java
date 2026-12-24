@@ -315,13 +315,19 @@ class PersistentCheckpointServiceTest {
                 "A", "unrelated", stopped.taskId(), stopped.revision(), id -> false));
 
     long revisions = service.historyUsage().revisions();
-    service.discardForRun("A", "run", stopped.taskId(), stopped.revision(), id -> false);
+    var abandoned =
+        service.discardForRun("A", "run", stopped.taskId(), stopped.revision(), id -> false);
     assertEquals("ABANDONED", service.get("A", stopped.taskId()).status());
     assertEquals(revisions + 1, service.historyUsage().revisions());
     var error =
         assertThrows(
             CheckpointException.class,
-            () -> service.resumeForUser("A", stopped.taskId(), AgentRunContext.RequestSource.WEB));
+            () ->
+                service.resumeForUser(
+                    "A",
+                    stopped.taskId(),
+                    AgentRunContext.RequestSource.WEB,
+                    abandoned.revision()));
     assertEquals(CheckpointException.Code.RECONCILIATION_REQUIRED, error.code());
     assertTrue(error.getMessage().contains("Task abandoned"));
   }
@@ -1199,7 +1205,12 @@ class PersistentCheckpointServiceTest {
                 org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
                         "/api/v1/projects/A/checkpoints/{task}/resume", task)
                     .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
-                    .content(entry.equals("client-current") ? "{\"current\":true}" : "{}"))
+                    .content(
+                        "{\"current\":"
+                            + entry.equals("client-current")
+                            + ",\"expectedRevision\":"
+                            + state().revision()
+                            + "}"))
             .andReturn()
             .getResponse();
     assertEquals(202, response.getStatus());

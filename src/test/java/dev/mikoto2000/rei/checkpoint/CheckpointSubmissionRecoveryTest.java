@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.spy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import dev.mikoto2000.rei.application.run.RunRegistry;
 import dev.mikoto2000.rei.application.run.RunService;
@@ -22,6 +23,8 @@ import dev.mikoto2000.rei.core.taskstate.TaskState;
 import dev.mikoto2000.rei.core.working.WorkingSet;
 import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
 import dev.mikoto2000.rei.storage.StorageMigrationCoordinator;
+import dev.mikoto2000.rei.web.ApiExceptionHandler;
+import dev.mikoto2000.rei.web.CheckpointController;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
@@ -39,12 +42,120 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.sqlite.SQLiteDataSource;
 
 @Tag("integration")
 class CheckpointSubmissionRecoveryTest {
   @TempDir Path root;
   private final CheckpointProperties settings = new CheckpointProperties();
+
+  @Test
+  void webResumePinsTheConfirmedRevisionAcrossALostResponse() throws Exception {
+    var source = new SQLiteDataSource();
+    source.setUrl("jdbc:sqlite:" + root.resolve("state.db"));
+    var repo = new PersistentCheckpointRepository(source, settings);
+    var entries = new AtomicInteger();
+    var notifications = new AtomicInteger();
+    var bus = new InMemoryAgentEventBus();
+    bus.subscribe(event -> {
+      if (event.type() == dev.mikoto2000.rei.event.AgentEventType.CHECKPOINT_RESUMED)
+        notifications.incrementAndGet();
+    });
+    try (var registry = new RunRegistry(Clock.systemUTC(), source)) {
+      var router =
+          new ConversationInputRouter(
+              Runnable::run,
+              (context, prompt, input) -> {
+                entries.incrementAndGet();
+                assertTrue(registry.transition(context.runId(), RunStatus.RUNNING, null));
+                assertTrue(registry.transition(context.runId(), RunStatus.COMPLETED, null));
+              });
+      try (var service = service(repo, beans(registry, router), bus)) {
+        service.start(owner(), "request");
+        service.finish(owner(), "CANCELLED");
+        var original = repo.list("project").getFirst();
+        var http =
+            MockMvcBuilders.standaloneSetup(new CheckpointController(service))
+                .setControllerAdvice(new ApiExceptionHandler())
+                .build();
+        String uri = "/api/v1/projects/project/checkpoints/" + original.taskId() + "/resume";
+        for (String invalid :
+            List.of(
+                "{}",
+                "{\"current\":true}",
+                "{\"expectedRevision\":null}",
+                "{\"expectedRevision\":-1}",
+                "{\"expectedRevision\":2.5}",
+                "{\"expectedRevision\":\"2\"}",
+                "{\"expectedRevision\":9223372036854775808}")) {
+          assertEquals(
+              400,
+              http.perform(post(uri).contentType("application/json").content(invalid))
+                  .andReturn()
+                  .getResponse()
+                  .getStatus());
+        }
+        assertEquals(400, http.perform(post(uri)).andReturn().getResponse().getStatus());
+        assertEquals(0, entries.get());
+        String sameRequest = "{\"expectedRevision\":" + original.revision() + "}";
+        assertEquals(
+            202,
+            http.perform(post(uri).contentType("application/json").content(sameRequest))
+                .andReturn()
+                .getResponse()
+                .getStatus());
+        var completed = repo.get("project", original.taskId());
+        assertEquals(RunStatus.COMPLETED, registry.get(completed.runId()).status());
+        assertEquals(
+            409,
+            http.perform(post(uri).contentType("application/json").content(sameRequest))
+                .andReturn()
+                .getResponse()
+                .getStatus());
+        assertEquals(
+            409,
+            http.perform(
+                    post(uri)
+                        .contentType("application/json")
+                        .content(
+                            "{\"expectedRevision\":" + original.revision() + ",\"current\":true}"))
+                .andReturn()
+                .getResponse()
+                .getStatus());
+        assertEquals(completed, repo.get("project", original.taskId()));
+        var db = JdbcClient.create(source);
+        assertEquals(
+            1, db.sql("SELECT count(*) FROM rei_run_registry").query(Integer.class).single());
+        assertEquals(
+            1,
+            db.sql("SELECT count(*) FROM checkpoint_event_keys WHERE event LIKE 'resume:%'")
+                .query(Integer.class)
+                .single());
+        assertEquals(1, notifications.get());
+        assertEquals(1, entries.get());
+        assertEquals(
+            202,
+            http.perform(
+                    post(uri)
+                        .contentType("application/json")
+                        .content("{\"expectedRevision\":" + completed.revision() + "}"))
+                .andReturn()
+                .getResponse()
+                .getStatus());
+        assertEquals(2, notifications.get());
+        assertEquals(2, entries.get());
+        assertEquals(
+            2, db.sql("SELECT count(*) FROM rei_run_registry").query(Integer.class).single());
+        assertEquals(
+            2,
+            db.sql("SELECT count(*) FROM checkpoint_event_keys WHERE event LIKE 'resume:%'")
+                .query(Integer.class)
+                .single());
+        assertFalse(completed.runId().equals(repo.get("project", original.taskId()).runId()));
+      }
+    }
+  }
 
   @Test
   void uncertainInitialSaveReusesTheSameTaskAfterServiceRestart() throws SQLException {
@@ -355,11 +466,18 @@ class CheckpointSubmissionRecoveryTest {
 
   private PersistentCheckpointService service(
       PersistentCheckpointRepository repo, StaticListableBeanFactory beans) {
+    return service(repo, beans, new InMemoryAgentEventBus());
+  }
+
+  private PersistentCheckpointService service(
+      PersistentCheckpointRepository repo,
+      StaticListableBeanFactory beans,
+      InMemoryAgentEventBus bus) {
     return new PersistentCheckpointService(
         repo,
         new CheckpointReconciler(null),
         settings,
-        new InMemoryAgentEventBus(),
+        bus,
         beans.getBeanProvider(ConversationInputRouter.class),
         beans.getBeanProvider(RunRegistry.class),
         beans.getBeanProvider(RunService.class),

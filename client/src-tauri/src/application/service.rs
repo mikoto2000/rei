@@ -173,7 +173,7 @@ impl Application {
         server: &str,
         project: &str,
         task: &str,
-        resume: bool,
+        expected_revision: Option<u64>,
     ) -> Result<RunView> {
         let key = format!("checkpoint:{server}:{project}:{task}");
         {
@@ -190,8 +190,8 @@ impl Application {
         if !api.projects().await?.iter().any(|p| p.id == project) {
             return Err(AppError::ProjectNotFound);
         }
-        let receipt = if resume {
-            api.resume_checkpoint(project, task).await?
+        let receipt = if let Some(revision) = expected_revision {
+            api.resume_checkpoint(project, task, revision).await?
         } else {
             api.checkpoint_run(project, task).await?
         };
