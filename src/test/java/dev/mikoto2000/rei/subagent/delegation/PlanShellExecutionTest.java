@@ -572,6 +572,8 @@ class PlanShellExecutionTest {
         "counts",
         "reason",
         "no-generation",
+        "unused-expired",
+        "waiting-expired",
         "witness"
       })
   void copilotContinue(String mode) throws Exception {
@@ -1847,6 +1849,18 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.continueCopilot(stranger, id, "more"))
               .isInstanceOf(RuntimeException.class);
+          if (appMode.endsWith("-unused-expired")) {
+            clock.advance(Duration.ofMinutes(5));
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                    () -> fixedPlans.continueCopilot(stoppingOwner, id, "expired"))
+                .isInstanceOf(RuntimeException.class);
+            clock.advance(Duration.ofMinutes(-5));
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                    () -> fixedPlans.continueCopilot(stoppingOwner, id, "rewound"))
+                .isInstanceOf(RuntimeException.class);
+            assertThat(ledger.copilotSession(scope, id)).isEqualTo(first);
+            return;
+          }
           var next = fixedPlans.continueCopilot(stoppingOwner, id, "more");
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.continueCopilot(stoppingOwner, id, "dup"))
@@ -1855,6 +1869,17 @@ class PlanShellExecutionTest {
           assertThat(shell.execute(send)).isNotZero();
           assertThat(ledger.copilotSession(scope, next.plan())).isEmpty();
           assertThat(new CommandLine(approval).execute("approve", next.approval())).isZero();
+          if (appMode.endsWith("-waiting-expired")) {
+            clock.advance(Duration.ofMinutes(5));
+            fixedPlans.budget(stoppingOwner, "usage", id, null, null, null, null);
+            clock.advance(Duration.ofMinutes(-5));
+            assertThat(shell.execute(send)).isNotZero();
+            assertThat(shell.execute(send)).isNotZero();
+            assertThat(ledger.copilotSession(scope, next.plan())).isEmpty();
+            assertThat(ledger.inspect(scope, next.plan()).orElseThrow().operations()).isEmpty();
+            assertThat(ledger.copilotSession(scope, id)).isEqualTo(first);
+            return;
+          }
           if (appMode.endsWith("-revoke"))
             Files.writeString(root.resolve("copilot-test-token"), "revoked-fixture-token");
           if (appMode.endsWith("-witness")) {
