@@ -92,6 +92,45 @@ public final class GoalParentFixture {
       java.util.function.BiConsumer<DriverManagerDataSource, ParentBoot> prepare)
       throws Exception {
     var data = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("goal-memory.db"));
+    dispatch(root, db, tools, owner, arguments, mode, received, current, prepare, data, null);
+  }
+
+  public static void performance(
+      Path root,
+      StorageDatabase db,
+      SubAgentTools tools,
+      AgentRunContext owner,
+      String arguments,
+      DriverManagerDataSource data,
+      ParentBoot shared)
+      throws Exception {
+    dispatch(
+        root,
+        db,
+        tools,
+        owner,
+        arguments,
+        "ok",
+        new java.util.concurrent.atomic.AtomicReference<>(),
+        () -> {},
+        (source, boot) -> {},
+        data,
+        shared);
+  }
+
+  private static void dispatch(
+      Path root,
+      StorageDatabase db,
+      SubAgentTools tools,
+      AgentRunContext owner,
+      String arguments,
+      String mode,
+      java.util.concurrent.atomic.AtomicReference<Runnable> received,
+      Runnable current,
+      java.util.function.BiConsumer<DriverManagerDataSource, ParentBoot> prepare,
+      DriverManagerDataSource data,
+      ParentBoot shared)
+      throws Exception {
     var settings = new CheckpointProperties();
     var checkpoints = new PersistentCheckpointRepository(data, settings);
     var store = new ModelMessagePayloadStore(data);
@@ -272,13 +311,18 @@ public final class GoalParentFixture {
             digest,
             3,
             slots + (mode.equals("unmet") ? 3 : 2));
-    try (var boot =
-            new ParentBoot(
-                db, checkpoints.parentOrigin(), Files.createDirectory(root.resolve("goal-proof")));
+    try (var owned =
+            shared == null
+                ? new ParentBoot(
+                    db,
+                    checkpoints.parentOrigin(),
+                    Files.createDirectory(root.resolve("goal-proof")))
+                : null;
         AutoCloseable closeLoop =
             () ->
                 org.springframework.test.util.ReflectionTestUtils.invokeMethod(
                     loop, "closeStopConfirmations")) {
+      var boot = shared == null ? owned : shared;
       goals
           .delegations()
           .select(
@@ -371,8 +415,20 @@ public final class GoalParentFixture {
               .isEqualTo(3);
         }
         assertThat(count(data, "goal_delegation_receipts")).isOne();
-        assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent"))
-            .isEqualTo((mode.equals("timer") || mode.equals("dot")) ? 2 : 1);
+        if (shared == null) {
+          assertThat(count(data, "checkpoint_parent_origins WHERE confirmed=intent"))
+              .isEqualTo((mode.equals("timer") || mode.equals("dot")) ? 2 : 1);
+        } else {
+          assertThat(
+                  org.springframework.jdbc.core.simple.JdbcClient.create(data)
+                      .sql(
+                          "SELECT count(*) FROM checkpoint_parent_origins WHERE confirmed=intent"
+                              + " AND project=?")
+                      .param(owner.projectId())
+                      .query(Integer.class)
+                      .single())
+              .isOne();
+        }
         if (mode.equals("last")) {
           var another = loop.create(owner, "Another review", "unmet.txt", digest, 3, 3);
           goals
@@ -394,6 +450,7 @@ public final class GoalParentFixture {
         }
       }
     }
+    if (shared != null) return;
     // The synchronous test worker cancelled itself. A new boot has no inherited interrupt.
     var reopenedGoals = new GoalRepository(data, clock);
     var reopenedGoal = reopenedGoals.get(owner.projectId(), goal.id());
