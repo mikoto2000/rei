@@ -1,5 +1,7 @@
 # Phase 2 以降の実装ロードマップ
 
+[Phase 10 の評価](../implementation-progress/phase-10-final-assessment.md)に基づき、10-A〜C の承認を維持する。D、E、F は各限定経路が成立し、各段階全体は PARTIAL。[Phase 11 の前提](../implementation-progress/phase-10-to-11.md)を満たす検証だけが次の対象。実運用は NOT READY。
+
 [Phase 9 の最終評価](../implementation-progress/phase-09-final-assessment.md)と[次の能力の開始条件](../implementation-progress/phase-09-to-10.md)を優先する。旧経路との並存、旧業務の移転や旧版への復帰を後続の要件にしない。旧系列の拘束を維持できない対象は閉じたままとする。
 
 ## Phase 9 改訂　案C''（優先）

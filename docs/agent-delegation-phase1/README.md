@@ -1,5 +1,7 @@
 # エージェント委譲基盤の基本設計
 
+[Phase 10 の評価](implementation-progress/phase-10-final-assessment.md)と[配備・有効化に必要な証拠](implementation-progress/phase-10-to-11.md)を追加した。D〜F の合成検証は実配備の権限を与えない。
+
 Phase 1-A〜1-C のレビュー反映版。U1〜U4 は確定済み。設計対象は GitHub `main` の `f6a329f924ec2067b89c2df715ca2a8114901aee`。Phase 0 の調査対象は `eaab00e11245289fec53ed33d1f28420bf69eb5f`、成果物は `8b67f5453520aed9beaf89eaee3a3797248e1db1`。[Phase 0 調査概要](https://github.com/mikoto2000/rei/blob/8b67f5453520aed9beaf89eaee3a3797248e1db1/docs/agent-delegation-phase0/README.md)
 
 [Phase 1-E レビュー R10〜R15](phase1-e/review-r10-r15.md) · [Phase 1-F 着手時の差分](phase1-f-delta-assessment.md)

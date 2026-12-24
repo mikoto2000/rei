@@ -1,5 +1,7 @@
 # Phase 10 実装依頼書 — Copilot の段階統合
 
+[横断設計](../../implementation-progress/phase-10-def-design.md)と[10-A〜F の評価](../../implementation-progress/phase-10-final-assessment.md)を参照。D は一件の追加承認、E は同一起動中の明示継続と管理親、F は合成環境の実装提案まで。未証明の実機能力を有効化する場合は[配備条件](../../implementation-progress/phase-10-to-11.md)を別途確認する。
+
 ## Phase 9 統合後の前提
 
 [10-D 開始条件と D〜F の分担](../../implementation-progress/phase-09-to-10.md)を適用する。D の着手判断は合成・隔離環境に限定し、能力の実運用は個別審査とする。旧 Session や旧権限の移管は行わない。未切替と Local 限定を守り、新規発行を共通基盤に限定する。停止時は当該能力を閉じる。

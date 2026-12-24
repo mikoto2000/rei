@@ -1,5 +1,7 @@
 # Live テスト運用と Copilot 段階移行
 
+[10-D〜F の限定範囲](../implementation-progress/phase-10-final-assessment.md)では制御した別プロセスだけが追加開示、明示継続、管理親の委譲、固定提案に参加する。通常配備には公開しない。[実配備別の確認事項](../implementation-progress/phase-10-to-11.md)は能力ごとに判定し、共有原資と未確認の外部曝露を維持する。
+
 [案C'' 統合後の開始・有効化条件](../implementation-progress/phase-09-to-10.md)を適用する。実 Runtime の追加開示と production Host は無効。切替完了、管理画面の表示、SDK の無認証起動から実行許可を推定しない。
 
 10-D のホスト Tool は [8-D の有効化条件](../../agent-delegation-phase8/implementation-progress/review-r93-r97.md#r97) を SDK ごとに判定する。固定資料への承認は追加開示の承認を兼ねない。
