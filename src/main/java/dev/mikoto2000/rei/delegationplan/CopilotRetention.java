@@ -37,27 +37,32 @@ final class CopilotRetention {
 
     // An already borrowed reference must obey the same deadline after unlinking.
     void requireLive() {
-      synchronized (CopilotRetention.this) {
-        if (!sample().isBefore(until))
-          throw new DelegationProblem(DelegationProblem.Code.PROFILE_REVOKED);
+      synchronized (lock) {
+        requireLiveLocked();
       }
     }
 
+    private void requireLiveLocked() {
+      if (!sampleLocked().isBefore(until))
+        throw new DelegationProblem(DelegationProblem.Code.PROFILE_REVOKED);
+    }
+
     Instant restrict(Instant deadline) {
-      synchronized (CopilotRetention.this) {
+      synchronized (lock) {
         if (deadline.isBefore(until)) until = deadline;
-        requireLive();
+        requireLiveLocked();
         return until;
       }
     }
 
     void invalidate() {
-      synchronized (CopilotRetention.this) {
+      synchronized (lock) {
         until = Instant.MIN;
       }
     }
   }
 
+  private final Object lock = new Object();
   private final Clock clock;
   private final LongSupplier ticker;
   private final Executor delayed;
@@ -77,7 +82,13 @@ final class CopilotRetention {
   }
 
   /** Wall time may advance the effective clock but cannot return time already spent. */
-  synchronized Instant wallTime() {
+  Instant wallTime() {
+    synchronized (lock) {
+      return wallTimeLocked();
+    }
+  }
+
+  private Instant wallTimeLocked() {
     var actual = clock.instant();
     var wall = actual;
     long next = ticker.getAsLong();
@@ -90,13 +101,13 @@ final class CopilotRetention {
     return actual;
   }
 
-  private synchronized Instant sample() {
-    wallTime();
+  private Instant sampleLocked() {
+    wallTimeLocked();
     return observed;
   }
 
-  private Instant sweep() {
-    var now = sample();
+  private Instant sweepLocked() {
+    var now = sampleLocked();
     entries.values().removeIf(entry -> !now.isBefore(entry.until));
     return now;
   }
@@ -108,75 +119,95 @@ final class CopilotRetention {
     };
   }
 
-  private void schedule() {
+  private void scheduleLocked() {
     if (!scheduled && !entries.isEmpty()) {
       delayed.execute(timer(new WeakReference<>(this)));
       scheduled = true;
     }
   }
 
-  private synchronized void reap() {
-    scheduled = false;
-    try {
-      sweep();
-    } catch (RuntimeException unavailable) {
-      // Keep references on a failed read. Foreground checks still require a fresh time sample.
-      System.getLogger(CopilotRetention.class.getName())
-          .log(System.Logger.Level.WARNING, "Copilot continuation cleanup deferred");
-    } finally {
-      schedule();
+  private void reap() {
+    synchronized (lock) {
+      scheduled = false;
+      try {
+        sweepLocked();
+      } catch (RuntimeException unavailable) {
+        // Keep references on a failed read. Foreground checks still require a fresh time sample.
+        System.getLogger(CopilotRetention.class.getName())
+            .log(System.Logger.Level.WARNING, "Copilot continuation cleanup deferred");
+      } finally {
+        scheduleLocked();
+      }
     }
   }
 
-  synchronized boolean keep(CopilotContinuation value, Instant until) {
-    var now = sweep();
-    String id = value.original().id();
-    if (!now.isBefore(until) || entries.size() >= LIMIT || entries.containsKey(id)) return false;
-    entries.put(id, new Entry(value, until));
-    schedule();
-    return true;
+  boolean keep(CopilotContinuation value, Instant until) {
+    synchronized (lock) {
+      var now = sweepLocked();
+      String id = value.original().id();
+      if (!now.isBefore(until) || entries.size() >= LIMIT || entries.containsKey(id)) return false;
+      entries.put(id, new Entry(value, until));
+      scheduleLocked();
+      return true;
+    }
   }
 
-  synchronized int size() {
-    sweep();
-    return entries.size();
+  int size() {
+    synchronized (lock) {
+      sweepLocked();
+      return entries.size();
+    }
   }
 
-  synchronized String state(String id) {
-    sweep();
-    var entry = entries.get(id);
-    return entry == null ? "NOT_RETAINED" : entry.phase.name();
+  String state(String id) {
+    synchronized (lock) {
+      sweepLocked();
+      var entry = entries.get(id);
+      return entry == null ? "NOT_RETAINED" : entry.phase.name();
+    }
   }
 
-  private Entry find(String id, Phase phase) {
-    sweep();
+  private Entry findLocked(String id, Phase phase) {
+    sweepLocked();
     var entry = entries.get(id);
     return entry != null && entry.phase == phase ? entry : null;
   }
 
-  synchronized Entry candidate(String id) {
-    return find(id, Phase.CANDIDATE);
+  Entry candidate(String id) {
+    synchronized (lock) {
+      return findLocked(id, Phase.CANDIDATE);
+    }
   }
 
-  synchronized Entry waiting(String id) {
-    return find(id, Phase.BOUND);
+  Entry waiting(String id) {
+    synchronized (lock) {
+      return findLocked(id, Phase.BOUND);
+    }
   }
 
-  synchronized void begin(String id, Entry expected) {
-    if (expected == null || candidate(id) != expected)
-      throw new DelegationProblem(DelegationProblem.Code.CONFLICT);
-    expected.phase = Phase.PREPARING;
+  void begin(String id, Entry expected) {
+    synchronized (lock) {
+      if (expected == null || findLocked(id, Phase.CANDIDATE) != expected)
+        throw new DelegationProblem(DelegationProblem.Code.CONFLICT);
+      expected.phase = Phase.PREPARING;
+    }
   }
 
-  synchronized void bind(String id, Entry expected, String plan) {
-    if (expected == null || find(id, Phase.PREPARING) != expected || entries.containsKey(plan))
-      throw new DelegationProblem(DelegationProblem.Code.CONFLICT);
-    entries.remove(id);
-    expected.phase = Phase.BOUND;
-    entries.put(plan, expected);
+  void bind(String id, Entry expected, String plan) {
+    synchronized (lock) {
+      if (expected == null
+          || findLocked(id, Phase.PREPARING) != expected
+          || entries.containsKey(plan))
+        throw new DelegationProblem(DelegationProblem.Code.CONFLICT);
+      entries.remove(id);
+      expected.phase = Phase.BOUND;
+      entries.put(plan, expected);
+    }
   }
 
-  synchronized void release(String id, Entry expected) {
-    entries.remove(id, expected);
+  void release(String id, Entry expected) {
+    synchronized (lock) {
+      entries.remove(id, expected);
+    }
   }
 }
