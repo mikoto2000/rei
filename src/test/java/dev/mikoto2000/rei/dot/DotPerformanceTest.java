@@ -139,12 +139,15 @@ class DotPerformanceTest {
             "requestDays",
             90));
     manifest.put("traced", Boolean.getBoolean("rei.dot.trace"));
+    String guard = System.getProperty("rei.dot.resourceGuard");
+    if (guard != null) manifest.put("resourceGuard", true);
 
     try (var evidence = new DotPerformanceEvidence(output, manifest);
         var recording = recording()) {
       try {
         for (int history : histories) {
           for (int expired : expiry) {
+            awaitResourceGuard(guard, "seed " + history + " " + expired);
             Path seed = temp.resolve("seed-" + history + "-" + expired);
             long start = System.nanoTime();
             DotPerformanceFixture.seed(seed, history, expired);
@@ -168,6 +171,10 @@ class DotPerformanceTest {
                       for (Mode mode : modes) {
                         if ((mode == Mode.HOST || mode == Mode.BACKGROUND)
                             && clients != pollers.getFirst()) continue;
+                        awaitResourceGuard(
+                            guard,
+                            "%s %s %s history=%d expiry=%d partials=%d pollers=%d repetition=%d"
+                                .formatted(mode, backend, phase, history, expired, partial, clients, rep));
                         trial(
                             evidence,
                             seed,
@@ -195,6 +202,21 @@ class DotPerformanceTest {
         if (recording != null) recording.dump(output.resolve("trace.jfr"));
       }
     }
+  }
+
+  private static void awaitResourceGuard(String destination, String step) throws Exception {
+    if (destination == null) return;
+    Path directory = Path.of(destination);
+    Path request = Files.createTempFile(directory, "request-", ".txt");
+    Files.writeString(request, step);
+    Path permission = request.resolveSibling(request.getFileName() + ".go");
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(45);
+    while (!Files.exists(permission)) {
+      assertTrue(!Files.exists(directory.resolve("stop")), "Resource guard stopped before " + step);
+      assertTrue(System.nanoTime() < deadline, "Resource guard did not authorize " + step);
+      Thread.sleep(100);
+    }
+    assertTrue(!Files.exists(directory.resolve("stop")), "Resource guard stopped before " + step);
   }
 
   private void trial(
