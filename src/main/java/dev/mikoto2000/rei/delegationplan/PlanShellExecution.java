@@ -252,6 +252,80 @@ public final class PlanShellExecution
     return prepare(selected, agent, task, profileId, paths, expectedResult, false);
   }
 
+  private final Map<String, CopilotContinuation> histories =
+      new java.util.concurrent.ConcurrentHashMap<>();
+  private final Map<String, CopilotContinuation> continuing =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** Restricted host API. Only a new owner approval can send on the retained session. */
+  public Review continueCopilot(ReadingRun selected, String prior, String task) {
+    SubAgentRunner.requireShellDelegationOwner(selected);
+    var scope = PlanDisclosure.scope(selected);
+    var old = activations.get(scope, prior);
+    var saved = histories.get(prior);
+    if (copilot == null
+        || !copilot.isolated()
+        || saved == null
+        || task == null
+        || task.isBlank()
+        || task.length() > 1024
+        || dev.mikoto2000.rei.subagent.ExternalDelegationContentGuard.hasUnmaskedCredentials(task)
+        || dev.mikoto2000.rei.storage.ParentActivation.current() != null)
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    saved.verify(ledger, scope);
+    var plan = ledger.protectedPlan(scope, prior);
+    var doc =
+        disclosure.restore(
+            selected,
+            new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
+    var resolved = administration.external(old.agent(), old.profile());
+    var profile = binding(resolved, selected);
+    if (!doc.goal().equals("manual")
+        || !profile.equals(doc.profile())
+        || !isCopilot(resolved.profile())
+        || limited(resolved.profile())
+        || !resolved.policy().grants().isEmpty()
+        || !plan.payloadDigests().equals(rules(resolved, doc).slots()))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    for (var source : doc.sources()) {
+      if (!resolved.policy().permitsSource(source.path()))
+        throw new DelegationProblem(Code.PROFILE_DENIED);
+      permissions.authorizeSource(
+          "readFile", selected.projectRoot().resolve(source.path()).toString(), selected);
+    }
+    permissions.recheckPlan(tool(resolved), profile.model(), selected);
+    requireOrigin(selected, saved);
+    var copy =
+        new PlanDisclosure.Document(
+            doc.root(),
+            selected.runId(),
+            saved.goal(),
+            profile,
+            doc.agent(),
+            doc.instructions(),
+            task,
+            doc.sources(),
+            doc.expectedResult());
+    if (!histories.remove(prior, saved)) throw new DelegationProblem(Code.CONFLICT);
+    var next = offer(selected, resolved, profile, disclosure.save(selected, copy), null);
+    continuing.put(next.plan(), saved);
+    return next;
+  }
+
+  private void requireOrigin(ReadingRun selected, CopilotContinuation saved) {
+    var scope = PlanDisclosure.scope(selected);
+    saved.verify(ledger, scope);
+    String id = saved.original().id();
+    var original = activations.get(scope, id);
+    var plan = ledger.protectedPlan(scope, id);
+    if (!clock.instant().isBefore(plan.deadline()))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    approvals.requirePrepared(
+        SubAgentRunner.shellDelegationOwner(selected, original.run()),
+        approval(saved.original(), plan),
+        original.approval());
+  }
+
   private static String parentSubject() {
     var command = dev.mikoto2000.rei.storage.ParentActivation.current();
     return command == null ? "parent-run" : command.subject();
@@ -771,6 +845,7 @@ public final class PlanShellExecution
         disclosure.restore(
             owner, new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
     var resolved = administration.external(old.agent(), old.profile());
+    if (document.goal().startsWith("continue/")) throw new DelegationProblem(Code.PROFILE_DENIED);
     if (resolved.policy().strictConcurrency())
       throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     var profile = binding(resolved, owner);
@@ -904,6 +979,12 @@ public final class PlanShellExecution
     if (nativeTurn)
       summary +=
           " | Host limit " + configuredTimeout(resolved) + "; plan expires " + plan.deadline();
+    if (document.goal().startsWith("continue/"))
+      summary +=
+          " | Resume with prior conversation and one NEW turn: "
+              + document.goal()
+              + " | "
+              + document.task();
     if (predecessor != null)
       summary +=
           " | INDEPENDENT NEW EXECUTION: previous attempt "
@@ -1498,11 +1579,31 @@ public final class PlanShellExecution
     if (limited(resolved.profile()) || sourcePlan)
       SourceDisclosure.require(
           extra != null && parentBudget == null && command == null && sourcePlan);
+    var resume = continuing.get(id);
+    if (frozen.goal().startsWith("continue/") || resume != null) {
+      if (resume == null
+          || !isCopilot(resolved.profile())
+          || !copilot.isolated()
+          || !resume.goal().equals(frozen.goal())
+          || command != null
+          || extra != null
+          || parentBudget != null) throw new DelegationProblem(Code.PROFILE_DENIED);
+    }
+    var capture =
+        isCopilot(resolved.profile())
+                && copilot.isolated()
+                && extra == null
+                && command == null
+                && frozen.goal().equals("manual")
+                && resolved.policy().grants().isEmpty()
+            ? new dev.mikoto2000.rei.copilot.CopilotHistory()
+            : null;
     int slots = extra == null ? expectedSlots.size() : 2;
     var decision = approval(attempt, plan);
     Runnable recheck =
         () -> {
           active.run();
+          if (resume != null) requireOrigin(owner, resume);
           if (!frozen.goal().startsWith("manual-retry-"))
             ledger.requireAdmission(scope, frozen.profile().billingScope());
           administration.requireExternal(resolved);
@@ -1603,7 +1704,17 @@ public final class PlanShellExecution
                         ledger.requireLiveLease(lease, clock.instant());
                         start.run();
                       };
-                  if (standing == null)
+                  if (resume != null) {
+                    var original = activations.get(scope, resume.original().id());
+                    approvals.withPreparedFence(
+                        SubAgentRunner.shellDelegationOwner(owner, original.run()),
+                        approval(
+                            resume.original(), ledger.protectedPlan(scope, resume.original().id())),
+                        original.approval(),
+                        () ->
+                            approvals.withPreparedFence(
+                                owner, decision, activation.approval(), current));
+                  } else if (standing == null)
                     approvals.withPreparedFence(owner, decision, activation.approval(), current);
                   else grants.withFence(standing, current);
                 });
@@ -1693,7 +1804,9 @@ public final class PlanShellExecution
                         execution.maxOutputBytes(),
                         extra == null ? fence : extra::gated,
                         extra == null ? currentPolicy : extra::check,
-                        extra)
+                        extra,
+                        capture,
+                        resume)
                     : nativeTurn
                         ? AppServerSnapshot.operation(
                             client,
@@ -1769,6 +1882,14 @@ public final class PlanShellExecution
         command.adopt();
       }
       if (extra != null) extra.requireDelivery();
+      if (capture != null)
+        histories.putIfAbsent(
+            id,
+            new CopilotContinuation(
+                ledger.inspect(scope, id).orElseThrow(),
+                ledger.copilotSession(scope, id),
+                capture,
+                new java.util.concurrent.atomic.AtomicBoolean()));
       return Map.of("attempt", id, "state", result.status().name(), "summary", result.output());
     } catch (TimeoutException elapsed) {
       running.cancel().run();
@@ -1806,6 +1927,7 @@ public final class PlanShellExecution
               : Code.UNAVAILABLE,
           cause == null ? null : cause.reason());
     } finally {
+      if (resume != null) continuing.remove(id, resume);
       if (extra != null) {
         extra.close();
         responses.remove(id, extra);

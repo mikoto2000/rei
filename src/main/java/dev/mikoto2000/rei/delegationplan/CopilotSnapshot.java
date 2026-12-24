@@ -1,6 +1,7 @@
 package dev.mikoto2000.rei.delegationplan;
 
 import dev.mikoto2000.rei.copilot.CopilotDelegation;
+import dev.mikoto2000.rei.copilot.CopilotHistory;
 import dev.mikoto2000.rei.copilot.CopilotTurn;
 import dev.mikoto2000.rei.storage.ProtectedDelegationSnapshots;
 import dev.mikoto2000.rei.storage.SqliteDelegationLedger;
@@ -22,7 +23,9 @@ final class CopilotSnapshot {
           StorageDatabase.JSON.writeValueAsBytes(
               List.of(
                   "copilot-v1",
-                  "empty/stdio/no-tools/one-message",
+                  doc.goal().startsWith("continue/")
+                      ? doc.goal()
+                      : "empty/stdio/no-tools/one-message",
                   binding,
                   doc.profile(),
                   doc.root(),
@@ -52,9 +55,11 @@ final class CopilotSnapshot {
       int receiveLimit,
       Consumer<Runnable> fence,
       Runnable current,
-      SourceDisclosure extra) {
+      SourceDisclosure extra,
+      CopilotHistory capture,
+      CopilotContinuation resume) {
     String instance = extra == null ? UUID.randomUUID().toString() : extra.instance;
-    String session = UUID.randomUUID().toString();
+    String session = resume == null ? UUID.randomUUID().toString() : resume.session();
     String clientTurn = UUID.randomUUID().toString();
     var journal =
         new CopilotTurn.Journal() {
@@ -84,6 +89,14 @@ final class CopilotSnapshot {
             return extra;
           }
 
+          public CopilotHistory capture() {
+            return capture;
+          }
+
+          public CopilotHistory continuation() {
+            return resume == null ? null : resume.history();
+          }
+
           public void issue(String stage, Runnable send) {
             Consumer<Runnable> authorized = "launch".equals(stage) ? Runnable::run : fence;
             Runnable issue =
@@ -107,6 +120,10 @@ final class CopilotSnapshot {
                                 throw new IllegalArgumentException("Unsupported Copilot operation");
                           }
                           ledger.requireLiveLease(lease, clock.instant());
+                          if (resume != null && "launch".equals(stage)) {
+                            resume.claim();
+                            evidence("continuation", resume.evidence());
+                          }
                           if (extra != null) extra.initial(stage);
                           ledger.requireLiveLease(lease, clock.instant());
                           send.run();

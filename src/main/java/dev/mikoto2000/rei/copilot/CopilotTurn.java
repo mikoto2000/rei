@@ -51,6 +51,14 @@ public final class CopilotTurn {
   private CopilotTurn() {}
 
   public interface Journal {
+    default CopilotHistory continuation() {
+      return null;
+    }
+
+    default CopilotHistory capture() {
+      return null;
+    }
+
     default CopilotSource.Host source() {
       return null;
     }
@@ -154,6 +162,12 @@ public final class CopilotTurn {
       if (!provider.isolated()) throw CopilotRuntime.unavailable();
       events.source = new CopilotSource(journal.source());
     }
+    var history = journal.continuation();
+    if (history != null
+        && (!provider.isolated()
+            || events.source != null
+            || !UUID.fromString(sessionId).toString().equals(sessionId)))
+      throw CopilotRuntime.unavailable();
     String receipt;
     try (var runtime = provider.open(binding, remaining.get(), stopped)) {
       var started = new AtomicReference<CompletableFuture<Void>>();
@@ -162,9 +176,18 @@ public final class CopilotTurn {
       provider.verifyStarted(runtime, binding);
       var config = options(runtime, sessionId, binding.model(), instructions, events);
       var creating = new AtomicReference<CompletableFuture<CopilotSession>>();
-      journal.issue("create", () -> creating.set(runtime.client().createSession(config)));
+      journal.issue(
+          "create",
+          () ->
+              creating.set(
+                  history == null
+                      ? runtime.client().createSession(config)
+                      : runtime
+                          .client()
+                          .resumeSession(sessionId, CopilotHistory.controls(config))));
       var session = runtime.await(creating.get());
       if (!sessionId.equals(session.getSessionId())) throw CopilotRuntime.unavailable();
+      if (history != null) history.verify(runtime.await(session.getMessages()));
       journal.issue("created", () -> {});
       boolean completed = false;
       try {
@@ -417,7 +440,9 @@ public final class CopilotTurn {
             || seen.size() >= 2048
             || event.getAgentId() != null && !event.getAgentId().isEmpty())
           throw CopilotRuntime.unavailable();
+        if (journal.continuation() != null) journal.continuation().fresh(event);
         if (!seen.add(event.getId())) return;
+        if (journal.capture() != null) journal.capture().observe(event);
         switch (event) {
           case UserMessageEvent item -> {
             if (!submitted || ambiguousTurn) throw CopilotRuntime.unavailable();
