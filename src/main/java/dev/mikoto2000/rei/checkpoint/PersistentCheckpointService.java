@@ -321,32 +321,9 @@ public class PersistentCheckpointService implements AutoCloseable {
     PersistentCheckpoint state;
     synchronized (this) {
       state = active.get(context.runId());
+      if (state != null && !matchesStartOwner(state, context)) throw changedCheckpoint();
       if (state == null) {
-        var waiting =
-            repository.list(context.projectId()).stream()
-                .filter(s ->
-                    s.runId().equals(context.runId())
-                        && Set.of("WAITING", "WAITING_APPROVAL").contains(s.status())
-                        && s.sessionId().equals(context.conversationId())
-                        && s.projectRoot().equals(context.projectRoot().toString()))
-                .findFirst();
-        state =
-            waiting.orElseGet(() ->
-                PersistentCheckpoint.initial(
-                    UUID.randomUUID().toString(),
-                    context.projectId(),
-                    context.conversationId(),
-                    context.runId(),
-                    context.projectRoot(),
-                    request));
-        var initial = repository.fields(state);
-        initial.put("mode", context.mode());
-        initial.put("voiceInput", context.voiceInput());
-        initial.put("toolScope", context.toolScope());
-        initial.put("git", CheckpointReconciler.git(context.projectRoot()));
-        state = repository.fields(initial);
-        if (waiting.isEmpty())
-          state = requireCommitted(repository.save(state, 0, "start:" + context.runId(), null));
+        state = startCheckpoint(context, request);
         if (!repository.acquire(state.projectId(), state.taskId(), context.runId()))
           throw new IllegalStateException("Task execution already owned");
         boolean installed = false;
@@ -397,6 +374,91 @@ public class PersistentCheckpointService implements AutoCloseable {
         task.start(state.request());
       }
     }
+  }
+
+  private PersistentCheckpoint startCheckpoint(AgentRunContext context, String request) {
+    var registered = registeredRun(runs.getIfAvailable(), context.runId());
+    if (registered != null
+        && (registered.status().isTerminal()
+            || !Objects.equals(registered.context().projectId(), context.projectId())
+            || !registered.context().conversationId().equals(context.conversationId())
+            || !registered.context().projectRoot().equals(context.projectRoot())))
+      throw changedCheckpoint();
+    String event = "start:" + context.runId();
+    var recorded = repository.startedTask(context.projectId(), event);
+    if (recorded.isPresent()) return replayStart(context, request, event, recorded.get());
+
+    var waiting =
+        repository.list(context.projectId()).stream()
+            .filter(s -> matchesStartOwner(s, context) && isWaitingCheckpoint(s))
+            .findFirst();
+    var initial =
+        waiting.orElseGet(() ->
+            PersistentCheckpoint.initial(
+                stableRunKey("start:" + context.projectId() + "\0" + context.runId()),
+                context.projectId(),
+                context.conversationId(),
+                context.runId(),
+                context.projectRoot(),
+                request));
+    var candidate = withStartContext(initial, context);
+    if (waiting.isPresent()) return candidate;
+    var saved = repository.save(candidate, 0, event, null);
+    return saved.status() == PersistentCheckpointRepository.SaveStatus.EXISTING
+        ? replayStart(context, request, event, saved.state().taskId())
+        : requireCommitted(saved);
+  }
+
+  private PersistentCheckpoint replayStart(
+      AgentRunContext context, String request, String event, String task) {
+    PersistentCheckpoint state;
+    try {
+      state = repository.get(context.projectId(), task);
+    } catch (IllegalArgumentException missing) {
+      throw changedCheckpoint();
+    }
+    if (!matchesStartOwner(state, context)) throw changedCheckpoint();
+    if (isWaitingCheckpoint(state) && repository.diagnostics(context.projectId(), task).isEmpty())
+      return withStartContext(state, context);
+    var first =
+        repository
+            .initialStart(context.projectId(), task, event)
+            .orElseThrow(PersistentCheckpointService::changedCheckpoint);
+    if (!matchesStartOwner(first, context)
+        || !first.originalRunId().equals(context.runId())
+        || !"RUNNING".equals(first.status())
+        || !first.request().equals(request)
+        || first.mode() != context.mode()
+        || first.voiceInput() != context.voiceInput()
+        || !Objects.equals(first.toolScope(), context.toolScope())) throw changedCheckpoint();
+    return first;
+  }
+
+  private PersistentCheckpoint withStartContext(
+      PersistentCheckpoint state, AgentRunContext context) {
+    var fields = repository.fields(state);
+    fields.put("mode", context.mode());
+    fields.put("voiceInput", context.voiceInput());
+    fields.put("toolScope", context.toolScope());
+    fields.put("git", CheckpointReconciler.git(context.projectRoot()));
+    return repository.fields(fields);
+  }
+
+  private static boolean matchesStartOwner(PersistentCheckpoint state, AgentRunContext context) {
+    return state.runId().equals(context.runId())
+        && state.projectId().equals(context.projectId())
+        && state.sessionId().equals(context.conversationId())
+        && state.projectRoot().equals(context.projectRoot().toString());
+  }
+
+  private static boolean isWaitingCheckpoint(PersistentCheckpoint state) {
+    return Set.of("WAITING", "WAITING_APPROVAL").contains(state.status());
+  }
+
+  private static String stableRunKey(String key) {
+    return UUID.nameUUIDFromBytes(
+            ("rei/checkpoint/" + key).getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        .toString();
   }
 
   /** 終了時に必要な状態を反映し、処理を完了させる。 */
@@ -774,22 +836,31 @@ public class PersistentCheckpointService implements AutoCloseable {
       throw new CheckpointException(
           CheckpointException.Code.DISABLED, "Checkpoint saving is disabled");
     CheckpointReconciler.active();
-    get(project, task);
-    String run = assignedRun == null ? UUID.randomUUID().toString() : assignedRun;
+    var observed = repository.get(project, task);
+    long requestedRevision = expectedRevision == null ? observed.revision() : expectedRevision;
+    String run =
+        assignedRun == null
+            ? stableRunKey("resume:" + project + "\0" + task + "\0" + requestedRevision)
+            : assignedRun;
     if (!repository.acquire(project, task, run))
       throw new CheckpointException(CheckpointException.Code.TASK_BUSY, "Task already executing");
     boolean submitted = false;
+    var workerStarted = new java.util.concurrent.atomic.AtomicBoolean();
+    Throwable primary = null;
     try {
       // Re-read after acquiring the cross-process lease; never resume a stale pre-lock revision.
-      var state = get(project, task);
+      var raw = repository.get(project, task);
+      var state = recoverView(raw);
       if ("WAITING_APPROVAL".equals(state.status()))
         throw new IllegalStateException(
             "承認待ちは /approval list で内容を確認し、/approval approve <approvalId> --continue で続行してください。");
-      if (expectedRevision != null && state.revision() != expectedRevision)
+      if (state.revision() != requestedRevision)
         throw new dev.mikoto2000.rei.application.state.OperationConflictException();
+      if (pendingResume(raw) || repository.recordedEvent(project, task, "resume:" + run))
+        throw unresolvedResume();
+      var registry = runs.getIfAvailable();
       var result = checkCheckpoint.apply(state, false);
       if (expectedPrevious != null) {
-        var registry = runs.getIfAvailable();
         if (registry == null)
           throw new IllegalStateException("Dot continuation requires persistent Run tracking");
         var original = registry.get(expectedPrevious);
@@ -842,34 +913,38 @@ public class PersistentCheckpointService implements AutoCloseable {
                 null));
         fields.put("evidence", evidence);
       }
+      var inputs = router.getObject();
+      if (inputs.containsRun(project, run) || registeredRun(registry, run) != null)
+        throw unresolvedResume();
+      var candidate = repository.fields(fields);
+      var context =
+          new AgentRunContext(
+                  run,
+                  candidate.sessionId(),
+                  Path.of(candidate.projectRoot()),
+                  project,
+                  source,
+                  candidate.mode(),
+                  candidate.voiceInput())
+              .withToolScope(
+                  candidate.toolScope() == null
+                          && candidate.mode() == AgentRunContext.Mode.READ_ONLY
+                          && dev.mikoto2000.rei.autonomous.DraftRequest.isLegacyDraftRequest(
+                              candidate.request())
+                      ? ToolScope.DRAFT_CONTEXT_ONLY
+                      : candidate.toolScope());
+      if (inputs.admissionStatus(context).isPresent()) throw unresolvedResume();
       synchronized (this) {
         next =
             requireOwned(
                 requireCommitted(
-                    repository.save(
-                        repository.fields(fields), state.revision(), "resume:" + run, run)),
+                    repository.save(candidate, state.revision(), "resume:" + run, run)),
                 run);
         active.put(run, next);
       }
-      var context =
-          new AgentRunContext(
-                  run,
-                  next.sessionId(),
-                  Path.of(next.projectRoot()),
-                  project,
-                  source,
-                  next.mode(),
-                  next.voiceInput())
-              .withToolScope(
-                  next.toolScope() == null
-                          && next.mode() == AgentRunContext.Mode.READ_ONLY
-                          && dev.mikoto2000.rei.autonomous.DraftRequest.isLegacyDraftRequest(
-                              next.request())
-                      ? ToolScope.DRAFT_CONTEXT_ONLY
-                      : next.toolScope());
-      var registry = runs.getIfAvailable();
       var runner = lifecycle.getIfAvailable();
       boolean announceFailure = false;
+      boolean dispatchAttempted = false;
       var untrackedFailure =
           observeFailure != null && runner == null
               ? new java.util.concurrent.CompletableFuture<Boolean>()
@@ -882,6 +957,10 @@ public class PersistentCheckpointService implements AutoCloseable {
         beforeSubmit.accept(next.sessionId());
         java.util.function.Consumer<Runnable> resumeWork =
             work -> {
+              synchronized (workerStarted) {
+                if (workerStarted.get() || !active.containsKey(run)) throw changedCheckpoint();
+                workerStarted.set(true);
+              }
               try {
                 try {
                   if (!repository.holds(project, task, queuedRevision, run))
@@ -903,16 +982,36 @@ public class PersistentCheckpointService implements AutoCloseable {
                           : "INTERRUPTED");
               }
             };
-        var inputs = router.getObject();
         announceFailure = observeFailure != null && inputs.allowsShellFailureAnnouncement(context);
         if (announceFailure && runner != null)
           announceFailure = runner.claimShellFailureAnnouncement(run);
+        dispatchAttempted = true;
         if (untrackedFailure == null) inputs.submit(context, prompt, resumeWork);
         else
           inputs.submitWithFailureOutcome(context, prompt, resumeWork, untrackedFailure::complete);
       } catch (RuntimeException | Error e) {
+        if (dispatchAttempted) {
+          // The queue still owns the lease until its worker finishes or is cancelled.
+          submitted = inputs.containsRun(project, run);
+          if (submitted || workerStarted.get()) throw e;
+          var held = unresolvedResume();
+          held.initCause(e);
+          boolean recordedDispatch = false;
+          try {
+            var recorded = registeredRun(registry, run);
+            if (recorded != null && !recorded.context().equals(context)) throw changedCheckpoint();
+            var admission = inputs.admissionStatus(context);
+            recordedDispatch =
+                admission.filter(PersistentCheckpointService::dispatchObserved).isPresent()
+                    || (recorded != null && dispatchObserved(recorded.status()));
+          } catch (RuntimeException verification) {
+            held.addSuppressed(verification);
+          }
+          if (recordedDispatch) throw e;
+          if (e instanceof Error error) throw error;
+          throw held;
+        }
         if (announceFailure && runner != null) runner.forgetTerminalOutcome(run);
-        if (registry != null) registry.forget(run);
         if (rebuildInput && active.containsKey(run)) {
           try {
             finish(context, "FAILED");
@@ -937,12 +1036,48 @@ public class PersistentCheckpointService implements AutoCloseable {
         }
       }
       return new ResumeResult(task, run, state.runId(), state.revision(), next.sessionId(), result);
+    } catch (RuntimeException | Error error) {
+      primary = error;
+      throw error;
     } finally {
-      if (!submitted) {
-        active.remove(run);
-        repository.release(project, task, run);
+      synchronized (workerStarted) {
+        if (!submitted && !workerStarted.get()) {
+          active.remove(run);
+          try {
+            repository.release(project, task, run);
+          } catch (RuntimeException | Error cleanup) {
+            if (primary == null) throw cleanup;
+            if (primary != cleanup) primary.addSuppressed(cleanup);
+          }
+        }
       }
     }
+  }
+
+  private static boolean pendingResume(PersistentCheckpoint checkpoint) {
+    return "RUNNING".equals(checkpoint.status())
+        && checkpoint.resumedFromRevision() != null
+        && checkpoint.revision() == checkpoint.resumedFromRevision() + 1;
+  }
+
+  private static dev.mikoto2000.rei.application.run.RunSnapshot registeredRun(
+      RunRegistry registry, String run) {
+    if (registry == null) return null;
+    try {
+      return registry.get(run);
+    } catch (dev.mikoto2000.rei.application.run.RunNotFoundException missing) {
+      return null;
+    }
+  }
+
+  private static CheckpointException unresolvedResume() {
+    return new CheckpointException(
+        CheckpointException.Code.RECONCILIATION_REQUIRED,
+        "Checkpoint resume requires reconciliation");
+  }
+
+  private static boolean dispatchObserved(RunStatus status) {
+    return status != RunStatus.QUEUED && status != RunStatus.UNKNOWN;
   }
 
   /**

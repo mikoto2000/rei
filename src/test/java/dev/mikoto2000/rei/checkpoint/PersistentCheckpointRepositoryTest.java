@@ -132,6 +132,53 @@ class PersistentCheckpointRepositoryTest {
   }
 
   @Test
+  void busyReadBackLeavesTheCommitOutcomeUnconfirmedUntilEvidenceCanBeRead() throws SQLException {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    try (var lock = source.getConnection();
+        var statement = lock.createStatement()) {
+      source.failAfterCommit = true;
+      source.afterWriterClose =
+          () -> {
+            try {
+              statement.execute("BEGIN EXCLUSIVE");
+            } catch (SQLException failure) {
+              throw new AssertionError("Could not arrange the read-back lock", failure);
+            }
+          };
+      var failure = assertThrows(CheckpointException.class, () -> repo.save(first, 1, "second"));
+      assertEquals(CheckpointException.Code.RECONCILIATION_REQUIRED, failure.code());
+      assertTrue(failure.getCause().getSuppressed().length > 0);
+      statement.execute("ROLLBACK");
+    }
+    assertTrue(repo.recordedEvent("A", "task", "second"));
+    assertEquals(2, repo.save(first, 1, "second").revision());
+    assertEquals(2, repo.historyUsage().revisions());
+  }
+
+  @Test
+  void interruptedReadBackPreservesInterruptionAndDoesNotOpenAnotherConnection() {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    int before = source.connections;
+    source.failAfterCommit = true;
+    source.afterWriterClose = Thread.currentThread()::interrupt;
+    try {
+      var failure = assertThrows(CheckpointException.class, () -> repo.save(first, 1, "second"));
+      assertEquals(CheckpointException.Code.RECONCILIATION_REQUIRED, failure.code());
+      assertTrue(Thread.currentThread().isInterrupted());
+      assertEquals(before + 1, source.connections);
+    } finally {
+      Thread.interrupted();
+    }
+    assertEquals(2, repo.get("A", "task").revision());
+  }
+
+  @Test
   void eventKeyWithoutTheExactRevisionDoesNotConfirmALostCommitResponse() {
     var source = new SaveFaultSource();
     var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());

@@ -173,6 +173,33 @@ public class PersistentCheckpointRepository {
       return PersistentCheckpointRepository.this.get(project, task);
     }
 
+    Optional<String> startedTask(String project, String event) {
+      var tasks =
+          db.sql("SELECT task FROM checkpoint_event_keys WHERE project=? AND event=? LIMIT 2")
+              .params(project, event)
+              .query(String.class)
+              .list();
+      if (tasks.size() > 1)
+        throw new CheckpointException(
+            CheckpointException.Code.RECONCILIATION_REQUIRED,
+            "Multiple tasks recorded this Run start");
+      return tasks.stream().findFirst();
+    }
+
+    Optional<PersistentCheckpoint> initialStart(String project, String task, String event) {
+      return db.sql(
+              """
+              SELECT r.revision,r.snapshot
+              FROM checkpoint_heads h JOIN checkpoint_revisions r USING(project,task,revision)
+              JOIN checkpoint_event_keys k USING(project,task,event)
+              WHERE h.project=? AND h.task=? AND h.revision=1 AND r.event=?
+              """)
+          .params(project, task, event)
+          .query((row, index) -> new Row(row.getLong(1), row.getString(2)))
+          .optional()
+          .map(row -> decode(row, project, task));
+    }
+
     List<PersistentCheckpoint> list(String project) {
       return PersistentCheckpointRepository.this.list(project);
     }
