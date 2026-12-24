@@ -228,7 +228,14 @@ public final class PlanShellExecution
     this.activations = new PlanShellActivations(database);
     this.safety = new dev.mikoto2000.rei.storage.PlanSafetyControls(database);
     this.approvals = approvals;
-    this.management = new PlanBudgetManagement(database, ledger, approvals, clock);
+    this.retention = new CopilotRetention(clock);
+    this.management =
+        new PlanBudgetManagement(
+            database,
+            ledger,
+            approvals,
+            clock,
+            this.copilot != null && this.copilot.isolated() ? retention : null);
     this.grants =
         new PlanStandingGrants(
             ledger,
@@ -252,26 +259,24 @@ public final class PlanShellExecution
     return prepare(selected, agent, task, profileId, paths, expectedResult, false);
   }
 
-  private final Map<String, CopilotContinuation> histories =
-      new java.util.concurrent.ConcurrentHashMap<>();
-  private final Map<String, CopilotContinuation> continuing =
-      new java.util.concurrent.ConcurrentHashMap<>();
+  private final CopilotRetention retention;
 
   /** Restricted host API. Only a new owner approval can send on the retained session. */
   public Review continueCopilot(ReadingRun selected, String prior, String task) {
     SubAgentRunner.requireShellDelegationOwner(selected);
     var scope = PlanDisclosure.scope(selected);
     var old = activations.get(scope, prior);
-    var saved = histories.get(prior);
+    var candidate = retention.candidate(prior);
     if (copilot == null
         || !copilot.isolated()
-        || saved == null
+        || candidate == null
         || task == null
         || task.isBlank()
         || task.length() > 1024
         || dev.mikoto2000.rei.subagent.ExternalDelegationContentGuard.hasUnmaskedCredentials(task)
         || dev.mikoto2000.rei.storage.ParentActivation.current() != null)
       throw new DelegationProblem(Code.PROFILE_DENIED);
+    var saved = candidate.value();
     saved.verify(ledger, scope);
     var plan = ledger.protectedPlan(scope, prior);
     var doc =
@@ -306,10 +311,14 @@ public final class PlanShellExecution
             task,
             doc.sources(),
             doc.expectedResult());
-    if (!histories.remove(prior, saved)) throw new DelegationProblem(Code.CONFLICT);
-    var next = offer(selected, resolved, profile, disclosure.save(selected, copy), null);
-    continuing.put(next.plan(), saved);
-    return next;
+    retention.begin(prior, candidate);
+    try {
+      var next = offer(selected, resolved, profile, disclosure.save(selected, copy), null);
+      retention.bind(prior, candidate, next.plan());
+      return next;
+    } finally {
+      retention.release(prior, candidate);
+    }
   }
 
   private void requireOrigin(ReadingRun selected, CopilotContinuation saved) {
@@ -912,6 +921,8 @@ public final class PlanShellExecution
     boolean workflow = rules.slots().size() > 1;
     boolean limited = limited(resolved.profile());
     if (limited) SourceDisclosure.require(predecessor == null && standing == null);
+    if (isCopilot(resolved.profile()) && copilot.isolated() && document.goal().equals("manual"))
+      retention.sample();
     var plan =
         new SqliteDelegationLedger.Plan(
             owner.runId(),
@@ -1759,7 +1770,8 @@ public final class PlanShellExecution
     if (limited(resolved.profile()) || sourcePlan)
       SourceDisclosure.require(
           extra != null && parentBudget == null && command == null && sourcePlan);
-    var resume = continuing.get(id);
+    var pendingResume = copilot != null && copilot.isolated() ? retention.waiting(id) : null;
+    var resume = pendingResume == null ? null : pendingResume.value();
     if (frozen.goal().startsWith("continue/") || resume != null) {
       if (resume == null
           || !isCopilot(resolved.profile())
@@ -1783,7 +1795,10 @@ public final class PlanShellExecution
     Runnable recheck =
         () -> {
           active.run();
-          if (resume != null) requireOrigin(owner, resume);
+          if (pendingResume != null) {
+            pendingResume.requireLive();
+            requireOrigin(owner, resume);
+          }
           if (!frozen.goal().startsWith("manual-retry-"))
             ledger.requireAdmission(scope, frozen.profile().billingScope());
           administration.requireExternal(resolved);
@@ -1845,6 +1860,7 @@ public final class PlanShellExecution
       if (!PlanDisclosure.PRINCIPAL.equals(receipt.approver()))
         throw new DelegationProblem(Code.APPROVAL_REQUIRED);
       if (receipt.deadline().isBefore(authorizedUntil)) authorizedUntil = receipt.deadline();
+      if (pendingResume != null) pendingResume.requireLive();
       if (extra != null) extra.beforeReservation();
       String reservation = activations.reserve(activation, slots, counters);
       ledger.approveProtected(
@@ -2002,7 +2018,7 @@ public final class PlanShellExecution
                         extra == null ? currentPolicy : extra::check,
                         extra,
                         capture,
-                        resume)
+                        pendingResume)
                     : nativeTurn
                         ? AppServerSnapshot.operation(
                             client,
@@ -2059,6 +2075,7 @@ public final class PlanShellExecution
           administration.startExternal(
               resolved, frozen.task(), parent == null ? owner : parent, bound, parentBudget);
     } catch (RuntimeException | Error refused) {
+      if (pendingResume != null) retention.release(id, pendingResume);
       if (extra != null) {
         responses.remove(id, extra);
         extra.close();
@@ -2086,14 +2103,28 @@ public final class PlanShellExecution
         command.adopt();
       }
       if (extra != null) extra.requireDelivery();
-      if (capture != null)
-        histories.putIfAbsent(
+      if (capture != null) {
+        boolean retained =
+            capture.complete()
+                && retention.keep(
+                    new CopilotContinuation(
+                        ledger.inspect(scope, id).orElseThrow(),
+                        ledger.copilotSession(scope, id),
+                        capture,
+                        new java.util.concurrent.atomic.AtomicBoolean()),
+                    authorizedUntil);
+        return Map.of(
+            "attempt",
             id,
-            new CopilotContinuation(
-                ledger.inspect(scope, id).orElseThrow(),
-                ledger.copilotSession(scope, id),
-                capture,
-                new java.util.concurrent.atomic.AtomicBoolean()));
+            "state",
+            result.status().name(),
+            "summary",
+            result.output(),
+            "continuationRetention",
+            retained ? "CANDIDATE" : "NOT_RETAINED",
+            "continuationLimit",
+            CopilotRetention.LIMIT);
+      }
       return Map.of("attempt", id, "state", result.status().name(), "summary", result.output());
     } catch (TimeoutException elapsed) {
       running.cancel().run();
@@ -2131,7 +2162,7 @@ public final class PlanShellExecution
               : Code.UNAVAILABLE,
           cause == null ? null : cause.reason());
     } finally {
-      if (resume != null) continuing.remove(id, resume);
+      if (pendingResume != null) retention.release(id, pendingResume);
       if (extra != null) {
         extra.close();
         responses.remove(id, extra);

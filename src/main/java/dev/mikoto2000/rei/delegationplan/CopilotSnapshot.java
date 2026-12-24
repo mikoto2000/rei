@@ -57,7 +57,8 @@ final class CopilotSnapshot {
       Runnable current,
       SourceDisclosure extra,
       CopilotHistory capture,
-      CopilotContinuation resume) {
+      CopilotRetention.Entry pending) {
+    var resume = pending == null ? null : pending.value();
     String instance = extra == null ? UUID.randomUUID().toString() : extra.instance;
     String session = resume == null ? UUID.randomUUID().toString() : resume.session();
     String clientTurn = UUID.randomUUID().toString();
@@ -126,6 +127,7 @@ final class CopilotSnapshot {
                           }
                           if (extra != null) extra.initial(stage);
                           ledger.requireLiveLease(lease, clock.instant());
+                          if (pending != null) pending.requireLive();
                           send.run();
                         }));
             if ("launch".equals(stage)) issue.run();

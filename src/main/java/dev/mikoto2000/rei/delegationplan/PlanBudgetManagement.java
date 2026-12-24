@@ -32,12 +32,15 @@ final class PlanBudgetManagement {
   private final SqliteDelegationLedger ledger;
   private final DelegationApprovalPort approvals;
   private final Clock clock;
+  private final CopilotRetention retention;
 
   PlanBudgetManagement(
       StorageDatabase db,
       SqliteDelegationLedger ledger,
       DelegationApprovalPort approvals,
-      Clock clock) {
+      Clock clock,
+      @org.jspecify.annotations.Nullable CopilotRetention retention) {
+    this.retention = retention;
     this.db = db;
     this.ledger = ledger;
     this.approvals = approvals;
@@ -66,6 +69,12 @@ final class PlanBudgetManagement {
           || request.unit() != null
           || request.limit() != null) throw new DelegationProblem(Code.INVALID_ARGUMENTS);
       var report = status(scope, target, nativeTurn);
+      if (retention != null
+          && planRef.startsWith("copilot-v1:")
+          && !planRef.startsWith("copilot-v1:proposal:")) {
+        report.put("continuationRetention", retention.state(target.id()));
+        report.put("continuationLimit", CopilotRetention.LIMIT);
+      }
       if (!host.isEmpty()) {
         report.put("host", host);
         report.put("unknownUsage", target.operations().isEmpty() ? 0 : 1);

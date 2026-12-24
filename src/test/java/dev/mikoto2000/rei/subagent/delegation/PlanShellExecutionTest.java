@@ -1849,6 +1849,13 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.continueCopilot(stranger, id, "more"))
               .isInstanceOf(RuntimeException.class);
+          java.util.function.Function<String, String> retention =
+              key ->
+                  JSON.valueToTree(
+                          fixedPlans.budget(stoppingOwner, "usage", key, null, null, null, null))
+                      .path("continuationRetention")
+                      .asString();
+          assertThat(retention.apply(id)).isEqualTo("CANDIDATE");
           if (appMode.endsWith("-unused-expired")) {
             clock.advance(Duration.ofMinutes(5));
             org.assertj.core.api.Assertions.assertThatThrownBy(
@@ -1862,6 +1869,8 @@ class PlanShellExecutionTest {
             return;
           }
           var next = fixedPlans.continueCopilot(stoppingOwner, id, "more");
+          assertThat(retention.apply(id)).isEqualTo("NOT_RETAINED");
+          assertThat(retention.apply(next.plan())).isEqualTo("BOUND");
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.continueCopilot(stoppingOwner, id, "dup"))
               .isInstanceOf(RuntimeException.class);
@@ -1871,7 +1880,7 @@ class PlanShellExecutionTest {
           assertThat(new CommandLine(approval).execute("approve", next.approval())).isZero();
           if (appMode.endsWith("-waiting-expired")) {
             clock.advance(Duration.ofMinutes(5));
-            fixedPlans.budget(stoppingOwner, "usage", id, null, null, null, null);
+            assertThat(retention.apply(next.plan())).isEqualTo("NOT_RETAINED");
             clock.advance(Duration.ofMinutes(-5));
             assertThat(shell.execute(send)).isNotZero();
             assertThat(shell.execute(send)).isNotZero();
@@ -1935,6 +1944,7 @@ class PlanShellExecutionTest {
             assertThat(second).isEmpty();
             return;
           }
+          assertThat(retention.apply(next.plan())).isEqualTo("NOT_RETAINED");
           assertThat(second).containsEntry("session", first.get("session"));
           for (var field : List.of("operation", "instance", "client_turn"))
             assertThat(second.get(field)).isNotNull().isNotEqualTo(first.get(field));
@@ -2440,6 +2450,11 @@ class PlanShellExecutionTest {
           var accounting = JSON.readTree(output.toString()).path("data");
           assertThat(accounting.path("unknownUsage").asInt()).isOne();
           assertThat(accounting.path("observedTokens").isNull()).isTrue();
+          if (appMode.equals("product-no-usage") || appMode.equals("product-success")) {
+            assertThat(accounting.path("continuationRetention").asString())
+                .isEqualTo("NOT_RETAINED");
+            assertThat(accounting.path("continuationLimit").asInt()).isEqualTo(64);
+          }
           if (journal.containsKey("observed_tokens"))
             assertThat(accounting.path("observedTokenSubtotal").asLong())
                 .isEqualTo(Long.parseLong(journal.get("observed_tokens")));

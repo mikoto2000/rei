@@ -89,9 +89,17 @@ public final class CopilotHistory {
     }
   }
 
+  public synchronized boolean complete() {
+    return !invalid
+        && observed.size() == TYPES.size()
+        && call != null
+        && !call.isBlank()
+        && usageId != null
+        && !usageId.isBlank();
+  }
+
   public synchronized String commitment() {
-    if (invalid || observed.size() != TYPES.size() || call == null || call.isBlank())
-      throw CopilotRuntime.unavailable();
+    if (!complete()) throw CopilotRuntime.unavailable();
     return CopilotAccounts.key(observed.toArray(String[]::new));
   }
 
