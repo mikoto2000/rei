@@ -97,11 +97,13 @@ Windows の予備 seed は 0 件 532,480 バイト、1,000 件 1,318,912 バイ�
 
 Windows の固定 NTFS、JDK 25、SQLite 3.54.1 で、Local の先行 12 セル、loopback Plan の MIXED 1 セル、
 および HOST の停止済み媒体確認と submission witness 欠損確認が完走した。
+Ubuntu 24.04 の WSL2 x64、ext4、JDK 25.0.5.1 でも 0 件の Local MIXED 1 セルが完走した。
+Windows と WSL2 の予備試験は JDK のパッチ版と初期化条件が異なるため、性能差の判断は条件をそろえた本計測に委ねる。
 Local の背景単独では 6 回の試験用発行が完了した。背景と Dot の併走では HOST が
 `DELIVERY_UNCONFIRMED` で停止し、保存済みの HOST は `UNKNOWN` だった。Scheduler の firing
 は `DISPATCHING`、受領票・採用・通知・再開・外部 Operation・debit は各 0。
 同じ試行のログに ParentBoot の installation 診断があり、最初の失敗理由は要切り分け。
 試行の初期化後に切り替えた製品設定は合成 installation 内だけに適用した。
 
-100k 件、WSL2、飽和点、5 秒定周期、HOST の過去履歴系列、S/C の片側差し替えと保護応答欠損を含む
+100k 件、WSL2 の全系列、飽和点、5 秒定周期、HOST の過去履歴系列、S/C の片側差し替えと保護応答欠損を含む
 全復元表は未実測。保全した試行の独立検査と実行枠の確定を経て、残セルと採否を判断する。
