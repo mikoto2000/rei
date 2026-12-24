@@ -299,7 +299,7 @@ public final class PlanShellExecution
           "readFile", selected.projectRoot().resolve(source.path()).toString(), selected);
     }
     permissions.recheckPlan(tool(resolved), profile.model(), selected);
-    requireOrigin(selected, saved);
+    requireOrigin(selected, candidate);
     var copy =
         new PlanDisclosure.Document(
             doc.root(),
@@ -313,7 +313,8 @@ public final class PlanShellExecution
             doc.expectedResult());
     retention.begin(prior, candidate);
     try {
-      var next = offer(selected, resolved, profile, disclosure.save(selected, copy), null);
+      var next =
+          offer(selected, resolved, profile, disclosure.save(selected, copy), null, candidate);
       retention.bind(prior, candidate, next.plan());
       return next;
     } finally {
@@ -321,18 +322,23 @@ public final class PlanShellExecution
     }
   }
 
-  private void requireOrigin(ReadingRun selected, CopilotContinuation saved) {
+  private void requireOrigin(ReadingRun selected, CopilotRetention.Entry entry) {
+    var saved = entry.value();
     var scope = PlanDisclosure.scope(selected);
     saved.verify(ledger, scope);
     String id = saved.original().id();
     var original = activations.get(scope, id);
     var plan = ledger.protectedPlan(scope, id);
-    if (!clock.instant().isBefore(plan.deadline()))
-      throw new DelegationProblem(Code.PROFILE_REVOKED);
-    approvals.requirePrepared(
-        SubAgentRunner.shellDelegationOwner(selected, original.run()),
-        approval(saved.original(), plan),
-        original.approval());
+    entry.restrict(plan.deadline());
+    try {
+      approvals.requirePrepared(
+          SubAgentRunner.shellDelegationOwner(selected, original.run()),
+          approval(saved.original(), plan),
+          original.approval());
+    } catch (IllegalStateException missing) {
+      entry.invalidate();
+      throw missing;
+    }
   }
 
   private static String parentSubject() {
@@ -908,6 +914,16 @@ public final class PlanShellExecution
       PlanDisclosure.Profile profile,
       PlanDisclosure.Frozen frozen,
       String predecessor) {
+    return offer(owner, resolved, profile, frozen, predecessor, null);
+  }
+
+  private Review offer(
+      ReadingRun owner,
+      DelegationAdministration.External resolved,
+      PlanDisclosure.Profile profile,
+      PlanDisclosure.Frozen frozen,
+      String predecessor,
+      CopilotRetention.Entry continuation) {
     String agent = resolved.agent();
     var ref = frozen.reference();
     var document = disclosure.restore(owner, ref);
@@ -921,8 +937,15 @@ public final class PlanShellExecution
     boolean workflow = rules.slots().size() > 1;
     boolean limited = limited(resolved.profile());
     if (limited) SourceDisclosure.require(predecessor == null && standing == null);
-    if (isCopilot(resolved.profile()) && copilot.isolated() && document.goal().equals("manual"))
-      retention.sample();
+    var created =
+        isCopilot(resolved.profile())
+                && copilot.isolated()
+                && (continuation != null || document.goal().equals("manual"))
+            ? retention.wallTime()
+            : clock.instant();
+    var expires = created.plusSeconds(300);
+    if (continuation != null)
+      expires = continuation.restrict(Instant.ofEpochMilli(expires.toEpochMilli()));
     var plan =
         new SqliteDelegationLedger.Plan(
             owner.runId(),
@@ -948,7 +971,7 @@ public final class PlanShellExecution
             profile.registration(),
             profile.billingScope(),
             profile.model(),
-            clock.instant().plusSeconds(300),
+            expires,
             workflow ? rules.slots() : List.of(payload));
     var command = dev.mikoto2000.rei.storage.ParentActivation.current();
     if (command != null
@@ -1795,10 +1818,7 @@ public final class PlanShellExecution
     Runnable recheck =
         () -> {
           active.run();
-          if (pendingResume != null) {
-            pendingResume.requireLive();
-            requireOrigin(owner, resume);
-          }
+          if (pendingResume != null) requireOrigin(owner, pendingResume);
           if (!frozen.goal().startsWith("manual-retry-"))
             ledger.requireAdmission(scope, frozen.profile().billingScope());
           administration.requireExternal(resolved);
@@ -1855,12 +1875,13 @@ public final class PlanShellExecution
       try {
         receipt = approvals.prepareFixed(owner, decision, activation.approval());
       } catch (IllegalStateException failure) {
+        if (pendingResume != null) pendingResume.requireLive();
         throw new DelegationProblem(Code.APPROVAL_REQUIRED);
       }
       if (!PlanDisclosure.PRINCIPAL.equals(receipt.approver()))
         throw new DelegationProblem(Code.APPROVAL_REQUIRED);
       if (receipt.deadline().isBefore(authorizedUntil)) authorizedUntil = receipt.deadline();
-      if (pendingResume != null) pendingResume.requireLive();
+      if (pendingResume != null) pendingResume.restrict(authorizedUntil);
       if (extra != null) extra.beforeReservation();
       String reservation = activations.reserve(activation, slots, counters);
       ledger.approveProtected(

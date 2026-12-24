@@ -280,6 +280,15 @@ final class CopilotSnapshot {
         lease,
         outcomes,
         clock,
-        fence);
+        fence) {
+      @Override
+      public dev.mikoto2000.rei.subagent.SubAgentResult execute(Runnable recheck) {
+        // Run inside the existing writer fence before claim as well as before adoption.
+        return super.execute(() -> {
+          recheck.run();
+          if (pending != null) pending.requireLive();
+        });
+      }
+    };
   }
 }

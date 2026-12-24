@@ -23,7 +23,7 @@ final class CopilotRetention {
 
   final class Entry {
     private final CopilotContinuation value;
-    private final Instant until;
+    private Instant until;
     private Phase phase = Phase.CANDIDATE;
 
     private Entry(CopilotContinuation value, Instant until) {
@@ -37,8 +37,24 @@ final class CopilotRetention {
 
     // An already borrowed reference must obey the same deadline after unlinking.
     void requireLive() {
-      if (!sample().isBefore(until))
-        throw new DelegationProblem(DelegationProblem.Code.PROFILE_REVOKED);
+      synchronized (CopilotRetention.this) {
+        if (!sample().isBefore(until))
+          throw new DelegationProblem(DelegationProblem.Code.PROFILE_REVOKED);
+      }
+    }
+
+    Instant restrict(Instant deadline) {
+      synchronized (CopilotRetention.this) {
+        if (deadline.isBefore(until)) until = deadline;
+        requireLive();
+        return until;
+      }
+    }
+
+    void invalidate() {
+      synchronized (CopilotRetention.this) {
+        until = Instant.MIN;
+      }
     }
   }
 
@@ -61,8 +77,9 @@ final class CopilotRetention {
   }
 
   /** Wall time may advance the effective clock but cannot return time already spent. */
-  synchronized Instant sample() {
-    var wall = clock.instant();
+  synchronized Instant wallTime() {
+    var actual = clock.instant();
+    var wall = actual;
     long next = ticker.getAsLong();
     if (observed != null) {
       var floor = observed.plusNanos(Math.max(0L, next - tick));
@@ -70,7 +87,12 @@ final class CopilotRetention {
     }
     tick = next;
     observed = wall;
-    return wall;
+    return actual;
+  }
+
+  private synchronized Instant sample() {
+    wallTime();
+    return observed;
   }
 
   private Instant sweep() {
