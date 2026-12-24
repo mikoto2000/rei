@@ -68,6 +68,19 @@ public final class CopilotDelegation implements CopilotDelegationCatalog {
         BooleanSupplier stopped);
   }
 
+  interface Isolated extends Launcher {
+    CopilotSource.Endpoint bind(CopilotRuntime runtime, CopilotSource.Request request);
+  }
+
+  public boolean isolated() {
+    return launcher instanceof Isolated;
+  }
+
+  CopilotSource.Endpoint endpoint(CopilotRuntime runtime, CopilotSource.Request request) {
+    if (!(launcher instanceof Isolated controlled)) throw unavailable();
+    return controlled.bind(runtime, request);
+  }
+
   private final CopilotSettings settings;
   private final Clock clock;
   private final Launcher launcher;

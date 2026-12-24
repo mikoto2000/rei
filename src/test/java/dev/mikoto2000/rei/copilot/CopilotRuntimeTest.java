@@ -62,6 +62,11 @@ class CopilotRuntimeTest {
 
   static CopilotRuntime peer(
       String mode, java.util.function.BooleanSupplier stopped, String token) {
+    return peer(mode, stopped, token, "-");
+  }
+
+  static CopilotRuntime peer(
+      String mode, java.util.function.BooleanSupplier stopped, String token, String archive) {
     boolean windows = System.getProperty("os.name").startsWith("Windows");
     var executable = Path.of(System.getProperty("java.home"), "bin", windows ? "java.exe" : "java");
     String cp =
@@ -82,7 +87,7 @@ class CopilotRuntimeTest {
             .collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator));
     return new CopilotRuntime(
         executable,
-        java.util.List.of("-cp", cp, CopilotRuntimePeer.class.getName(), mode),
+        java.util.List.of("-cp", cp, CopilotRuntimePeer.class.getName(), mode, archive),
         "1.0.125",
         token,
         java.time.Duration.ofSeconds(15),

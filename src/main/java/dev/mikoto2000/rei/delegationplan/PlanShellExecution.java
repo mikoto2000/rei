@@ -66,8 +66,10 @@ public final class PlanShellExecution
   void installSource(SourceDisclosure.Authority trusted) {
     SourceDisclosure.require(
         sourceHost == null
-            && runtime.orElseThrow() == trusted.launcher()
-            && "0.162.1".equals(trusted.launcher().version()));
+            && (trusted.launcher() == null
+                ? copilot != null && copilot.isolated() && !trusted.preapproved()
+                : runtime.orElseThrow() == trusted.launcher()
+                    && "0.162.1".equals(trusted.launcher().version())));
     administration.registerParentAuthority(trusted.authority());
     sourceHost = trusted;
   }
@@ -75,7 +77,10 @@ public final class PlanShellExecution
   private boolean limited(DelegationDefinitions.Profile yaml) {
     if (sourceHost == null || !sourceHost.profile().equals(yaml.id())) return false;
     SourceDisclosure.require(
-        "codex-app-server".equals(yaml.type()) && sourceHost.launcher() == runtime.orElseThrow());
+        sourceHost.launcher() == null
+            ? isCopilot(yaml) && copilot.isolated() && !sourceHost.preapproved()
+            : "codex-app-server".equals(yaml.type())
+                && sourceHost.launcher() == runtime.orElseThrow());
     return true;
   }
 
@@ -247,6 +252,80 @@ public final class PlanShellExecution
     return prepare(selected, agent, task, profileId, paths, expectedResult, false);
   }
 
+  private final Map<String, CopilotContinuation> histories =
+      new java.util.concurrent.ConcurrentHashMap<>();
+  private final Map<String, CopilotContinuation> continuing =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** Restricted host API. Only a new owner approval can send on the retained session. */
+  public Review continueCopilot(ReadingRun selected, String prior, String task) {
+    SubAgentRunner.requireShellDelegationOwner(selected);
+    var scope = PlanDisclosure.scope(selected);
+    var old = activations.get(scope, prior);
+    var saved = histories.get(prior);
+    if (copilot == null
+        || !copilot.isolated()
+        || saved == null
+        || task == null
+        || task.isBlank()
+        || task.length() > 1024
+        || dev.mikoto2000.rei.subagent.ExternalDelegationContentGuard.hasUnmaskedCredentials(task)
+        || dev.mikoto2000.rei.storage.ParentActivation.current() != null)
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    saved.verify(ledger, scope);
+    var plan = ledger.protectedPlan(scope, prior);
+    var doc =
+        disclosure.restore(
+            selected,
+            new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
+    var resolved = administration.external(old.agent(), old.profile());
+    var profile = binding(resolved, selected);
+    if (!doc.goal().equals("manual")
+        || !profile.equals(doc.profile())
+        || !isCopilot(resolved.profile())
+        || limited(resolved.profile())
+        || !resolved.policy().grants().isEmpty()
+        || !plan.payloadDigests().equals(rules(resolved, doc).slots()))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    for (var source : doc.sources()) {
+      if (!resolved.policy().permitsSource(source.path()))
+        throw new DelegationProblem(Code.PROFILE_DENIED);
+      permissions.authorizeSource(
+          "readFile", selected.projectRoot().resolve(source.path()).toString(), selected);
+    }
+    permissions.recheckPlan(tool(resolved), profile.model(), selected);
+    requireOrigin(selected, saved);
+    var copy =
+        new PlanDisclosure.Document(
+            doc.root(),
+            selected.runId(),
+            saved.goal(),
+            profile,
+            doc.agent(),
+            doc.instructions(),
+            task,
+            doc.sources(),
+            doc.expectedResult());
+    if (!histories.remove(prior, saved)) throw new DelegationProblem(Code.CONFLICT);
+    var next = offer(selected, resolved, profile, disclosure.save(selected, copy), null);
+    continuing.put(next.plan(), saved);
+    return next;
+  }
+
+  private void requireOrigin(ReadingRun selected, CopilotContinuation saved) {
+    var scope = PlanDisclosure.scope(selected);
+    saved.verify(ledger, scope);
+    String id = saved.original().id();
+    var original = activations.get(scope, id);
+    var plan = ledger.protectedPlan(scope, id);
+    if (!clock.instant().isBefore(plan.deadline()))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    approvals.requirePrepared(
+        SubAgentRunner.shellDelegationOwner(selected, original.run()),
+        approval(saved.original(), plan),
+        original.approval());
+  }
+
   private static String parentSubject() {
     var command = dev.mikoto2000.rei.storage.ParentActivation.current();
     return command == null ? "parent-run" : command.subject();
@@ -282,7 +361,10 @@ public final class PlanShellExecution
       List<String> paths,
       String expectedResult,
       String subject) {
-    boolean parent = !"manual".equals(subject) && !subject.startsWith("review/v1/");
+    boolean parent =
+        !"manual".equals(subject)
+            && !subject.startsWith("review/v1/")
+            && !subject.startsWith("proposal/v1/");
     String agent = resolved.agent();
     if (parent
         && (!resolved.snapshot().agents().get(agent).autoSelect()
@@ -766,6 +848,9 @@ public final class PlanShellExecution
         disclosure.restore(
             owner, new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
     var resolved = administration.external(old.agent(), old.profile());
+    if (document.goal().startsWith("continue/")) throw new DelegationProblem(Code.PROFILE_DENIED);
+    if (document.goal().startsWith("proposal/v1/"))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
     if (resolved.policy().strictConcurrency())
       throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     var profile = binding(resolved, owner);
@@ -836,7 +921,11 @@ public final class PlanShellExecution
                         : cli(resolved.profile())
                             ? "cli-v1:"
                             : isCopilot(resolved.profile())
-                                ? "copilot-v1:"
+                                ? (limited
+                                    ? "copilot-v1:source:"
+                                    : document.goal().startsWith("proposal/v1/")
+                                        ? "copilot-v1:proposal:"
+                                        : "copilot-v1:")
                                 : limited ? "app-v1:source:" : "app-v1:")
                     + ref.id()
                 : document.goal().startsWith("review/v1/")
@@ -852,7 +941,9 @@ public final class PlanShellExecution
             workflow ? rules.slots() : List.of(payload));
     var command = dev.mikoto2000.rei.storage.ParentActivation.current();
     if (command != null
-        && (standing == null || nativeTurn || !command.child().equals(owner.runId())))
+        && (standing == null
+            || nativeTurn && !isCopilot(resolved.profile())
+            || !command.child().equals(owner.runId())))
       throw new DelegationProblem(Code.PROFILE_DENIED);
     var saved =
         command != null
@@ -899,6 +990,16 @@ public final class PlanShellExecution
     if (nativeTurn)
       summary +=
           " | Host limit " + configuredTimeout(resolved) + "; plan expires " + plan.deadline();
+    if (document.goal().startsWith("proposal/v1/"))
+      summary +=
+          " | Copilot single replacement proposal for note.txt. Disclose fixed specification, baseline text and reference. No editing or Git. "
+              + document.goal();
+    if (document.goal().startsWith("continue/"))
+      summary +=
+          " | Resume with prior conversation and one NEW turn: "
+              + document.goal()
+              + " | "
+              + document.task();
     if (predecessor != null)
       summary +=
           " | INDEPENDENT NEW EXECUTION: previous attempt "
@@ -952,7 +1053,11 @@ public final class PlanShellExecution
       if (callCeiling.getAsInt() > 0
           || resolved.policy().strictCalls()
           || resolved.policy().strictConcurrency()
-          || !resolved.policy().grants().isEmpty())
+          || !resolved.policy().grants().isEmpty()
+              && !(isCopilot(resolved.profile())
+                  && copilot.isolated()
+                  && "parent-run".equals(doc.goal())
+                  && !limited(resolved.profile())))
         throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
       if (claude(resolved.profile())) {
         String digest =
@@ -979,8 +1084,11 @@ public final class PlanShellExecution
       }
       if (isCopilot(resolved.profile())) {
         String digest =
-            CopilotSnapshot.digest(
-                doc, copilotBinding(resolved.profile()), execution.maxInputBytes());
+            limited(resolved.profile())
+                ? SourceDisclosure.copilotCommitment(
+                    sourceHost, doc, copilotBinding(resolved.profile()), execution.maxInputBytes())
+                : CopilotSnapshot.digest(
+                    doc, copilotBinding(resolved.profile()), execution.maxInputBytes());
         return new PlanReviewWorkflow.Rules(
             List.of(doc),
             List.of(digest),
@@ -1252,6 +1360,11 @@ public final class PlanShellExecution
     if (!target.profile().account().equals(input.account())
         || !target.profile().model().equals(input.model()))
       throw new DelegationProblem(Code.PROFILE_DENIED);
+    if (isCopilot(target.profile())) {
+      if (command == null || copilot == null || !copilot.isolated() || limited(target.profile()))
+        throw new DelegationProblem(Code.PROFILE_DENIED);
+      command.requireCopilot(input);
+    }
     var selected = command == null ? parent : SubAgentRunner.standingChild(parent, command.child());
     var review =
         prepare(
@@ -1281,6 +1394,148 @@ public final class PlanShellExecution
     if (!boot.manages(database) || !boot.uses(source) || !approvals.usesReviewSource(source))
       throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
     administration.registerParentAuthority(boot);
+  }
+
+  public record ProposalIdentity(
+      String agent,
+      String profile,
+      String role,
+      String model,
+      String registration,
+      String scope,
+      String revision,
+      String runtime,
+      String route) {}
+
+  public ProposalIdentity proposalIdentity(ReadingRun owner, String agent, String profile) {
+    var resolved = administration.external(agent, profile);
+    if (copilot == null
+        || !copilot.isolated()
+        || !isCopilot(resolved.profile())
+        || limited(resolved.profile())
+        || !resolved.policy().grants().isEmpty()
+        || !resolved.profile().id().equals(profile)
+        || !resolved.role().definition().requestedTools().isEmpty())
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var fixed = binding(resolved, owner);
+    var install = copilotBinding(resolved.profile());
+    return new ProposalIdentity(
+        agent,
+        profile,
+        resolved.role().definition().id(),
+        fixed.model(),
+        fixed.registration(),
+        fixed.billingScope(),
+        fixed.revision(),
+        install.identity(),
+        install.billingRoute());
+  }
+
+  public ReviewTicket planProposal(
+      ReadingRun selected,
+      ProposalIdentity identity,
+      String slot,
+      String input,
+      String path,
+      String baseline) {
+    SubAgentRunner.requireShellDelegationOwner(selected);
+    if (!identity.equals(proposalIdentity(selected, identity.agent(), identity.profile()))
+        || !slot.matches("[0-9a-f]{64}")
+        || dev.mikoto2000.rei.storage.ParentActivation.current() != null
+        || dev.mikoto2000.rei.subagent.ExternalDelegationContentGuard.hasUnmaskedCredentials(input))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    var owner =
+        SubAgentRunner.shellDelegationOwner(
+            selected, dev.mikoto2000.rei.storage.ParentActivation.proposalChild(slot));
+    var resolved = administration.external(identity.agent(), identity.profile());
+    var profile = binding(resolved, owner);
+    var frozen =
+        freeze(owner, resolved, profile, input, List.of(path), null, "proposal/v1/" + slot);
+    var doc = disclosure.restore(owner, frozen.reference());
+    if (doc.sources().size() != 1
+        || doc.sources().getFirst().redacted()
+        || !doc.sources().getFirst().sha256().equals(baseline)
+        || !doc.task().equals(input)) throw new DelegationProblem(Code.CONFLICT);
+    var review = offer(owner, resolved, profile, frozen, null);
+    return new ReviewTicket(
+        review,
+        frozen.reference().encoded(),
+        ledger.inspect(PlanDisclosure.scope(owner), review.plan()).orElseThrow().digest(),
+        identity.role(),
+        profile.account());
+  }
+
+  public ParentCommands.Call proposalCall(
+      ReviewTicket ticket, ProposalIdentity identity, String input) {
+    try {
+      return new ParentCommands.Call(
+          "implementation",
+          "delegateTask",
+          dev.mikoto2000.rei.storage.StorageDatabase.JSON.writeValueAsString(
+              Map.of(
+                  "backendId",
+                  "copilot",
+                  "agent",
+                  identity.agent(),
+                  "task",
+                  input,
+                  "modelId",
+                  identity.model(),
+                  "accountRef",
+                  ticket.account(),
+                  "sourceRefs",
+                  List.of(ticket.snapshot()),
+                  "expectedOutput",
+                  ticket.digest())));
+    } catch (java.io.IOException failure) {
+      throw new DelegationProblem(Code.CONFLICT);
+    }
+  }
+
+  public String submitProposal(
+      ReadingRun owner,
+      String slot,
+      ReviewTicket ticket,
+      ProposalIdentity identity,
+      String input,
+      Runnable current,
+      java.util.function.Consumer<String> validate) {
+    var command = dev.mikoto2000.rei.storage.ParentActivation.current();
+    if (command == null
+        || !identity.equals(proposalIdentity(owner, identity.agent(), identity.profile())))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    command.requireProposal(slot, proposalCall(ticket, identity, input));
+    var scope = PlanDisclosure.scope(owner);
+    var id = ticket.plan().plan();
+    var plan = ledger.protectedPlan(scope, id);
+    var saved = activations.get(scope, id);
+    var ref = ProtectedDelegationSnapshots.Ref.parse(ticket.snapshot());
+    var document = disclosure.restore(owner, ref);
+    if (!saved.agent().equals(identity.agent())
+        || !saved.profile().equals(identity.profile())
+        || !saved.approval().equals(ticket.plan().approval())
+        || !plan.snapshotDigest().equals(ref.sha256())
+        || !plan.snapshotRef().equals(ref.id())
+        || !plan.payloadDigests().equals(List.of(ticket.plan().payloadDigest()))
+        || !document.task().equals(input)
+        || !("proposal/v1/" + slot).equals(document.goal()))
+      throw new DelegationProblem(Code.CONFLICT);
+    current.run();
+    ledger
+        .forParent(command)
+        .bindProposal(scope, id, saved.agent(), saved.profile(), ticket.digest());
+    var body = new java.util.concurrent.atomic.AtomicReference<String>();
+    execute(
+        owner,
+        id,
+        null,
+        current,
+        null,
+        text -> {
+          validate.accept(text);
+          body.set(text);
+        });
+    return java.util.Objects.requireNonNull(body.get());
   }
 
   public ReviewTicket planReview(
@@ -1460,7 +1715,21 @@ public final class PlanShellExecution
         disclosure.restore(
             owner, new ProtectedDelegationSnapshots.Ref(plan.snapshotRef(), plan.snapshotDigest()));
     boolean business = validateReview != null;
-    if (business != frozen.goal().startsWith("review/v1/")
+    boolean proposal = plan.planRef().startsWith("copilot-v1:proposal:");
+    if (proposal || frozen.goal().startsWith("proposal/v1/")) {
+      if (!proposal
+          || !business
+          || !frozen.goal().startsWith("proposal/v1/")
+          || !isCopilot(resolved.profile())
+          || !copilot.isolated()
+          || limited(resolved.profile())
+          || command == null
+          || !"implementation".equals(command.subject())
+          || !command.child().equals(owner.runId())
+          || parentBudget != null
+          || !resolved.policy().grants().isEmpty())
+        throw new DelegationProblem(Code.PROFILE_DENIED);
+    } else if (business != frozen.goal().startsWith("review/v1/")
         || business != plan.planRef().startsWith("fixed-review:")
         || business && (command == null || !command.subject().equals(frozen.goal())))
       throw new DelegationProblem(Code.PROFILE_DENIED);
@@ -1484,17 +1753,37 @@ public final class PlanShellExecution
     var expectedSlots = workflow || nativeTurn ? rules.slots() : List.of(request.payloadDigest());
     if (!plan.payloadDigests().equals(expectedSlots)) throw new DelegationProblem(Code.CONFLICT);
     var extra = limited(resolved.profile()) ? responses.get(id) : null;
-    if (limited(resolved.profile()) || plan.planRef().startsWith("app-v1:source:"))
+    boolean sourcePlan =
+        plan.planRef().startsWith("app-v1:source:")
+            || plan.planRef().startsWith("copilot-v1:source:");
+    if (limited(resolved.profile()) || sourcePlan)
       SourceDisclosure.require(
-          extra != null
-              && parentBudget == null
-              && command == null
-              && plan.planRef().startsWith("app-v1:source:"));
+          extra != null && parentBudget == null && command == null && sourcePlan);
+    var resume = continuing.get(id);
+    if (frozen.goal().startsWith("continue/") || resume != null) {
+      if (resume == null
+          || !isCopilot(resolved.profile())
+          || !copilot.isolated()
+          || !resume.goal().equals(frozen.goal())
+          || command != null
+          || extra != null
+          || parentBudget != null) throw new DelegationProblem(Code.PROFILE_DENIED);
+    }
+    var capture =
+        isCopilot(resolved.profile())
+                && copilot.isolated()
+                && extra == null
+                && command == null
+                && frozen.goal().equals("manual")
+                && resolved.policy().grants().isEmpty()
+            ? new dev.mikoto2000.rei.copilot.CopilotHistory()
+            : null;
     int slots = extra == null ? expectedSlots.size() : 2;
     var decision = approval(attempt, plan);
     Runnable recheck =
         () -> {
           active.run();
+          if (resume != null) requireOrigin(owner, resume);
           if (!frozen.goal().startsWith("manual-retry-"))
             ledger.requireAdmission(scope, frozen.profile().billingScope());
           administration.requireExternal(resolved);
@@ -1520,9 +1809,22 @@ public final class PlanShellExecution
         activation.approval().equals("standing-" + id)
             ? grants.matching(owner, resolved, frozen.profile(), frozen)
             : null;
+    if (isCopilot(resolved.profile())
+        && (parentBudget != null || standing != null)
+        && (command == null
+            || !command.subject().equals("parent-run")
+            || !copilot.isolated()
+            || !frozen.goal().equals("parent-run")))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
     if (parentBudget != null && standing == null) throw new DelegationProblem(Code.PROFILE_DENIED);
+    var parentSession = new java.util.concurrent.atomic.AtomicReference<Map<String, String>>();
     if (command != null)
       command.requireProjection(() -> {
+        if (isCopilot(resolved.profile()))
+          ledger.requireCopilotIssue(scope, id, ledger.copilotSession(scope, id).get("operation"));
+        if (isCopilot(resolved.profile())
+            && !ledger.copilotSession(scope, id).equals(parentSession.get()))
+          throw new DelegationProblem(Code.CONFLICT);
         recheck.run();
         if (business) approvals.requirePrepared(owner, decision, activation.approval());
         else grants.withFence(standing, () -> {});
@@ -1554,6 +1856,8 @@ public final class PlanShellExecution
           receipt.deadline(),
           clock.instant());
     } else {
+      if (nativeTurn && standing.grant().expires().isBefore(authorizedUntil))
+        authorizedUntil = standing.grant().expires();
       approvals.prepareFixed(standing.approver(), standing.binding(), standing.decision());
       var reservation = activations.reserve(activation, slots, counters);
       ledger.prepareGranted(
@@ -1595,7 +1899,17 @@ public final class PlanShellExecution
                         ledger.requireLiveLease(lease, clock.instant());
                         start.run();
                       };
-                  if (standing == null)
+                  if (resume != null) {
+                    var original = activations.get(scope, resume.original().id());
+                    approvals.withPreparedFence(
+                        SubAgentRunner.shellDelegationOwner(owner, original.run()),
+                        approval(
+                            resume.original(), ledger.protectedPlan(scope, resume.original().id())),
+                        original.approval(),
+                        () ->
+                            approvals.withPreparedFence(
+                                owner, decision, activation.approval(), current));
+                  } else if (standing == null)
                     approvals.withPreparedFence(owner, decision, activation.approval(), current);
                   else grants.withFence(standing, current);
                 });
@@ -1605,7 +1919,8 @@ public final class PlanShellExecution
     Runnable currentPolicy =
         () -> {
           recheck.run();
-          approvals.requirePrepared(owner, decision, activation.approval());
+          if (standing == null) approvals.requirePrepared(owner, decision, activation.approval());
+          else grants.withFence(standing, () -> {});
         };
     if (extra != null) {
       boolean ready = false;
@@ -1675,7 +1990,7 @@ public final class PlanShellExecution
                         copilot,
                         copilotBinding(resolved.profile()),
                         database,
-                        ledger,
+                        extra == null ? ledger : extra.ledger(),
                         lease,
                         frozen,
                         expectedSlots.getFirst(),
@@ -1683,8 +1998,11 @@ public final class PlanShellExecution
                         clock,
                         remaining,
                         execution.maxOutputBytes(),
-                        fence,
-                        currentPolicy)
+                        extra == null ? fence : extra::gated,
+                        extra == null ? currentPolicy : extra::check,
+                        extra,
+                        capture,
+                        resume)
                     : nativeTurn
                         ? AppServerSnapshot.operation(
                             client,
@@ -1757,9 +2075,25 @@ public final class PlanShellExecution
               : pending.get();
       if (command != null) {
         recheck.run();
+        if (isCopilot(resolved.profile())) {
+          var proof = ledger.copilotSession(scope, id);
+          if (proof.containsKey("observationAfterClose")
+              || !proof.containsKey("idle_event")
+              || !"RECEIVED".equals(proof.get("stage"))) throw new DelegationProblem(Code.CONFLICT);
+          ledger.requireCopilotIssue(scope, id, proof.get("operation"));
+          parentSession.set(proof);
+        }
         command.adopt();
       }
       if (extra != null) extra.requireDelivery();
+      if (capture != null)
+        histories.putIfAbsent(
+            id,
+            new CopilotContinuation(
+                ledger.inspect(scope, id).orElseThrow(),
+                ledger.copilotSession(scope, id),
+                capture,
+                new java.util.concurrent.atomic.AtomicBoolean()));
       return Map.of("attempt", id, "state", result.status().name(), "summary", result.output());
     } catch (TimeoutException elapsed) {
       running.cancel().run();
@@ -1797,6 +2131,7 @@ public final class PlanShellExecution
               : Code.UNAVAILABLE,
           cause == null ? null : cause.reason());
     } finally {
+      if (resume != null) continuing.remove(id, resume);
       if (extra != null) {
         extra.close();
         responses.remove(id, extra);

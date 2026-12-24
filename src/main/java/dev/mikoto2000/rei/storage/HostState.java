@@ -22,6 +22,14 @@ final class HostState {
 
   private record Tail(String root, int count, String proof, String image) {}
 
+  private static boolean copilot(Connection c, String id) throws SQLException {
+    return GrantBook.count(
+            c,
+            "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'copilot-v1:source:%'",
+            id)
+        == 1;
+  }
+
   private static String projection(Connection c, String id) throws SQLException {
     var fields = new ArrayList<String>();
     try (var header =
@@ -30,10 +38,15 @@ final class HostState {
                 "SELECT a.*,s.*,p.*,x.*,r.root,r.parent,r.owner,r.authority,r.boot,h.binding,h.payer,d.decision,d.kind,d.target,v.installation,v.registration,v.billing_route FROM delegation_attempts a JOIN delegation_decisions d ON d.decision=a.approval AND d.target=a.id AND d.kind='ATTEMPT' JOIN delegation_verified_plan_routes v ON v.scope=a.exposure_scope JOIN delegation_shell_activations s ON s.attempt=a.id JOIN delegation_preparations p ON p.attempt_id=a.id JOIN delegation_protected_attempts x ON x.attempt_id=a.id JOIN delegation_host_calls h ON h.attempt=a.id JOIN delegation_parent_roots r ON r.root=h.root WHERE a.id=?",
                 id);
         var ops =
-            statement(
-                c,
-                "SELECT o.*,t.* FROM delegation_operations o LEFT JOIN delegation_app_sessions t ON t.operation=o.id WHERE o.attempt_id=? ORDER BY o.ordinal",
-                id)) {
+            copilot(c, id)
+                ? statement(
+                    c,
+                    "SELECT o.*,t.* FROM delegation_operations o LEFT JOIN delegation_copilot_sessions t ON t.operation=o.id WHERE o.attempt_id=? ORDER BY o.ordinal",
+                    id)
+                : statement(
+                    c,
+                    "SELECT o.*,t.* FROM delegation_operations o LEFT JOIN delegation_app_sessions t ON t.operation=o.id WHERE o.attempt_id=? ORDER BY o.ordinal",
+                    id)) {
       for (var q : List.of(header, ops)) {
         try (var rows = q.executeQuery()) {
           int columns = rows.getMetaData().getColumnCount();
@@ -77,10 +90,15 @@ final class HostState {
 
   private static String detail(Connection c, String id, String image) throws SQLException {
     String value =
-        GrantBook.text(
-            c,
-            "SELECT s.observed_tokens FROM delegation_app_sessions s JOIN delegation_operations o ON s.operation=o.id WHERE o.attempt_id=?",
-            id);
+        copilot(c, id)
+            ? GrantBook.text(
+                c,
+                "SELECT s.observed_tokens FROM delegation_copilot_sessions s JOIN delegation_operations o ON s.operation=o.id WHERE o.attempt_id=?",
+                id)
+            : GrantBook.text(
+                c,
+                "SELECT s.observed_tokens FROM delegation_app_sessions s JOIN delegation_operations o ON s.operation=o.id WHERE o.attempt_id=?",
+                id);
     return image
         + "."
         + (value == null ? "unknown" : value)
@@ -106,7 +124,7 @@ final class HostState {
     String scope = owner(c, id);
     String previous = "";
     int operations = 0;
-    int tokens = -1;
+    long tokens = -1;
     for (int n = 1; ; n++) {
       String line = boot.sourceState(root, n);
       if (line == null) {
@@ -125,8 +143,8 @@ final class HostState {
       previous = digest(List.of("host-state/v1", scope, id, root, n, previous, line.substring(65)));
       require(previous.equals(parts[0]));
       operations = Math.max(operations, Integer.parseInt(parts[3]));
-      if (!parts[2].equals("unknown")) tokens = Math.max(tokens, Integer.parseInt(parts[2]));
-      if (tokens >= 0) state.put("preservedTokens", Integer.toString(tokens));
+      if (!parts[2].equals("unknown")) tokens = Math.max(tokens, Long.parseLong(parts[2]));
+      if (tokens >= 0) state.put("preservedTokens", Long.toString(tokens));
     }
   }
 
@@ -173,7 +191,7 @@ final class HostState {
   }
 
   /** The original connection may still be interrupted and report usage after a fence. */
-  record Observation(Integer tokens) {}
+  record Observation(Long tokens) {}
 
   static <T> StorageDatabase.Work<T> transition(
       StorageDatabase db,
@@ -209,7 +227,7 @@ final class HostState {
         T observed = change.run(c);
         if (notice.tokens() != null) {
           var parts = prefix.image().split("[.]");
-          if ("unknown".equals(parts[1]) || notice.tokens() > Integer.parseInt(parts[1]))
+          if ("unknown".equals(parts[1]) || notice.tokens() > Long.parseLong(parts[1]))
             commit(boot, c, id, prefix, "observed." + notice.tokens() + "." + parts[2]);
         }
         return observed;

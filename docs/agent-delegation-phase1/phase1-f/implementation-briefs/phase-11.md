@@ -1,5 +1,7 @@
 # Phase 11 実装依頼書 — リリース判定と運用引継ぎ
 
+[Phase 10 最終評価](../../implementation-progress/phase-10-final-assessment.md)と[能力別の検証・停止条件と関連 Issue](../../implementation-progress/phase-10-to-11.md)を引き継ぐ。実 Runtime の本人性・課金、追加開示の配送と効果別終端、再接続・回収、OS 強制隔離、媒体復元、混在負荷・長期保存を配備ごとに判定する。Native 実体の適合と JVM 限定提供の選択も記録する。未確認の経路を閉じた状態での判定を許容する。
+
 [Phase 9 の引き継ぎ](../../implementation-progress/phase-09-to-10.md)と[配備上の残件](../../implementation-progress/phase-09-final-issues.md)を優先する。旧経路の製品上の撤去と実際の設置の切替を分ける。旧受付の再開は切り戻し手段から除外し、最新の消費、停止、独立証跡と元 owner の照合を維持する。実データ初期化と保全媒体の処分には個別承認を要する。
 
 れいのエージェント委譲基盤で、Phase 11 の範囲を実装してください。依頼開始時に Git を fetch し、承認済みの前段成果を基準にした専用ブランチ・Worktree を用意してください。起点 SHA と対象入口を記録してください。

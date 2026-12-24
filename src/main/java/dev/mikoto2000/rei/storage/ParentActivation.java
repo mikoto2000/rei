@@ -252,7 +252,7 @@ public final class ParentActivation implements ParentCommands.Dag {
               && args.get("task") instanceof String t
               && !t.isBlank());
       var required =
-          "chatgpt-plan".equals(args.get("backendId"))
+          java.util.Set.of("chatgpt-plan", "copilot").contains(args.get("backendId"))
               ? java.util.Set.of(
                   "agent",
                   "task",
@@ -265,7 +265,8 @@ public final class ParentActivation implements ParentCommands.Dag {
       require(
           required.equals(args.keySet())
               && ("rei-local".equals(args.get("backendId"))
-                  || "chatgpt-plan".equals(args.get("backendId"))));
+                  || "chatgpt-plan".equals(args.get("backendId"))
+                  || "copilot".equals(args.get("backendId"))));
       for (var field : required) {
         Object value = args.get(field);
         if (field.equals("sourceRefs"))
@@ -274,6 +275,11 @@ public final class ParentActivation implements ParentCommands.Dag {
                   && !refs.isEmpty()
                   && refs.stream().allMatch(v -> v instanceof String s && !s.isBlank()));
         else require(value instanceof String s && !s.isBlank());
+      }
+      if ("copilot".equals(args.get("backendId"))) {
+        var ordered = new java.util.TreeMap<String, Object>();
+        for (String field : required) ordered.put(field, args.get(field));
+        return ordered;
       }
       return args;
     } catch (java.io.IOException e) {
@@ -308,6 +314,19 @@ public final class ParentActivation implements ParentCommands.Dag {
     if (review()) return "review";
     if (single()) return ParentAdmissionProof.path(key);
     return batch() ? "dag" : source == null ? "parent" : "goal";
+  }
+
+  private String proposalChild;
+
+  public static String proposalChild(String task) {
+    return UUID.nameUUIDFromBytes(("copilot-proposal/v1/" + task).getBytes(StandardCharsets.UTF_8))
+        .toString();
+  }
+
+  public void registerProposal(Call call) {
+    require(ParentAdmissionProof.implementation(key) && step == 0 && proposalChild == null);
+    proposalChild = proposalChild(key.task());
+    registerNodes(List.of(call));
   }
 
   public void registerNodes(List<Call> calls) {
@@ -563,7 +582,9 @@ public final class ParentActivation implements ParentCommands.Dag {
     }
 
     private final String child =
-        review() ? reviewChild(key.parent()) : UUID.randomUUID().toString();
+        review()
+            ? reviewChild(key.parent())
+            : proposalChild != null ? proposalChild : UUID.randomUUID().toString();
     private final Slot slot;
     private String budgetAttempt;
     private String budgetPlan;
@@ -604,6 +625,37 @@ public final class ParentActivation implements ParentCommands.Dag {
     public String subject() {
       if (review()) return key.authority();
       return batch() ? path() : source == null ? "parent-run" : "goal";
+    }
+
+    public void requireCopilot(dev.mikoto2000.rei.toolcontract.StandingPlanDispatch.Input input) {
+      require(current() == this && subject().equals("parent-run"));
+      var bound =
+          new java.util.TreeMap<>(
+              java.util.Map.of(
+                  "backendId",
+                  "copilot",
+                  "agent",
+                  input.agent(),
+                  "task",
+                  input.task(),
+                  "modelId",
+                  input.model(),
+                  "accountRef",
+                  input.account(),
+                  "sourceRefs",
+                  input.sources(),
+                  "expectedOutput",
+                  input.expected()));
+      require(slot.input().equals(digest(List.of(key, "delegateTask/v1", bound))));
+    }
+
+    public void requireProposal(String task, Call call) {
+      require(
+          current() == this
+              && ParentAdmissionProof.implementation(key)
+              && child.equals(proposalChild)
+              && task.equals(key.task())
+              && slot.input().equals(digest(List.of(key, "delegateTask/v1", input(call)))));
     }
 
     public String rootId() {

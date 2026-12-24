@@ -77,6 +77,8 @@ final class PlanBudgetManagement {
                 .appSession(scope, target.id())
                 .map(SqliteDelegationLedger.AppSession::observedTokens)
                 .orElse(null));
+        var subtotal = ledger.copilotSession(scope, target.id()).get("observed_tokens");
+        if (subtotal != null) report.put("observedTokenSubtotal", Long.valueOf(subtotal));
         if (!"MATCHED".equals(host.get("evidence"))) {
           int bound =
               Math.max(
@@ -89,7 +91,7 @@ final class PlanBudgetManagement {
           report.put(
               "observedTokenSubtotal",
               host.containsKey("preservedTokens")
-                  ? Integer.valueOf(host.get("preservedTokens"))
+                  ? Long.valueOf(host.get("preservedTokens"))
                   : null);
         }
       }

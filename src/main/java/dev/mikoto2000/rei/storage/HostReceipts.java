@@ -19,7 +19,7 @@ final class HostReceipts {
   static boolean source(Connection c, String attempt) throws SQLException {
     return GrantBook.count(
             c,
-            "SELECT count(*) FROM delegation_attempts a WHERE a.id=? AND (EXISTS(SELECT 1 FROM delegation_host_calls h WHERE h.attempt=a.id) OR a.plan_ref LIKE 'app-v1:source:%' OR EXISTS(SELECT 1 FROM delegation_host_limits l WHERE l.scope=a.exposure_scope) OR EXISTS(SELECT 1 FROM delegation_parent_roots r WHERE r.parent=a.admission AND r.authority LIKE 'source/v1/%'))",
+            "SELECT count(*) FROM delegation_attempts a WHERE a.id=? AND (EXISTS(SELECT 1 FROM delegation_host_calls h WHERE h.attempt=a.id) OR (a.plan_ref LIKE 'app-v1:source:%' OR a.plan_ref LIKE 'copilot-v1:source:%') OR EXISTS(SELECT 1 FROM delegation_host_limits l WHERE l.scope=a.exposure_scope) OR EXISTS(SELECT 1 FROM delegation_parent_roots r WHERE r.parent=a.admission AND r.authority LIKE 'source/v1/%'))",
             attempt)
         > 0;
   }

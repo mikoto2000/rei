@@ -80,6 +80,69 @@ public final class CopilotFixture {
     return new CopilotDelegation(
         config,
         clock,
-        (ignored, credential, time, stop) -> CopilotRuntimeTest.peer(mode, stop, credential));
+        new CopilotDelegation.Isolated() {
+          public CopilotRuntime open(
+              CopilotInstallation ignored,
+              String credential,
+              java.time.Duration time,
+              java.util.function.BooleanSupplier stop) {
+            var path =
+                mode.equals("product-implementation-launch-loss")
+                    ? root.resolve("credentials/delegation-witnesses")
+                        .resolve(
+                            "copilot-" + CopilotAccounts.key("github.com", account.billingOwner()))
+                    : root.resolve("peer-history");
+            return CopilotRuntimeTest.peer(mode, stop, credential, path.toString());
+          }
+
+          public CopilotSource.Endpoint bind(
+              CopilotRuntime runtime, CopilotSource.Request request) {
+            return new CopilotSource.Endpoint() {
+              private final Path pending = runtime.home().resolve("pending");
+
+              private String read(String name) {
+                try {
+                  return Files.readString(runtime.home().resolve(name));
+                } catch (java.io.IOException missing) {
+                  throw CopilotRuntime.unavailable();
+                }
+              }
+
+              public void current() {
+                if (!read("pending")
+                    .equals(
+                        String.join(
+                            "/",
+                            request.session(),
+                            request.turn(),
+                            request.call(),
+                            request.request(),
+                            request.event()))) throw CopilotRuntime.unavailable();
+              }
+
+              private String expected;
+
+              public synchronized void submit(String frame, Runnable release) {
+                current();
+                if (expected != null) throw CopilotRuntime.unavailable();
+                expected = frame;
+                if (mode.endsWith("generation-lost")) throw CopilotRuntime.unavailable();
+                release.run();
+              }
+
+              public CopilotSource.Effects effects() {
+                try {
+                  if (Files.exists(pending)
+                      || !json.readTree(expected).equals(json.readTree(read("applied"))))
+                    throw CopilotRuntime.unavailable();
+                  var ids = read("effects").split("/");
+                  return new CopilotSource.Effects(ids[0], ids[1].equals("-") ? null : ids[1]);
+                } catch (java.io.IOException bad) {
+                  throw CopilotRuntime.unavailable();
+                }
+              }
+            };
+          }
+        });
   }
 }

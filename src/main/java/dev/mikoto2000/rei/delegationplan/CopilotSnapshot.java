@@ -1,6 +1,7 @@
 package dev.mikoto2000.rei.delegationplan;
 
 import dev.mikoto2000.rei.copilot.CopilotDelegation;
+import dev.mikoto2000.rei.copilot.CopilotHistory;
 import dev.mikoto2000.rei.copilot.CopilotTurn;
 import dev.mikoto2000.rei.storage.ProtectedDelegationSnapshots;
 import dev.mikoto2000.rei.storage.SqliteDelegationLedger;
@@ -22,7 +23,9 @@ final class CopilotSnapshot {
           StorageDatabase.JSON.writeValueAsBytes(
               List.of(
                   "copilot-v1",
-                  "empty/stdio/no-tools/one-message",
+                  doc.goal().startsWith("continue/")
+                      ? doc.goal()
+                      : "empty/stdio/no-tools/one-message",
                   binding,
                   doc.profile(),
                   doc.root(),
@@ -51,9 +54,12 @@ final class CopilotSnapshot {
       Supplier<Duration> remaining,
       int receiveLimit,
       Consumer<Runnable> fence,
-      Runnable current) {
-    String instance = UUID.randomUUID().toString();
-    String session = UUID.randomUUID().toString();
+      Runnable current,
+      SourceDisclosure extra,
+      CopilotHistory capture,
+      CopilotContinuation resume) {
+    String instance = extra == null ? UUID.randomUUID().toString() : extra.instance;
+    String session = resume == null ? UUID.randomUUID().toString() : resume.session();
     String clientTurn = UUID.randomUUID().toString();
     var journal =
         new CopilotTurn.Journal() {
@@ -61,38 +67,70 @@ final class CopilotSnapshot {
               " WHERE instance=? AND operation IN (SELECT id FROM delegation_operations WHERE attempt_id=? AND epoch=?)";
 
           private void update(String sql, Object... params) {
-            db.transaction(connection -> {
-              try (var statement = connection.prepareStatement(sql)) {
-                for (int i = 0; i < params.length; i++) statement.setObject(i + 1, params[i]);
-                if (statement.executeUpdate() != 1)
-                  throw new IllegalStateException("Copilot operation fenced");
-              }
-              return null;
-            });
+            updateObserved(null, sql, params);
+          }
+
+          private void updateObserved(Long subtotal, String sql, Object... params) {
+            ledger.recordCopilot(
+                lease,
+                instance,
+                subtotal,
+                connection -> {
+                  try (var statement = connection.prepareStatement(sql)) {
+                    for (int i = 0; i < params.length; i++) statement.setObject(i + 1, params[i]);
+                    if (statement.executeUpdate() != 1)
+                      throw new IllegalStateException("Copilot operation fenced");
+                  }
+                  return null;
+                });
+          }
+
+          public dev.mikoto2000.rei.copilot.CopilotSource.Host source() {
+            return extra;
+          }
+
+          public CopilotHistory capture() {
+            return capture;
+          }
+
+          public CopilotHistory continuation() {
+            return resume == null ? null : resume.history();
           }
 
           public void issue(String stage, Runnable send) {
             Consumer<Runnable> authorized = "launch".equals(stage) ? Runnable::run : fence;
-            db.withWriterLock(() ->
-                authorized.accept(() -> {
-                  ledger.requireLiveLease(lease, clock.instant());
-                  switch (stage) {
-                    case "launch" ->
-                        update(
-                            """
-                            INSERT INTO delegation_copilot_sessions(operation,instance,session,client_turn,stage)
-                            SELECT o.id,?,?,?,'LAUNCH' FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
-                            WHERE o.attempt_id=? AND o.epoch=? AND a.plan_ref LIKE 'copilot-v1:%'
-                            """,
-                            instance, session, clientTurn, lease.attempt(), lease.epoch());
-                    case "create" -> transition("LAUNCH", "CREATE_INTENT");
-                    case "created" -> transition("CREATE_INTENT", "CREATED");
-                    case "send" -> transition("CREATED", "SEND_INTENT");
-                    default -> throw new IllegalArgumentException("Unsupported Copilot operation");
-                  }
-                  ledger.requireLiveLease(lease, clock.instant());
-                  send.run();
-                }));
+            Runnable issue =
+                () ->
+                    db.withWriterLock(() ->
+                        authorized.accept(() -> {
+                          ledger.requireLiveLease(lease, clock.instant());
+                          switch (stage) {
+                            case "launch" ->
+                                update(
+                                    """
+                                    INSERT INTO delegation_copilot_sessions(operation,instance,session,client_turn,stage)
+                                    SELECT o.id,?,?,?,'LAUNCH' FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
+                                    WHERE o.attempt_id=? AND o.epoch=? AND a.plan_ref LIKE 'copilot-v1:%' AND o.ordinal=1
+                                    """,
+                                    instance, session, clientTurn, lease.attempt(), lease.epoch());
+                            case "create" -> transition("LAUNCH", "CREATE_INTENT");
+                            case "created" -> transition("CREATE_INTENT", "CREATED");
+                            case "send" -> transition("CREATED", "SEND_INTENT");
+                            default ->
+                                throw new IllegalArgumentException("Unsupported Copilot operation");
+                          }
+                          ledger.requireLiveLease(lease, clock.instant());
+                          if (resume != null && "launch".equals(stage)) {
+                            resume.claim();
+                            evidence("continuation", resume.evidence());
+                          }
+                          if (extra != null) extra.initial(stage);
+                          ledger.requireLiveLease(lease, clock.instant());
+                          send.run();
+                        }));
+            if ("launch".equals(stage)) issue.run();
+            else if (extra == null) ledger.withCopilotParent(lease, issue);
+            else ledger.disclosure().run(issue);
           }
 
           private void transition(String before, String after) {
@@ -136,7 +174,8 @@ final class CopilotSnapshot {
           }
 
           public void usage(List<CopilotTurn.Usage> samples, Long subtotal) {
-            update(
+            updateObserved(
+                subtotal,
                 """
                 UPDATE delegation_copilot_sessions SET
                   usage_samples=json_set(COALESCE(usage_samples,'{}'),'$.calls',json(?)),
@@ -215,7 +254,9 @@ final class CopilotSnapshot {
                   session,
                   clientTurn,
                   doc.instructions(),
-                  PlanDisclosure.input(doc).getFirst().content(),
+                  (extra == null ? PlanDisclosure.input(doc) : SourceDisclosure.input(doc))
+                      .getFirst()
+                      .content(),
                   Math.min(receiveLimit, ProtectedDelegationSnapshots.MAX_PAYLOAD_BYTES),
                   remaining,
                   () -> {
@@ -230,7 +271,8 @@ final class CopilotSnapshot {
                   },
                   handoff,
                   journal);
-          return new SnapshotObservation(true, true, result.text(), result.tokens(), result);
+          return new SnapshotObservation(
+              true, extra == null || extra.both(), result.text(), result.tokens(), result);
         },
         ledger,
         lease,

@@ -26,7 +26,7 @@ final class GrantReservations {
       available(
           count(
                   c,
-                  "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'app-v1:source:%'",
+                  "SELECT count(*) FROM delegation_attempts WHERE id=? AND (plan_ref LIKE 'app-v1:source:%' OR plan_ref LIKE 'copilot-v1:source:%')",
                   attempt)
               == 1);
       HostReceipts.requireScope(storage, c, scope);

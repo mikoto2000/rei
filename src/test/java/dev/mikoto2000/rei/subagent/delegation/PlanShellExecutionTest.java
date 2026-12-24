@@ -310,6 +310,39 @@ class PlanShellExecutionTest {
         mode);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "human",
+        "invalid",
+        "revoke",
+        "claim-stop",
+        "denied-issue",
+        "missing-proof",
+        "foreign",
+        "duplicate",
+        "lost",
+        "after-stop",
+        "timed",
+        "restore",
+        "only-p",
+        "only-d",
+        "unauthorized",
+        "no-disclosure",
+        "initial-tool",
+        "second-tool",
+        "wait-before",
+        "p-proof",
+        "generation-lost"
+      })
+  void copilotDisclosure(String mode) throws Exception {
+    try {
+      scenario(!mode.equals("human"), false, false, "product-source-" + mode);
+    } finally {
+      if (sourceHost != null) sourceHost.close();
+    }
+  }
+
   @org.junit.jupiter.api.Test
   void copilotDisconnectAfterIdleKeepsEvidenceAndExposure() throws Exception {
     scenario(true, false, false, "product-tail-eof");
@@ -521,6 +554,63 @@ class PlanShellExecutionTest {
   }
 
   private dev.mikoto2000.rei.delegationplan.SourceFixture sourceHost;
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "ok",
+        "missing",
+        "repeat",
+        "other",
+        "revoke",
+        "cut",
+        "cancel",
+        "restore",
+        "usage-id",
+        "sequence",
+        "provider",
+        "counts",
+        "reason",
+        "no-generation",
+        "witness"
+      })
+  void copilotContinue(String mode) throws Exception {
+    scenario(false, false, false, "product-resume-" + mode);
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"ok", "disconnect", "mismatch", "stop"})
+  void copilotParent(String mode) throws Exception {
+    scenario(false, false, false, "product-parent-" + mode);
+  }
+
+  private String proposalMode;
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "ok",
+        "invalid",
+        "disconnect",
+        "revoke",
+        "interrupted",
+        "reject",
+        "no-approval",
+        "stop",
+        "origin-race",
+        "lost-managed",
+        "changed-managed",
+        "evaluator-race",
+        "launch-loss"
+      })
+  void copilotImplementation(String mode) throws Exception {
+    proposalMode = "product-implementation-" + mode;
+    reviewFixture =
+        new dev.mikoto2000.rei.fixedreview.ReviewFixture(
+            mode.equals("interrupted") ? "proposal-audit-interrupted" : "proposal-audit-merge",
+            mode);
+    scenario(false, false, false, null, null, false);
+  }
 
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
       throws Exception {
@@ -997,13 +1087,28 @@ class PlanShellExecutionTest {
                         + window.policy()
                         + "s}\n    approval: {external: per-run}"));
       }
+      if (proposalMode != null) {
+        var yaml = configDir.resolve("plan.yaml");
+        Files.writeString(
+            yaml,
+            Files.readString(yaml)
+                .replace(
+                    "profiles:\n",
+                    "profiles:\n  - {id: maker, type: copilot, settings: {environment-ref: fixture}, auth: {method: credential-ref, ref: default}, billing-route: fixture-plan, model: {mode: explicit, id: fixture-model}}\n")
+                .replace(
+                    "agents: [{id: audit",
+                    "agents: [{id: maker, role: inspect, policy: docs, backend: {default: maker}}, {id: audit"));
+      }
       var policy = new SubAgentToolPolicy(Set.of("readMultiFile"));
       boolean mixed = dagMode != null && dagMode.startsWith("mixed");
       var local = mixed ? DagFixture.local(root, policy, clock) : null;
       var config =
           new DelegationConfiguration(
               new DelegationConfigLoader(
-                  configDir, policy, name -> mixed && "loopback".equals(name)));
+                  configDir,
+                  policy,
+                  name -> mixed && "loopback".equals(name),
+                  copilotMode && appMode.startsWith("product-parent-")));
       var backends =
           new BackendRegistry(
               java.util.stream.Stream.<AgentBackend<?>>of(
@@ -1071,9 +1176,11 @@ class PlanShellExecutionTest {
         command.configureDelegation(administration);
         command.configureAttempts(new PlanAttemptAdministration(ledger, clock));
         var copilotBackend =
-            copilotMode
-                ? dev.mikoto2000.rei.copilot.CopilotFixture.provider(root, clock, appMode)
-                : null;
+            proposalMode != null
+                ? dev.mikoto2000.rei.copilot.CopilotFixture.provider(root, clock, proposalMode)
+                : copilotMode
+                    ? dev.mikoto2000.rei.copilot.CopilotFixture.provider(root, clock, appMode)
+                    : null;
         var fixedPlans =
             new PlanShellExecution(
                 administration,
@@ -1111,10 +1218,19 @@ class PlanShellExecutionTest {
                         : Duration.ofSeconds(window.admin()),
                     true),
                 new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
-                    true, Set.of("default"), Set.of("allowed")));
-        if (appMode != null && appMode.startsWith("source-"))
+                    true, Set.of("default"), Set.of(copilotMode ? "fixture-model" : "allowed")));
+        if (appMode != null
+            && (appMode.startsWith("source-") || appMode.startsWith("product-source-")))
           sourceHost =
-              new dev.mikoto2000.rei.delegationplan.SourceFixture(root, db, clock, appMode);
+              new dev.mikoto2000.rei.delegationplan.SourceFixture(
+                  root,
+                  db,
+                  clock,
+                  copilotMode
+                      ? appMode
+                          .replace("product-source-", "source-")
+                          .replace("source-invalid", "source-bad-args")
+                      : appMode);
         if (cliMode || claudeMode) {
           var sourceMeta = JSON.createObjectNode();
           sourceMeta.put("path", "docs/a.md");
@@ -1133,6 +1249,7 @@ class PlanShellExecutionTest {
                 fixedPlans, root, appMode, account, JSON.writeValueAsString(review(sourceMeta)));
         } else if (copilotMode) {
           administration.configureCopilotCatalog(copilotBackend);
+          if (sourceHost != null) sourceHost.install(fixedPlans, null);
         } else if (appMode != null) {
           var launcher =
               dev.mikoto2000.rei.chatgpt.AppServerTurnFixture.launcher(
@@ -1171,6 +1288,7 @@ class PlanShellExecutionTest {
           if (sourceHost != null) sourceHost.install(fixedPlans, launcher);
           if (appMode.startsWith("source-p-")) onReceipt.set(sourceHost::loseInitialProof);
         }
+        if (proposalMode != null) administration.configureCopilotCatalog(copilotBackend);
         command.configureFixedPlans(fixedPlans);
         var output = new StringWriter();
         var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
@@ -1343,7 +1461,85 @@ class PlanShellExecutionTest {
             .as(output.toString())
             .isZero();
         output.getBuffer().setLength(0);
+        if (copilotMode && appMode.startsWith("product-parent-")) {
+          var projectId = projects.currentContext().id();
+          var approval = new ApprovalCommand(approvals, projects);
+          approval.setShellOutput(new PrintWriter(new StringWriter()));
+          String standing =
+              Files.readString(configDir.resolve("plan.yaml"))
+                  .replace("external: per-run", "external: standing")
+                  .replace(
+                      "agents: [{id: inspect",
+                      """
+                          standing-grants:
+                            - id: docs-review
+                              scope:
+                                subjects: [parent-run]
+                                projects: [%s]
+                                roles: [inspect]
+                                agents: [inspect]
+                                profiles: [personal]
+                                auth-refs: [default]
+                                model-modes: [explicit]
+                                billing-routes: [fixture-plan]
+                                purposes: [review]
+                              paths: [docs/**]
+                              operations: [dispatch, snapshot-send]
+                              expires-at: "%s"
+                              limits: {per-activation-attempts: 1, lifetime-attempts: 2}
+                      agents: [{id: inspect\
+                      """
+                          .formatted(projectId, clock.instant().plusSeconds(600)));
+          Files.writeString(
+              configDir.resolve("plan.yaml"),
+              standing.replace(
+                  "role: inspect, policy: docs", "role: inspect, auto-select: true, policy: docs"));
+          assertThat(shell.execute("config", "reload")).as(output.toString()).isZero();
+
+          org.assertj.core.api.Assertions.assertThatThrownBy(
+                  () -> new DelegationConfigLoader(configDir, policy, ignored -> false).load())
+              .isInstanceOf(DelegationConfigLoader.Diagnostic.class);
+          var grants = json(shell, output, 0, "grant", "apply", "docs-review");
+          assertThat(
+                  new CommandLine(approval).execute("approve", grants.path("approval").asString()))
+              .isZero();
+          json(shell, output, 0, "grant", "apply", "docs-review");
+          assertThat(shell.execute(plan)).isNotZero();
+          var parent =
+              new dev.mikoto2000.rei.core.chat.AgentRunContext(
+                  "parent", "test-shell", project, projectId);
+          var run =
+              new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
+                  "parent",
+                  new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 2),
+                  new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(project),
+                  new AgentEventFactory(clock),
+                  event -> {});
+          run.setRunContext(parent);
+          try (var mounted = dev.mikoto2000.rei.core.chat.AgentRunScope.open(parent)) {
+            ParentFixture.copilot(root, db, fixedPlans, run, appMode);
+          }
+          return;
+        }
         if (reviewFixture != null) {
+          if (proposalMode != null) {
+            assertThat(
+                    shell.execute(
+                        "backend",
+                        "models",
+                        "--type",
+                        "copilot",
+                        "--environment",
+                        "fixture",
+                        "--account",
+                        "default",
+                        "--refresh"))
+                .as(output.toString())
+                .isZero();
+            assertThat(shell.execute("backend", "route", "activate", "maker"))
+                .as(output.toString())
+                .isZero();
+          }
           reviewFixture.exercise(
               root,
               db,
@@ -1639,6 +1835,196 @@ class PlanShellExecutionTest {
           if (waitRace != null) waitRace.releaseResponse();
         }
         changing.get(12, java.util.concurrent.TimeUnit.SECONDS);
+        if (copilotMode && appMode.startsWith("product-resume-")) {
+          assertThat(exit).as(output.toString()).isZero();
+          var scope =
+              new SqliteDelegationLedger.Scope(
+                  stoppingOwner.projectId(), "test-shell", "local-shell");
+          var first = ledger.copilotSession(scope, id);
+          var stranger =
+              dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
+                  "another", "foreign", project, projects.currentContext().id());
+          org.assertj.core.api.Assertions.assertThatThrownBy(
+                  () -> fixedPlans.continueCopilot(stranger, id, "more"))
+              .isInstanceOf(RuntimeException.class);
+          var next = fixedPlans.continueCopilot(stoppingOwner, id, "more");
+          org.assertj.core.api.Assertions.assertThatThrownBy(
+                  () -> fixedPlans.continueCopilot(stoppingOwner, id, "dup"))
+              .isInstanceOf(RuntimeException.class);
+          String[] send = {"run", "--plan", next.plan(), "--format", "json"};
+          assertThat(shell.execute(send)).isNotZero();
+          assertThat(ledger.copilotSession(scope, next.plan())).isEmpty();
+          assertThat(new CommandLine(approval).execute("approve", next.approval())).isZero();
+          if (appMode.endsWith("-revoke"))
+            Files.writeString(root.resolve("copilot-test-token"), "revoked-fixture-token");
+          if (appMode.endsWith("-witness")) {
+            try (var paths = Files.walk(root.resolve("credentials/delegation-witnesses"))) {
+              var mark =
+                  paths
+                      .filter(
+                          x -> x.getFileName().toString().equals("op-" + first.get("operation")))
+                      .findFirst()
+                      .orElseThrow();
+              Files.move(mark, root.resolve("missing-origin"));
+            }
+          }
+          if (appMode.endsWith("-restore"))
+            db.transaction(con -> {
+              try (var st =
+                  con.prepareStatement("UPDATE delegation_copilot_sessions SET turn='altered'")) {
+                assertThat(st.executeUpdate()).isOne();
+              }
+              return null;
+            });
+          var stopReceived = new java.util.concurrent.CompletableFuture<Void>();
+          if (appMode.endsWith("-cancel"))
+            Thread.ofVirtual()
+                .start(() -> {
+                  try {
+                    org.awaitility.Awaitility.await()
+                        .atMost(Duration.ofSeconds(12))
+                        .until(() ->
+                            "RECEIVED"
+                                .equals(ledger.copilotSession(scope, next.plan()).get("stage")));
+                    ledger.stop(scope, next.plan());
+                    stopReceived.complete(null);
+                  } catch (Throwable failure) {
+                    stopReceived.completeExceptionally(failure);
+                  }
+                });
+          else stopReceived.complete(null);
+          int resumed = shell.execute(send);
+          stopReceived.get(14, java.util.concurrent.TimeUnit.SECONDS);
+          var second = ledger.copilotSession(scope, next.plan());
+          var state = ledger.inspect(scope, next.plan()).orElseThrow();
+          if (appMode.endsWith("-ok")) {
+            assertThat(resumed).as(output + " " + second).isZero();
+            assertThat(state.state().name()).isEqualTo("COMPLETE");
+          } else {
+            assertThat(resumed).isNotZero();
+            assertThat(state.state().name()).isNotEqualTo("COMPLETE");
+          }
+          if (appMode.endsWith("-restore")
+              || appMode.endsWith("-revoke")
+              || appMode.endsWith("-witness")) {
+            assertThat(second).isEmpty();
+            return;
+          }
+          assertThat(second).containsEntry("session", first.get("session"));
+          for (var field : List.of("operation", "instance", "client_turn"))
+            assertThat(second.get(field)).isNotNull().isNotEqualTo(first.get(field));
+          assertThat(second.get("usage_samples")).contains(id, first.get("instance"));
+          if (appMode.endsWith("-ok") || appMode.endsWith("-cancel")) {
+            assertThat(second)
+                .containsEntry("observed_tokens", "14")
+                .containsEntry("turn", "turn-next");
+            assertThat(second.get("usage_samples")).contains("resume-generation");
+            if (appMode.endsWith("-cancel"))
+              assertThat(second).containsEntry("abort_requested", "1");
+          } else if (appMode.endsWith("-counts") || appMode.endsWith("-reason")) {
+            assertThat(second).containsEntry("observed_tokens", "14");
+          } else if (appMode.matches(".*-(repeat|usage-id|sequence|provider|no-generation)"))
+            assertThat(second).doesNotContainKey("observed_tokens");
+          else {
+            assertThat(state.state().name()).isEqualTo("UNKNOWN");
+            assertThat(second).doesNotContainKey("message");
+          }
+          assertThat(shell.execute(send)).isNotZero();
+          assertThat(ledger.copilotSession(scope, id)).isEqualTo(first);
+          assertThat(ledger.copilotSession(scope, next.plan())).isEqualTo(second);
+          return;
+        }
+        if (copilotMode && sourceHost != null) {
+          var scope =
+              new SqliteDelegationLedger.Scope(
+                  stoppingOwner.projectId(), "test-shell", "local-shell");
+          var result = ledger.inspect(scope, id).orElseThrow();
+          var status = ledger.hostStatus(scope, id);
+          assertThat(exit == 0)
+              .as(appMode + " " + status + " " + ledger.copilotSession(scope, id) + " " + output)
+              .isEqualTo(!disconnect);
+          assertThat(result.operations()).hasSize(sourceHost.claimed() ? 2 : 1);
+          var sdk = ledger.copilotSession(scope, id);
+          if (appMode.endsWith("-p-proof")) {
+            assertThat(sdk.get("stage")).isEqualTo("SEND_INTENT");
+            assertThat(status).containsEntry("evidence", "INCONSISTENT");
+            assertThat(sdk).doesNotContainKeys("message", "turn");
+            return;
+          }
+          if (appMode.endsWith("-wait-before") || appMode.endsWith("-initial-tool"))
+            assertThat(sourceHost.claimed()).isFalse();
+          if (appMode.endsWith("-second-tool"))
+            assertThat(sdk).containsEntry("observed_tokens", "19");
+          if (appMode.endsWith("-generation-lost")) {
+            assertThat(status).containsEntry("writes", "0");
+            // The peer emits an independent late sample on abort even without a reply.
+            assertThat(sdk)
+                .containsEntry("abort_requested", "1")
+                .containsEntry("observed_tokens", "19");
+          }
+          assertThat(sdk.get("turn")).isEqualTo("turn-fixture");
+          assertThat(sdk.get("observed_tokens")).isIn("5", "19");
+          if (appMode.endsWith("-invalid") || appMode.endsWith("-foreign"))
+            assertThat(sourceHost.claimed()).isFalse();
+          if (appMode.endsWith("-claim-stop") || appMode.endsWith("-lost"))
+            assertThat(sourceHost.claimed()).isTrue();
+          if (appMode.endsWith("-after-stop") || appMode.endsWith("-missing-proof")) {
+            assertThat(sdk.get("observed_tokens")).isEqualTo("19");
+            assertThat(sdk.get("idle_event")).isNotBlank();
+          }
+          if (appMode.endsWith("-only-d") || appMode.endsWith("-only-p")) {
+            assertThat(sdk.get("usage_samples")).contains("partialEffects");
+            assertThat(result.operations().getFirst().terminal())
+                .isEqualTo(appMode.endsWith("-only-p"));
+            assertThat(result.operations().stream().filter(op -> !op.terminal()).count()).isOne();
+            assertThat(result.operations().getLast().terminal())
+                .isEqualTo(appMode.endsWith("-only-d"));
+          }
+          if (!disconnect) {
+            assertThat(sdk.get("usage_samples")).contains("effects", "initial", "api-fixture");
+            assertThat(status)
+                .containsEntry("phase", "ADOPTED")
+                .containsEntry("evidence", "MATCHED");
+            sourceHost.checkHuman();
+            var usage =
+                JSON.valueToTree(
+                    fixedPlans.budget(stoppingOwner, "usage", id, null, null, null, null));
+            assertThat(usage.path("observedTokenSubtotal").asInt()).isEqualTo(19);
+            long epoch =
+                db.read(c -> {
+                  try (var query = c.createStatement();
+                      var row =
+                          query.executeQuery(
+                              "SELECT epoch FROM delegation_operations WHERE ordinal=1")) {
+                    row.next();
+                    return row.getLong(1);
+                  }
+                });
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    ledger.quarantineCopilotCallback(
+                        new SqliteDelegationLedger.Lease(scope, id, "retired", epoch),
+                        sdk.get("instance"),
+                        "session.error",
+                        "late"))
+                .isInstanceOf(IllegalStateException.class);
+            assertThat(ledger.hostStatus(scope, id)).isEqualTo(status);
+            assertThat(usage.path("unknownUsage").asInt()).isPositive();
+            db.transaction(connection -> {
+              try (var statement = connection.createStatement()) {
+                assertThat(
+                        statement.executeUpdate(
+                            "UPDATE delegation_copilot_sessions SET observed_tokens=1"))
+                    .isOne();
+                return null;
+              }
+            });
+            assertThat(ledger.hostStatus(scope, id))
+                .containsEntry("evidence", "INCONSISTENT")
+                .containsEntry("preservedTokens", "19");
+          } else assertThat(result.state()).isNotEqualTo(SqliteDelegationLedger.State.COMPLETE);
+          assertThat(shell.execute(run)).isNotZero();
+          return;
+        }
         if (appMode != null && appMode.startsWith("source-")) {
           assertThat(wire).allSatisfy(frame -> assertThat(frame).doesNotContain("original"));
           sourceHost.checkHuman();

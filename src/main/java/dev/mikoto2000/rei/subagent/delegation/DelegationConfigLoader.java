@@ -43,9 +43,19 @@ final class DelegationConfigLoader {
   private final Path directory;
   private final SubAgentToolPolicy tools;
   private final Predicate<String> knownConnection;
+  private final boolean isolatedParent;
 
   DelegationConfigLoader(
       Path directory, SubAgentToolPolicy tools, Predicate<String> knownConnection) {
+    this(directory, tools, knownConnection, false);
+  }
+
+  DelegationConfigLoader(
+      Path directory,
+      SubAgentToolPolicy tools,
+      Predicate<String> knownConnection,
+      boolean isolatedParent) {
+    this.isolatedParent = isolatedParent;
     this.directory = directory.toAbsolutePath().normalize();
     this.tools = tools;
     this.knownConnection = knownConnection;
@@ -133,11 +143,19 @@ final class DelegationConfigLoader {
                             ? "CODEX_CLI_TOOLS_UNSUPPORTED"
                             : "APP_SERVER_TOOLS_UNSUPPORTED",
                 "agents." + value.id());
+          boolean controlled =
+              isolatedParent
+                  && candidate.type().equals("copilot")
+                  && value.autoSelect()
+                  && policy.grants().size() == 1
+                  && policy.grants().values().stream()
+                      .allMatch(g ->
+                          g.subjects().equals(java.util.Set.of("parent-run"))
+                              && g.perActivation() == 1);
           if (candidate.spawned()
               && (policy.strictCalls()
                   || policy.strictConcurrency()
-                  || !policy.grants().isEmpty()
-                  || value.autoSelect()))
+                  || !controlled && (!policy.grants().isEmpty() || value.autoSelect())))
             throw invalid("POLICY_UNSUPPORTED", "agents." + value.id());
           if (candidate.fixedExternal() != !policy.sourcePaths().isEmpty())
             throw invalid("POLICY_BACKEND_MISMATCH", "agents." + value.id());
