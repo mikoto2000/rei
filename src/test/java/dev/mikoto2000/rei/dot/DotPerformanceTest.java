@@ -118,6 +118,7 @@ class DotPerformanceTest {
     manifest.put("reject", reject);
     manifest.put("modes", modes);
     manifest.put("backends", backends);
+    manifest.put("sharedBackgroundPolicy", Boolean.getBoolean("rei.dot.sharedBackgroundPolicy"));
     manifest.put("callsPerPoller", calls);
     manifest.put("responseChars", responseChars);
     manifest.put("planDelayMs", planDelayMs);
@@ -258,6 +259,11 @@ class DotPerformanceTest {
       evidence.fact(metadata, "trialOutcome", "OK");
     } catch (Exception | AssertionError failure) {
       evidence.fact(metadata, "trialOutcome", failure.getClass().getName());
+      try {
+        evidence.fact(metadata, "failureSnapshot", workload.snapshot());
+      } catch (Exception | AssertionError snapshotFailure) {
+        failure.addSuppressed(snapshotFailure);
+      }
       throw failure;
     } finally {
       evidence.save(trace);
@@ -331,6 +337,7 @@ class DotPerformanceTest {
                     "dev.mikoto2000.rei.dot.DotJob::check",
                     "dev.mikoto2000.rei.dot.DotHost",
                     "dev.mikoto2000.rei.dot.DotResumeService",
+                    "dev.mikoto2000.rei.subagent.delegation.DelegationAdministration::parentLocal",
                     "dev.mikoto2000.rei.storage.ParentBoot::inspectDot",
                     "dev.mikoto2000.rei.storage.ParentBoot::installationFence",
                     "dev.mikoto2000.rei.storage.ParentBoot::dotFence",

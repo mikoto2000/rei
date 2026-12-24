@@ -237,12 +237,17 @@ public final class DotJobFixture {
     var source =
         new org.springframework.jdbc.datasource.DriverManagerDataSource(
             "jdbc:sqlite:" + root.resolve("dot.db"));
+    // Mirror the application's checkpoint data source without opening the application DB.
+    var checkpointConfig = new org.sqlite.SQLiteConfig();
+    checkpointConfig.setBusyTimeout(5000);
+    source.setConnectionProperties(checkpointConfig.toProperties());
     f.init(root, owner, source, load.repository());
     try {
       var proof = Files.createDirectory(root.resolve("dot-proof"));
       var result = new java.util.LinkedHashMap<String, Object>();
-      try (var boot = new ParentBoot(db, f.checkpoints.parentOrigin(), proof)) {
-        var background = load.background(db, source, boot);
+      try (var boot = new ParentBoot(db, f.checkpoints.parentOrigin(), proof);
+          var prepared = load.prepareBackground(db, source, boot)) {
+        var background = prepared == null ? null : prepared.work();
         if (!load.hostsDot()) {
           load.run(null, background);
           assertEquals(6, calls.getAsInt());

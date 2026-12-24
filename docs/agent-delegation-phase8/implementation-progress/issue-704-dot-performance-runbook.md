@@ -62,7 +62,9 @@ POLL の受領票は各セルの代表試行で停止済み S のコピーから
 `rei.dot.expiry=0,10,50,100`、`rei.dot.partials=0,1,4,16`、`rei.dot.reject=true`、
 `rei.dot.responseChars=256`、`rei.dot.planDelayMs` は追加系列に使う。
 Goal・DAG・Scheduler 対照は共有 S・C・ParentBoot 上で Scheduler の 1 tick、Goal 1 件、
-4 node・1 worker の DAG 1 件を流す。HOST の予約は背景 Scheduler の最初の tick 後に行い、
+4 node・1 worker の DAG 1 件を流す。試験器の初期化と Scheduler の登録は負荷投入前に行う。
+各 caller の試験用 Local ポリシー ID を分け、権限は同じ Local 限定・ツールなしとする。
+HOST の予約は背景 Scheduler の最初の tick 後に行い、
 その待機を独立した stage に記録する。
 
 `manifest.json` に SHA、環境、規模、暖機・反復、`facts.ndjson` に SQLite 実版、PRAGMA、
@@ -102,7 +104,9 @@ Windows と WSL2 の予備試験は JDK のパッチ版と初期化条件が異�
 Local の背景単独では 6 回の試験用発行が完了した。背景と Dot の併走では HOST が
 `DELIVERY_UNCONFIRMED` で停止し、保存済みの HOST は `UNKNOWN` だった。Scheduler の firing
 は `DISPATCHING`、受領票・採用・通知・再開・外部 Operation・debit は各 0。
-同じ試行のログに ParentBoot の installation 診断があり、最初の失敗理由は要切り分け。
+同一ポリシー対照で発行前の `POLICY_BUSY` を確認した。試験器を調整した対照では共有 C の通常の
+checkpoint 保存と依存照会の競合が残った。Windows と WSL2 の最小再現、区別した測定器側の要因、
+修正候補を [併走時の保留と共有 C の調査](issue-704-dot-coexistence-investigation.md) に記録した。
 試行の初期化後に切り替えた製品設定は合成 installation 内だけに適用した。
 
 100k 件、WSL2 の全系列、飽和点、5 秒定周期、HOST の過去履歴系列、S/C の片側差し替えと保護応答欠損を含む

@@ -92,7 +92,19 @@ public final class GoalParentFixture {
       java.util.function.BiConsumer<DriverManagerDataSource, ParentBoot> prepare)
       throws Exception {
     var data = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("goal-memory.db"));
-    dispatch(root, db, tools, owner, arguments, mode, received, current, prepare, data, null);
+    dispatch(root, db, tools, owner, arguments, mode, received, current, prepare, data, null, null);
+  }
+
+  public record PerformanceStorage(
+      PersistentCheckpointRepository checkpoints,
+      ModelMessagePayloadStore payloads,
+      GoalRepository goals) {}
+
+  public static PerformanceStorage preparePerformance(DriverManagerDataSource data) {
+    return new PerformanceStorage(
+        new PersistentCheckpointRepository(data, new CheckpointProperties()),
+        new ModelMessagePayloadStore(data),
+        new GoalRepository(data, Clock.systemUTC()));
   }
 
   public static void performance(
@@ -102,7 +114,8 @@ public final class GoalParentFixture {
       AgentRunContext owner,
       String arguments,
       DriverManagerDataSource data,
-      ParentBoot shared)
+      ParentBoot shared,
+      PerformanceStorage storage)
       throws Exception {
     dispatch(
         root,
@@ -115,7 +128,8 @@ public final class GoalParentFixture {
         () -> {},
         (source, boot) -> {},
         data,
-        shared);
+        shared,
+        storage);
   }
 
   private static void dispatch(
@@ -129,11 +143,15 @@ public final class GoalParentFixture {
       Runnable current,
       java.util.function.BiConsumer<DriverManagerDataSource, ParentBoot> prepare,
       DriverManagerDataSource data,
-      ParentBoot shared)
+      ParentBoot shared,
+      PerformanceStorage prepared)
       throws Exception {
     var settings = new CheckpointProperties();
-    var checkpoints = new PersistentCheckpointRepository(data, settings);
-    var store = new ModelMessagePayloadStore(data);
+    var checkpoints =
+        prepared == null
+            ? new PersistentCheckpointRepository(data, settings)
+            : prepared.checkpoints();
+    var store = prepared == null ? new ModelMessagePayloadStore(data) : prepared.payloads();
     var clock = Clock.systemUTC();
     var parents = new AtomicInteger();
     var model =
@@ -260,7 +278,7 @@ public final class GoalParentFixture {
             factory.getBeanProvider(dev.mikoto2000.rei.core.working.WorkingSet.class),
             factory.getBeanProvider(dev.mikoto2000.rei.core.taskstate.TaskState.class),
             factory.getBeanProvider(dev.mikoto2000.rei.core.checkpoint.CheckpointStore.class)));
-    var goals = new GoalRepository(data, clock);
+    var goals = prepared == null ? new GoalRepository(data, clock) : prepared.goals();
     var projects = mock(ProjectService.class);
     var project = new ProjectContext(owner.projectId(), "test", owner.projectRoot());
     when(projects.registeredProjects()).thenReturn(List.of(project));

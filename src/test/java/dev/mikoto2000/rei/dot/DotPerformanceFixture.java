@@ -129,6 +129,11 @@ public final class DotPerformanceFixture {
           "dot_receipts",
           "dot_audit",
           "dot_members",
+          "dot_members WHERE adopted IS NOT NULL",
+          "dot_members WHERE notified IS NOT NULL",
+          "dot_members WHERE resumed IS NOT NULL",
+          "delegation_parent_admissions WHERE path='dot' AND local_calls=1",
+          "delegation_parent_admissions WHERE path='dot' AND adopted=1",
           "dot_resume_intents",
           "delegation_parent_admissions WHERE path='dot'",
           "delegation_operations WHERE attempt_id IN (SELECT attempt FROM"
@@ -672,6 +677,7 @@ public final class DotPerformanceFixture {
       counts.put(table, client.sql("SELECT count(*) FROM " + table).query(Long.class).single());
     }
     counts.put("schema", client.sql("PRAGMA user_version").query(Long.class).single());
+    counts.put("busyTimeoutMs", client.sql("PRAGMA busy_timeout").query(Long.class).single());
     return counts;
   }
 
@@ -698,7 +704,15 @@ public final class DotPerformanceFixture {
 
   @FunctionalInterface
   public interface Background {
-    void run(BackgroundContext context) throws Exception;
+    PreparedBackground prepare(BackgroundContext context) throws Exception;
+  }
+
+  public record PreparedBackground(Runnable work, AutoCloseable resources)
+      implements AutoCloseable {
+    @Override
+    public void close() throws Exception {
+      resources.close();
+    }
   }
 
   public final class BackgroundContext {
@@ -734,6 +748,10 @@ public final class DotPerformanceFixture {
     }
   }
 
+  public boolean sharedBackgroundPolicy() {
+    return Boolean.getBoolean("rei.dot.sharedBackgroundPolicy");
+  }
+
   public boolean backgroundRequested() {
     return backgroundRequested;
   }
@@ -767,22 +785,14 @@ public final class DotPerformanceFixture {
         });
   }
 
-  Runnable background(
+  PreparedBackground prepareBackground(
       StorageDatabase storage,
       org.springframework.jdbc.datasource.DriverManagerDataSource checkpoints,
-      dev.mikoto2000.rei.storage.ParentBoot boot) {
-    if (background == null) return null;
-    return () -> {
-      try {
-        background.run(new BackgroundContext(storage, checkpoints, boot));
-      } catch (RuntimeException e) {
-        throw e;
-      } catch (Exception e) {
-        throw new IllegalStateException(e);
-      } finally {
-        schedulerDone.countDown();
-      }
-    };
+      dev.mikoto2000.rei.storage.ParentBoot boot)
+      throws Exception {
+    return background == null
+        ? null
+        : background.prepare(new BackgroundContext(storage, checkpoints, boot));
   }
 
   void variant(int partials, boolean reject, int responseChars, int planDelayMs) {

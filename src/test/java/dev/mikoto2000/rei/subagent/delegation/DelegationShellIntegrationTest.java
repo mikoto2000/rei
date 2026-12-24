@@ -261,7 +261,7 @@ public class DelegationShellIntegrationTest {
     exercise(true, false);
   }
 
-  private void dotBackground(
+  private dev.mikoto2000.rei.dot.DotPerformanceFixture.PreparedBackground prepareDotBackground(
       dev.mikoto2000.rei.dot.DotPerformanceFixture.BackgroundContext shared,
       DelegationAdministration admin,
       SubAgentRegistry legacy,
@@ -270,68 +270,102 @@ public class DelegationShellIntegrationTest {
       throws Exception {
     var tools = new dev.mikoto2000.rei.subagent.SubAgentTools(runner, legacy);
     tools.parentAdministration(admin);
-    try {
-      shared.stage(
-          "scheduler",
-          () -> {
-            dev.mikoto2000.rei.temporal.ScheduleFixture.performance(
-                shared.storage,
-                backgroundOwner(dot, "timer"),
-                shared.checkpoints,
-                shared.boot,
-                admin);
-            return null;
-          });
-    } finally {
-      shared.schedulerReady();
-    }
-    shared.stage(
-        "goal",
+    var timer =
+        dev.mikoto2000.rei.temporal.ScheduleFixture.preparePerformance(
+            shared.storage,
+            backgroundOwner(dot, "timer"),
+            shared.checkpoints,
+            shared.boot,
+            admin,
+            dotBackgroundAgent("scheduler"));
+    var goalStorage =
+        dev.mikoto2000.rei.core.chat.GoalParentFixture.preparePerformance(shared.checkpoints);
+    var goalOwner = backgroundOwner(dot, "goal");
+    var goalArgs =
+        "{\"agent\":\""
+            + dotBackgroundAgent("goal")
+            + "\",\"task\":\"Inspect\",\"backendId\":\"rei-local\"}";
+
+    var owner = backgroundOwner(dot, "dag");
+    var clock = Clock.systemUTC();
+    var execution =
+        new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
+            owner.runId(),
+            new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 4),
+            new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(root),
+            new AgentEventFactory(clock),
+            ignored -> {});
+    execution.setRunContext(owner);
+    String agent = dotBackgroundAgent("dag");
+    var spec =
+        new dev.mikoto2000.rei.subagent.SubAgentDagSpec(
+            List.of(
+                DagFixture.node("A", agent, "root"),
+                DagFixture.node("B", agent, "dependent B", "A"),
+                DagFixture.node("C", agent, "dependent C", "A"),
+                DagFixture.node("D", agent, "join", "B", "C")),
+            dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT,
+            1);
+    var dag = new DagFixture(root, shared.storage, execution, shared.checkpoints, shared.boot);
+    return new dev.mikoto2000.rei.dot.DotPerformanceFixture.PreparedBackground(
         () -> {
-          dev.mikoto2000.rei.core.chat.GoalParentFixture.performance(
-              root,
-              shared.storage,
-              tools,
-              backgroundOwner(dot, "goal"),
-              "{\"agent\":\"review\",\"task\":\"Inspect\",\"backendId\":\"rei-local\"}",
-              shared.checkpoints,
-              shared.boot);
-          return null;
-        });
-    shared.stage(
-        "dag",
-        () -> {
-          var owner = backgroundOwner(dot, "dag");
-          var clock = Clock.systemUTC();
-          var execution =
-              new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
-                  owner.runId(),
-                  new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 4),
-                  new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(root),
-                  new AgentEventFactory(clock),
-                  ignored -> {});
-          execution.setRunContext(owner);
-          try (var fixture =
-              new DagFixture(root, shared.storage, execution, shared.checkpoints, shared.boot)) {
-            var spec =
-                new dev.mikoto2000.rei.subagent.SubAgentDagSpec(
-                    List.of(
-                        DagFixture.node("A", "review", "root"),
-                        DagFixture.node("B", "review", "dependent B", "A"),
-                        DagFixture.node("C", "review", "dependent C", "A"),
-                        DagFixture.node("D", "review", "join", "B", "C")),
-                    dev.mikoto2000.rei.subagent.SubAgentDagSpec.FailurePolicy.CONTINUE_INDEPENDENT,
-                    1);
-            var result =
-                fixture
-                    .graphs
-                    .select(execution, spec, "task", shared.boot, admin, null, Map.of(), () -> {})
-                    .execute();
-            assertThat(result.nodes().stream().map(node -> node.status()).toList())
-                .containsExactly("COMPLETED", "COMPLETED", "COMPLETED", "COMPLETED");
+          try {
+            shared.stage(
+                "scheduler",
+                () -> {
+                  timer.run();
+                  return null;
+                });
+          } finally {
+            shared.schedulerReady();
           }
-          return null;
-        });
+          shared.stage(
+              "goal",
+              () -> {
+                dev.mikoto2000.rei.core.chat.GoalParentFixture.performance(
+                    root,
+                    shared.storage,
+                    tools,
+                    goalOwner,
+                    goalArgs,
+                    shared.checkpoints,
+                    shared.boot,
+                    goalStorage);
+                return null;
+              });
+          shared.stage(
+              "dag",
+              () -> {
+                var result =
+                    dag.graphs
+                        .select(
+                            execution, spec, "task", shared.boot, admin, null, Map.of(), () -> {})
+                        .execute();
+                assertThat(result.nodes().stream().map(node -> node.status()).toList())
+                    .containsExactly("COMPLETED", "COMPLETED", "COMPLETED", "COMPLETED");
+                return null;
+              });
+        },
+        dag);
+  }
+
+  private String dotBackgroundAgent(String caller) {
+    return dotPerformance.sharedBackgroundPolicy() ? "review" : "r92-" + caller;
+  }
+
+  private static String dotBackgroundDefinitions(String definition) {
+    StringBuilder policies = new StringBuilder();
+    StringBuilder agents = new StringBuilder();
+    for (String caller : List.of("scheduler", "goal", "dag")) {
+      String id = "r92-" + caller;
+      policies.append("  - id: ").append(id).append('\n');
+      policies.append("    access: {data-mode: local-only, tool-allow: []}\n");
+      agents.append("  - id: ").append(id).append('\n');
+      agents.append("    role: role\n");
+      agents.append("    policy: ").append(id).append('\n');
+      agents.append("    backend: {default: local}\n");
+    }
+    return definition.replace("agents:\n", policies + "agents:\n") + agents;
   }
 
   private static dev.mikoto2000.rei.core.chat.AgentRunContext backgroundOwner(
@@ -576,6 +610,11 @@ public class DelegationShellIntegrationTest {
                   backend: {default: local}
               """
                   .stripTrailing());
+    if (dotPerformance != null
+        && dotPerformance.backgroundRequested()
+        && !dotPerformance.sharedBackgroundPolicy()) {
+      definition = dotBackgroundDefinitions(definition);
+    }
     final String activeDefinition = definition;
     Files.writeString(file, definition);
     var toolPolicy = new SubAgentToolPolicy(Set.of("readMultiFile"));
@@ -772,7 +811,7 @@ public class DelegationShellIntegrationTest {
       if (dotPerformance != null) {
         if (dotPerformance.backgroundRequested()) {
           dotPerformance.setBackground(
-              shared -> dotBackground(shared, administration, legacy, runner, owner));
+              shared -> prepareDotBackground(shared, administration, legacy, runner, owner));
         }
         dotPerformance.host(
             root,
