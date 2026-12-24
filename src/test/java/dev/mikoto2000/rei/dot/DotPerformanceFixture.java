@@ -95,6 +95,7 @@ public final class DotPerformanceFixture {
     public List<Map<String, Object>> list(
         Set<String> projects, String status, String after, int limit) {
       prelude.set(0L);
+      source.set("list");
       long start = System.nanoTime();
       try {
         var page = super.list(projects, status, after, limit);
@@ -105,6 +106,7 @@ public final class DotPerformanceFixture {
         return page;
       } finally {
         prelude.remove();
+        source.remove();
       }
     }
 
@@ -352,10 +354,29 @@ public final class DotPerformanceFixture {
     var tools = new DotMcpTools(repo, Set.of(project), true);
     var page = call(tools, "rei_requests_list", Map.of("status", "PENDING"));
     assertEquals(List.of(), page.get("requests"));
-    for (String name :
-        List.of("rei_request_get", "rei_request_claim", "rei_request_result_submit")) {
-      assertTrue(tools.call(name, Map.of("request_id", id)).isError(), name);
-    }
+    String claim = UUID.randomUUID().toString();
+    var operations =
+        Map.<String, Map<String, Object>>of(
+            "rei_request_get", Map.of("request_id", id),
+            "rei_request_claim", Map.of("request_id", id, "claim_id", claim),
+            "rei_request_result_submit",
+                Map.of(
+                    "request_id",
+                    id,
+                    "claim_id",
+                    claim,
+                    "submission_id",
+                    UUID.randomUUID().toString(),
+                    "outcome",
+                    "COMPLETED",
+                    "summary",
+                    "Synthetic unauthorized result"));
+    operations.forEach((name, input) -> {
+      var denied = tools.call(name, input);
+      assertTrue(denied.isError(), name);
+      var details = (Map<?, ?>) ((Map<?, ?>) denied.structuredContent()).get("error");
+      assertEquals("NOT_FOUND", details.get("code"), name);
+    });
   }
 
   Map<String, ?> restorePoll(Path output) throws IOException {
