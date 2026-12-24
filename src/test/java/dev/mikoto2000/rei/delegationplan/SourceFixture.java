@@ -685,6 +685,8 @@ public final class SourceFixture implements SourceDisclosure.Authority, AutoClos
   public void checkpoint(String point) {
     if (point.equals("approved") && mode.equals("source-audit-prefix")) copyState("backup to");
     points.add(point);
+    if (point.equals("sdk-send") && mode.equals("source-p-proof")) loseInitialProof();
+    if (point.equals("sdk-request") && mode.equals("source-wait-before")) time = 30000000001L;
     if (mode.startsWith("source-time-")) {
       if (point.equals("pending")) {
         policyMillis = 10000;

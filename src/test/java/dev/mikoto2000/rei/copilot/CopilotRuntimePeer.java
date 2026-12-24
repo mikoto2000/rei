@@ -23,6 +23,8 @@ public final class CopilotRuntimePeer {
     boolean product = mode.startsWith("product-");
     if (product && !"offline-fixture-token".equals(System.getenv("COPILOT_SDK_AUTH_TOKEN")))
       throw new IllegalStateException("credential");
+    boolean sourceMode = mode.startsWith("product-source-");
+    boolean issued = false;
     var in = new BufferedInputStream(System.in);
     com.fasterxml.jackson.databind.JsonNode delayed = null;
     while (true) {
@@ -43,7 +45,25 @@ public final class CopilotRuntimePeer {
         if (!params.path("model").asText().equals("fixture-model")
             || params.path("enableConfigDiscovery").asBoolean(true)
             || !params.path("tools").path("availableTools").isArray()
-            || !params.path("tools").path("availableTools").isEmpty())
+            || (sourceMode
+                ? !params
+                        .path("tools")
+                        .path("availableTools")
+                        .toString()
+                        .equals("[\"rei_read_source\"]")
+                    || !params
+                        .path("tools")
+                        .path("definitions")
+                        .path(0)
+                        .path("hasHandler")
+                        .isBoolean()
+                    || params
+                        .path("tools")
+                        .path("definitions")
+                        .path(0)
+                        .path("hasHandler")
+                        .asBoolean()
+                : !params.path("tools").path("availableTools").isEmpty()))
           throw new IllegalArgumentException("invalid session controls");
       }
       Object result =
@@ -69,11 +89,107 @@ public final class CopilotRuntimePeer {
                 Map.of("models", List.of(Map.of("id", "fixture-model", "name", "Fixture")));
             case "session.create" -> Map.of("sessionId", session);
             case "session.send" -> Map.of("messageId", "msg-fixture");
+            case "session.tools.handlePendingToolCall" -> Map.of("success", true);
             case "session.detach" -> Map.of("success", true);
             default -> Map.of();
           };
       if ("session.send".equals(req.path("method").asText()) && mode.endsWith("disconnect")) return;
+      boolean response = "session.tools.handlePendingToolCall".equals(req.path("method").asText());
+      if (response) {
+        if (issued
+            || !sourceMode
+            || delayed == null
+            || !session.equals(delayed.path("sessionId").asText())
+            || !params.path("requestId").asText().equals("request")
+            || !"original"
+                .equals(
+                    JSON.readTree(params.path("result").asText())
+                        .path("source")
+                        .path("content")
+                        .asText())) throw new IllegalStateException("wrong disclosure");
+        issued = true;
+        java.nio.file.Files.delete(java.nio.file.Path.of("pending"));
+        java.nio.file.Files.writeString(java.nio.file.Path.of("applied"), params.toString());
+        if (mode.endsWith("-lost")) return;
+        if (!mode.endsWith("-missing-proof"))
+          java.nio.file.Files.writeString(
+              java.nio.file.Path.of("effects"),
+              mode.endsWith("only-d")
+                  ? "/api-fixture"
+                  : mode.endsWith("only-p") ? "initial/-" : "initial/api-fixture");
+        params = delayed;
+        delayed = null;
+      }
       write(Map.of("jsonrpc", "2.0", "id", req.get("id"), "result", result));
+      if (sourceMode && !response && "session.send".equals(req.path("method").asText())) {
+        if (delayed != null
+            || issued
+            || JSON.readTree(params.path("prompt").asText()).path("sources").get(0).has("content"))
+          throw new IllegalStateException("manifest");
+        delayed = params;
+        event(
+            session,
+            "user.message",
+            Map.of(
+                "clientTurnId",
+                params.path("clientTurnId").asText(),
+                "messageId",
+                "msg-fixture",
+                "turnId",
+                "turn-fixture",
+                "content",
+                params.path("prompt").asText()));
+        event(
+            session,
+            "assistant.turn_start",
+            Map.of(
+                "turnId",
+                "turn-fixture",
+                "model",
+                "fixture-model",
+                "interactionId",
+                "interaction-fixture"));
+        event(
+            session,
+            "assistant.usage",
+            Map.of(
+                "apiCallId",
+                "initial",
+                "model",
+                "fixture-model",
+                "inputTokens",
+                3,
+                "outputTokens",
+                2,
+                "numToolCalls",
+                1,
+                "toolCounts",
+                Map.of(mode.endsWith("initial-tool") ? "shell" : "rei_read_source", 1)));
+        var uuid = UUID.randomUUID().toString();
+        java.nio.file.Files.writeString(
+            java.nio.file.Path.of("pending"),
+            String.join("/", session, "turn-fixture", "call", "request", uuid));
+        var toolData =
+            Map.of(
+                "hasHandler",
+                false,
+                "sessionId",
+                mode.endsWith("-foreign") ? "foreign" : session,
+                "toolCallId",
+                "call",
+                "requestId",
+                "request",
+                "toolName",
+                "rei_read_source",
+                "arguments",
+                mode.endsWith("-invalid")
+                    ? Map.of("sourceId", "source-1", "path", "other")
+                    : Map.of("sourceId", "source-1"));
+        event(session, "external_tool.requested", toolData, uuid);
+        if (mode.endsWith("-duplicate")) event(session, "external_tool.requested", toolData);
+        continue;
+      }
+      if (response) event(session, "external_tool.completed", Map.of("requestId", "request"));
       if ("session.send".equals(req.path("method").asText())
           && (mode.endsWith("stop")
               || mode.endsWith("revoked")
@@ -83,7 +199,7 @@ public final class CopilotRuntimePeer {
         continue;
       }
       boolean late = delayed != null && "session.abort".equals(req.path("method").asText());
-      if ("session.send".equals(req.path("method").asText()) || late) {
+      if (response || "session.send".equals(req.path("method").asText()) || late) {
         if (late) {
           params = delayed;
           delayed = null;
@@ -92,7 +208,7 @@ public final class CopilotRuntimePeer {
         String answer = "fixture answer";
         if (product) {
           var source = JSON.readTree(params.path("prompt").asText()).path("sources").get(0);
-          if (!"original".equals(source.path("content").asText()))
+          if (!sourceMode && !"original".equals(source.path("content").asText()))
             throw new IllegalStateException("snapshot changed");
           answer =
               JSON.writeValueAsString(
@@ -149,22 +265,24 @@ public final class CopilotRuntimePeer {
         }
         var turn = "turn-fixture";
         var interaction = "interaction-fixture";
-        event(
-            session,
-            "user.message",
-            Map.of(
-                "clientTurnId",
-                params.path("clientTurnId").asText(),
-                "messageId",
-                "msg-fixture",
-                "turnId",
-                mode.endsWith("foreign-user-turn") ? "different-turn" : turn,
-                "content",
-                params.path("prompt").asText()));
-        event(
-            session,
-            "assistant.turn_start",
-            Map.of("turnId", turn, "model", "fixture-model", "interactionId", interaction));
+        if (!sourceMode)
+          event(
+              session,
+              "user.message",
+              Map.of(
+                  "clientTurnId",
+                  params.path("clientTurnId").asText(),
+                  "messageId",
+                  "msg-fixture",
+                  "turnId",
+                  mode.endsWith("foreign-user-turn") ? "different-turn" : turn,
+                  "content",
+                  params.path("prompt").asText()));
+        if (!sourceMode)
+          event(
+              session,
+              "assistant.turn_start",
+              Map.of("turnId", turn, "model", "fixture-model", "interactionId", interaction));
         if (mode.endsWith("model-lifecycle"))
           event(session, "model.call_start", Map.of("turnId", turn, "model", "fixture-model"));
         event(
@@ -202,6 +320,10 @@ public final class CopilotRuntimePeer {
               Map.of("turnId", "second", "model", "fixture-model"));
         }
         if (mode.endsWith("fallback")) usage.put("responseModel", "alternate-model");
+        if (mode.endsWith("second-tool")) {
+          usage.put("finishReason", "tool_calls");
+          usage.put("numToolCalls", 1);
+        }
         if (mode.endsWith("tool-usage")) usage.put("numToolCalls", 1);
         if (mode.endsWith("foreign-accounting"))
           usage.put(

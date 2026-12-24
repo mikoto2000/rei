@@ -310,6 +310,39 @@ class PlanShellExecutionTest {
         mode);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "human",
+        "invalid",
+        "revoke",
+        "claim-stop",
+        "denied-issue",
+        "missing-proof",
+        "foreign",
+        "duplicate",
+        "lost",
+        "after-stop",
+        "timed",
+        "restore",
+        "only-p",
+        "only-d",
+        "unauthorized",
+        "no-disclosure",
+        "initial-tool",
+        "second-tool",
+        "wait-before",
+        "p-proof",
+        "generation-lost"
+      })
+  void copilotDisclosure(String mode) throws Exception {
+    try {
+      scenario(!mode.equals("human"), false, false, "product-source-" + mode);
+    } finally {
+      if (sourceHost != null) sourceHost.close();
+    }
+  }
+
   @org.junit.jupiter.api.Test
   void copilotDisconnectAfterIdleKeepsEvidenceAndExposure() throws Exception {
     scenario(true, false, false, "product-tail-eof");
@@ -1112,9 +1145,18 @@ class PlanShellExecutionTest {
                     true),
                 new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
                     true, Set.of("default"), Set.of("allowed")));
-        if (appMode != null && appMode.startsWith("source-"))
+        if (appMode != null
+            && (appMode.startsWith("source-") || appMode.startsWith("product-source-")))
           sourceHost =
-              new dev.mikoto2000.rei.delegationplan.SourceFixture(root, db, clock, appMode);
+              new dev.mikoto2000.rei.delegationplan.SourceFixture(
+                  root,
+                  db,
+                  clock,
+                  copilotMode
+                      ? appMode
+                          .replace("product-source-", "source-")
+                          .replace("source-invalid", "source-bad-args")
+                      : appMode);
         if (cliMode || claudeMode) {
           var sourceMeta = JSON.createObjectNode();
           sourceMeta.put("path", "docs/a.md");
@@ -1133,6 +1175,7 @@ class PlanShellExecutionTest {
                 fixedPlans, root, appMode, account, JSON.writeValueAsString(review(sourceMeta)));
         } else if (copilotMode) {
           administration.configureCopilotCatalog(copilotBackend);
+          if (sourceHost != null) sourceHost.install(fixedPlans, null);
         } else if (appMode != null) {
           var launcher =
               dev.mikoto2000.rei.chatgpt.AppServerTurnFixture.launcher(
@@ -1639,6 +1682,97 @@ class PlanShellExecutionTest {
           if (waitRace != null) waitRace.releaseResponse();
         }
         changing.get(12, java.util.concurrent.TimeUnit.SECONDS);
+        if (copilotMode && sourceHost != null) {
+          var scope =
+              new SqliteDelegationLedger.Scope(
+                  stoppingOwner.projectId(), "test-shell", "local-shell");
+          var result = ledger.inspect(scope, id).orElseThrow();
+          var status = ledger.hostStatus(scope, id);
+          assertThat(exit == 0)
+              .as(appMode + " " + status + " " + ledger.copilotSession(scope, id) + " " + output)
+              .isEqualTo(!disconnect);
+          assertThat(result.operations()).hasSize(sourceHost.claimed() ? 2 : 1);
+          var sdk = ledger.copilotSession(scope, id);
+          if (appMode.endsWith("-p-proof")) {
+            assertThat(sdk.get("stage")).isEqualTo("SEND_INTENT");
+            assertThat(status).containsEntry("evidence", "INCONSISTENT");
+            assertThat(sdk).doesNotContainKeys("message", "turn");
+            return;
+          }
+          if (appMode.endsWith("-wait-before") || appMode.endsWith("-initial-tool"))
+            assertThat(sourceHost.claimed()).isFalse();
+          if (appMode.endsWith("-second-tool"))
+            assertThat(sdk).containsEntry("observed_tokens", "19");
+          if (appMode.endsWith("-generation-lost")) {
+            assertThat(status).containsEntry("writes", "0");
+            // The peer emits an independent late sample on abort even without a reply.
+            assertThat(sdk)
+                .containsEntry("abort_requested", "1")
+                .containsEntry("observed_tokens", "19");
+          }
+          assertThat(sdk.get("turn")).isEqualTo("turn-fixture");
+          assertThat(sdk.get("observed_tokens")).isIn("5", "19");
+          if (appMode.endsWith("-invalid") || appMode.endsWith("-foreign"))
+            assertThat(sourceHost.claimed()).isFalse();
+          if (appMode.endsWith("-claim-stop") || appMode.endsWith("-lost"))
+            assertThat(sourceHost.claimed()).isTrue();
+          if (appMode.endsWith("-after-stop") || appMode.endsWith("-missing-proof")) {
+            assertThat(sdk.get("observed_tokens")).isEqualTo("19");
+            assertThat(sdk.get("idle_event")).isNotBlank();
+          }
+          if (appMode.endsWith("-only-d") || appMode.endsWith("-only-p")) {
+            assertThat(sdk.get("usage_samples")).contains("partialEffects");
+            assertThat(result.operations().getFirst().terminal())
+                .isEqualTo(appMode.endsWith("-only-p"));
+            assertThat(result.operations().stream().filter(op -> !op.terminal()).count()).isOne();
+            assertThat(result.operations().getLast().terminal())
+                .isEqualTo(appMode.endsWith("-only-d"));
+          }
+          if (!disconnect) {
+            assertThat(sdk.get("usage_samples")).contains("effects", "initial", "api-fixture");
+            assertThat(status)
+                .containsEntry("phase", "ADOPTED")
+                .containsEntry("evidence", "MATCHED");
+            sourceHost.checkHuman();
+            var usage =
+                JSON.valueToTree(
+                    fixedPlans.budget(stoppingOwner, "usage", id, null, null, null, null));
+            assertThat(usage.path("observedTokenSubtotal").asInt()).isEqualTo(19);
+            long epoch =
+                db.read(c -> {
+                  try (var query = c.createStatement();
+                      var row =
+                          query.executeQuery(
+                              "SELECT epoch FROM delegation_operations WHERE ordinal=1")) {
+                    row.next();
+                    return row.getLong(1);
+                  }
+                });
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    ledger.quarantineCopilotCallback(
+                        new SqliteDelegationLedger.Lease(scope, id, "retired", epoch),
+                        sdk.get("instance"),
+                        "session.error",
+                        "late"))
+                .isInstanceOf(IllegalStateException.class);
+            assertThat(ledger.hostStatus(scope, id)).isEqualTo(status);
+            assertThat(usage.path("unknownUsage").asInt()).isPositive();
+            db.transaction(connection -> {
+              try (var statement = connection.createStatement()) {
+                assertThat(
+                        statement.executeUpdate(
+                            "UPDATE delegation_copilot_sessions SET observed_tokens=1"))
+                    .isOne();
+                return null;
+              }
+            });
+            assertThat(ledger.hostStatus(scope, id))
+                .containsEntry("evidence", "INCONSISTENT")
+                .containsEntry("preservedTokens", "19");
+          } else assertThat(result.state()).isNotEqualTo(SqliteDelegationLedger.State.COMPLETE);
+          assertThat(shell.execute(run)).isNotZero();
+          return;
+        }
         if (appMode != null && appMode.startsWith("source-")) {
           assertThat(wire).allSatisfy(frame -> assertThat(frame).doesNotContain("original"));
           sourceHost.checkHuman();
