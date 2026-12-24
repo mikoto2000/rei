@@ -24,7 +24,8 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** A manual, one-source opt-in. No application Bean supplies this authority. */
-final class SourceDisclosure implements HostToolRequest.Handler {
+final class SourceDisclosure
+    implements HostToolRequest.Handler, dev.mikoto2000.rei.copilot.CopilotSource.Host {
   record Rights(
       boolean request,
       boolean execute,
@@ -137,6 +138,30 @@ final class SourceDisclosure implements HostToolRequest.Handler {
             "rei_read_source",
             2,
             host.current());
+    require(json(plan).getBytes(UTF_8).length <= max);
+    return hash(plan);
+  }
+
+  static String copilotCommitment(
+      Authority host,
+      PlanDisclosure.Document doc,
+      dev.mikoto2000.rei.copilot.CopilotDelegation.Binding binding,
+      int max) {
+    require("manual".equals(doc.goal()) && doc.sources().size() == 1 && !host.preapproved());
+    var rights = host.current();
+    checkCapacity(rights);
+    var plan =
+        List.of(
+            "copilot-source-v1",
+            binding,
+            doc.profile(),
+            doc.root(),
+            doc.agent(),
+            doc.instructions(),
+            input(doc),
+            "rei_read_source",
+            2,
+            rights);
     require(json(plan).getBytes(UTF_8).length <= max);
     return hash(plan);
   }
@@ -429,8 +454,46 @@ final class SourceDisclosure implements HostToolRequest.Handler {
 
   @Override
   public void receive(HostToolRequest r) {
-    long start = host.nanos();
-    beginWait(start);
+    beginWait(host.nanos());
+    receive(r, r::frame);
+  }
+
+  @Override
+  public synchronized void requested() {
+    require(waitUntil == null);
+    beginWait(host.nanos());
+    host.checkpoint("sdk-request");
+  }
+
+  void initial(String stage) {
+    host.checkpoint("sdk-" + stage);
+    receipt.requireInitial();
+  }
+
+  private boolean both;
+
+  boolean both() {
+    return both;
+  }
+
+  @Override
+  public void prepare(
+      String session,
+      String turn,
+      String call,
+      String request,
+      java.util.function.Function<String, String> encode) {
+    receive(new HostToolRequest(session, turn, call, json(request)), encode);
+  }
+
+  @Override
+  public void terminal(boolean parent, boolean response) {
+    completed(parent, response, null);
+    both = parent && response;
+  }
+
+  private void receive(HostToolRequest r, java.util.function.Function<String, String> encode) {
+    require(waitUntil != null);
     check();
     key =
         receipt.receive(
@@ -454,7 +517,7 @@ final class SourceDisclosure implements HostToolRequest.Handler {
     host.checkpoint("stored");
     check();
     rights(2);
-    frame = r.frame(body);
+    frame = encode.apply(body);
     byte[] bytes = frame.getBytes(UTF_8);
     require(bytes.length <= limit);
     var protectedFrame = snapshots.save(PlanDisclosure.scope(owner), bytes);

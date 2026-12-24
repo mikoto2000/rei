@@ -51,6 +51,10 @@ public final class CopilotTurn {
   private CopilotTurn() {}
 
   public interface Journal {
+    default CopilotSource.Host source() {
+      return null;
+    }
+
     void issue(String stage, Runnable send);
 
     void receipt(String message);
@@ -146,6 +150,10 @@ public final class CopilotTurn {
       Consumer<Runnable> handoff,
       Journal journal) {
     var events = new Events(sessionId, clientTurn, binding.model(), prompt, outputLimit, journal);
+    if (journal.source() != null) {
+      if (!provider.isolated()) throw CopilotRuntime.unavailable();
+      events.source = new CopilotSource(journal.source());
+    }
     String receipt;
     try (var runtime = provider.open(binding, remaining.get(), stopped)) {
       var started = new AtomicReference<CompletableFuture<Void>>();
@@ -170,6 +178,21 @@ public final class CopilotTurn {
                   session.send(new MessageOptions().setPrompt(prompt).setClientTurnId(clientTurn)));
             });
         receipt = runtime.observation(sending.get().thenApplyAsync(events::receipt));
+        if (events.source != null) {
+          runtime.await(CompletableFuture.anyOf(events.source.pending, events.ready));
+          if (!receipt.equals(events.message) || !events.source.pending.isDone())
+            throw CopilotRuntime.unavailable();
+          events.source.respond(
+              provider,
+              runtime,
+              session,
+              () -> {
+                if (events.rejected
+                    || events.ready.isDone()
+                    || stopped.getAsBoolean()
+                    || !remaining.get().isPositive()) throw CopilotRuntime.unavailable();
+              });
+        }
         runtime.await(events.ready);
         completed = true;
       } finally {
@@ -189,6 +212,7 @@ public final class CopilotTurn {
             events.reject("interrupted");
           } finally {
             events.seal();
+            if (completed && events.source != null && !events.rejected) events.verifySource();
           }
         }
       }
@@ -239,10 +263,12 @@ public final class CopilotTurn {
         .setEvents(new SessionEventOptions().setStreaming(false).setOnEvent(events::accept))
         .setTools(
             new SessionToolOptions()
-                .setAvailableTools(List.of())
-                .setDefinitions(List.of())
+                .setAvailableTools(events.source == null ? List.of() : List.of("rei_read_source"))
+                .setDefinitions(
+                    events.source == null ? List.of() : List.of(CopilotSource.definition()))
                 .setManageScheduleEnabled(false))
-        .setExecution(new SessionExecutionOptions().setMaxToolTurns(0L))
+        .setExecution(
+            new SessionExecutionOptions().setMaxToolTurns(events.source == null ? 0L : 1L))
         .setSkills(
             new SessionSkillOptions()
                 .setEnabled(false)
@@ -280,6 +306,7 @@ public final class CopilotTurn {
   }
 
   static final class Events {
+    private CopilotSource source;
     private final String session;
     private final String clientTurn;
     private final String model;
@@ -341,6 +368,10 @@ public final class CopilotTurn {
       if (sealed) afterClose("send.receipt", value);
       journal.receipt(value);
       return value;
+    }
+
+    synchronized void verifySource() {
+      if (!rejected) source.verify(messageCall, requests, journal);
     }
 
     synchronized void seal() {
@@ -431,7 +462,17 @@ public final class CopilotTurn {
             if (d.interactionId() != null) interaction = d.interactionId();
             journal.observe(turn, null, null);
           }
+          case com.microsoft.copilot.generated.ExternalToolRequestedEvent tool -> {
+            if (source == null || ended || rejected || ambiguousTurn || finalMessage != null)
+              throw CopilotRuntime.unavailable();
+            source.request(tool, session, turn);
+          }
+          case com.microsoft.copilot.generated.ExternalToolCompletedEvent done -> {
+            if (source == null || ended || rejected) throw CopilotRuntime.unavailable();
+            source.dismiss(done.getData().requestId());
+          }
           case AssistantMessageEvent item -> {
+            if (source != null && !source.sent()) throw CopilotRuntime.unavailable();
             var d = item.getData();
             if (turn != null && !turn.equals(d.turnId())) ambiguousTurn = true;
             if (ended
@@ -448,8 +489,9 @@ public final class CopilotTurn {
                 || d.fusion() != null
                 || d.apiCallId() != null
                     && (!id(d.apiCallId())
-                        || requests.values().stream()
-                            .anyMatch(call -> changed(d.apiCallId(), call.request())))
+                        || source == null
+                            && requests.values().stream()
+                                .anyMatch(call -> changed(d.apiCallId(), call.request())))
                 || d.serverTools() != null
                 || d.content().getBytes(StandardCharsets.UTF_8).length > limit)
               throw CopilotRuntime.unavailable();
@@ -690,15 +732,20 @@ public final class CopilotTurn {
         subtotal = Math.addExact(subtotal == null ? 0L : subtotal, amount);
       }
       journal.usage(List.copyOf(requests.values()), subtotal);
+      if (source != null) source.account(d);
       if (!model.equals(d.model())
           || Boolean.TRUE.equals(d.isAuto())
           || Boolean.TRUE.equals(d.isByok())
           || d.fusion() != null
-          || changed(messageCall, d.apiCallId())
+          || source == null && changed(messageCall, d.apiCallId())
           || d.responseModel() != null && !model.equals(d.responseModel())
-          || d.numToolCalls() != null && d.numToolCalls() != 0
-          || d.availableToolCount() != null && d.availableToolCount() != 0
-          || requests.size() > 1
+          || d.numToolCalls() != null
+              && d.numToolCalls() != 0
+              && (source == null || d.numToolCalls() != 1)
+          || d.availableToolCount() != null
+              && d.availableToolCount() != 0
+              && (source == null || d.availableToolCount() != 1)
+          || requests.size() > (source != null && source.sent() ? 2 : 1)
           || d.attemptIndex() != null && d.attemptIndex() != 0
           || d.retryIndex() != null && d.retryIndex() != 0
           || Boolean.TRUE.equals(d.websocketFallbackReconnectAttempted())

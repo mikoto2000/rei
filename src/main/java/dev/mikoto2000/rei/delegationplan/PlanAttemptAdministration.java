@@ -73,7 +73,8 @@ public final class PlanAttemptAdministration implements DelegationAttemptControl
       runtime.clear();
       runtime.putAll(host);
     }
-    runtime.putAll(ledger.copilotSession(scope, attempt));
+    if (!source || "MATCHED".equals(host.get("evidence")))
+      runtime.putAll(ledger.copilotSession(scope, attempt));
     runtime.putAll(ledger.cliProcess(scope, attempt));
     return new Report(
         result.id(),

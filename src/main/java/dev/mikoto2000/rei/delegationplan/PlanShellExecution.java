@@ -66,8 +66,10 @@ public final class PlanShellExecution
   void installSource(SourceDisclosure.Authority trusted) {
     SourceDisclosure.require(
         sourceHost == null
-            && runtime.orElseThrow() == trusted.launcher()
-            && "0.162.1".equals(trusted.launcher().version()));
+            && (trusted.launcher() == null
+                ? copilot != null && copilot.isolated() && !trusted.preapproved()
+                : runtime.orElseThrow() == trusted.launcher()
+                    && "0.162.1".equals(trusted.launcher().version())));
     administration.registerParentAuthority(trusted.authority());
     sourceHost = trusted;
   }
@@ -75,7 +77,10 @@ public final class PlanShellExecution
   private boolean limited(DelegationDefinitions.Profile yaml) {
     if (sourceHost == null || !sourceHost.profile().equals(yaml.id())) return false;
     SourceDisclosure.require(
-        "codex-app-server".equals(yaml.type()) && sourceHost.launcher() == runtime.orElseThrow());
+        sourceHost.launcher() == null
+            ? isCopilot(yaml) && copilot.isolated() && !sourceHost.preapproved()
+            : "codex-app-server".equals(yaml.type())
+                && sourceHost.launcher() == runtime.orElseThrow());
     return true;
   }
 
@@ -836,7 +841,7 @@ public final class PlanShellExecution
                         : cli(resolved.profile())
                             ? "cli-v1:"
                             : isCopilot(resolved.profile())
-                                ? "copilot-v1:"
+                                ? (limited ? "copilot-v1:source:" : "copilot-v1:")
                                 : limited ? "app-v1:source:" : "app-v1:")
                     + ref.id()
                 : document.goal().startsWith("review/v1/")
@@ -979,8 +984,11 @@ public final class PlanShellExecution
       }
       if (isCopilot(resolved.profile())) {
         String digest =
-            CopilotSnapshot.digest(
-                doc, copilotBinding(resolved.profile()), execution.maxInputBytes());
+            limited(resolved.profile())
+                ? SourceDisclosure.copilotCommitment(
+                    sourceHost, doc, copilotBinding(resolved.profile()), execution.maxInputBytes())
+                : CopilotSnapshot.digest(
+                    doc, copilotBinding(resolved.profile()), execution.maxInputBytes());
         return new PlanReviewWorkflow.Rules(
             List.of(doc),
             List.of(digest),
@@ -1484,12 +1492,12 @@ public final class PlanShellExecution
     var expectedSlots = workflow || nativeTurn ? rules.slots() : List.of(request.payloadDigest());
     if (!plan.payloadDigests().equals(expectedSlots)) throw new DelegationProblem(Code.CONFLICT);
     var extra = limited(resolved.profile()) ? responses.get(id) : null;
-    if (limited(resolved.profile()) || plan.planRef().startsWith("app-v1:source:"))
+    boolean sourcePlan =
+        plan.planRef().startsWith("app-v1:source:")
+            || plan.planRef().startsWith("copilot-v1:source:");
+    if (limited(resolved.profile()) || sourcePlan)
       SourceDisclosure.require(
-          extra != null
-              && parentBudget == null
-              && command == null
-              && plan.planRef().startsWith("app-v1:source:"));
+          extra != null && parentBudget == null && command == null && sourcePlan);
     int slots = extra == null ? expectedSlots.size() : 2;
     var decision = approval(attempt, plan);
     Runnable recheck =
@@ -1675,7 +1683,7 @@ public final class PlanShellExecution
                         copilot,
                         copilotBinding(resolved.profile()),
                         database,
-                        ledger,
+                        extra == null ? ledger : extra.ledger(),
                         lease,
                         frozen,
                         expectedSlots.getFirst(),
@@ -1683,8 +1691,9 @@ public final class PlanShellExecution
                         clock,
                         remaining,
                         execution.maxOutputBytes(),
-                        fence,
-                        currentPolicy)
+                        extra == null ? fence : extra::gated,
+                        extra == null ? currentPolicy : extra::check,
+                        extra)
                     : nativeTurn
                         ? AppServerSnapshot.operation(
                             client,
