@@ -557,9 +557,31 @@ class PlanShellExecutionTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"ok", "missing", "repeat", "other", "revoke", "cut", "cancel", "restore"})
+      strings = {
+        "ok",
+        "missing",
+        "repeat",
+        "other",
+        "revoke",
+        "cut",
+        "cancel",
+        "restore",
+        "usage-id",
+        "sequence",
+        "provider",
+        "counts",
+        "reason",
+        "no-generation",
+        "witness"
+      })
   void copilotContinue(String mode) throws Exception {
     scenario(false, false, false, "product-resume-" + mode);
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"ok", "disconnect", "mismatch", "stop"})
+  void copilotParent(String mode) throws Exception {
+    scenario(false, false, false, "product-parent-" + mode);
   }
 
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
@@ -1043,7 +1065,10 @@ class PlanShellExecutionTest {
       var config =
           new DelegationConfiguration(
               new DelegationConfigLoader(
-                  configDir, policy, name -> mixed && "loopback".equals(name)));
+                  configDir,
+                  policy,
+                  name -> mixed && "loopback".equals(name),
+                  copilotMode && appMode.startsWith("product-parent-")));
       var backends =
           new BackendRegistry(
               java.util.stream.Stream.<AgentBackend<?>>of(
@@ -1151,7 +1176,7 @@ class PlanShellExecutionTest {
                         : Duration.ofSeconds(window.admin()),
                     true),
                 new dev.mikoto2000.rei.chatgpt.PlanDelegationProperties(
-                    true, Set.of("default"), Set.of("allowed")));
+                    true, Set.of("default"), Set.of(copilotMode ? "fixture-model" : "allowed")));
         if (appMode != null
             && (appMode.startsWith("source-") || appMode.startsWith("product-source-")))
           sourceHost =
@@ -1393,6 +1418,66 @@ class PlanShellExecutionTest {
             .as(output.toString())
             .isZero();
         output.getBuffer().setLength(0);
+        if (copilotMode && appMode.startsWith("product-parent-")) {
+          var projectId = projects.currentContext().id();
+          var approval = new ApprovalCommand(approvals, projects);
+          approval.setShellOutput(new PrintWriter(new StringWriter()));
+          String standing =
+              Files.readString(configDir.resolve("plan.yaml"))
+                  .replace("external: per-run", "external: standing")
+                  .replace(
+                      "agents: [{id: inspect",
+                      """
+                          standing-grants:
+                            - id: docs-review
+                              scope:
+                                subjects: [parent-run]
+                                projects: [%s]
+                                roles: [inspect]
+                                agents: [inspect]
+                                profiles: [personal]
+                                auth-refs: [default]
+                                model-modes: [explicit]
+                                billing-routes: [fixture-plan]
+                                purposes: [review]
+                              paths: [docs/**]
+                              operations: [dispatch, snapshot-send]
+                              expires-at: "%s"
+                              limits: {per-activation-attempts: 1, lifetime-attempts: 2}
+                      agents: [{id: inspect\
+                      """
+                          .formatted(projectId, clock.instant().plusSeconds(600)));
+          Files.writeString(
+              configDir.resolve("plan.yaml"),
+              standing.replace(
+                  "role: inspect, policy: docs", "role: inspect, auto-select: true, policy: docs"));
+          assertThat(shell.execute("config", "reload")).as(output.toString()).isZero();
+
+          org.assertj.core.api.Assertions.assertThatThrownBy(
+                  () -> new DelegationConfigLoader(configDir, policy, ignored -> false).load())
+              .isInstanceOf(DelegationConfigLoader.Diagnostic.class);
+          var grants = json(shell, output, 0, "grant", "apply", "docs-review");
+          assertThat(
+                  new CommandLine(approval).execute("approve", grants.path("approval").asString()))
+              .isZero();
+          json(shell, output, 0, "grant", "apply", "docs-review");
+          assertThat(shell.execute(plan)).isNotZero();
+          var parent =
+              new dev.mikoto2000.rei.core.chat.AgentRunContext(
+                  "parent", "test-shell", project, projectId);
+          var run =
+              new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
+                  "parent",
+                  new dev.mikoto2000.rei.llm.OutputLimitRunBudget(0, 2),
+                  new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(project),
+                  new AgentEventFactory(clock),
+                  event -> {});
+          run.setRunContext(parent);
+          try (var mounted = dev.mikoto2000.rei.core.chat.AgentRunScope.open(parent)) {
+            ParentFixture.copilot(root, db, fixedPlans, run, appMode);
+          }
+          return;
+        }
         if (reviewFixture != null) {
           reviewFixture.exercise(
               root,
@@ -1711,6 +1796,17 @@ class PlanShellExecutionTest {
           assertThat(new CommandLine(approval).execute("approve", next.approval())).isZero();
           if (appMode.endsWith("-revoke"))
             Files.writeString(root.resolve("copilot-test-token"), "revoked-fixture-token");
+          if (appMode.endsWith("-witness")) {
+            try (var paths = Files.walk(root.resolve("credentials/delegation-witnesses"))) {
+              var mark =
+                  paths
+                      .filter(
+                          x -> x.getFileName().toString().equals("op-" + first.get("operation")))
+                      .findFirst()
+                      .orElseThrow();
+              Files.move(mark, root.resolve("missing-origin"));
+            }
+          }
           if (appMode.endsWith("-restore"))
             db.transaction(con -> {
               try (var st =
@@ -1747,7 +1843,9 @@ class PlanShellExecutionTest {
             assertThat(resumed).isNotZero();
             assertThat(state.state().name()).isNotEqualTo("COMPLETE");
           }
-          if (appMode.endsWith("-restore") || appMode.endsWith("-revoke")) {
+          if (appMode.endsWith("-restore")
+              || appMode.endsWith("-revoke")
+              || appMode.endsWith("-witness")) {
             assertThat(second).isEmpty();
             return;
           }
@@ -1759,9 +1857,12 @@ class PlanShellExecutionTest {
             assertThat(second)
                 .containsEntry("observed_tokens", "14")
                 .containsEntry("turn", "turn-next");
+            assertThat(second.get("usage_samples")).contains("resume-generation");
             if (appMode.endsWith("-cancel"))
               assertThat(second).containsEntry("abort_requested", "1");
-          } else if (appMode.endsWith("-repeat"))
+          } else if (appMode.endsWith("-counts") || appMode.endsWith("-reason")) {
+            assertThat(second).containsEntry("observed_tokens", "14");
+          } else if (appMode.matches(".*-(repeat|usage-id|sequence|provider|no-generation)"))
             assertThat(second).doesNotContainKey("observed_tokens");
           else {
             assertThat(state.state().name()).isEqualTo("UNKNOWN");

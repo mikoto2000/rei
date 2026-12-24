@@ -342,6 +342,26 @@ public final class CopilotRuntimePeer {
                     10,
                     "outputTokens",
                     4));
+        if (history != null) {
+          usage.put(
+              "accounting",
+              Map.of(
+                  "sourceSessionId",
+                  session,
+                  "usageId",
+                  resumed && !mode.endsWith("-usage-id") ? "usage2" : "usage1",
+                  "sequence",
+                  resumed && !mode.endsWith("-sequence") ? 2 : 1));
+          usage.put(
+              "providerCallId", resumed && !mode.endsWith("-provider") ? "provider2" : "provider1");
+          if (resumed) {
+            if (mode.endsWith("-counts")) usage.put("toolCounts", Map.of("shell", 1));
+            if (mode.endsWith("-reason")) usage.put("finishReason", "tool_calls");
+            usage.put("afterResume", true);
+            if (!mode.endsWith("-no-generation"))
+              usage.put("resumeGeneration", "resume-generation");
+          }
+        }
         if (mode.endsWith("other-session")) event("other-session", "assistant.usage", usage);
         if (mode.endsWith("late-turn")) {
           event(
