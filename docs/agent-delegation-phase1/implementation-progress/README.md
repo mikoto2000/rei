@@ -6,6 +6,8 @@
 
 [Phase 9 最終評価](phase-09-final-assessment.md) · [要求と証拠](phase-09-evidence.md) · [統合と検証](phase-09-final-verification.md) · [独立レビュー](phase-09-final-review.md) · [課題別の判断](phase-09-final-issues.md) · [10-D 以降への引き継ぎ](phase-09-to-10.md)
 
+Phase 10 の限定開発範囲は 2026-12-24 の [#761](https://github.com/mikoto2000/rei/pull/761) の main 統合（`d7157ae1be8055db3fa6b36be171927a70c98dfa`）とマージ後 CI で正式完了した。実環境は NOT READY のまま。
+
 ## Phase 9 改訂　案C''（優先）
 
 [切替の診断・初期化・復旧と提供終了](phase-09-direct-operations.md)・[実装と検証結果](phase-09-direct-verification.md)
@@ -67,6 +69,8 @@ Windows x64 の公式 Runtime 起動と、公式 Java SDK を通す固定 Snapsh
 [9-B の独立レビュー R118〜R122](review-r118-r122.md)と[資材・再検証記録](review-r118-r122-verification.md)を参照。別配置の所有権、実環境への移行、旧受付の撤去は保留。
 
 [#716 共通基盤の混在負荷・履歴と復元の評価](issue-716-final-assessment.md)・[測定と再現手順](issue-716-verification.md)。9-C の開始は対象ごとに判定する。
+
+[#760 Copilot Session 継続情報の容量上限・期限回収](issue-760-final-assessment.md)・[設計](issue-760-session-retention-design.md)・[性能](issue-760-performance-results.md)・[検証](issue-760-verification.md)。Phase 10 正式完了後の独立した改善として実装し、限定開発範囲を PASS した。
 
 [Phase 9-C 開始再評価](phase-09-c-readiness.md)（2026-12-23、`67724bd66`）は **HOLD**。保存済み一件置換の束縛は隔離比較まで。正規の二 ID と元担当・権限・旧 writer 排除を同じ整合点で結ぶ復元・切り戻し証拠が不足。合成切替の許可表は空。Release U0/U1 のみ GO。
 
