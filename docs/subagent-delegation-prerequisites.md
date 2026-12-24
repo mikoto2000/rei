@@ -20,16 +20,18 @@
 
 ## 実行先を選ぶ
 
-Profile の型は[現行の定義](../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java#L345-L385)に従います。外部 5 型では、計画に対する本人の承認と現在の権限をそれぞれ照合します。固定資料、配備・認証の世代、利用権のあるモデル、課金原資、予算予約、一回限りの claim、期限、独立した発行証跡と永続台帳を発行前に確認し、結果の採否と停止も元の操作に結び付けます。登録や起動の確認はこの照合の一部です。同じ原資の Profile 別名は共通枠を使います。停止や消費が不明なら `UNKNOWN` として観測済みの使用量、予約・debit、未確認の曝露を保全し、再発行を保留します。[外部計画の運用](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)・[停止と復旧の契約](agent-delegation-phase8/parent-host-contract.md#installation-の寿命)
+Profile の型は[現行の定義](../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java#L345-L385)に従います。外部 5 型のすべてで `model.mode` に `explicit` を設定し、`model.id` に利用権のあるモデル ID を指定します。`codex-app-server`、`codex-cli`、`claude-code`、`copilot` を Agent の許可 Profile に含める場合、Role が Tool を一つでも要求すると設定検査で拒否されます。[Role と Profile の組み合わせの検査](../src/main/java/dev/mikoto2000/rei/subagent/delegation/DelegationConfigLoader.java#L134-L145)
+
+外部計画に対する本人の承認と現在の権限をそれぞれ照合します。固定資料、配備・認証の世代、利用権のあるモデル、課金原資、予算予約、一回限りの claim、期限、独立した発行証跡と永続台帳を発行前に確認し、結果の採否と停止も元の操作に結び付けます。登録や起動の確認はこの照合の一部です。同じ原資の Profile 別名は共通枠を使います。停止や消費が不明なら `UNKNOWN` として観測済みの使用量、予約・debit、未確認の曝露を保全し、再発行を保留します。[外部計画の運用](agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)・[停止と復旧の契約](agent-delegation-phase8/parent-host-contract.md#installation-の寿命)
 
 | Profile | 追加条件 | 確認済みの範囲と未検証事項 |
 | --- | --- | --- |
 | `rei` | 名前付き接続参照とモデル、Role・Tool・データ制限に適合する接続能力。管理親で使う場合は Tool-free の Local と、非待機の一回購読、再購読なし、開始と停止の直列化、使用量報告の証拠が必要です。 | 手動 Local は制御した loopback、管理親は限定した接続構成で確認済み。任意の接続の transport・内部 retry・使用量は未検証です。[手動 Local](agent-delegation-phase1/implementation-progress/phase-09-direct-verification.md)・[親 Local の能力条件](agent-delegation-phase8/parent-host-contract.md#local-の能力証明) |
-| `plan-http` | 管理された SIWC 登録、本人と認証世代、利用権のあるモデル、固定送信先、使用量・停止・外部証跡。CLI 実行体は不要です。 | 制御した HTTP・限定親経路で確認済み。実資格・課金・停止は未検証です。[Phase 9 の検証](agent-delegation-phase1/implementation-progress/phase-09-direct-verification.md)・[Host 契約](agent-delegation-phase8/parent-host-contract.md) |
-| `codex-app-server` | 管理登録した実行体と環境（OS、版、protocol、指紋）、隔離された起動・認証と原資、明示モデル、元の要求と停止の相関。 | Windows x64 は固定した実行体の起動・隔離・期限終了、WSL2 側はプロトコル Fixture を確認しました。実アカウントの推論・課金・停止と追加開示は未検証です。[Phase 6](agent-delegation-phase1/implementation-progress/phase-06.md) |
-| `codex-cli` | 承認されたネイティブ CLI の固定版・指紋、管理された専用実行環境、Rei の Plan 登録と明示モデル、固定資料、実行・停止の能力証拠。専用環境の認証を使います。 | 無認証の起動検査と合成試験の範囲です。対象アカウントでの実推論・課金・停止は未検証です。[Phase 7-A](agent-delegation-phase1/implementation-progress/phase-07-a-codex-cli.md) |
-| `claude-code` | 管理された CLI 配備、組織の API 資格とモデル、課金原資の登録、専用環境と独立 witness。 | 無認証検査と合成の固定レビューで確認済み。実 API・課金・停止は未検証です。[Phase 7-B](agent-delegation-phase1/implementation-progress/phase-07-b-claude-code.md) |
-| `copilot` | 管理された Runtime、固定した Java SDK／protocol と指紋、GitHub 主体・課金先・許可モデル、固定資料、明示承認。 | Phase 10 の試験は SDK 2.0.12／Runtime 1.0.125／protocol 4。実 Runtime は無認証の起動・疎通・終了まで、D〜F は Fake を使用しました。実 Runtime の追加開示、実資格・課金・停止、Native 実体は未検証です。[登録と管理](agent-delegation-phase1/implementation-progress/phase-10-b-administration.md)・[最終評価](agent-delegation-phase1/implementation-progress/phase-10-final-assessment.md) |
+| `plan-http` | 管理された SIWC 登録、本人と認証世代、利用権のあるモデル、固定送信先、使用量・停止・外部証跡。モデルは明示指定です。CLI 実行体は不要です。 | 制御した HTTP・限定親経路で確認済み。実資格・課金・停止は未検証です。[Phase 9 の検証](agent-delegation-phase1/implementation-progress/phase-09-direct-verification.md)・[Host 契約](agent-delegation-phase8/parent-host-contract.md) |
+| `codex-app-server` | 管理登録した実行体と環境（OS、版、protocol、指紋）、隔離された起動・認証と原資、明示モデル、元の要求と停止の相関。Tool を要求する Role は設定検査で拒否されます。 | Windows x64 は固定した実行体の起動・隔離・期限終了、WSL2 側はプロトコル Fixture を確認しました。実アカウントの推論・課金・停止と追加開示は未検証です。[Phase 6](agent-delegation-phase1/implementation-progress/phase-06.md) |
+| `codex-cli` | 承認されたネイティブ CLI の固定版・指紋、管理された専用実行環境、Rei の Plan 登録と明示モデル、固定資料、実行・停止の能力証拠。専用環境の認証と、専用配備の `CodexCliAdmission` による認定が必要です。Tool を要求する Role は設定検査で拒否されます。 | **標準配布では認定が提供されず、実推論を発行できません。** 無認証の起動検査と合成試験の範囲です。対象アカウントでの実推論・課金・停止は未検証です。[Phase 7-A の配備条件](agent-delegation-phase1/implementation-progress/phase-07-a-codex-cli.md#管理運用) |
+| `claude-code` | 管理された CLI 配備、組織の API 資格と明示モデル、課金原資の登録、専用環境と独立 witness。専用配備の `ClaudeCodeAdmission` による認定が必要です。Tool を要求する Role は設定検査で拒否されます。 | **JVM の標準配布では認定が提供されず、実推論を発行できません。** Native Image でも推論プロセスの起動前に拒否されます。無認証検査と合成の固定レビューで確認済み。実 API・課金・停止は未検証です。[Phase 7-B の配備条件](agent-delegation-phase1/implementation-progress/phase-07-b-claude-code.md#配備認証の登録) |
+| `copilot` | 管理された Runtime、固定した Java SDK／protocol と指紋、GitHub 主体・課金先・明示モデル、固定資料、明示承認。Tool を要求する Role は設定検査で拒否されます。 | Phase 10 の試験は SDK 2.0.12／Runtime 1.0.125／protocol 4。実 Runtime は無認証の起動・疎通・終了まで、D〜F は Fake を使用しました。実 Runtime の追加開示、実資格・課金・停止、Native 実体は未検証です。[登録と管理](agent-delegation-phase1/implementation-progress/phase-10-b-administration.md)・[最終評価](agent-delegation-phase1/implementation-progress/phase-10-final-assessment.md) |
 
 ## 所有権確認を使う場合のストレージ
 
