@@ -232,7 +232,7 @@ Shell と Native Client は同じ Backend の Session History を利用します
 | Bluesky | [投稿・自動返信の設定](docs/configuration.md#bluesky-投稿自動返信) |
 | Bluesky の自発投稿案 | [公開用話題の許可・定期生成・ドラフト確認・明示公開](docs/autonomous-action.md)（既定で無効。生成だけでは公開しません） |
 | MCP | [外部 MCP ツールへの接続](docs/configuration.md#mcp)・[本人専用 MCP サーバーの設定と 6 ツール](docs/mcp-server.md)（サーバーは既定で無効） |
-| SubAgent | [共通委譲の設定・初回切替・停止時の手順](docs/agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)。実環境は未有効。旧定義は照会・検査のみです。 |
+| SubAgent | [委譲の前提条件](docs/subagent-delegation-prerequisites.md)。[共通委譲の設定・初回切替・停止時の手順](docs/agent-delegation-phase1/implementation-progress/phase-09-direct-operations.md)。実環境は未有効。旧定義は照会・検査のみです。 |
 | 外部レビュー | 旧 `/agent` と自然言語からの直送は提供を終了しました。共通基盤の固定計画と承認に対応する範囲は[提供一覧](docs/agent-delegation-phase1/implementation-progress/phase-09-direct-cutover.md)を参照してください。 |
 | 教材レビュー | `/material-review beginner --root training --entry intro.md` で学習順に沿う[静的レビュー](docs/beginner-material-review.md)を実行します。旧 `/agent codex material-review` は提供終了です。 |
 | Windows の画面操作 | [Computer Use の有効化と設定](docs/computer-use.md) |
