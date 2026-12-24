@@ -33,25 +33,20 @@ public final class CheckpointController {
   private final java.util.function.BiFunction<String, String, PersistentCheckpoint>
       abandonCheckpoint;
   private final java.util.function.BiFunction<String, String, PersistentCheckpoint> saveCheckpoint;
-  private final RevisionResume resumeCheckpoint;
-  private final RevisionResume resumeCurrentCheckpoint;
-
-  private interface RevisionResume {
-    PersistentCheckpointService.ResumeResult apply(
-        String project, String task, long expectedRevision);
-  }
+  private final PersistentCheckpointService service;
 
   /** 指定された値や利用先を使って、CheckpointControllerを初期化する。 */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "Checkpoint requests use the injected service and its shared transaction state.")
   public CheckpointController(PersistentCheckpointService service) {
+    this.service = service;
     this.listCheckpoints = project -> service.list(project);
     this.findCheckpoint = (project, task) -> service.get(project, task);
     this.inspectCheckpoint = (project, task) -> service.inspect(project, task);
     this.abandonCheckpoint = (project, task) -> service.abandon(project, task);
     this.saveCheckpoint = (project, session) -> service.saveCurrent(project, session);
-    this.resumeCheckpoint =
-        (project, task, revision) ->
-            service.resumeForUser(project, task, AgentRunContext.RequestSource.WEB, revision);
-    this.resumeCurrentCheckpoint = service::resumeWithCurrentChat;
   }
 
   /** 条件に合う対象を一覧にして、呼び出し元が参照できるようにする。 */
@@ -142,8 +137,8 @@ public final class CheckpointController {
       @RequestBody ResumeRequest request) {
     long revision = request.requiredRevision();
     if (Boolean.TRUE.equals(request.current()))
-      return resumeCurrentCheckpoint.apply(projectId, taskId, revision);
-    return resumeCheckpoint.apply(projectId, taskId, revision);
+      return service.resumeWithCurrentChat(projectId, taskId, revision);
+    return service.resumeForUser(projectId, taskId, AgentRunContext.RequestSource.WEB, revision);
   }
 
   public record ResumeRequest(Boolean current, JsonNode expectedRevision) {

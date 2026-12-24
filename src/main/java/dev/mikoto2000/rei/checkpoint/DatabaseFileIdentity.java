@@ -1,4 +1,4 @@
-package dev.mikoto2000.rei.core.datasource;
+package dev.mikoto2000.rei.checkpoint;
 
 import com.sun.jna.Memory;
 import com.sun.jna.Platform;
@@ -13,8 +13,8 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.HexFormat;
 
 /** File identity across separate SQLite connections, including the native file ID on Windows. */
-public record DatabaseFileIdentity(Path path, Object key) {
-  public static DatabaseFileIdentity read(Path file) throws IOException {
+record DatabaseFileIdentity(Path path, Object key) {
+  static DatabaseFileIdentity read(Path file) throws IOException {
     var path = file.toRealPath();
     Object key =
         Platform.isWindows()

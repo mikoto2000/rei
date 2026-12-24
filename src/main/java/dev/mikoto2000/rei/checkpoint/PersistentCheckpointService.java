@@ -3,6 +3,7 @@ package dev.mikoto2000.rei.checkpoint;
 import dev.mikoto2000.rei.application.run.RunRegistry;
 import dev.mikoto2000.rei.application.run.RunService;
 import dev.mikoto2000.rei.application.run.RunStatus;
+import dev.mikoto2000.rei.application.state.OperationConflictException;
 import dev.mikoto2000.rei.checkpoint.PersistentCheckpoint.Evidence;
 import dev.mikoto2000.rei.checkpoint.PersistentCheckpoint.Operation;
 import dev.mikoto2000.rei.checkpoint.PersistentCheckpoint.OperationStatus;
@@ -935,7 +936,8 @@ public class PersistentCheckpointService implements AutoCloseable {
                               candidate.request())
                       ? ToolScope.DRAFT_CONTEXT_ONLY
                       : candidate.toolScope());
-      if (inputs.admissionStatus(context).isPresent()) throw unresolvedResume();
+      if (inputs.admissionStatus(context, OperationConflictException::new).isPresent())
+        throw unresolvedResume();
       synchronized (this) {
         next =
             requireOwned(
@@ -1002,7 +1004,7 @@ public class PersistentCheckpointService implements AutoCloseable {
           try {
             var recorded = registeredRun(registry, run);
             if (recorded != null && !recorded.context().equals(context)) throw changedCheckpoint();
-            var admission = inputs.admissionStatus(context);
+            var admission = inputs.admissionStatus(context, OperationConflictException::new);
             recordedDispatch =
                 admission.filter(PersistentCheckpointService::dispatchObserved).isPresent()
                     || (recorded != null && dispatchObserved(recorded.status()));
@@ -1064,12 +1066,7 @@ public class PersistentCheckpointService implements AutoCloseable {
 
   private static dev.mikoto2000.rei.application.run.RunSnapshot registeredRun(
       RunRegistry registry, String run) {
-    if (registry == null) return null;
-    try {
-      return registry.get(run);
-    } catch (dev.mikoto2000.rei.application.run.RunNotFoundException missing) {
-      return null;
-    }
+    return registry == null ? null : registry.find(run).orElse(null);
   }
 
   private static CheckpointException unresolvedResume() {

@@ -2,7 +2,6 @@ package dev.mikoto2000.rei.checkpoint;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import dev.mikoto2000.rei.core.datasource.DatabaseFileIdentity;
 import dev.mikoto2000.rei.toolcontract.ParentOrigin;
 import java.io.IOException;
 import java.nio.file.Path;

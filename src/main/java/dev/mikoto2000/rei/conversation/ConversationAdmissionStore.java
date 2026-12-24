@@ -234,6 +234,17 @@ public final class ConversationAdmissionStore implements AutoCloseable {
     return database.read(db -> snapshot(db, runId));
   }
 
+  /** Read the status for the exact admission context using the caller's conflict contract. */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification = "The caller supplies its domain-specific exception for an owner mismatch.")
+  public Optional<RunStatus> statusFor(
+      AgentRunContext context, java.util.function.Supplier<? extends RuntimeException> onConflict) {
+    var recorded = get(context.runId());
+    if (recorded.isPresent() && !recorded.get().context().equals(context)) throw onConflict.get();
+    return recorded.map(RunSnapshot::status);
+  }
+
   /** 現在の状態を、後から参照できる記録として取り出す。 */
   private Optional<RunSnapshot> snapshot(Connection db, String id)
       throws SQLException, JsonProcessingException {
