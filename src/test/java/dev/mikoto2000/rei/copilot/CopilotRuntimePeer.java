@@ -13,6 +13,9 @@ public final class CopilotRuntimePeer {
 
   private CopilotRuntimePeer() {}
 
+  private static java.nio.file.Path history;
+  private static final java.util.ArrayList<Object> events = new java.util.ArrayList<>();
+
   public static void main(String[] args) throws Exception {
     String mode = args[0];
     if (!List.of(args).contains("--no-auto-login")
@@ -24,6 +27,10 @@ public final class CopilotRuntimePeer {
     if (product && !"offline-fixture-token".equals(System.getenv("COPILOT_SDK_AUTH_TOKEN")))
       throw new IllegalStateException("credential");
     boolean sourceMode = mode.startsWith("product-source-");
+    if (mode.startsWith("product-resume-")) history = java.nio.file.Path.of(args[1]);
+    boolean resumed = false;
+    String user = "msg-fixture";
+    String api = "api-fixture";
     boolean issued = false;
     var in = new BufferedInputStream(System.in);
     com.fasterxml.jackson.databind.JsonNode delayed = null;
@@ -41,7 +48,20 @@ public final class CopilotRuntimePeer {
       if (!req.has("method") || !req.has("id")) continue;
       var params = req.path("params");
       String session = params.path("sessionId").asText();
-      if (product && req.path("method").asText().equals("session.create")) {
+      boolean resume = req.path("method").asText().equals("session.resume");
+      if (resume) {
+        if (mode.endsWith("-cut")) return;
+        if (history == null
+            || params.path("continuePendingWork").asBoolean(true)
+            || params.path("allowTranscriptRecovery").asBoolean(true)
+            || !session.equals(
+                JSON.readTree(java.nio.file.Files.readString(history)).path("session").asText()))
+          throw new IllegalStateException("unsafe resume");
+        resumed = true;
+        user = "msg-next";
+        if (!mode.endsWith("-repeat")) api = "api-next";
+      }
+      if (product && (resume || req.path("method").asText().equals("session.create"))) {
         if (!params.path("model").asText().equals("fixture-model")
             || params.path("enableConfigDiscovery").asBoolean(true)
             || !params.path("tools").path("availableTools").isArray()
@@ -88,7 +108,16 @@ public final class CopilotRuntimePeer {
             case "models.list" ->
                 Map.of("models", List.of(Map.of("id", "fixture-model", "name", "Fixture")));
             case "session.create" -> Map.of("sessionId", session);
-            case "session.send" -> Map.of("messageId", "msg-fixture");
+            case "session.resume" ->
+                Map.of(
+                    "sessionId", mode.endsWith("-other") ? UUID.randomUUID().toString() : session);
+            case "session.getMessages" ->
+                Map.of(
+                    "events",
+                    mode.endsWith("-missing")
+                        ? List.of()
+                        : JSON.readTree(java.nio.file.Files.readString(history)).path("events"));
+            case "session.send" -> Map.of("messageId", user);
             case "session.tools.handlePendingToolCall" -> Map.of("success", true);
             case "session.detach" -> Map.of("success", true);
             default -> Map.of();
@@ -191,7 +220,8 @@ public final class CopilotRuntimePeer {
       }
       if (response) event(session, "external_tool.completed", Map.of("requestId", "request"));
       if ("session.send".equals(req.path("method").asText())
-          && (mode.endsWith("stop")
+          && (resumed && mode.endsWith("-cancel")
+              || mode.endsWith("stop")
               || mode.endsWith("revoked")
               || mode.endsWith("expiry")
               || mode.endsWith("cancel-approval"))) {
@@ -263,7 +293,7 @@ public final class CopilotRuntimePeer {
                       Map.of("kind", "shell", "fullCommandText", "fixture"))));
           continue;
         }
-        var turn = "turn-fixture";
+        var turn = resumed ? "turn-next" : "turn-fixture";
         var interaction = "interaction-fixture";
         if (!sourceMode)
           event(
@@ -273,7 +303,7 @@ public final class CopilotRuntimePeer {
                   "clientTurnId",
                   params.path("clientTurnId").asText(),
                   "messageId",
-                  "msg-fixture",
+                  user,
                   "turnId",
                   mode.endsWith("foreign-user-turn") ? "different-turn" : turn,
                   "content",
@@ -294,9 +324,9 @@ public final class CopilotRuntimePeer {
                 "interactionId",
                 interaction,
                 "messageId",
-                "answer-fixture",
+                resumed ? "answer-next" : "answer-fixture",
                 "apiCallId",
-                mode.endsWith("message-call-mismatch") ? "different-call" : "api-fixture",
+                mode.endsWith("message-call-mismatch") ? "different-call" : api,
                 "model",
                 "fixture-model",
                 "content",
@@ -307,7 +337,7 @@ public final class CopilotRuntimePeer {
                     "model",
                     "fixture-model",
                     "apiCallId",
-                    "api-fixture",
+                    api,
                     "inputTokens",
                     10,
                     "outputTokens",
@@ -406,6 +436,14 @@ public final class CopilotRuntimePeer {
   private static void event(String session, String type, Map<String, ?> data, String id)
       throws Exception {
     var payload = Map.of("id", id, "type", type, "data", data);
+    if (history != null) {
+      events.add(payload);
+      if (type.equals("session.idle") && !java.nio.file.Files.exists(history))
+        java.nio.file.Files.writeString(
+            history,
+            JSON.writeValueAsString(Map.of("session", session, "events", events)),
+            java.nio.file.StandardOpenOption.CREATE_NEW);
+    }
     write(
         Map.of(
             "jsonrpc",

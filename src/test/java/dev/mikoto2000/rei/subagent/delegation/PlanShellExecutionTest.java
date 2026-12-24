@@ -555,6 +555,13 @@ class PlanShellExecutionTest {
 
   private dev.mikoto2000.rei.delegationplan.SourceFixture sourceHost;
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"ok", "missing", "repeat", "other", "revoke", "cut", "cancel", "restore"})
+  void copilotContinue(String mode) throws Exception {
+    scenario(false, false, false, "product-resume-" + mode);
+  }
+
   private void scenario(boolean disconnect, boolean grouped, boolean stopped, String appMode)
       throws Exception {
     scenario(disconnect, grouped, stopped, appMode, null);
@@ -1682,6 +1689,89 @@ class PlanShellExecutionTest {
           if (waitRace != null) waitRace.releaseResponse();
         }
         changing.get(12, java.util.concurrent.TimeUnit.SECONDS);
+        if (copilotMode && appMode.startsWith("product-resume-")) {
+          assertThat(exit).as(output.toString()).isZero();
+          var scope =
+              new SqliteDelegationLedger.Scope(
+                  stoppingOwner.projectId(), "test-shell", "local-shell");
+          var first = ledger.copilotSession(scope, id);
+          var stranger =
+              dev.mikoto2000.rei.subagent.SubAgentRunner.shellDelegationOwner(
+                  "another", "foreign", project, projects.currentContext().id());
+          org.assertj.core.api.Assertions.assertThatThrownBy(
+                  () -> fixedPlans.continueCopilot(stranger, id, "more"))
+              .isInstanceOf(RuntimeException.class);
+          var next = fixedPlans.continueCopilot(stoppingOwner, id, "more");
+          org.assertj.core.api.Assertions.assertThatThrownBy(
+                  () -> fixedPlans.continueCopilot(stoppingOwner, id, "dup"))
+              .isInstanceOf(RuntimeException.class);
+          String[] send = {"run", "--plan", next.plan(), "--format", "json"};
+          assertThat(shell.execute(send)).isNotZero();
+          assertThat(ledger.copilotSession(scope, next.plan())).isEmpty();
+          assertThat(new CommandLine(approval).execute("approve", next.approval())).isZero();
+          if (appMode.endsWith("-revoke"))
+            Files.writeString(root.resolve("copilot-test-token"), "revoked-fixture-token");
+          if (appMode.endsWith("-restore"))
+            db.transaction(con -> {
+              try (var st =
+                  con.prepareStatement("UPDATE delegation_copilot_sessions SET turn='altered'")) {
+                assertThat(st.executeUpdate()).isOne();
+              }
+              return null;
+            });
+          var stopReceived = new java.util.concurrent.CompletableFuture<Void>();
+          if (appMode.endsWith("-cancel"))
+            Thread.ofVirtual()
+                .start(() -> {
+                  try {
+                    org.awaitility.Awaitility.await()
+                        .atMost(Duration.ofSeconds(12))
+                        .until(() ->
+                            "RECEIVED"
+                                .equals(ledger.copilotSession(scope, next.plan()).get("stage")));
+                    ledger.stop(scope, next.plan());
+                    stopReceived.complete(null);
+                  } catch (Throwable failure) {
+                    stopReceived.completeExceptionally(failure);
+                  }
+                });
+          else stopReceived.complete(null);
+          int resumed = shell.execute(send);
+          stopReceived.get(14, java.util.concurrent.TimeUnit.SECONDS);
+          var second = ledger.copilotSession(scope, next.plan());
+          var state = ledger.inspect(scope, next.plan()).orElseThrow();
+          if (appMode.endsWith("-ok")) {
+            assertThat(resumed).as(output + " " + second).isZero();
+            assertThat(state.state().name()).isEqualTo("COMPLETE");
+          } else {
+            assertThat(resumed).isNotZero();
+            assertThat(state.state().name()).isNotEqualTo("COMPLETE");
+          }
+          if (appMode.endsWith("-restore") || appMode.endsWith("-revoke")) {
+            assertThat(second).isEmpty();
+            return;
+          }
+          assertThat(second).containsEntry("session", first.get("session"));
+          for (var field : List.of("operation", "instance", "client_turn"))
+            assertThat(second.get(field)).isNotNull().isNotEqualTo(first.get(field));
+          assertThat(second.get("usage_samples")).contains(id, first.get("instance"));
+          if (appMode.endsWith("-ok") || appMode.endsWith("-cancel")) {
+            assertThat(second)
+                .containsEntry("observed_tokens", "14")
+                .containsEntry("turn", "turn-next");
+            if (appMode.endsWith("-cancel"))
+              assertThat(second).containsEntry("abort_requested", "1");
+          } else if (appMode.endsWith("-repeat"))
+            assertThat(second).doesNotContainKey("observed_tokens");
+          else {
+            assertThat(state.state().name()).isEqualTo("UNKNOWN");
+            assertThat(second).doesNotContainKey("message");
+          }
+          assertThat(shell.execute(send)).isNotZero();
+          assertThat(ledger.copilotSession(scope, id)).isEqualTo(first);
+          assertThat(ledger.copilotSession(scope, next.plan())).isEqualTo(second);
+          return;
+        }
         if (copilotMode && sourceHost != null) {
           var scope =
               new SqliteDelegationLedger.Scope(

@@ -86,7 +86,8 @@ public final class CopilotFixture {
               String credential,
               java.time.Duration time,
               java.util.function.BooleanSupplier stop) {
-            return CopilotRuntimeTest.peer(mode, stop, credential);
+            return CopilotRuntimeTest.peer(
+                mode, stop, credential, root.resolve("peer-history").toString());
           }
 
           public CopilotSource.Endpoint bind(
