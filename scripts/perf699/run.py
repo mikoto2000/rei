@@ -169,7 +169,7 @@ def launch(args, plan, run, manifest, limit):
               "freeFloorBytes": FLOOR, "platform": platform.platform(), "architecture": platform.machine(),
               "volumesFreeAtStart": shutil.disk_usage(run).free, "clock": "2026-01-01T00:00:00Z",
               "modes": "same JVM for all samples, fresh M/C/S and witnesses for every arm",
-              "built": manifest, "arms": plan}
+              "built": manifest, "arms": plan, "armGate": args.arm_gate}
     common.write_json(run / "manifest.json", output)
     probe = run / "link-source"
     probe.write_bytes(b"fixture")
@@ -178,6 +178,8 @@ def launch(args, plan, run, manifest, limit):
     common.require(os.path.samefile(probe, alias), "Owner identity link probe failed")
     alias.unlink()
     probe.unlink()
+    if args.arm_gate:
+        (run / "arm-gates").mkdir()
     rows = []
     for i, entry in enumerate(plan):
         name = f"arm-{i:03}"
@@ -191,7 +193,9 @@ def launch(args, plan, run, manifest, limit):
     common.java_args(options, ["-cp", os.pathsep.join((Path(manifest["classes"]).as_posix(),
                                                       manifest["classpath"])),
                                "-Xmx512m", "--enable-native-access=ALL-UNNAMED",
-                               "-Dfile.encoding=UTF-8", MAIN, "schedule.tsv"])
+                               "-Dfile.encoding=UTF-8",
+                               *(["-Drei.perf699.armGate=true"] if args.arm_gate else []),
+                               MAIN, "schedule.tsv"])
     with (run / "java.log").open("xb") as log, (run / "capacity.ndjson").open("x", encoding="utf-8") as sizes:
         started = time.monotonic()
         child = subprocess.Popen([java, f"@{options}"], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -236,6 +240,8 @@ def main():
             command.add_argument("output", type=Path)
             command.add_argument("--execute", action="store_true")
             command.add_argument("--lock-dir", type=Path)
+            command.add_argument("--arm-gate", action="store_true",
+                                 help="wait for a supervisor's arm-gates/arm-NNN.go before each arm")
             command.add_argument("--wall-seconds", type=int, default=90)
             command.add_argument("--limit-mib", type=int, default=96)
         command.add_argument("--profile", choices=("smoke", "smoke-history", "cell"), default="smoke")

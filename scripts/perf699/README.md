@@ -18,6 +18,8 @@ python -B scripts/perf699/summarize.py <完走ラン> <新規集計ディレク�
 
 既存プレーンパス直下の新規ランを使う。実行前に同一ファイルを指すハードリンクを試す。Windows でサンドボックスが作成を拒否する場合は、専用の合成実行に必要な権限を得る。本計測は別途調整済みの枠で、セルを一つずつ実行する。下記は履歴追加0の代表セル。シェルで山括弧の箇所を実パスに置き換える。
 
+外部監視で arm ごとに開始条件を確認する場合は、監視器とともに `--arm-gate` を指定する。JVM は arm の準備前に `arm-gates/arm-NNN.ready` を作り、同じ場所の `arm-NNN.go` を待つ。監視器は負荷を確認してから対応するファイルを作る。待機もランの時間上限に含む。
+
 ```text
 python -B scripts/perf699/run.py plan --profile cell --nodes 4 --shape fan-in --workers 2 --trace coarse
 python -B scripts/perf699/run.py run <ビルドディレクトリ> <新規ラン> --execute --profile cell --nodes 4 --shape fan-in --workers 2 --trace coarse --wall-seconds 1800 --limit-mib 1024 --lock-dir <ホスト共用ディレクトリ>

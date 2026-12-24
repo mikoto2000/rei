@@ -164,11 +164,18 @@ public final class DagSample {
   public static void main(String[] args) throws Exception {
     if (args.length == 1) {
       Path cwd = Path.of("").toAbsolutePath().normalize();
+      boolean gateArms = Boolean.getBoolean("rei.perf699.armGate");
       for (String line : Files.readAllLines(cwd.resolve(args[0]))) {
         var row = line.split("\t", -1);
         var sampleRoot = cwd.resolve(row[0]).normalize();
         require(sampleRoot.getParent().equals(cwd) && sampleRoot.equals(sampleRoot.toRealPath()),
             "Sample escaped the isolated run");
+        if (gateArms) {
+          var gate = cwd.resolve("arm-gates").resolve(sampleRoot.getFileName().toString());
+          Files.createFile(gate.resolveSibling(gate.getFileName() + ".ready"));
+          var approval = gate.resolveSibling(gate.getFileName() + ".go");
+          while (!Files.isRegularFile(approval)) Thread.sleep(50);
+        }
         row[0] = sampleRoot.toString();
         launch(row);
       }
