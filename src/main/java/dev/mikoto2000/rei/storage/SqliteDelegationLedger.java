@@ -237,8 +237,19 @@ public final class SqliteDelegationLedger
 
   /** Bind only the originally approved one-shot plan, before its single budget reservation. */
   public void bindFixedReview(Scope scope, String id, String agent, String profile, String digest) {
-    if (parent == null || !parent.subject().startsWith("review/v1/"))
-      throw refused("Missing review parent");
+    bindManual(scope, id, agent, profile, digest, false);
+  }
+
+  public void bindProposal(Scope scope, String id, String agent, String profile, String digest) {
+    bindManual(scope, id, agent, profile, digest, true);
+  }
+
+  private void bindManual(
+      Scope scope, String id, String agent, String profile, String digest, boolean proposal) {
+    if (parent == null
+        || !(proposal
+            ? "implementation".equals(parent.subject())
+            : parent.subject().startsWith("review/v1/"))) throw refused("Missing review parent");
     parent.fenced(() -> {
       parent.intent();
       database.transaction(c -> {
@@ -248,9 +259,10 @@ public final class SqliteDelegationLedger
             || !row.digest().equals(digest)
             || GrantBook.count(
                     c,
-                    "SELECT count(*) FROM delegation_attempts WHERE id=? AND admission=? AND plan_ref LIKE 'fixed-review:%'",
+                    "SELECT count(*) FROM delegation_attempts WHERE id=? AND admission=? AND plan_ref LIKE ?",
                     id,
-                    parent.child())
+                    parent.child(),
+                    proposal ? "copilot-v1:proposal:%" : "fixed-review:%")
                 != 1) throw refused("Invalid fixed review admission");
         parent.bind(c, agent, profile, digest, id, null, null);
         return null;
@@ -1028,6 +1040,12 @@ public final class SqliteDelegationLedger
           parent.check(c, lease.attempt());
           return null;
         });
+        // Startup may have taken time. Recheck the original installation and issue mark
+        // while this parent still owns the handoff, before create or send.
+        requireCopilotIssue(
+            lease.scope(),
+            lease.attempt(),
+            copilotSession(lease.scope(), lease.attempt()).get("operation"));
         issue.run();
         return null;
       });

@@ -147,7 +147,50 @@ final class ParentAdmissionProof {
               }
             }
             require(!adopted || operations > 0);
-            if (operations > 0)
+            if (implementation(k) && r.getString("lineage") == null) {
+              // Only an individually approved, one-shot proposal can occupy this author slot.
+              require(
+                  operations <= 1
+                      && r.getString("grant_digest") == null
+                      && r.getInt("calls") == 1
+                      && ParentActivation.proposalChild(k.task()).equals(r.getString("child"))
+                      && GrantBook.count(
+                              c,
+                              "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref GLOB 'copilot-v1:proposal:*' AND grant_lineage IS NULL",
+                              attempt)
+                          == 1);
+              // Recovery may inspect a refused or uncertain proposal. It must never seal it.
+              require(adopted || references == null);
+              if (adopted)
+                try (var q =
+                        statement(
+                            c,
+                            """
+                            SELECT s.instance,s.session,s.client_turn,s.turn,s.message,s.final_message,s.idle_event,s.observed_tokens,
+                                   s.usage_samples,s.abort_requested,s.abort_accepted,a.approval,p.budget_receipt,p.snapshot_id,v.installation
+                            FROM delegation_attempts a
+                            JOIN delegation_verified_plan_routes v ON v.scope=a.exposure_scope
+                            JOIN delegation_operations o ON o.attempt_id=a.id AND o.ordinal=1 AND o.state='TERMINAL'
+                            JOIN delegation_copilot_sessions s ON s.operation=o.id AND s.stage='RECEIVED'
+                            JOIN delegation_preparations p ON p.attempt_id=a.id AND p.approval_receipt=a.approval
+                            WHERE a.id=? AND a.plan_ref LIKE 'copilot-v1:proposal:%' AND a.grant_lineage IS NULL
+                              AND a.approval_consumed=1 AND o.validated_ref IS NOT NULL AND s.idle_event IS NOT NULL
+                              AND s.abort_requested=0 AND json_type(s.usage_samples,'$.afterClose') IS NULL
+                            """,
+                            attempt);
+                    var row = q.executeQuery()) {
+                  require(row.next());
+                  if (references != null) {
+                    var fields = new ArrayList<String>();
+                    // Bind the original installation even after a reboot or suspension.
+                    witness.requireManaged(row.getString("installation"));
+                    witness.checkHistory(c, scope);
+                    for (int i = 1; i <= 15; i++) fields.add(row.getString(i));
+                    references.add(fields);
+                  }
+                  require(!row.next());
+                }
+            } else if (operations > 0)
               require(
                   GrantBook.count(
                           c,

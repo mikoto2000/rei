@@ -316,6 +316,19 @@ public final class ParentActivation implements ParentCommands.Dag {
     return batch() ? "dag" : source == null ? "parent" : "goal";
   }
 
+  private String proposalChild;
+
+  public static String proposalChild(String task) {
+    return UUID.nameUUIDFromBytes(("copilot-proposal/v1/" + task).getBytes(StandardCharsets.UTF_8))
+        .toString();
+  }
+
+  public void registerProposal(Call call) {
+    require(ParentAdmissionProof.implementation(key) && step == 0 && proposalChild == null);
+    proposalChild = proposalChild(key.task());
+    registerNodes(List.of(call));
+  }
+
   public void registerNodes(List<Call> calls) {
     require(batch() && step == 0 && calls.size() <= (single() ? 1 : 16));
     begin();
@@ -569,7 +582,9 @@ public final class ParentActivation implements ParentCommands.Dag {
     }
 
     private final String child =
-        review() ? reviewChild(key.parent()) : UUID.randomUUID().toString();
+        review()
+            ? reviewChild(key.parent())
+            : proposalChild != null ? proposalChild : UUID.randomUUID().toString();
     private final Slot slot;
     private String budgetAttempt;
     private String budgetPlan;
@@ -632,6 +647,15 @@ public final class ParentActivation implements ParentCommands.Dag {
                   "expectedOutput",
                   input.expected()));
       require(slot.input().equals(digest(List.of(key, "delegateTask/v1", bound))));
+    }
+
+    public void requireProposal(String task, Call call) {
+      require(
+          current() == this
+              && ParentAdmissionProof.implementation(key)
+              && child.equals(proposalChild)
+              && task.equals(key.task())
+              && slot.input().equals(digest(List.of(key, "delegateTask/v1", input(call)))));
     }
 
     public String rootId() {
