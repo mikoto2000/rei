@@ -574,6 +574,9 @@ class PlanShellExecutionTest {
         "no-generation",
         "unused-expired",
         "waiting-expired",
+        "origin-window",
+        "short-window",
+        "claim-window",
         "witness"
       })
   void copilotContinue(String mode) throws Exception {
@@ -1155,6 +1158,22 @@ class PlanShellExecutionTest {
                       true, Set.of(ActionCapability.READ), Set.of(), Map.of())),
               new AgentEventFactory(clock),
               event -> {});
+      var expireAtOrigin = new java.util.concurrent.atomic.AtomicBoolean();
+      if ("product-resume-origin-window".equals(appMode)) {
+        permissions = org.mockito.Mockito.spy(permissions);
+        org.mockito.Mockito.doAnswer(
+                call -> {
+                  var result = call.callRealMethod();
+                  if (expireAtOrigin.getAndSet(false)) clock.advance(Duration.ofMinutes(5));
+                  return result;
+                })
+            .when(permissions)
+            .recheckPlan(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any());
+      }
+      var beforeOpen = new java.util.concurrent.atomic.AtomicReference<Runnable>(() -> {});
       var project = Files.createDirectory(root.resolve("project"));
       Files.createDirectory(project.resolve("docs"));
       var source =
@@ -1181,7 +1200,8 @@ class PlanShellExecutionTest {
             proposalMode != null
                 ? dev.mikoto2000.rei.copilot.CopilotFixture.provider(root, clock, proposalMode)
                 : copilotMode
-                    ? dev.mikoto2000.rei.copilot.CopilotFixture.provider(root, clock, appMode)
+                    ? dev.mikoto2000.rei.copilot.CopilotFixture.provider(
+                        root, clock, appMode, () -> beforeOpen.get().run())
                     : null;
         var fixedPlans =
             new PlanShellExecution(
@@ -1856,11 +1876,13 @@ class PlanShellExecutionTest {
                       .path("continuationRetention")
                       .asString();
           assertThat(retention.apply(id)).isEqualTo("CANDIDATE");
-          if (appMode.endsWith("-unused-expired")) {
-            clock.advance(Duration.ofMinutes(5));
+          if (appMode.endsWith("-unused-expired") || appMode.endsWith("-origin-window")) {
+            if (appMode.endsWith("-origin-window")) expireAtOrigin.set(true);
+            else clock.advance(Duration.ofMinutes(5));
             org.assertj.core.api.Assertions.assertThatThrownBy(
                     () -> fixedPlans.continueCopilot(stoppingOwner, id, "expired"))
                 .isInstanceOf(RuntimeException.class);
+            assertThat(expireAtOrigin).isFalse();
             clock.advance(Duration.ofMinutes(-5));
             org.assertj.core.api.Assertions.assertThatThrownBy(
                     () -> fixedPlans.continueCopilot(stoppingOwner, id, "rewound"))
@@ -1868,6 +1890,8 @@ class PlanShellExecutionTest {
             assertThat(ledger.copilotSession(scope, id)).isEqualTo(first);
             return;
           }
+          boolean shorter = appMode.endsWith("-short-window");
+          if (shorter) clock.advance(Duration.ofMinutes(-4));
           var next = fixedPlans.continueCopilot(stoppingOwner, id, "more");
           assertThat(retention.apply(id)).isEqualTo("NOT_RETAINED");
           assertThat(retention.apply(next.plan())).isEqualTo("BOUND");
@@ -1878,7 +1902,7 @@ class PlanShellExecutionTest {
           assertThat(shell.execute(send)).isNotZero();
           assertThat(ledger.copilotSession(scope, next.plan())).isEmpty();
           assertThat(new CommandLine(approval).execute("approve", next.approval())).isZero();
-          if (appMode.endsWith("-waiting-expired")) {
+          if (appMode.endsWith("-waiting-expired") || shorter) {
             clock.advance(Duration.ofMinutes(5));
             assertThat(retention.apply(next.plan())).isEqualTo("NOT_RETAINED");
             clock.advance(Duration.ofMinutes(-5));
@@ -1886,6 +1910,22 @@ class PlanShellExecutionTest {
             assertThat(shell.execute(send)).isNotZero();
             assertThat(ledger.copilotSession(scope, next.plan())).isEmpty();
             assertThat(ledger.inspect(scope, next.plan()).orElseThrow().operations()).isEmpty();
+            assertThat(ledger.copilotSession(scope, id)).isEqualTo(first);
+            return;
+          }
+          if (appMode.endsWith("-claim-window")) {
+            var crossed = new java.util.concurrent.atomic.AtomicBoolean();
+            beforeOpen.set(() -> {
+              clock.advance(Duration.ofMinutes(5));
+              assertThat(retention.apply(next.plan())).isEqualTo("NOT_RETAINED");
+              clock.advance(Duration.ofMinutes(-5));
+              crossed.set(true);
+            });
+            assertThat(shell.execute(send)).isNotZero();
+            assertThat(crossed).isTrue();
+            assertThat(shell.execute(send)).isNotZero();
+            assertThat(ledger.inspect(scope, next.plan()).orElseThrow().operations()).isEmpty();
+            assertThat(ledger.copilotSession(scope, next.plan())).isEmpty();
             assertThat(ledger.copilotSession(scope, id)).isEqualTo(first);
             return;
           }

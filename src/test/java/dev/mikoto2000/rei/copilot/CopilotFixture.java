@@ -17,6 +17,11 @@ public final class CopilotFixture {
   private CopilotFixture() {}
 
   public static CopilotDelegation provider(Path root, Clock clock, String mode) throws Exception {
+    return provider(root, clock, mode, () -> {});
+  }
+
+  public static CopilotDelegation provider(Path root, Clock clock, String mode, Runnable beforeOpen)
+      throws Exception {
     var token =
         Files.writeString(root.resolve("copilot-test-token"), "offline-fixture-token").toRealPath();
     if (Files.getFileAttributeView(token, PosixFileAttributeView.class) != null) {
@@ -86,6 +91,7 @@ public final class CopilotFixture {
               String credential,
               java.time.Duration time,
               java.util.function.BooleanSupplier stop) {
+            beforeOpen.run();
             var path =
                 mode.equals("product-implementation-launch-loss")
                     ? root.resolve("credentials/delegation-witnesses")
