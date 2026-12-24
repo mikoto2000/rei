@@ -26,6 +26,78 @@ class PersistentDependencyRepositoryTest {
   /** 日時や期限の条件を再現するために使う検証時刻。 */
   final Instant now = Instant.parse("2026-10-04T00:00:00Z");
 
+  @Test
+  void dependencyPageReadsParentsOnOneConnectionAndLimitsBeforeJoining() {
+    var connections = new java.util.concurrent.atomic.AtomicInteger();
+    var source =
+        new DriverManagerDataSource("jdbc:sqlite:" + dir.resolve("snapshot.db")) {
+          @Override
+          public java.sql.Connection getConnection() throws java.sql.SQLException {
+            connections.incrementAndGet();
+            return super.getConnection();
+          }
+        };
+    var repo = new PersistentDependencyRepository(source, Clock.fixed(now, ZoneOffset.UTC));
+    var jdbc = org.springframework.jdbc.core.simple.JdbcClient.create(source);
+    var first = create(repo, List.of());
+    var second = create(repo, List.of());
+    var child = create(repo, List.of(second.id(), first.id()));
+    jdbc.sql("UPDATE agent_dependencies SET state='COMPLETED' WHERE id<>?")
+        .param(child.id())
+        .update();
+
+    connections.set(0);
+    assertEquals(List.of(child), repo.activeAfter(""));
+    assertEquals(1, connections.get());
+
+    connections.set(0);
+    assertEquals(List.of(second.id(), first.id()), repo.get("project", child.id()).prerequisites());
+    assertEquals(1, connections.get());
+  }
+
+  @Test
+  void projectionLimitsCountDependenciesAndPreserveMissingParentsInOrdinalOrder() {
+    var source = new DriverManagerDataSource("jdbc:sqlite:" + dir.resolve("paging.db"));
+    var repo = new PersistentDependencyRepository(source, Clock.fixed(now, ZoneOffset.UTC));
+    var jdbc = org.springframework.jdbc.core.simple.JdbcClient.create(source);
+    jdbc.sql(
+            """
+            WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<260)
+            INSERT INTO agent_dependencies(id,project,root,session,kind,target,created,deadline,
+              state,reason,version,creator_run)
+            SELECT printf('dep-%03d',n),'project','root','session','FILE_EXISTS','result',0,1,
+              'WAITING','watch_pending',0,CASE WHEN n>1 THEN 'run' END
+            FROM ids
+            """)
+        .update();
+    jdbc.sql(
+            """
+            WITH RECURSIVE ids(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM ids WHERE n<15)
+            INSERT INTO agent_dependency_edges(child,parent,ordinal)
+            SELECT d.id,printf('missing-%02d',15-n),n FROM agent_dependencies d CROSS JOIN ids
+            WHERE d.id<>'dep-001'
+            """)
+        .update();
+
+    var page = repo.taskPage("project", "root", "session", "dep-001", 101);
+    assertEquals(101, page.size());
+    assertEquals("dep-002", page.getFirst().id());
+    assertEquals("dep-102", page.getLast().id());
+    assertEquals(
+        java.util.stream.IntStream.range(0, 16)
+            .mapToObj(i -> "missing-%02d".formatted(15 - i))
+            .toList(),
+        page.getLast().prerequisites());
+    assertEquals(page, repo.createdByRun("project", "root", "session", "run"));
+    assertEquals(page.subList(0, 8), repo.activeAfter("dep-001"));
+    assertEquals(256, repo.list("project").size());
+    assertEquals("dep-256", repo.list("project").getLast().id());
+    assertTrue(repo.list("project").getFirst().prerequisites().isEmpty());
+    assertTrue(repo.taskPage("project", "root", "other", "", 101).isEmpty());
+    assertTrue(repo.taskPage("other", "root", null, "", 101).isEmpty());
+    assertTrue(repo.taskPage("project", "other", null, "", 101).isEmpty());
+  }
+
   /** 検証で使用する保存と検索の窓口を、指定された条件に合わせて用意する。 */
   PersistentDependencyRepository repository(Instant time) {
     return new PersistentDependencyRepository(

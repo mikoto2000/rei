@@ -2,15 +2,18 @@ package dev.mikoto2000.rei.core.dependency;
 
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.event.CredentialRedactor;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Component;
@@ -69,6 +72,24 @@ public class PersistentDependencyRepository
     /** 受け取った情報からEntryを作成する。 */
     public Entry {
       prerequisites = List.copyOf(prerequisites);
+    }
+
+    private Entry withPrerequisites(List<String> parents) {
+      return parents.isEmpty()
+          ? this
+          : new Entry(
+              id,
+              projectId,
+              projectRoot,
+              sessionId,
+              spec,
+              createdAt,
+              deadline,
+              state,
+              reason,
+              version,
+              answer,
+              parents);
     }
   }
 
@@ -135,33 +156,53 @@ public class PersistentDependencyRepository
         .update();
   }
 
-  /** 行。 */
-  private final RowMapper<Entry> row =
-      (rs, n) ->
-          new Entry(
-              rs.getString("id"),
-              rs.getString("project"),
-              rs.getString("root"),
-              rs.getString("session"),
-              new DependencySpec(
-                  DependencySpec.Kind.valueOf(rs.getString("kind")),
-                  rs.getString("target"),
-                  rs.getString("expected")),
-              Instant.ofEpochMilli(rs.getLong("created")),
-              Instant.ofEpochMilli(rs.getLong("deadline")),
-              DependencyState.valueOf(rs.getString("state")),
-              rs.getString("reason"),
-              rs.getLong("version"),
-              rs.getString("answer"),
-              parents(rs.getString("id")));
-
-  /** 外部条件の待機で用いるparentsを返す。 */
-  private List<String> parents(String id) {
-    return db.sql("SELECT parent FROM agent_dependency_edges WHERE child=? ORDER BY ordinal")
-        .param(id)
-        .query(String.class)
-        .list();
+  private static Entry entry(ResultSet rs) throws SQLException {
+    return new Entry(
+        rs.getString("id"),
+        rs.getString("project"),
+        rs.getString("root"),
+        rs.getString("session"),
+        new DependencySpec(
+            DependencySpec.Kind.valueOf(rs.getString("kind")),
+            rs.getString("target"),
+            rs.getString("expected")),
+        Instant.ofEpochMilli(rs.getLong("created")),
+        Instant.ofEpochMilli(rs.getLong("deadline")),
+        DependencyState.valueOf(rs.getString("state")),
+        rs.getString("reason"),
+        rs.getLong("version"),
+        rs.getString("answer"),
+        List.of());
   }
+
+  private JdbcClient.StatementSpec selectWithPrerequisites(String selection, String order) {
+    // Limit dependency rows before expanding prerequisites to keep page boundaries stable.
+    return db.sql(
+        """
+        WITH selected AS (%s)
+        SELECT d.*, e.parent AS prerequisite_id
+        FROM selected d LEFT JOIN agent_dependency_edges e ON e.child=d.id
+        ORDER BY %s, e.ordinal
+        """
+            .formatted(selection, order));
+  }
+
+  private static final ResultSetExtractor<List<Entry>> ENTRIES =
+      rs -> {
+        var entries = new ArrayList<Entry>();
+        boolean hasRow = rs.next();
+        while (hasRow) {
+          var dependency = entry(rs);
+          var parents = new ArrayList<String>();
+          do {
+            String parent = rs.getString("prerequisite_id");
+            if (parent != null) parents.add(parent);
+            hasRow = rs.next();
+          } while (hasRow && dependency.id().equals(rs.getString("id")));
+          entries.add(dependency.withPrerequisites(parents));
+        }
+        return entries;
+      };
 
   /** 指定された内容から新しい対象を作成する。 */
   public Entry create(
@@ -225,11 +266,13 @@ public class PersistentDependencyRepository
 
   /** 指定された対象の情報を、呼び出し元が参照できる形で返す。 */
   public Entry get(String project, String id) {
-    return db.sql("SELECT * FROM agent_dependencies WHERE project=? AND id=?")
-        .params(project, id)
-        .query(row)
-        .optional()
-        .orElseThrow(() -> new IllegalArgumentException("Dependency not found in this Project"));
+    var entries =
+        selectWithPrerequisites("SELECT * FROM agent_dependencies WHERE project=? AND id=?", "d.id")
+            .params(project, id)
+            .query(ENTRIES);
+    if (entries.isEmpty())
+      throw new IllegalArgumentException("Dependency not found in this Project");
+    return entries.getFirst();
   }
 
   /** 外部条件の待機で用いるcreator実行を返す。 */
@@ -244,11 +287,11 @@ public class PersistentDependencyRepository
 
   /** 条件に合う対象を一覧にして、呼び出し元が参照できるようにする。 */
   public List<Entry> list(String project) {
-    return db.sql(
-            "SELECT * FROM agent_dependencies WHERE project=? ORDER BY created DESC,id LIMIT 256")
+    return selectWithPrerequisites(
+            "SELECT * FROM agent_dependencies WHERE project=? ORDER BY created DESC,id LIMIT 256",
+            "d.created DESC,d.id")
         .param(project)
-        .query(row)
-        .list();
+        .query(ENTRIES);
   }
 
   /** 外部条件の待機で用いるタスクページを返す。 */
@@ -256,36 +299,39 @@ public class PersistentDependencyRepository
       String project, String root, String session, String after, int limit) {
     if (limit < 1 || limit > 101)
       throw new IllegalArgumentException("Invalid projection page limit");
-    return db.sql(
-            "SELECT * FROM agent_dependencies WHERE project=:project AND root=:root AND (:session IS NULL OR session=:session) AND id>:after ORDER BY id LIMIT :limit")
+    return selectWithPrerequisites(
+            "SELECT * FROM agent_dependencies WHERE project=:project AND root=:root AND (:session"
+                + " IS NULL OR session=:session) AND id>:after ORDER BY id LIMIT :limit",
+            "d.id")
         .param("project", project)
         .param("root", root)
         .param("session", session)
         .param("after", after)
         .param("limit", limit)
-        .query(row)
-        .list();
+        .query(ENTRIES);
   }
 
   /** 外部条件の待機で用いる作成別実行を返す。 */
   public List<Entry> createdByRun(String project, String root, String session, String run) {
-    return db.sql(
-            "SELECT * FROM agent_dependencies WHERE project=:project AND root=:root AND session=:session AND creator_run=:run ORDER BY id LIMIT 101")
+    return selectWithPrerequisites(
+            "SELECT * FROM agent_dependencies WHERE project=:project AND root=:root AND"
+                + " session=:session AND creator_run=:run ORDER BY id LIMIT 101",
+            "d.id")
         .param("project", project)
         .param("root", root)
         .param("session", session)
         .param("run", run)
-        .query(row)
-        .list();
+        .query(ENTRIES);
   }
 
   /** 外部条件の待機で用いる活動中変更後を返す。 */
   public List<Entry> activeAfter(String after) {
-    return db.sql(
-            "SELECT * FROM agent_dependencies WHERE state IN ('RUNNING','WAITING','BLOCKED') AND id>? ORDER BY id LIMIT 8")
+    return selectWithPrerequisites(
+            "SELECT * FROM agent_dependencies WHERE state IN ('RUNNING','WAITING','BLOCKED') AND"
+                + " id>? ORDER BY id LIMIT 8",
+            "d.id")
         .param(after)
-        .query(row)
-        .list();
+        .query(ENTRIES);
   }
 
   /** 外部条件の待機において、終端に該当するか判定する。 */

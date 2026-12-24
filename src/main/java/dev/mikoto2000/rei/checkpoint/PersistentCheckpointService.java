@@ -29,7 +29,6 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.ConcurrentModificationException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -346,10 +345,18 @@ public class PersistentCheckpointService implements AutoCloseable {
         initial.put("toolScope", context.toolScope());
         initial.put("git", CheckpointReconciler.git(context.projectRoot()));
         state = repository.fields(initial);
-        if (waiting.isEmpty()) state = repository.save(state, 0, "start:" + context.runId());
+        if (waiting.isEmpty())
+          state = requireCommitted(repository.save(state, 0, "start:" + context.runId(), null));
         if (!repository.acquire(state.projectId(), state.taskId(), context.runId()))
           throw new IllegalStateException("Task execution already owned");
-        active.put(context.runId(), state);
+        boolean installed = false;
+        try {
+          requireOwned(state, context.runId());
+          active.put(context.runId(), state);
+          installed = true;
+        } finally {
+          if (!installed) repository.release(state.projectId(), state.taskId(), context.runId());
+        }
       }
     }
     if (reviewLedger != null && state.resumedFromRunId() != null)
@@ -579,7 +586,10 @@ public class PersistentCheckpointService implements AutoCloseable {
         throw new dev.mikoto2000.rei.application.state.OperationConflictException();
       var fields = repository.fields(state);
       fields.put("status", "ABANDONED");
-      return repository.save(repository.fields(fields), state.revision(), claim);
+      return requireOwned(
+          requireCommitted(
+              repository.save(repository.fields(fields), state.revision(), claim, claim)),
+          claim);
     } catch (java.util.ConcurrentModificationException stale) {
       if (guarded) throw new dev.mikoto2000.rei.application.state.OperationConflictException();
       throw stale;
@@ -833,7 +843,12 @@ public class PersistentCheckpointService implements AutoCloseable {
         fields.put("evidence", evidence);
       }
       synchronized (this) {
-        next = repository.save(repository.fields(fields), state.revision(), "resume:" + run);
+        next =
+            requireOwned(
+                requireCommitted(
+                    repository.save(
+                        repository.fields(fields), state.revision(), "resume:" + run, run)),
+                run);
         active.put(run, next);
       }
       var context =
@@ -869,6 +884,8 @@ public class PersistentCheckpointService implements AutoCloseable {
             work -> {
               try {
                 try {
+                  if (!repository.holds(project, task, queuedRevision, run))
+                    throw changedCheckpoint();
                   entry.run();
                 } catch (RuntimeException | Error denied) {
                   // A rejected worker does not own terminal cleanup of a replaced checkpoint.
@@ -962,8 +979,14 @@ public class PersistentCheckpointService implements AutoCloseable {
       fields.put("reconciliation", result);
       synchronized (this) {
         next =
-            repository.save(
-                repository.fields(fields), state.revision(), "goal-resume:" + owner.runId());
+            requireOwned(
+                requireCommitted(
+                    repository.save(
+                        repository.fields(fields),
+                        state.revision(),
+                        "goal-resume:" + owner.runId(),
+                        owner.runId())),
+                owner.runId());
         active.put(owner.runId(), next);
       }
       prepared = true;
@@ -1182,20 +1205,25 @@ public class PersistentCheckpointService implements AutoCloseable {
       }
       for (int attempt = 0; attempt < 3; attempt++) {
         var current = repository.get(cached.projectId(), cached.taskId());
+        if (!run.equals(current.runId())) throw changedCheckpoint();
         var fields = repository.fields(current);
         mutation.accept(fields);
         var candidate = repository.fields(fields);
         if (!requirePersistent && candidate.equals(current)) {
+          requireOwned(current, run);
           active.computeIfPresent(run, (id, previous) -> current);
           return current;
         }
         try {
-          var saved = repository.save(candidate, current.revision(), event);
+          var result = repository.save(candidate, current.revision(), event, run);
+          boolean existing = result.status() == PersistentCheckpointRepository.SaveStatus.EXISTING;
+          var saved = requireOwned(existing ? result.state() : requireCommitted(result), run);
+          if (!run.equals(saved.runId())) throw changedCheckpoint();
           active.computeIfPresent(run, (id, previous) -> saved);
-          if (saved.revision() == current.revision()) return saved;
+          if (existing) return saved;
           next = saved;
           break;
-        } catch (ConcurrentModificationException conflict) {
+        } catch (PersistentCheckpointRepository.RevisionConflict conflict) {
           if (attempt == 2) throw conflict;
         }
       }
@@ -1204,6 +1232,24 @@ public class PersistentCheckpointService implements AutoCloseable {
     // The event bus invokes listeners while holding its own monitor. Never publish under ours.
     publish(next, AgentEventType.CHECKPOINT_REVISION_SAVED, next.status());
     return next;
+  }
+
+  private static PersistentCheckpoint requireCommitted(
+      PersistentCheckpointRepository.SaveResult result) {
+    if (result.status() != PersistentCheckpointRepository.SaveStatus.COMMITTED)
+      throw changedCheckpoint();
+    return result.state();
+  }
+
+  private PersistentCheckpoint requireOwned(PersistentCheckpoint state, String run) {
+    if (!repository.holds(state.projectId(), state.taskId(), state.revision(), run))
+      throw changedCheckpoint();
+    return state;
+  }
+
+  private static CheckpointException changedCheckpoint() {
+    return new CheckpointException(
+        CheckpointException.Code.RECONCILIATION_REQUIRED, "Checkpoint revision or lease changed");
   }
 
   /** 後から状況を確認できるよう、保存される再開用の記録サービスを記録する。 */
@@ -1694,7 +1740,12 @@ public class PersistentCheckpointService implements AutoCloseable {
                       ? new Operation(o.toolCallId(), o.toolName(), outcome, o.eventId(), o.runId())
                       : o)
               .toList());
-      var next = repository.save(repository.fields(fields), state.revision(), claim);
+      String lease = claimed ? claim : state.runId();
+      var next =
+          requireOwned(
+              requireCommitted(
+                  repository.save(repository.fields(fields), state.revision(), claim, lease)),
+              lease);
       active.computeIfPresent(state.runId(), (id, s) -> next);
       return next;
     } finally {

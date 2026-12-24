@@ -484,17 +484,28 @@ final class CheckpointParentOrigin implements ParentOrigin {
     });
   }
 
-  static void acknowledge(
-      JdbcClient db, String project, String task, String run, long revision, String event) {
-    if (!ACK.isBound() || !event.startsWith("raw-results:")) return;
-    var a = ACK.get();
+  static Ack acknowledgementFor(String event) {
+    return ACK.isBound() && event.startsWith("raw-results:") ? ACK.get() : null;
+  }
+
+  static void acknowledge(JdbcClient db, PersistentCheckpoint state, Ack a) {
+    if (a == null) return;
+    long revision = state.revision();
     require(
         db.sql(
                     """
                     UPDATE checkpoint_parent_steps SET ack=? WHERE root=? AND step=? AND ack IS NULL AND accepted<?
                     AND EXISTS(SELECT 1 FROM checkpoint_parent_origins WHERE root=? AND project=? AND task=? AND parent=? AND intent IS NULL)
                     """)
-                .params(revision, a.root(), a.step(), revision, a.root(), project, task, run)
+                .params(
+                    revision,
+                    a.root(),
+                    a.step(),
+                    revision,
+                    a.root(),
+                    state.projectId(),
+                    state.taskId(),
+                    state.runId())
                 .update()
             == 1);
     int i = 0;
@@ -514,6 +525,86 @@ final class CheckpointParentOrigin implements ParentOrigin {
                 .single()
             == i);
     a.receive().run();
+  }
+
+  record AcknowledgedCommand(
+      String receipt,
+      String response,
+      String digest,
+      long version,
+      int ordinal,
+      String authority,
+      String principal,
+      long head,
+      long accepted) {}
+
+  static boolean hasAcknowledgement(JdbcClient db, PersistentCheckpoint state, Ack ack) {
+    if (ack == null) return false;
+    if (db.sql(
+            "SELECT EXISTS(SELECT 1 FROM checkpoint_parent_steps WHERE root=? AND step=? AND"
+                + " ack=?)")
+        .params(ack.root(), ack.step(), state.revision())
+        .query(Boolean.class)
+        .single()) return true;
+    return ack.goalReceipt()
+        && db.sql(
+                "SELECT EXISTS(SELECT 1 FROM goal_delegation_receipts WHERE root=? AND step=? AND"
+                    + " revision=?)")
+            .params(ack.root(), ack.step(), state.revision())
+            .query(Boolean.class)
+            .single();
+  }
+
+  static List<AcknowledgedCommand> acknowledgedCommands(
+      JdbcClient db, PersistentCheckpoint state, Ack ack) {
+    if (ack == null) return List.of();
+    // Only the managed Goal callback is required to write a receipt in C.
+    String goalReceipt =
+        ack.goalReceipt()
+            ? """
+            AND EXISTS (SELECT 1 FROM goal_delegation_receipts g
+              WHERE g.root=c.root AND g.step=c.step AND g.receipt=c.receipt
+                AND g.response=c.response AND g.digest=c.digest AND g.version=c.version
+                AND g.revision=s.ack AND c.admission=c.receipt)
+            """
+            : "";
+    var commands =
+        db.sql(
+                """
+                SELECT c.receipt,c.response,c.digest,c.version,c.ordinal,p.authority,p.principal,
+                  s.head,s.accepted
+                FROM checkpoint_parent_commands c
+                JOIN checkpoint_parent_steps s USING(root,step)
+                JOIN checkpoint_parent_origins p USING(root)
+                WHERE c.root=? AND c.step=? AND s.ack=? AND s.lease=? AND s.accepted<s.ack
+                  AND p.project=? AND p.task=? AND p.parent=? AND p.session=?
+                  AND c.state='ACK' AND c.version=1
+                """
+                    + goalReceipt
+                    + " ORDER BY c.ordinal")
+            .params(
+                ack.root(),
+                ack.step(),
+                state.revision(),
+                PersistentCheckpointRepository.OWNER,
+                state.projectId(),
+                state.taskId(),
+                state.runId(),
+                state.sessionId())
+            .query((row, index) ->
+                new AcknowledgedCommand(
+                    row.getString(1),
+                    row.getString(2),
+                    row.getString(3),
+                    row.getLong(4),
+                    row.getInt(5),
+                    row.getString(6),
+                    row.getString(7),
+                    row.getLong(8),
+                    row.getLong(9)))
+            .list();
+    require(commands.stream().map(AcknowledgedCommand::digest).toList().equals(ack.digests()));
+    return commands;
   }
 
   @Override
