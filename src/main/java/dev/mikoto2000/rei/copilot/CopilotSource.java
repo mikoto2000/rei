@@ -124,7 +124,9 @@ public final class CopilotSource {
   void respond(
       CopilotDelegation provider, CopilotRuntime runtime, CopilotSession session, Runnable check) {
     var r = pending.join();
-    endpoint = provider.endpoint(runtime, r);
+    var bound = provider.endpoint(runtime, r);
+    if (bound == null) throw CopilotRuntime.unavailable();
+    endpoint = bound;
     Runnable live =
         () -> {
           check.run();
@@ -133,7 +135,7 @@ public final class CopilotSource {
                   && !written.get()
                   && session.getSessionId().equals(r.session())
                   && runtime.client().getState() == ConnectionState.CONNECTED);
-          endpoint.current();
+          bound.current();
         };
     live.run();
     host.prepare(
@@ -152,7 +154,7 @@ public final class CopilotSource {
     while (!host.advance(
         live,
         (frame, fence) -> {
-          endpoint.submit(
+          bound.submit(
               frame,
               () -> {
                 fence.run();
@@ -198,11 +200,12 @@ public final class CopilotSource {
   }
 
   void verify(String answer, Map<String, CopilotTurn.Usage> samples, CopilotTurn.Journal journal) {
-    require(dismissed && endpoint != null && sent());
-    var effects = endpoint.effects();
+    var bound = endpoint;
+    if (bound == null || !dismissed || !sent()) throw CopilotRuntime.unavailable();
+    var effects = bound.effects();
+    if (effects == null) throw CopilotRuntime.unavailable();
     require(
-        effects != null
-            && (toolCall == null || !id(effects.initial()) || toolCall.equals(effects.initial()))
+        (toolCall == null || !id(effects.initial()) || toolCall.equals(effects.initial()))
             && (toolCall == null || !toolCall.equals(effects.response()))
             && !noTool.contains(effects.initial())
             && (effects.response() == null || !effects.response().equals(effects.initial())));

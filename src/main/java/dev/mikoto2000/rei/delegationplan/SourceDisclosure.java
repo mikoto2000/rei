@@ -470,7 +470,7 @@ final class SourceDisclosure
     receipt.requireInitial();
   }
 
-  private boolean both;
+  private volatile boolean both;
 
   boolean both() {
     return both;

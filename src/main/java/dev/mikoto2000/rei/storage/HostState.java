@@ -22,14 +22,12 @@ final class HostState {
 
   private record Tail(String root, int count, String proof, String image) {}
 
-  private static String sessions(Connection c, String id) throws SQLException {
+  private static boolean copilot(Connection c, String id) throws SQLException {
     return GrantBook.count(
-                c,
-                "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'copilot-v1:source:%'",
-                id)
-            == 1
-        ? "delegation_copilot_sessions"
-        : "delegation_app_sessions";
+            c,
+            "SELECT count(*) FROM delegation_attempts WHERE id=? AND plan_ref LIKE 'copilot-v1:source:%'",
+            id)
+        == 1;
   }
 
   private static String projection(Connection c, String id) throws SQLException {
@@ -40,12 +38,15 @@ final class HostState {
                 "SELECT a.*,s.*,p.*,x.*,r.root,r.parent,r.owner,r.authority,r.boot,h.binding,h.payer,d.decision,d.kind,d.target,v.installation,v.registration,v.billing_route FROM delegation_attempts a JOIN delegation_decisions d ON d.decision=a.approval AND d.target=a.id AND d.kind='ATTEMPT' JOIN delegation_verified_plan_routes v ON v.scope=a.exposure_scope JOIN delegation_shell_activations s ON s.attempt=a.id JOIN delegation_preparations p ON p.attempt_id=a.id JOIN delegation_protected_attempts x ON x.attempt_id=a.id JOIN delegation_host_calls h ON h.attempt=a.id JOIN delegation_parent_roots r ON r.root=h.root WHERE a.id=?",
                 id);
         var ops =
-            statement(
-                c,
-                "SELECT o.*,t.* FROM delegation_operations o LEFT JOIN "
-                    + sessions(c, id)
-                    + " t ON t.operation=o.id WHERE o.attempt_id=? ORDER BY o.ordinal",
-                id)) {
+            copilot(c, id)
+                ? statement(
+                    c,
+                    "SELECT o.*,t.* FROM delegation_operations o LEFT JOIN delegation_copilot_sessions t ON t.operation=o.id WHERE o.attempt_id=? ORDER BY o.ordinal",
+                    id)
+                : statement(
+                    c,
+                    "SELECT o.*,t.* FROM delegation_operations o LEFT JOIN delegation_app_sessions t ON t.operation=o.id WHERE o.attempt_id=? ORDER BY o.ordinal",
+                    id)) {
       for (var q : List.of(header, ops)) {
         try (var rows = q.executeQuery()) {
           int columns = rows.getMetaData().getColumnCount();
@@ -89,12 +90,15 @@ final class HostState {
 
   private static String detail(Connection c, String id, String image) throws SQLException {
     String value =
-        GrantBook.text(
-            c,
-            "SELECT s.observed_tokens FROM "
-                + sessions(c, id)
-                + " s JOIN delegation_operations o ON s.operation=o.id WHERE o.attempt_id=?",
-            id);
+        copilot(c, id)
+            ? GrantBook.text(
+                c,
+                "SELECT s.observed_tokens FROM delegation_copilot_sessions s JOIN delegation_operations o ON s.operation=o.id WHERE o.attempt_id=?",
+                id)
+            : GrantBook.text(
+                c,
+                "SELECT s.observed_tokens FROM delegation_app_sessions s JOIN delegation_operations o ON s.operation=o.id WHERE o.attempt_id=?",
+                id);
     return image
         + "."
         + (value == null ? "unknown" : value)

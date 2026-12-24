@@ -158,10 +158,7 @@ public final class CopilotTurn {
       Consumer<Runnable> handoff,
       Journal journal) {
     var events = new Events(sessionId, clientTurn, binding.model(), prompt, outputLimit, journal);
-    if (journal.source() != null) {
-      if (!provider.isolated()) throw CopilotRuntime.unavailable();
-      events.source = new CopilotSource(journal.source());
-    }
+    if (events.source != null && !provider.isolated()) throw CopilotRuntime.unavailable();
     var history = journal.continuation();
     if (history != null
         && (!provider.isolated()
@@ -203,8 +200,7 @@ public final class CopilotTurn {
         receipt = runtime.observation(sending.get().thenApplyAsync(events::receipt));
         if (events.source != null) {
           runtime.await(CompletableFuture.anyOf(events.source.pending, events.ready));
-          if (!receipt.equals(events.message) || !events.source.pending.isDone())
-            throw CopilotRuntime.unavailable();
+          events.requireRequest(receipt);
           events.source.respond(
               provider,
               runtime,
@@ -329,7 +325,7 @@ public final class CopilotTurn {
   }
 
   static final class Events {
-    private CopilotSource source;
+    private final CopilotSource source;
     private final String session;
     private final String clientTurn;
     private final String model;
@@ -369,6 +365,8 @@ public final class CopilotTurn {
       this.model = model;
       this.limit = limit;
       this.journal = journal;
+      var host = journal.source();
+      this.source = host == null ? null : new CopilotSource(host);
     }
 
     synchronized void reject(String reason) {
@@ -393,7 +391,13 @@ public final class CopilotTurn {
       return value;
     }
 
+    synchronized void requireRequest(String receipt) {
+      if (rejected || !receipt.equals(message) || source == null || !source.pending.isDone())
+        throw CopilotRuntime.unavailable();
+    }
+
     synchronized void verifySource() {
+      if (source == null) throw CopilotRuntime.unavailable();
       if (!rejected) source.verify(messageCall, requests, journal);
     }
 
