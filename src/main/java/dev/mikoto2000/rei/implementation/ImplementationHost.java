@@ -11,6 +11,42 @@ import java.util.List;
 
 /** Installed explicitly on an isolated test host. No production implementation or CLI override. */
 public interface ImplementationHost {
+  /**
+   * Only an isolated installation may select a proposal author. No SDK object enters the evaluator.
+   */
+  default dev.mikoto2000.rei.delegationplan.PlanShellExecution proposalHost() {
+    return null;
+  }
+
+  static Actor proposalAuthor(
+      dev.mikoto2000.rei.delegationplan.PlanShellExecution.ProposalIdentity id,
+      String localRevision,
+      String subject,
+      String controller,
+      String lineage) {
+    return new Actor(
+        new ImplementationBinding(
+            id.agent(),
+            localRevision,
+            id.role(),
+            id.profile(),
+            "proposal",
+            "allowed",
+            id.model(),
+            Evidence.hash(id)),
+        subject,
+        controller,
+        id.runtime(),
+        lineage,
+        id.route(),
+        id.registration(),
+        id.scope(),
+        "copilot",
+        1,
+        true,
+        true);
+  }
+
   // Resolved from authoritative, monotonic registrations. All changes take the ParentBoot change
   // fence.
   dev.mikoto2000.rei.toolcontract.FixedPatchChecks checks(

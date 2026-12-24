@@ -81,7 +81,10 @@ public final class ImplementationService {
       String input,
       Selection selection,
       String budget,
-      String expected) {}
+      String expected,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          dev.mikoto2000.rei.delegationplan.PlanShellExecution.ReviewTicket proposal) {}
 
   record Decision(
       String action, String human, String subject, String previous, long epoch, long deadline) {}
@@ -333,9 +336,28 @@ public final class ImplementationService {
       if (h.has("EVALUATING")) checkBinding(plan().selection().evaluator());
     }
 
+    private dev.mikoto2000.rei.delegationplan.PlanShellExecution.ProposalIdentity proposalIdentity(
+        ImplementationHost.Actor actor) {
+      var id =
+          host.proposalHost()
+              .proposalIdentity(owner, actor.binding().agent(), actor.binding().profile());
+      allowed(
+          Selection.verified(actor)
+              && actor.equals(
+                  ImplementationHost.proposalAuthor(
+                      id,
+                      admin.safetyRevision(false),
+                      actor.subject(),
+                      actor.controller(),
+                      actor.lineage())));
+      return id;
+    }
+
     void checkBinding(ImplementationHost.Actor actor) {
       try {
-        local.checkActor(actor);
+        if (host.proposalHost() != null && actor.equals(request().host().author()))
+          proposalIdentity(actor);
+        else local.checkActor(actor);
       } catch (RuntimeException lost) {
         throw revoke();
       }
@@ -366,6 +388,25 @@ public final class ImplementationService {
       }
     }
 
+    private Runnable originGuard;
+
+    private void requireOrigin() {
+      var f = request().from();
+      if (f != null) {
+        same(
+            candidate(new FindingOrigin(f.request(), f.revision(), f.result(), f.finding().id()))
+                .equals(f));
+        originGuard = reviews.implementationGuard(boot, owner, f);
+      }
+    }
+
+    // Invoked under ParentBoot's issuance fence, including after the claim and before handoff.
+    private void issuing() {
+      live();
+      if (request().from() != null) java.util.Objects.requireNonNull(originGuard).run();
+      if (h.has("PROPOSED") && plan().proposal() != null) verifyAttempt("RUNNING", "PROPOSED");
+    }
+
     void current() {
       allowed(!stopped());
       live();
@@ -378,12 +419,7 @@ public final class ImplementationService {
         throw revoke();
       }
       observe(config.equals(r.host().author().binding().revision()));
-      if (r.from() != null) {
-        var f = r.from();
-        same(
-            candidate(new FindingOrigin(f.request(), f.revision(), f.result(), f.finding().id()))
-                .equals(f));
-      }
+      requireOrigin();
       if (h.has("PLANNED")) {
         same(plan().selection().equals(Selection.decide(r.host())));
       }
@@ -489,6 +525,18 @@ public final class ImplementationService {
                         "output",
                         "result.edits: one {path,expectedSha256,replacement}"));
             check(input.length() <= 3900, 2);
+            var gateway = host.proposalHost();
+            if (gateway != null) capable(r.from() != null && revision == 1);
+            var ticket =
+                gateway == null
+                    ? null
+                    : gateway.planProposal(
+                        owner,
+                        proposalIdentity(r.host().author()),
+                        Turn.slot(id, revision, "RUNNING"),
+                        input,
+                        r.from().finding().path(),
+                        base.baseline());
             var p =
                 new Plan(
                     id,
@@ -496,11 +544,16 @@ public final class ImplementationService {
                     h.previous(),
                     base,
                     hash(id, revision, base),
-                    "other paths,tools,commands,git,external",
+                    ticket == null
+                        ? "other paths,tools,commands,git,external"
+                        : "other paths,tools,commands,git,any other disclosure",
                     input,
                     Selection.decide(r.host()),
-                    "1 author + 1 independent Local reservation; no retry",
-                    "single existing text replacement");
+                    ticket == null
+                        ? "1 author + 1 independent Local reservation; no retry"
+                        : "1 approved Copilot proposal + 1 independent Local reservation, provider usage unknown, no retry",
+                    "single existing text replacement",
+                    ticket);
             live();
             append("PLANNED", p);
           }
@@ -598,6 +651,10 @@ public final class ImplementationService {
 
       if (h.has("PLANNED")) {
         data.put("plan", hash(plan()));
+        if (plan().proposal() != null) {
+          data.put("scope", "SYNTHETIC_COPILOT_PROPOSAL");
+          data.put("proposal", plan().proposal().plan());
+        }
         data.put("base", plan().base().oid());
         data.put("author", request().host().author());
         data.put("budget", plan().budget());
@@ -686,8 +743,25 @@ public final class ImplementationService {
       if (work == null) return summary();
       probe.accept("RUNNING");
       var result =
-          local.execute(
-              owner, h.last().turn(), request().host().author(), plan().input(), this::live);
+          plan().proposal() == null
+              ? local.execute(
+                  owner,
+                  h.last().turn(),
+                  request().host().author(),
+                  plan().input(),
+                  this::live,
+                  this::issuing)
+              : local.propose(
+                  owner,
+                  h.last().turn(),
+                  request().host().author(),
+                  plan().input(),
+                  this::live,
+                  this::issuing,
+                  host.proposalHost(),
+                  proposalIdentity(request().host().author()),
+                  plan().proposal(),
+                  plan().base().baseline());
       return fenced(() -> {
         current();
         append("PROPOSED", result);
@@ -816,7 +890,13 @@ public final class ImplementationService {
       if (e == null) return summary();
       probe.accept("EVALUATING");
       var result =
-          local.execute(owner, h.last().turn(), e.selection().evaluator(), e.input(), this::live);
+          local.execute(
+              owner,
+              h.last().turn(),
+              e.selection().evaluator(),
+              e.input(),
+              this::live,
+              this::issuing);
       return fenced(() -> {
         current();
         append("ASSESSED", result);

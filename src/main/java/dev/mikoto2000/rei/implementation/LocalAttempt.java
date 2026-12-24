@@ -56,8 +56,15 @@ final class LocalAttempt {
       try (var q =
           c.prepareStatement(
               """
-              SELECT child,local_calls,local_reserved,local_tokens,local_unknown FROM delegation_parent_admissions
-              WHERE root=? AND path='implementation' AND attempt IS NULL
+              SELECT a.child,CASE WHEN a.attempt IS NULL THEN a.local_calls ELSE count(o.id) END,
+                 coalesce(s.reserved,a.local_reserved),
+                 CASE WHEN a.attempt IS NULL THEN a.local_tokens ELSE cs.observed_tokens END,
+                 CASE WHEN a.attempt IS NULL THEN a.local_unknown ELSE 1 END
+              FROM delegation_parent_admissions a
+              LEFT JOIN delegation_shell_activations s ON s.attempt=a.attempt
+              LEFT JOIN delegation_operations o ON o.attempt_id=a.attempt
+              LEFT JOIN delegation_copilot_sessions cs ON cs.operation=o.id
+              WHERE a.root=? AND a.path='implementation' GROUP BY a.child
               """)) {
         q.setString(1, t.root());
         try (var r = q.executeQuery()) {
@@ -88,7 +95,52 @@ final class LocalAttempt {
             && result.usage().reserved() == 1);
   }
 
-  Result execute(ReadingRun run, Turn turn, Actor actor, String input, Runnable active) {
+  Result propose(
+      ReadingRun run,
+      Turn turn,
+      Actor actor,
+      String input,
+      Runnable active,
+      Runnable issue,
+      dev.mikoto2000.rei.delegationplan.PlanShellExecution gateway,
+      dev.mikoto2000.rei.delegationplan.PlanShellExecution.ProposalIdentity identity,
+      dev.mikoto2000.rei.delegationplan.PlanShellExecution.ReviewTicket ticket,
+      String baseline) {
+    return attempt(
+        run,
+        turn,
+        actor,
+        input,
+        active,
+        issue,
+        gateway.proposalCall(ticket, identity, input),
+        () -> {
+          var answer = new AtomicReference<String>();
+          gateway.submitProposal(
+              run,
+              turn.slot(),
+              ticket,
+              identity,
+              input,
+              active,
+              text -> {
+                var payload =
+                    parse(text, com.fasterxml.jackson.databind.JsonNode.class).path("subagent");
+                var proposal =
+                    dev.mikoto2000.rei.externalagent.ImplementationProposal.parse(
+                        payload.path("result"));
+                same(
+                    proposal.edits().size() == 1
+                        && proposal.edits().getFirst().path().equals("note.txt")
+                        && proposal.edits().getFirst().expectedSha256().equals(baseline));
+                answer.set(json(payload));
+              });
+          return json(List.of(identity.model(), java.util.Objects.requireNonNull(answer.get())));
+        });
+  }
+
+  Result execute(
+      ReadingRun run, Turn turn, Actor actor, String input, Runnable active, Runnable issue) {
     checkActor(actor);
     String agent = actor.binding().agent();
     var call =
@@ -96,6 +148,19 @@ final class LocalAttempt {
             "implementation",
             "delegateTask",
             json(Map.of("agent", agent, "task", input, "backendId", "rei-local")));
+    return attempt(run, turn, actor, input, active, issue, call, null);
+  }
+
+  private Result attempt(
+      ReadingRun run,
+      Turn turn,
+      Actor actor,
+      String input,
+      Runnable active,
+      Runnable issue,
+      ParentCommands.Call call,
+      java.util.function.Supplier<String> external) {
+    String agent = actor.binding().agent();
     var root =
         boot.open(
             run.projectId(),
@@ -103,47 +168,55 @@ final class LocalAttempt {
             turn.parent(),
             turn.slot(),
             turn.authority(),
-            active);
+            issue);
     var saved = new AtomicReference<Sample>();
     var proof = new AtomicReference<String>();
     try {
       same(root.root().equals(turn.root()));
-      SubAgentRunner.withImplementationOwner(
-          run,
-          turn.parent(),
-          parent -> {
-            root.registerNodes(List.of(call));
-            root.invoke(
-                0,
-                () -> {
-                  var budget = ScheduledReview.budget();
-                  var result =
-                      admin.parentLocal(
-                          agent,
-                          input,
-                          parent,
-                          budget,
-                          active,
-                          root.childCommand(),
-                          actor.binding());
-                  same(
-                      budget.remaining() == 0
-                          && result.state().equals("COMPLETED")
-                          && "SUCCESS".equals(result.resultStatus()));
-                  return json(List.of(result.observedModel(), result.output()));
-                });
-            root.project(
-                0,
-                p -> {
-                  var result = parse(p.value(), String[].class);
-                  var sample =
-                      new Sample(p.receipt(), p.child(), p.reference(), result[0], result[1]);
-                  var digest = hash(turn, actor, input, sample);
-                  root.seal(digest);
-                  proof.set(digest);
-                  saved.set(sample);
-                });
-          });
+      Runnable project =
+          () ->
+              root.project(
+                  0,
+                  p -> {
+                    var result = parse(p.value(), String[].class);
+                    var sample =
+                        new Sample(p.receipt(), p.child(), p.reference(), result[0], result[1]);
+                    var digest = hash(turn, actor, input, sample);
+                    root.seal(digest);
+                    proof.set(digest);
+                    saved.set(sample);
+                  });
+      if (external != null) {
+        root.registerProposal(call);
+        root.invoke(0, external);
+        project.run();
+      } else
+        SubAgentRunner.withImplementationOwner(
+            run,
+            turn.parent(),
+            parent -> {
+              root.registerNodes(List.of(call));
+              root.invoke(
+                  0,
+                  () -> {
+                    var budget = ScheduledReview.budget();
+                    var result =
+                        admin.parentLocal(
+                            agent,
+                            input,
+                            parent,
+                            budget,
+                            active,
+                            root.childCommand(),
+                            actor.binding());
+                    same(
+                        budget.remaining() == 0
+                            && result.state().equals("COMPLETED")
+                            && "SUCCESS".equals(result.resultStatus()));
+                    return json(List.of(result.observedModel(), result.output()));
+                  });
+              project.run();
+            });
     } finally {
       root.stop();
     }

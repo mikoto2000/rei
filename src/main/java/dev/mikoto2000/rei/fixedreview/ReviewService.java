@@ -404,6 +404,35 @@ public final class ReviewService {
         hash(json(List.of(parent.image(), proposal.image()))));
   }
 
+  /**
+   * Capture only the three already checked review roots for nested implementation issuance. The
+   * child may run inside its own AgentRunScope and cannot impersonate the manual shell.
+   */
+  public Runnable implementationGuard(
+      ParentBoot boot, ReadingRun owner, ImplementationCandidate approved) {
+    current(boot == history.boot);
+    var link =
+        new Link(
+            approved.request(), approved.revision(), approved.result(), approved.finding().id());
+    var audit = new Link(link.id(), link.revision(), link.digest(), null);
+    var original = latest(owner, link.id(), link.revision());
+    var proposal = latest(owner, followId("PROPOSE", link), 1);
+    var evaluation = latest(owner, followId("EVALUATE", audit), 1);
+    current(
+        approved.proof().equals(hash(json(List.of(original.image(), proposal.image()))))
+            && evaluation.result().digest().equals(approved.evaluation()));
+    return () -> {
+      var selected = host.apply(owner);
+      for (var saved : List.of(original, proposal, evaluation)) {
+        var job = saved.job();
+        allowed(job.owner().equals(selected) && clock.millis() < job.owner().expires());
+        current(
+            boot.reviewActive(job.key())
+                && history.latest(job.id(), job.rev()).image().equals(saved.image()));
+      }
+    };
+  }
+
   private static String followId(String purpose, Link link) {
     return hash(json(List.of(purpose, link)));
   }
