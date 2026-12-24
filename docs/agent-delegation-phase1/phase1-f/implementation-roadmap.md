@@ -1,5 +1,7 @@
 # Phase 2 以降の実装ロードマップ
 
+[Phase 9 の最終評価](../implementation-progress/phase-09-final-assessment.md)と[次の能力の開始条件](../implementation-progress/phase-09-to-10.md)を優先する。旧経路との並存、旧業務の移転や旧版への復帰を後続の要件にしない。旧系列の拘束を維持できない対象は閉じたままとする。
+
 ## Phase 9 改訂　案C''（優先）
 
 単独利用で旧案件の継続を求めないため、段階移行・完全互換を終了。9-A・B 正式完了を維持。9-C で停止・初期化・一括切替、9-D で残存のみ照合、9-E で旧専用受付と依存を撤去する。三工程を同一版で検証する。以下の旧判定と要件は変更履歴として残す。旧 HOLD を遡及変更しない。
@@ -76,4 +78,4 @@ Phase 7 の両 CLI は限定製品経路の実装・レビュー対応を完了�
 
 ## Phase 9 の旧系列と発行所有権
 
-8-B の [R70](../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r70) は保留設計まで。[Phase 9 の正式な完了条件](implementation-briefs/phase-09.md#phase-9-の旧系列と発行所有権) で旧版排除、解消、復元と保留対象の切り分けを実証し、配備別に有効化を判断する。
+8-B の [R70](../../agent-delegation-phase8/implementation-progress/review-r68-r72.md#r70) は保留設計まで。[旧条件](implementation-briefs/phase-09.md#phase-9-の旧系列と発行所有権)で想定した一律の移管は行わない。旧版排除、復元、原資の帰属が確認できない設置は保留し、運用の可否は別途判断する。

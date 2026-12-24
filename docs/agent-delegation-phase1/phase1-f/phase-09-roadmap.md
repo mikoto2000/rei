@@ -1,5 +1,9 @@
 # Phase 9 の実装順と Release 判定
 
+## 9-A〜E の開発完了条件
+
+[#757](https://github.com/mikoto2000/rei/pull/757) で旧受付の撤去と限定した切替機構を統合した。[最終評価](../implementation-progress/phase-09-final-assessment.md)と[要求ごとの証拠](../implementation-progress/phase-09-evidence.md)に対する独立 GO、評価成果の通常統合、統合後 CI とツリー一致をもって開発完了とする。実設置への適用・データ処分はこの判定の対象外。[10-D 以降の開始条件](../implementation-progress/phase-09-to-10.md)に引き継ぐ。
+
 ## Phase 9 改訂　案C''（優先）
 
 単独利用で旧案件の継続を求めないため、段階移行・完全互換を終了。9-A・B 正式完了を維持。9-C で停止・初期化・一括切替、9-D で残存のみ照合、9-E で旧専用受付と依存を撤去する。三工程を同一版で検証する。以下の旧判定と要件は変更履歴として残す。旧 HOLD を遡及変更しない。
