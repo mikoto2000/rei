@@ -1,5 +1,7 @@
 # Live テスト運用と Copilot 段階移行
 
+[案C'' 統合後の開始・有効化条件](../implementation-progress/phase-09-to-10.md)を適用する。実 Runtime の追加開示と production Host は無効。切替完了、管理画面の表示、SDK の無認証起動から実行許可を推定しない。
+
 10-D のホスト Tool は [8-D の有効化条件](../../agent-delegation-phase8/implementation-progress/review-r93-r97.md#r97) を SDK ごとに判定する。固定資料への承認は追加開示の承認を兼ねない。
 
 通常 CI は stub、fixture executable、fake credential を使う。Live の提案 Env 名は `REI_DELEGATION_LIVE=1`、`REI_DELEGATION_LIVE_RUNTIME`、`REI_DELEGATION_LIVE_PROFILE`、`REI_DELEGATION_LIVE_MAX_ATTEMPTS`、`REI_DELEGATION_LIVE_MAX_COST`。既定値は未設定で skip。既存 credentials への自動 fallback、共有 account の自動発見、実行の retry は無効。外部アクセスを伴う metadata と推論は別の許可操作とし、runtime / profile / principal / route / model / project / TTL を実行前に一致させる。推論は利用者が別途明示的に承認し、cap 未設定・金額不明・通貨不一致・確認済み課金経路なし・残予算不足なら開始しない。認証・秘密・出力の取り扱いを専用 test profile に分離しマスクする。費用、試行数、cancel 結果、remote ID と未確定状態だけを記録対象にする。
