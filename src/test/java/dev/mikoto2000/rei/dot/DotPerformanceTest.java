@@ -57,7 +57,7 @@ class DotPerformanceTest {
     List<Integer> histories =
         smoke
             ? integers("rei.dot.histories", "0,1000", Set.of(0, 1000))
-            : integers("rei.dot.histories", "0,1000,10000,100000", Set.of(0, 1000, 10000, 100000));
+            : integers("rei.dot.histories", "0,1000", Set.of(0, 1000, 10000, 100000));
     List<Integer> pollers =
         smoke ? List.of(1) : integers("rei.dot.pollers", "1,8,32", Set.of(1, 8, 32));
     List<Integer> expiry =
@@ -69,16 +69,12 @@ class DotPerformanceTest {
             "rei.dot.phases",
             smoke ? "BEFORE,DURING" : "BEFORE,DURING,AFTER",
             DotPerformanceFixture.Phase.class);
-    var modes =
-        options(
-            "rei.dot.modes",
-            smoke ? "POLL,HOST,MIXED" : "POLL,HOST,MIXED,BACKGROUND,FULL_MIXED",
-            Mode.class);
+    var modes = options("rei.dot.modes", "POLL,HOST,MIXED", Mode.class);
     var backends = options("rei.dot.backends", "LOCAL", Backend.class);
     assertTrue(
         !backends.contains(Backend.PLAN)
             || !modes.contains(Mode.BACKGROUND) && !modes.contains(Mode.FULL_MIXED),
-        "Background calibration uses the Local fixture");
+        "PLAN accepts POLL, HOST and MIXED. Background modes require LOCAL.");
     boolean reject = Boolean.getBoolean("rei.dot.reject");
     int repeats = smoke ? 1 : bounded("rei.dot.repeats", 10, 1, 200);
     int warmups = smoke ? 0 : bounded("rei.dot.warmups", 2, 0, 20);
@@ -86,13 +82,14 @@ class DotPerformanceTest {
     int responseChars = bounded("rei.dot.responseChars", 0, 0, 2048);
     int planDelayMs = bounded("rei.dot.planDelayMs", 0, 0, 1000);
 
+    var provenance = pins();
     Path base = Path.of(System.getProperty("rei.dot.output", "target/dot-r92")).toAbsolutePath();
     Files.createDirectories(base);
     Path output = Files.createDirectory(base.resolve("run-" + UUID.randomUUID()));
     System.out.println("Dot R92 evidence " + output);
     var manifest = new LinkedHashMap<String, Object>();
     manifest.put("startedUtc", Instant.now().toString());
-    manifest.put("sourceSha", System.getProperty("rei.dot.sha", "UNSET"));
+    manifest.put("provenance", provenance);
     manifest.put("kind", System.getProperty("rei.dot.perf"));
     manifest.put("fixture", "fixed synthetic Local or 127.0.0.1 Plan");
     manifest.put(
@@ -266,8 +263,26 @@ class DotPerformanceTest {
       }
       throw failure;
     } finally {
+      evidence.fact(metadata, "checkpointSettings", workload.checkpointSettings());
       evidence.save(trace);
     }
+  }
+
+  private static Map<String, String> pins() throws java.io.IOException {
+    String file = System.getProperty("rei.dot.pins");
+    assertTrue(file != null && !file.isBlank(), "Supply rei.dot.pins from pin-dot-r92.py");
+    var json =
+        dev.mikoto2000.rei.storage.StorageDatabase.JSON.readTree(Files.readString(Path.of(file)));
+    var pins = new LinkedHashMap<String, String>();
+    for (String key :
+        List.of(
+            "productSha", "productSourceTree", "harnessSha", "harnessTree", "summarizerSha256")) {
+      String value = json.path(key).asText();
+      int length = key.equals("summarizerSha256") ? 64 : 40;
+      assertTrue(value.matches("[0-9a-f]{" + length + "}"), "Invalid pin " + key);
+      pins.put(key, value);
+    }
+    return Map.copyOf(pins);
   }
 
   private static void hosted(Backend backend, Path app, DotPerformanceFixture workload)

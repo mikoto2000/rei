@@ -248,6 +248,7 @@ public final class DotJobFixture {
       try (var boot = new ParentBoot(db, f.checkpoints.parentOrigin(), proof);
           var prepared = load.prepareBackground(db, source, boot)) {
         var background = prepared == null ? null : prepared.work();
+        load.observeCheckpointSettings(source);
         if (!load.hostsDot()) {
           load.run(null, background);
           assertEquals(6, calls.getAsInt());

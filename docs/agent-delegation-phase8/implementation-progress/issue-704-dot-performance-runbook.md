@@ -5,31 +5,52 @@
 Dot、Goal、DAG、Scheduler は試験用の Project、Session、Run と製品の制御経路を使う。
 Local は決定的な応答、Plan は 127.0.0.1 の固定テスト HTTP サーバーと試験用承認を使う。
 
-## 小規模確認
+## 採用する版と再校正
 
-JDK 25 と依存を用意した専用 checkout で実行する。Windows は固定 NTFS、WSL2 は Linux
-ファイルシステム上に試験専用のディレクトリを用意する。証跡保存先と作業領域は用途に応じて指定する。
-既定テスト実行では R92 のハーネスをスキップする。
+同じ専用 checkout の内容を両 OS で使い、各 OS でその版からビルドする。進行役の枠が空いた後、レビューで採用した製品 commit SHA と
+ハーネス commit SHA を 40 桁で固定する。`pin-dot-r92.py` が checkout HEAD、作業ツリー、
+製品ソース・Maven ビルド入力の一致、ハーネス tree、集計器の SHA-256 を確認する。
+生成した `pins.json` は run と独立証跡に保存する。実行の前後で pin を照合し、同じ製品 SHA と
+ハーネス SHA を使った Windows / WSL2 の run を採用候補とする。
 
 Windows PowerShell
 
 ```powershell
-$revision = git rev-parse HEAD
-.\mvnw.cmd -o -Pfull "-Dtest=DotPerformanceTest" "-Drei.dot.perf=smoke" "-Drei.dot.sha=$revision" "-Drei.dot.temp=C:/rei-r92/tmp" test
+$product = 'd7157ae1be8055db3fa6b36be171927a70c98dfa'
+$harness = '<採用した40桁のハーネスcommit SHA>'
+New-Item -ItemType Directory -Force C:/rei-r92 | Out-Null
+python scripts/pin-dot-r92.py --product-sha $product --harness-sha $harness --output C:/rei-r92/pins.json
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+.\mvnw.cmd -o -Pfull "-Dtest=DotPerformanceTest" "-Drei.dot.perf=smoke" "-Drei.dot.histories=0,1000" "-Drei.dot.phases=BEFORE,DURING" "-Drei.dot.modes=POLL,HOST,MIXED" "-Drei.dot.pins=C:/rei-r92/pins.json" "-Drei.dot.temp=C:/rei-r92/tmp" test
 ```
 
 WSL2
 
 ```bash
-./mvnw -o -Pfull -Dtest=DotPerformanceTest -Drei.dot.perf=smoke \
-  "-Drei.dot.sha=$(git rev-parse HEAD)" "-Drei.dot.temp=$PWD/target/dot-r92-tmp" test
+product=d7157ae1be8055db3fa6b36be171927a70c98dfa
+harness='<採用した40桁のハーネスcommit SHA>'
+mkdir -p "$PWD/target/dot-r92-calibration"
+pins="$PWD/target/dot-r92-calibration/pins.json"
+python3 scripts/pin-dot-r92.py --product-sha "$product" --harness-sha "$harness" --output "$pins" &&
+  ./mvnw -o -Pfull -Dtest=DotPerformanceTest -Drei.dot.perf=smoke \
+    -Drei.dot.histories=0,1000 -Drei.dot.phases=BEFORE,DURING -Drei.dot.modes=POLL,HOST,MIXED \
+    "-Drei.dot.pins=$pins" "-Drei.dot.temp=$PWD/target/dot-r92-tmp" test
 ```
 
-小規模確認の既定は終了履歴 0 / 1,000 件、POLL / HOST / MIXED、各 1 反復、1 poller、
-保持期限直前と競合開始の 12 セル。個別実行は `rei.dot.histories`、`rei.dot.phases`、
-`rei.dot.modes` で絞る。Local の背景比較は `BACKGROUND,FULL_MIXED`、Plan は
-`-Drei.dot.backends=PLAN -Drei.dot.modes=MIXED -Drei.dot.histories=0 -Drei.dot.phases=BEFORE`
-を指定する。Plan の遅延は `-Drei.dot.planDelayMs=3` のように与える。
+両 OS の再校正は終了履歴 0 / 1,000 件、POLL / HOST / MIXED、1 poller、各 1 反復、
+保持期限直前と barrier 開始後の 12 セルずつを起点とする。JDK の更新版、JDBC、Maven profile、
+媒体、seed 行数、S の製品 reader・writer と HOST が開く C の SQLite 実設定を対応させる。
+S/C の `sqlite_version`、`journal_mode`、`user_version`、`schema_version`、
+`busy_timeout`、`synchronous`、`wal_autocheckpoint` などを実接続から記録する。
+POLL 単独での C は適用外。p99 はこの再校正の判定材料から外し、一致・空・cursor の結果、
+HOST の非公開・再提示、保持後の件数、区間の記録、復元行の整合を確認する。
+
+個別実行は `rei.dot.histories`、`rei.dot.phases`、`rei.dot.modes` で絞る。
+背景二系列は明示指定のセルである。Local の背景単独は `BACKGROUND`。
+`FULL_MIXED` は共有 C の別調査により採用保留。
+loopback Plan の小規模対照は同じ pins で `-Drei.dot.backends=PLAN -Drei.dot.modes=POLL,HOST,MIXED`
+を指定する。Plan の背景併走 `FULL_MIXED` と `BACKGROUND` は試行前に拒否される。
+Plan の遅延は `-Drei.dot.planDelayMs=3` のように与える。製品の別調査と再校正は合意した枠で実施する。
 
 POLL の受領票は各セルの代表試行で停止済み S のコピーから照合する。復元時刻を 91 日後に進め、
 本文の削除、同一 receipt の返却、異なる内容の拒否、失効 claim の `UNKNOWN` 維持を確認する。
@@ -49,9 +70,10 @@ POLL の受領票は各セルの代表試行で停止済み S のコピーから
 
 進行役と実行枠を確定し、重いビルドや他 Issue の本計測と時分割する。同じ物理ホストの Windows と WSL2
 も順次実行する。`rei.dot.perf=full` は履歴 0 / 1k / 10k / 100k、poller 1 / 8 / 32、
-`BEFORE,DURING,AFTER` を受け付ける。まず `rei.dot.histories` と `rei.dot.phases` で
+`BEFORE,DURING,AFTER` を受け付ける。既定の履歴は 0 / 1,000 件で、10,000 件と 100,000 件は
+別 run で `rei.dot.histories` に明示する。まず履歴と `rei.dot.phases` で
 分割し、対応する対照を同じ run 内に含める。`rei.dot.repeats` と `rei.dot.warmups` で
-標本数を指定する。HOST の p99 用には各代表セル 100 反復以上の別枠を見込む。
+標本数を指定する。HOST の p99 を参考値として得るには、各代表セル 100 反復以上の別枠を見込む。
 `rei.dot.calls` で閉ループ poller の反復を増やせる。負荷の頭打ちが観測できた点と
 試験上限は結果で区別する。
 
@@ -61,12 +83,29 @@ POLL の受領票は各セルの代表試行で停止済み S のコピーから
 固定 member が管理する HOST は通常の起票・公開、claim、提出、検証、通知、再開、入場を通る。
 `rei.dot.expiry=0,10,50,100`、`rei.dot.partials=0,1,4,16`、`rei.dot.reject=true`、
 `rei.dot.responseChars=256`、`rei.dot.planDelayMs` は追加系列に使う。
-Goal・DAG・Scheduler 対照は共有 S・C・ParentBoot 上で Scheduler の 1 tick、Goal 1 件、
-4 node・1 worker の DAG 1 件を流す。試験器の初期化と Scheduler の登録は負荷投入前に行う。
-各 caller の試験用 Local ポリシー ID を分け、権限は同じ Local 限定・ツールなしとする。
-HOST の予約は背景 Scheduler の最初の tick 後に行い、
-その待機を独立した stage に記録する。
 
+## 到着時刻と重複区間
+
+POLL/HOST/retention の独立系列は再校正後に採取する。10,000 件と 100,000 件は別の実行枠に分ける。
+
+| 区間 | 計測する入口と対照 |
+|---|---|
+| 解放前 | HOST の member 選択、起票・公開、POLL の固定在庫と背景 fixture の準備。`host.select` と `host.requestAndPublish` に時間を記録し、併走差の対応から外す。 |
+| `workload.release` から `workload.wall` の終了まで | 一度だけ barrier を開く。POLL には一致・cursor・空一覧の閉ループが到着し、HOST は配送・検証・親再開の入口を流す。POLL `claim/submit/replay` や復元はこの後に分ける。HOST の各再開 stage は Scheduler の tick 後に始まり、POLL / Goal / DAG との重複は記録された区間で確認する。`DURING` は独立の保持 transaction を同じ barrier から開始する。 |
+| 背景 | 共有 S・C・ParentBoot 上で Scheduler の tick → Goal 1 件 → DAG 1 件（4 node、1 worker）を一つの背景タスクが順に実行する。背景同士は直列。`BACKGROUND` が背景の対照で、Dot 側の対照は同じ poller 数の `MIXED`。 |
+| workload 終了後 | POLL の lifecycle sentinel の claim・提出・再提示、保持後の照合と復元。背景の終了待ち後に開始する。同期区間は `host.background.schedulerGate`、保持区間は `retention.*` に残す。 |
+
+集計器は `trialTiming` に入口の `arrivalOffsetNs` と `endOffsetNs`、重複区間の両端と
+該当する stage の index を出す。いずれも試行内の解放時刻からの相対 ns。負値は解放前を示す。
+POLL の次の到着は直前の返却に続くため、外部からの固定到着時刻を共有する系列とは区別する。
+未到達 stage は区間がない。失敗した試行の実際の区間は診断用に残す。
+
+`MIXED` の各 stage の対照は HOST 単独または同じ poller 数の POLL 単独。
+`FULL_MIXED` の Dot 側は `MIXED`、背景側は `BACKGROUND` を対照にする。
+対応差は対象の相手と実際に時間が重なった呼び出しを、同じ反復番号・stage・担当・呼び出し順の
+対照に対応づける。集計には利用可能数、重複を観測した数、両側の採用標本数を出す。親再開の同期待ち、
+HOST の milestone、POLL 内部の検索区間など、外側と重複して数える部分は対応差の母集団から外す。
+過去の証跡に解放時刻がない場合、stage の区間重複に基づく対応差は欠測とする。
 `manifest.json` に SHA、環境、規模、暖機・反復、`facts.ndjson` に SQLite 実版、PRAGMA、
 SQL 計画、前後件数、DB/WAL/SHM・witness 容量と診断を保存する。`DURING` では barrier 後に
 最初に保持 transaction の処理部へ入った観測元を記録する。`poll.list.search` は一覧の
@@ -86,6 +125,13 @@ JDK 25 の MethodTrace から照合メソッドと JDBC 呼び出しを集計し
 同じ反復番号を使い、失敗セルと暖機を分布から除く。`UNKNOWN`/保留や異常確定を観測した時点で、
 保持した試行を調べるまで同じ条件の反復を止める。
 
+通常分布、対応差、JFR 分布の p99 は最近順位法を用いる。
+n < 100 は欠測（`null` / `missing`）、100–999 は参考（`reference`）、
+1,000 以上は報告値（`reported`）。対応差と比率の p99 の区分は双方の採用標本数の小さい方で決める。
+JFR の n は計測されたイベント数で、独立した試行数とは区別する。
+集計結果の集計器 SHA-256 は pins と照合する。版を固定する前の証跡は `legacy_unpinned` と識別する。
+合成ログの回帰は `python scripts/test_summarize_dot_r92.py -v` で実行する。
+
 ## 実行枠の見積もり
 
 Windows の予備 seed は 0 件 532,480 バイト、1,000 件 1,318,912 バイトだった。直線外挿では
@@ -95,9 +141,9 @@ Windows の予備 seed は 0 件 532,480 バイト、1,000 件 1,318,912 バイ�
 実行・初期化込みで 20〜30 秒程度、loopback Plan の代表セルは約 34 秒。HOST 100 反復を含む
 1 セットはまず約 35〜60 分を見込む。100k、競合時の WAL、WSL2 の時間と容量は前段の実測で再見積もりする。
 
-## 予備試験の判定
+## 予備試験と再校正待ち
 
-Windows の固定 NTFS、JDK 25、SQLite 3.54.1 で、Local の先行 12 セル、loopback Plan の MIXED 1 セル、
+版固定・重複区間を追加する前の予備試験では、Windows の固定 NTFS、JDK 25、SQLite 3.54.1 で Local の先行 12 セル、loopback Plan の MIXED 1 セル、
 および HOST の停止済み媒体確認と submission witness 欠損確認が完走した。
 Ubuntu 24.04 の WSL2 x64、ext4、JDK 25.0.5.1 でも 0 件の Local MIXED 1 セルが完走した。
 Windows と WSL2 の予備試験は JDK のパッチ版と初期化条件が異なるため、性能差の判断は条件をそろえた本計測に委ねる。
@@ -106,8 +152,8 @@ Local の背景単独では 6 回の試験用発行が完了した。背景と D
 は `DISPATCHING`、受領票・採用・通知・再開・外部 Operation・debit は各 0。
 同一ポリシー対照で発行前の `POLICY_BUSY` を確認した。試験器を調整した対照では共有 C の通常の
 checkpoint 保存と依存照会の競合が残った。Windows と WSL2 の最小再現、区別した測定器側の要因、
-修正候補を [併走時の保留と共有 C の調査](issue-704-dot-coexistence-investigation.md) に記録した。
+修正候補を [併走時の保留と共有 C の調査](issue-704-dot-coexistence-investigation.md) に記録した。製品側の非機密報告は [別 Issue の下書き](issue-704-shared-c-follow-up-draft.md) を参照する。
 試行の初期化後に切り替えた製品設定は合成 installation 内だけに適用した。
 
-100k 件、WSL2 の全系列、飽和点、5 秒定周期、HOST の過去履歴系列、S/C の片側差し替えと保護応答欠損を含む
+採用版での両 OS 0 / 1,000 件は実行枠待ち。10k / 100k 件、飽和点、5 秒定周期、HOST の過去履歴系列、S/C の片側差し替えと保護応答欠損を含む
 全復元表は未実測。保全した試行の独立検査と実行枠の確定を経て、残セルと採否を判断する。

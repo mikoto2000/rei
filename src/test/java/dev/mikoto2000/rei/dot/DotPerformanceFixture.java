@@ -282,17 +282,21 @@ public final class DotPerformanceFixture {
       if (phase == Phase.DURING)
         tasks.add(queue(pool, ready, release, () -> repo.background("barrier")));
       if (backgroundWork != null) tasks.add(queue(pool, ready, release, backgroundWork));
-      var event = trace.event("workload");
-      long start = System.nanoTime();
       try {
         assertTrue(ready.await(10, TimeUnit.SECONDS), "clients ready");
         if (phase == Phase.DURING) {
           clock.first.set(null);
           clock.now = BASE.plusSeconds(2);
         }
-      } finally {
+      } catch (InterruptedException | RuntimeException | AssertionError failure) {
+        tasks.forEach(task -> task.cancel(true));
         release.countDown();
+        throw failure;
       }
+      var event = trace.event("workload");
+      long start = System.nanoTime();
+      release.countDown();
+      trace.add("workload.release", start, start, "OK", 1);
 
       Throwable failure = null;
       try {
@@ -563,17 +567,52 @@ public final class DotPerformanceFixture {
   }
 
   static Map<String, Object> sqliteSettings(Path s) {
+    var storage = new StorageDatabase(s.getParent());
     return Map.of(
-        "version",
-        sqlite(s, "SELECT sqlite_version()"),
-        "journalMode",
-        sqlite(s, "PRAGMA journal_mode"),
-        "schema",
-        sqlite(s, "PRAGMA user_version"),
-        "pageSize",
-        sqlite(s, "PRAGMA page_size"),
-        "jdbcVersion",
-        org.sqlite.SQLiteJDBCLoader.getVersion());
+        "reader", storage.read(DotPerformanceFixture::connectionSettings),
+        "writer", storage.transaction(DotPerformanceFixture::connectionSettings),
+        "jdbcVersion", org.sqlite.SQLiteJDBCLoader.getVersion());
+  }
+
+  private static Map<String, String> connectionSettings(java.sql.Connection connection)
+      throws java.sql.SQLException {
+    var settings = new LinkedHashMap<String, String>();
+    try (var statement = connection.createStatement()) {
+      try (var rows = statement.executeQuery("SELECT sqlite_version()")) {
+        assertTrue(rows.next());
+        settings.put("sqlite_version", rows.getString(1));
+      }
+      for (String pragma :
+          List.of(
+              "journal_mode",
+              "user_version",
+              "schema_version",
+              "page_size",
+              "busy_timeout",
+              "synchronous",
+              "wal_autocheckpoint",
+              "foreign_keys",
+              "locking_mode",
+              "read_uncommitted")) {
+        try (var rows = statement.executeQuery("PRAGMA " + pragma)) {
+          assertTrue(rows.next(), pragma);
+          settings.put(pragma, rows.getString(1));
+        }
+      }
+    }
+    return Map.copyOf(settings);
+  }
+
+  private Map<String, String> checkpointSettings = Map.of();
+
+  void observeCheckpointSettings(javax.sql.DataSource source) throws java.sql.SQLException {
+    try (var connection = source.getConnection()) {
+      checkpointSettings = connectionSettings(connection);
+    }
+  }
+
+  Map<String, String> checkpointSettings() {
+    return checkpointSettings;
   }
 
   static Map<String, List<String>> queryPlans(Path s) {
