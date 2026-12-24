@@ -28,6 +28,23 @@ class CommandHelpTest {
   }
 
   @Test
+  void checkpointResumeHelpShowsTheDirectRevisionArgument() {
+    var resume =
+        new CliCatalog.Command(
+            "resume",
+            List.of(),
+            "保存タスクを再開します。",
+            List.of(),
+            List.of(new CliCatalog.Parameter("0", "taskId", "0..1", "", List.of(), "")),
+            List.of());
+    var cache = new CachedCatalog(new CliCatalog(List.of(resume)));
+    var text = cache.requestedHelp(List.of("/resume", "--help"));
+    assertNotNull(text);
+    assertTrue(text.contains("--revision"), text);
+    assertTrue(text.replaceAll("\\s+", " ").contains("/resume show <taskId>"), text);
+  }
+
+  @Test
   void everyClientLocalCommandAndSubcommandHasRoleAndUsageWithoutBackendAccess() throws Exception {
     var paths = new ArrayList<List<String>>();
     collect(ClientHelpCatalog.create(new CliCatalog(List.of())), List.of(), paths);

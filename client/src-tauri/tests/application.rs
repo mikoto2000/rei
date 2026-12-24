@@ -208,7 +208,7 @@ async fn check_outstanding_new_chat(receipt_available: bool, tracked_turn: Optio
     assert_eq!(receipts.load(Ordering::SeqCst), 1);
     let tracked = if tracked_turn.is_some() {
         let view = app
-            .checkpoint(&server_id, "p", "checkpoint", false)
+            .checkpoint(&server_id, "p", "checkpoint", None)
             .await
             .unwrap();
         assert_eq!(view.run_id, "admitted");

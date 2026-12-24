@@ -15,7 +15,7 @@ public interface ParentOrigin {
 
   record Slot(String key, String receipt, String input, String call) {}
 
-  record Ack(String root, long step, List<String> digests, Runnable receive) {
+  record Ack(String root, long step, List<String> digests, boolean goalReceipt, Runnable receive) {
     public Ack {
       digests = List.copyOf(digests);
     }

@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -448,6 +449,15 @@ public final class RunRegistry implements AutoCloseable {
     var snapshot = runs.get(runId);
     if (snapshot == null) throw new RunNotFoundException();
     return snapshot;
+  }
+
+  /** Look up a Run without treating a missing record as an error. */
+  public Optional<RunSnapshot> find(String runId) {
+    try {
+      return Optional.of(get(runId));
+    } catch (RunNotFoundException missing) {
+      return Optional.empty();
+    }
   }
 
   /** Streaming checks only its target; normal lookups still perform global retention cleanup. */

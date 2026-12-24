@@ -57,6 +57,8 @@ public final class BackendClient implements AutoCloseable {
     /** 状態。 */
     private final int status;
 
+    private final boolean checkpointReconciliationRequired;
+
     /** 軽量CLIでの対話を利用するため、指定を補って共通の初期化へ引き渡す。 */
     ApiException(int status) {
       this(status, "Backend rejected request (HTTP " + status + ")");
@@ -64,13 +66,22 @@ public final class BackendClient implements AutoCloseable {
 
     /** 指定された値や利用先を使って、ApiExceptionを初期化する。 */
     ApiException(int status, String message) {
+      this(status, message, false);
+    }
+
+    private ApiException(int status, String message, boolean checkpointReconciliationRequired) {
       super(message);
       this.status = status;
+      this.checkpointReconciliationRequired = checkpointReconciliationRequired;
     }
 
     /** 対象の現在の状態を、照会用の情報として返す。 */
     public int status() {
       return status;
+    }
+
+    boolean requiresCheckpointReconciliation() {
+      return checkpointReconciliationRequired;
     }
   }
 
@@ -193,30 +204,7 @@ public final class BackendClient implements AutoCloseable {
     ResponseBody body = response.body();
     if (body.ignored() != null) closeStream(body.ignored());
     byte[] bytes = body.bytes();
-    if (response.statusCode() == 409) {
-      if (bytes.length > 0 && bytes.length <= 16384)
-        try {
-          var conflict = JSON.readTree(bytes);
-          String project = conflict.path("projectId").asText(),
-              session = conflict.path("sessionId").asText(),
-              run = conflict.path("runId").asText();
-          if (safeIdentity(project) && safeIdentity(session) && safeIdentity(run))
-            throw new ApiException(
-                409,
-                "Session busy (HTTP 409): Project "
-                    + project
-                    + ", Session "
-                    + session
-                    + ", Run "
-                    + run
-                    + ". Select another Session or explicitly send /chat --run "
-                    + run
-                    + " MESSAGE.");
-        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
-          /* Never expose arbitrary error bodies. */
-        }
-      throw new ApiException(409);
-    }
+    if (response.statusCode() == 409) throw decodeConflict(bytes);
     if (response.statusCode() < 200 || response.statusCode() >= 300)
       throw new ApiException(response.statusCode());
     if (guidance) {
@@ -225,6 +213,34 @@ public final class BackendClient implements AutoCloseable {
       return JSON.nullNode();
     }
     return bytes.length == 0 ? JSON.nullNode() : JSON.readTree(bytes);
+  }
+
+  static ApiException decodeConflict(byte[] bytes) throws IOException {
+    if (bytes.length > 0 && bytes.length <= 16384)
+      try {
+        var conflict = JSON.readTree(bytes);
+        if ("Checkpoint: RECONCILIATION_REQUIRED".equals(conflict.path("message").textValue()))
+          return new ApiException(
+              409, "Backend requires checkpoint reconciliation (HTTP 409)", true);
+        String project = conflict.path("projectId").asText(),
+            session = conflict.path("sessionId").asText(),
+            run = conflict.path("runId").asText();
+        if (safeIdentity(project) && safeIdentity(session) && safeIdentity(run))
+          return new ApiException(
+              409,
+              "Session busy (HTTP 409): Project "
+                  + project
+                  + ", Session "
+                  + session
+                  + ", Run "
+                  + run
+                  + ". Select another Session or explicitly send /chat --run "
+                  + run
+                  + " MESSAGE.");
+      } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+        /* Never expose arbitrary error bodies. */
+      }
+    return new ApiException(409);
   }
 
   /** 軽量CLIでの対話において、安全性識別情報に該当するか判定する。 */

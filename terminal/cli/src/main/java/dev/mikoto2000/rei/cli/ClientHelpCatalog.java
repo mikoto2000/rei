@@ -94,7 +94,17 @@ final class ClientHelpCatalog {
       put(parent, spec("on", "入力履歴の保存を有効にします。"));
     }
     var resume = root.getSubcommands().get("resume");
-    if (resume != null) put(resume, spec("overview", "選択中 Project の中断された作業の再開案内を表示します。"));
+    if (resume != null) {
+      put(resume, spec("overview", "選択中 Project の中断された作業の再開案内を表示します。"));
+      resume
+          .getCommandSpec()
+          .addOption(
+              OptionSpec.builder("--revision")
+                  .type(long.class)
+                  .paramLabel("REVISION")
+                  .description("taskId を直接指定する場合に必須。/resume show <taskId> で確認した保存版。")
+                  .build());
+    }
     return CommandHelp.install(root);
   }
 

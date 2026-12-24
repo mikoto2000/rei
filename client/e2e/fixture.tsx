@@ -362,7 +362,8 @@ const call = (async (
     if (
       args?.serverId !== "s" ||
       args?.projectId !== "p" ||
-      args?.taskId !== "checkpoint-task"
+      args?.taskId !== "checkpoint-task" ||
+      (name === "checkpoint_resume" && args?.expectedRevision !== 3)
     )
       throw "InvalidInput";
     if (name === "checkpoint_resume") checkpointResumed = true;

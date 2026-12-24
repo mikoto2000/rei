@@ -170,10 +170,19 @@ export function Recovery({
           },
         });
       else {
-        const run = await call(
-          action === "resume" ? "checkpoint_resume" : "checkpoint_track",
-          { serverId, projectId: project, taskId: task },
-        );
+        const target = { serverId, projectId: project, taskId: task };
+        const savedRevision = field(selected.saved, "Revision");
+        const expectedRevision = Number(savedRevision);
+        if (
+          action === "resume" &&
+          (!/^\d+$/.test(savedRevision) ||
+            !Number.isSafeInteger(expectedRevision))
+        )
+          throw "InvalidResponse";
+        const run =
+          action === "resume"
+            ? await call("checkpoint_resume", { ...target, expectedRevision })
+            : await call("checkpoint_track", target);
         onAccepted(run);
         if (revision === generation.current) setAccepted({ owner, run });
       }

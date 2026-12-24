@@ -2,6 +2,10 @@ package dev.mikoto2000.rei.checkpoint;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import dev.mikoto2000.rei.toolcontract.ParentOrigin;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -14,13 +18,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** 保存される再開用の記録を保存・検索するための窓口。 */
@@ -31,6 +39,10 @@ public class PersistentCheckpointRepository {
 
   /** 一連の更新。 */
   private final TransactionTemplate transaction;
+
+  private final CheckpointSaveTransaction saveManager;
+  private final TransactionTemplate saveTransaction;
+  private final DataSource source;
 
   /** 設定。 */
   private final CheckpointProperties settings;
@@ -92,7 +104,10 @@ public class PersistentCheckpointRepository {
       JdbcClient initialized, DataSource source, CheckpointProperties settings) {
     this.settings = settings;
     db = initialized;
+    this.source = source;
     transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
+    saveManager = new CheckpointSaveTransaction(source);
+    saveTransaction = new TransactionTemplate(saveManager);
   }
 
   /** Finish fallible migration before constructing the repository instance. */
@@ -157,12 +172,39 @@ public class PersistentCheckpointRepository {
       return PersistentCheckpointRepository.this.get(project, task);
     }
 
+    Optional<String> startedTask(String project, String event) {
+      var tasks =
+          db.sql("SELECT task FROM checkpoint_event_keys WHERE project=? AND event=? LIMIT 2")
+              .params(project, event)
+              .query(String.class)
+              .list();
+      if (tasks.size() > 1)
+        throw new CheckpointException(
+            CheckpointException.Code.RECONCILIATION_REQUIRED,
+            "Multiple tasks recorded this Run start");
+      return tasks.stream().findFirst();
+    }
+
+    Optional<PersistentCheckpoint> initialStart(String project, String task, String event) {
+      return db.sql(
+              """
+              SELECT r.revision,r.snapshot
+              FROM checkpoint_heads h JOIN checkpoint_revisions r USING(project,task,revision)
+              JOIN checkpoint_event_keys k USING(project,task,event)
+              WHERE h.project=? AND h.task=? AND h.revision=1 AND r.event=?
+              """)
+          .params(project, task, event)
+          .query((row, index) -> new Row(row.getLong(1), row.getString(2)))
+          .optional()
+          .map(row -> decode(row, project, task));
+    }
+
     List<PersistentCheckpoint> list(String project) {
       return PersistentCheckpointRepository.this.list(project);
     }
 
-    PersistentCheckpoint save(PersistentCheckpoint state, long expected, String event) {
-      return PersistentCheckpointRepository.this.save(state, expected, event);
+    SaveResult save(PersistentCheckpoint state, long expected, String event, String lease) {
+      return PersistentCheckpointRepository.this.saveResult(state, expected, event, lease);
     }
 
     Map<String, Object> fields(PersistentCheckpoint state) {
@@ -223,11 +265,11 @@ public class PersistentCheckpointRepository {
                   AND (?=0 OR (h.revision=r.revision AND h.owner IS ? AND h.lease_run IS ?))
                 """)
             .params(project, task, revision, head ? 1 : 0, lease == null ? null : OWNER, lease)
-            .query((r, n) -> List.of(r.getString(1), r.getString(2), r.getString(3)))
+            .query(PersistentCheckpointRepository::savedRevision)
             .single();
     try {
       var digest = java.security.MessageDigest.getInstance("SHA-256");
-      for (var field : saved) {
+      for (var field : List.of(saved.event(), saved.snapshot(), saved.created())) {
         digest.update(field.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         digest.update((byte) 0);
       }
@@ -576,11 +618,123 @@ public class PersistentCheckpointRepository {
   }
 
   public PersistentCheckpoint save(PersistentCheckpoint state, long expected, String event) {
+    return saveResult(state, expected, event, null).state();
+  }
+
+  enum SaveStatus {
+    COMMITTED,
+    SUPERSEDED,
+    EXISTING,
+    PARTICIPATING
+  }
+
+  static final class RevisionConflict extends ConcurrentModificationException {
+    RevisionConflict() {
+      super("Checkpoint revision changed");
+    }
+  }
+
+  record SaveResult(PersistentCheckpoint state, SaveStatus status) {}
+
+  private record Head(long revision, String owner, String lease) {
+    Head at(long revision) {
+      return new Head(revision, owner, lease);
+    }
+  }
+
+  private record SavedRevision(String event, String snapshot, String created) {}
+
+  private static SavedRevision savedRevision(java.sql.ResultSet row, int index)
+      throws SQLException {
+    return new SavedRevision(row.getString(1), row.getString(2), row.getString(3));
+  }
+
+  private static final class SaveWrite {
+    final PersistentCheckpoint next;
+    final SavedRevision record;
+    final ParentOrigin.Ack ack;
+    final List<HistoricalRow> removed = new ArrayList<>();
+    Head before;
+    DatabaseFileIdentity database;
+    boolean writing;
+    List<CheckpointParentOrigin.AcknowledgedCommand> acknowledgements;
+
+    SaveWrite(PersistentCheckpoint next, String encoded, String event) {
+      this.next = next;
+      record = new SavedRevision(event, encoded, next.createdAt().toString());
+      ack = CheckpointParentOrigin.acknowledgementFor(event);
+    }
+  }
+
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification = "Preserve the caller's original failure when no save could have committed.")
+  private SaveResult saveResult(
+      PersistentCheckpoint state, long expected, String event, String lease) {
     var next = state.revision(expected + 1);
     String encoded = encode(next);
     long incomingBytes = encoded.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
     if (incomingBytes > settings.getMaxSnapshotBytes())
       throw CheckpointException.snapshotCapacity(incomingBytes, settings.getMaxSnapshotBytes());
+    protectReferences(next, expected);
+
+    var write = new SaveWrite(next, encoded, event);
+    var attempt = new CheckpointSaveTransaction.Attempt();
+    SaveResult result = null;
+    try {
+      result =
+          saveManager.execute(
+              attempt,
+              () ->
+                  saveTransaction.execute(tx ->
+                      writeInTransaction(write, attempt, expected, incomingBytes, lease, tx)));
+    } catch (RuntimeException failure) {
+      // A failed rollback can replace the application or commit exception in Spring.
+      if (attempt.failure == null) attempt.failed(failure);
+    }
+    if (attempt.failure != null) {
+      if (attempt.participates
+          || (!write.writing
+              && !attempt.commitStarted
+              && attempt.closed
+              && (!attempt.began || attempt.rolledBack))) throw attempt.failure;
+      return reconcileWrite(write, attempt);
+    }
+    if (result.status() == SaveStatus.COMMITTED) releaseReferences(write.removed);
+    return result;
+  }
+
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification = "Retain and propagate the original failure into Spring's rollback.")
+  private SaveResult writeInTransaction(
+      SaveWrite write,
+      CheckpointSaveTransaction.Attempt attempt,
+      long expected,
+      long incomingBytes,
+      String lease,
+      org.springframework.transaction.TransactionStatus transaction) {
+    boolean newTransaction = transaction.isNewTransaction();
+    attempt.participates = !newTransaction;
+    try {
+      var result = writeRevision(write, expected, incomingBytes, lease, newTransaction);
+      if (!newTransaction && !write.removed.isEmpty()) {
+        TransactionSynchronizationManager.registerSynchronization(
+            new TransactionSynchronization() {
+              @Override
+              public void afterCompletion(int completion) {
+                if (completion == STATUS_COMMITTED) releaseReferences(write.removed);
+              }
+            });
+      }
+      return result;
+    } catch (RuntimeException failure) {
+      attempt.failed(failure);
+      throw failure;
+    }
+  }
+
+  private void protectReferences(PersistentCheckpoint next, long expected) {
     // Cross-DB order deliberately favors extra protection if this save fails.
     if (checkpointReferences != null) checkpointReferences.protect().accept(next);
     if (next.protocolHistory() != null) {
@@ -615,85 +769,196 @@ public class PersistentCheckpointRepository {
         protocolPayloads().protectCheckpoint(scope, history, owner);
       }
     }
+  }
+
+  private SaveResult writeRevision(
+      SaveWrite write, long expected, long incomingBytes, String lease, boolean own) {
+    var next = write.next;
+    String event = write.record.event();
+    String project = next.projectId();
+    String task = next.taskId();
+    db.sql("UPDATE checkpoint_heads SET revision=revision WHERE project=? AND task=?")
+        .params(project, task)
+        .update();
+    if (recordedEvent(project, task, event))
+      return new SaveResult(get(project, task), SaveStatus.EXISTING);
+    write.before = head(db, project, task);
+    if ((write.before == null ? 0 : write.before.revision()) != expected)
+      throw new RevisionConflict();
+    if (lease != null && !new Head(expected, OWNER, lease).equals(write.before))
+      throw new CheckpointException(
+          CheckpointException.Code.RECONCILIATION_REQUIRED, "Checkpoint lease changed");
+    if (own) write.database = databaseFile(db);
+    write.writing = true;
+    if (write.before == null)
+      db.sql("INSERT INTO checkpoint_heads(project,task,revision) VALUES(?,?,0)")
+          .params(project, task)
+          .update();
+    var usage = historyUsage();
+    var originalUsage = usage;
+    Instant cutoff = Instant.now().minus(Duration.ofDays(settings.getRetentionDays()));
+    // Ordinary tool boundaries need not decode every task or inspect approval snapshots.
+    boolean expiredHistory =
+        db.sql(
+                    "SELECT EXISTS(SELECT 1 FROM checkpoint_revisions WHERE"
+                        + " julianday(created)<julianday(?))")
+                .param(cutoff.toString())
+                .query(Integer.class)
+                .single()
+            != 0;
+    var history = exceeds(usage, incomingBytes) || expiredHistory ? historyCandidates(next) : null;
+    for (var candidate : history == null ? List.<HistoricalRow>of() : history.rows()) {
+      boolean expired;
+      try {
+        expired = Instant.parse(candidate.created()).isBefore(cutoff);
+      } catch (RuntimeException invalid) {
+        expired = false;
+      }
+      if (!expired && !exceeds(usage, incomingBytes)) continue;
+      remove(candidate);
+      write.removed.add(candidate);
+      usage = afterRemoval(usage, 1, candidate.bytes());
+    }
+    // Throwing rolls back all tentative deletions, so report the actually retained usage.
+    if (exceeds(usage, incomingBytes))
+      throw CheckpointException.storageCapacity(
+          originalUsage.revisions(),
+          originalUsage.maxRevisions(),
+          originalUsage.snapshotBytes(),
+          incomingBytes,
+          originalUsage.maxBytes(),
+          history.protectedRevisions(),
+          history.protectedBytes());
+    if (db.sql("UPDATE checkpoint_heads SET revision=? WHERE project=? AND task=? AND revision=?")
+            .params(next.revision(), project, task, expected)
+            .update()
+        != 1) throw new RevisionConflict();
+    db.sql(
+            "INSERT INTO checkpoint_revisions(project,task,revision,event,snapshot,created)"
+                + " VALUES(?,?,?,?,?,?)")
+        .params(
+            project, task, next.revision(), event, write.record.snapshot(), write.record.created())
+        .update();
+    db.sql("INSERT INTO checkpoint_event_keys(project,task,event) VALUES(?,?,?)")
+        .params(project, task, event)
+        .update();
+    CheckpointParentOrigin.acknowledge(db, next, write.ack);
+    write.acknowledgements = CheckpointParentOrigin.acknowledgedCommands(db, next, write.ack);
+    return new SaveResult(next, own ? SaveStatus.COMMITTED : SaveStatus.PARTICIPATING);
+  }
+
+  private static Head head(JdbcClient client, String project, String task) {
+    return client
+        .sql("SELECT revision,owner,lease_run FROM checkpoint_heads WHERE project=? AND task=?")
+        .params(project, task)
+        .query((row, index) -> new Head(row.getLong(1), row.getString(2), row.getString(3)))
+        .optional()
+        .orElse(null);
+  }
+
+  private static DatabaseFileIdentity databaseFile(JdbcClient client) {
+    String file =
+        client
+            .sql("SELECT file FROM pragma_database_list WHERE name='main'")
+            .query(String.class)
+            .single();
+    if (file.isEmpty()) return null;
+    try {
+      return DatabaseFileIdentity.read(Path.of(file));
+    } catch (IOException unavailable) {
+      return null;
+    }
+  }
+
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification = "Preserve the original failure if read-back confirms the write was absent.")
+  private SaveResult reconcileWrite(SaveWrite write, CheckpointSaveTransaction.Attempt attempt) {
+    SaveResult confirmed = null;
     var removed = new ArrayList<HistoricalRow>();
-    var saved =
-        transaction.execute(tx -> {
-          db.sql("INSERT OR IGNORE INTO checkpoint_heads(project,task,revision) VALUES(?,?,0)")
-              .params(state.projectId(), state.taskId())
-              .update();
-          db.sql("UPDATE checkpoint_heads SET revision=revision WHERE project=? AND task=?")
-              .params(state.projectId(), state.taskId())
-              .update();
-          if (db.sql(
-                      "SELECT COUNT(*) FROM checkpoint_event_keys WHERE project=? AND task=? AND event=?")
-                  .params(state.projectId(), state.taskId(), event)
-                  .query(Long.class)
-                  .single()
-              > 0) return get(state.projectId(), state.taskId());
-          if (db.sql("SELECT revision FROM checkpoint_heads WHERE project=? AND task=?")
-                  .params(state.projectId(), state.taskId())
-                  .query(Long.class)
-                  .single()
-              != expected) throw new ConcurrentModificationException("Checkpoint revision changed");
-          var usage = historyUsage();
-          var originalUsage = usage;
-          Instant cutoff = Instant.now().minus(Duration.ofDays(settings.getRetentionDays()));
-          // Ordinary tool boundaries need not decode every task or inspect approval snapshots.
-          boolean expiredHistory =
-              db.sql(
-                          "SELECT EXISTS(SELECT 1 FROM checkpoint_revisions WHERE julianday(created)<julianday(?))")
-                      .param(cutoff.toString())
-                      .query(Integer.class)
-                      .single()
-                  != 0;
-          var history =
-              exceeds(usage, incomingBytes) || expiredHistory ? historyCandidates(next) : null;
-          for (var candidate : history == null ? List.<HistoricalRow>of() : history.rows()) {
-            boolean expired;
-            try {
-              expired = Instant.parse(candidate.created()).isBefore(cutoff);
-            } catch (RuntimeException invalid) {
-              expired = false;
-            }
-            if (!expired && !exceeds(usage, incomingBytes)) continue;
-            remove(candidate);
-            removed.add(candidate);
-            usage = afterRemoval(usage, 1, candidate.bytes());
+    boolean absent = false;
+    if (attempt.closed && !Thread.currentThread().isInterrupted() && stillExists(write.database)) {
+      try (var connection = source.getConnection()) {
+        connection.setAutoCommit(false);
+        var read = JdbcClient.create(new SingleConnectionDataSource(connection, true));
+        if (write.database.equals(databaseFile(read))) {
+          var next = write.next;
+          String project = next.projectId();
+          String task = next.taskId();
+          var current = head(read, project, task);
+          var exact = revision(read, project, task, next.revision());
+          boolean key = recordedEvent(read, project, task, write.record.event());
+          if (key
+              && write.record.equals(exact)
+              && current != null
+              && current.revision() >= next.revision()
+              && write.acknowledgements != null
+              && write.acknowledgements.equals(
+                  CheckpointParentOrigin.acknowledgedCommands(read, next, write.ack))) {
+            var expectedHead = write.before == null ? new Head(0, null, null) : write.before;
+            confirmed =
+                new SaveResult(
+                    next,
+                    current.equals(expectedHead.at(next.revision()))
+                        ? SaveStatus.COMMITTED
+                        : SaveStatus.SUPERSEDED);
+            for (var candidate : write.removed)
+              if (revision(read, candidate.project(), candidate.task(), candidate.revision())
+                  == null) removed.add(candidate);
+          } else {
+            absent =
+                attempt.rolledBack
+                    && !key
+                    && exact == null
+                    && Objects.equals(write.before, current)
+                    && !CheckpointParentOrigin.hasAcknowledgement(read, next, write.ack);
           }
-          // Throwing rolls back all tentative deletions, so report the actually retained usage.
-          if (exceeds(usage, incomingBytes))
-            throw CheckpointException.storageCapacity(
-                originalUsage.revisions(),
-                originalUsage.maxRevisions(),
-                originalUsage.snapshotBytes(),
-                incomingBytes,
-                originalUsage.maxBytes(),
-                history.protectedRevisions(),
-                history.protectedBytes());
-          if (db.sql(
-                      "UPDATE checkpoint_heads SET revision=? WHERE project=? AND task=? AND revision=?")
-                  .params(next.revision(), state.projectId(), state.taskId(), expected)
-                  .update()
-              != 1) throw new ConcurrentModificationException("Checkpoint revision changed");
-          db.sql(
-                  "INSERT INTO checkpoint_revisions(project,task,revision,event,snapshot,created) VALUES(?,?,?,?,?,?)")
-              .params(
-                  state.projectId(),
-                  state.taskId(),
-                  next.revision(),
-                  event,
-                  encoded,
-                  next.createdAt().toString())
-              .update();
-          db.sql("INSERT INTO checkpoint_event_keys(project,task,event) VALUES(?,?,?)")
-              .params(state.projectId(), state.taskId(), event)
-              .update();
-          CheckpointParentOrigin.acknowledge(
-              db, state.projectId(), state.taskId(), state.runId(), next.revision(), event);
-          return next;
-        });
-    releaseReferences(removed);
-    return saved;
+          if (!write.database.equals(databaseFile(read))) {
+            confirmed = null;
+            absent = false;
+          }
+        }
+      } catch (SQLException | RuntimeException failure) {
+        attempt.failed(new IllegalStateException("Could not verify checkpoint save", failure));
+        confirmed = null;
+        absent = false;
+      }
+    }
+    if (!Thread.currentThread().isInterrupted()) {
+      if (absent) throw attempt.failure;
+      if (confirmed != null) {
+        org.slf4j.LoggerFactory.getLogger(PersistentCheckpointRepository.class)
+            .debug("Checkpoint save confirmed after JDBC failure", attempt.failure);
+        releaseReferences(removed);
+        return confirmed;
+      }
+    }
+    var error =
+        new CheckpointException(
+            CheckpointException.Code.RECONCILIATION_REQUIRED, "Checkpoint save outcome is unknown");
+    error.initCause(attempt.failure);
+    throw error;
+  }
+
+  private static boolean stillExists(DatabaseFileIdentity expected) {
+    if (expected == null) return false;
+    try {
+      return expected.equals(DatabaseFileIdentity.read(expected.path()));
+    } catch (IOException unavailable) {
+      return false;
+    }
+  }
+
+  private static SavedRevision revision(
+      JdbcClient client, String project, String task, long revision) {
+    return client
+        .sql(
+            "SELECT event,snapshot,created FROM checkpoint_revisions WHERE project=? AND task=? AND"
+                + " revision=?")
+        .params(project, task, revision)
+        .query(PersistentCheckpointRepository::savedRevision)
+        .optional()
+        .orElse(null);
   }
 
   /** 作業の中断と再開で用いる履歴使用状況を返す。 */
@@ -796,8 +1061,15 @@ public class PersistentCheckpointRepository {
 
   /** 作業の中断と再開において、recordedイベントに該当するか判定する。 */
   public boolean recordedEvent(String project, String task, String event) {
-    return db.sql(
-                "SELECT EXISTS(SELECT 1 FROM checkpoint_event_keys WHERE project=? AND task=? AND event=?)")
+    return recordedEvent(db, project, task, event);
+  }
+
+  private static boolean recordedEvent(
+      JdbcClient client, String project, String task, String event) {
+    return client
+            .sql(
+                "SELECT EXISTS(SELECT 1 FROM checkpoint_event_keys WHERE project=? AND task=? AND"
+                    + " event=?)")
             .params(project, task, event)
             .query(Integer.class)
             .single()

@@ -67,6 +67,7 @@ it("inspects before explicit resume and attaches the accepted run", async () => 
       serverId: "s",
       projectId: "p",
       taskId: "task",
+      expectedRevision: 3,
     }),
   );
   expect(accepted).toHaveBeenCalled();

@@ -547,6 +547,7 @@ public final class ParentActivation implements ParentCommands.Dag {
             root(),
             step,
             responses.stream().map(ParentActivation::digest).toList(),
+            source != null,
             () -> {
               if (source != null) source.receive(step);
             });

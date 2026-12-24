@@ -67,6 +67,21 @@ class ResumeOverviewPresentationTest {
     assertTrue(text.contains("ほか2件"));
   }
 
+  @Test
+  void versionedOverviewOffersOnlyAnObservedHeadForDirectResume() {
+    var history = new ResumeOverview.DisplayHistory(true);
+    String ready = history.present(overview("A", 1, 1), ZoneOffset.UTC, true);
+    assertTrue(ready.contains("/resume task --revision 1"), ready);
+    var fallback =
+        new ResumeOverview.Candidate(
+            "task", 1, 2, Instant.EPOCH, "FAILED", "r", "c", "n", "notice", true);
+    String detail =
+        history.present(
+            new ResumeOverview("A", "A", 1, fallback, "fallback"), ZoneOffset.UTC, true);
+    assertTrue(detail.contains("/resume show task"), detail);
+    assertFalse(detail.contains("再開: /resume"), detail);
+  }
+
   /** 作業の中断と再開で、秘密情報の保護と利用範囲が契約に従うことを確認する。 */
   @Test
   void controlsAndSecretsAreRemovedBeforeUnicodeClipping() {

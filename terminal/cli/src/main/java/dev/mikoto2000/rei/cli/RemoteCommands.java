@@ -47,6 +47,14 @@ public final class RemoteCommands {
     }
   }
 
+  record CheckpointResumeBody(boolean current, long expectedRevision) {}
+
+  static Request resumeCheckpoint(String project, String task, long revision) {
+    return post(
+        "/api/v1/projects/" + id(project) + "/checkpoints/" + id(task) + "/resume",
+        new CheckpointResumeBody(true, revision));
+  }
+
   /** 名前一覧。 */
   public static final Set<String> NAMES =
       Set.of(
@@ -1307,8 +1315,14 @@ public final class RemoteCommands {
         String path = base + "/" + id(words.get(2));
         return action.equals("show") ? get(path + "/report") : post(path + "/abandon", Map.of());
       }
-      if (words.size() != 3 || !words.getLast().equals("--current")) exact(words, 2);
-      return post(base + "/" + id(action) + "/resume", Map.of("current", true));
+      var parsed = parse(words, 2, Set.of("--revision"), Set.of("--current"));
+      String selectedRevision = parsed.options().get("--revision");
+      if (selectedRevision == null)
+        throw new IllegalArgumentException(
+            "/resume show <taskId> で版を確認し、/resume <taskId> --revision <revision> で再開してください。");
+      if (!parsed.arguments().isEmpty()
+          || parsed.options().getOrDefault("--current", "true").equals("false")) throw invalid();
+      return resumeCheckpoint(project, action, revision(selectedRevision));
     }
     if (name.equals("/summarize")) {
       if (words.size() == 1) return get(scoped + "/summaries/latest");

@@ -848,7 +848,7 @@ class RemoteCommandsTest {
 
   /** 再開用の記録および再開について、旧形式シェル入力文法を受け付けられることを確認する。 */
   @Test
-  void checkpointAndResumeAcceptTheLegacyShellGrammar() {
+  void checkpointAndResumeReadCommandsUseTheSelectedProject() {
     var saved = RemoteCommands.route(List.of("/checkpoint"), "project", "session");
     assertEquals("POST", saved.method());
     assertEquals("/api/v1/projects/project/checkpoints", saved.path());
@@ -868,17 +868,44 @@ class RemoteCommandsTest {
     assertEquals(
         "/api/v1/projects/project/checkpoints/task/abandon",
         RemoteCommands.route(List.of("/resume", "abandon", "task"), "project", null).path());
-    var resume = RemoteCommands.route(List.of("/resume", "task"), "project", null);
-    assertEquals("/api/v1/projects/project/checkpoints/task/resume", resume.path());
-    assertEquals(Map.of("current", true), resume.body());
-    assertEquals(
-        resume, RemoteCommands.route(List.of("/resume", "task", "--current"), "project", null));
     assertThrows(
         IllegalArgumentException.class,
         () -> RemoteCommands.route(List.of("/checkpoint"), "project", null));
     assertThrows(
         IllegalArgumentException.class,
         () -> RemoteCommands.route(List.of("/resume", "show", "task", "extra"), "project", null));
+  }
+
+  @Test
+  void directCheckpointResumeRequiresAndSendsTheExplicitRevision() {
+    var resume =
+        RemoteCommands.route(List.of("/resume", "task", "--revision", "7"), "project", null);
+    assertEquals("POST", resume.method());
+    assertEquals("/api/v1/projects/project/checkpoints/task/resume", resume.path());
+    var body = BackendClient.JSON.valueToTree(resume.body());
+    assertTrue(body.path("current").booleanValue());
+    assertTrue(body.path("expectedRevision").isIntegralNumber());
+    assertEquals(7L, body.path("expectedRevision").longValue());
+    assertEquals(
+        resume,
+        RemoteCommands.route(
+            List.of("/resume", "task", "--current", "--revision=7"), "project", null));
+    for (var invalid :
+        List.of(
+            List.<String>of(),
+            List.of("--current"),
+            List.of("--revision"),
+            List.of("--revision", "-1"),
+            List.of("--revision", "1.0"),
+            List.of("--revision", "9223372036854775808"),
+            List.of("--revision", "7", "--revision", "8"))) {
+      var words = new ArrayList<>(List.of("/resume", "task"));
+      words.addAll(invalid);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> RemoteCommands.route(words, "project", null),
+          words.toString());
+    }
   }
 
   /** 記憶読み取るおよび記憶の削除について、選択中プロジェクトを利用することを確認する。 */

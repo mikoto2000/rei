@@ -13,6 +13,7 @@ import dev.mikoto2000.rei.application.run.RunRegistry;
 import dev.mikoto2000.rei.application.run.RunStatus;
 import dev.mikoto2000.rei.application.run.SessionBusyException;
 import dev.mikoto2000.rei.application.session.SessionMetadata;
+import dev.mikoto2000.rei.application.state.OperationConflictException;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.storage.StorageMigrationCoordinator;
 import java.nio.file.Path;
@@ -64,6 +65,26 @@ class ConversationAdmissionStoreTest {
             restored
                 .accept(session("other"), run("other", "other"), "key", "a".repeat(64))
                 .replay());
+      }
+    }
+  }
+
+  @Test
+  void admissionStatusChecksTheExactContextWithoutReservingAnotherRun() throws Exception {
+    try (var gate = new StorageMigrationCoordinator(root)) {
+      gate.prepare();
+      try (var store = new ConversationAdmissionStore(root, clock)) {
+        var context = run("r", "s");
+        assertTrue(store.statusFor(context, OperationConflictException::new).isEmpty());
+        store.accept(session("s"), context, null, null);
+        assertEquals(
+            RunStatus.QUEUED,
+            store.statusFor(context, OperationConflictException::new).orElseThrow());
+        assertThrows(
+            OperationConflictException.class,
+            () -> store.statusFor(run("r", "other"), OperationConflictException::new));
+        assertEquals(context, store.get("r").orElseThrow().context());
+        assertTrue(new SqliteSessionRepository(root).findById("other").isEmpty());
       }
     }
   }

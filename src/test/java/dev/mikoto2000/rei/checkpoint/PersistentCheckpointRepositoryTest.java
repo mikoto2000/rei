@@ -5,13 +5,24 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.mikoto2000.rei.toolcontract.ParentOrigin;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.ConcurrentModificationException;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.sqlite.SQLiteDataSource;
 
 /** 保存される再開用の記録保存と検索の窓口の結果と状態の契約を検証するテスト。 */
@@ -25,6 +36,312 @@ class PersistentCheckpointRepositoryTest {
     var source = new SQLiteDataSource();
     source.setUrl("jdbc:sqlite:" + directory.resolve("checkpoint.db"));
     return new PersistentCheckpointRepository(source, new CheckpointProperties());
+  }
+
+  @Test
+  void committedWriteWithLostResponseIsConfirmedFromAnotherConnection() {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    source.failAfterCommit = true;
+
+    assertEquals(2, repo.save(first, 1, "second").revision());
+    assertEquals(2, repo.save(first, 1, "second").revision());
+    assertEquals(2, repo.historyUsage().revisions());
+    assertEquals(List.of("commit", "rollback", "reset", "close"), source.writerCalls);
+  }
+
+  @Test
+  void busyCommitRollsBackBeforeResetAndDoesNotPublishTheNewRevision() throws SQLException {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    try (var reader = source.getConnection()) {
+      reader.setAutoCommit(false);
+      try (var statement = reader.createStatement();
+          var rows = statement.executeQuery("SELECT revision FROM checkpoint_heads")) {
+        assertTrue(rows.next());
+        source.releaseReaderOnCommitError = reader;
+        assertThrows(RuntimeException.class, () -> repo.save(first, 1, "busy"));
+      }
+    }
+
+    assertEquals(List.of("commit", "rollback", "reset", "close"), source.writerCalls);
+    assertEquals(1, repo.get("A", "task").revision());
+    assertFalse(repo.recordedEvent("A", "task", "busy"));
+    assertEquals(1, repo.historyUsage().revisions());
+    assertEquals(2, repo.save(first, 1, "retry").revision());
+  }
+
+  @Test
+  void outerTransactionOwnsCheckpointVisibilityAndRollback() {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    var outer = new TransactionTemplate(new DataSourceTransactionManager(source));
+    outer.executeWithoutResult(tx -> {
+      var holder = TransactionSynchronizationManager.getResource(source);
+      int connections = source.connections;
+      assertEquals(2, repo.save(first, 1, "outer").revision());
+      assertEquals(2, repo.get("A", "task").revision());
+      assertEquals(holder, TransactionSynchronizationManager.getResource(source));
+      assertEquals(connections, source.connections);
+      tx.setRollbackOnly();
+    });
+    assertEquals(1, repo.get("A", "task").revision());
+    assertFalse(repo.recordedEvent("A", "task", "outer"));
+    assertFalse(TransactionSynchronizationManager.hasResource(source));
+  }
+
+  @Test
+  void rollbackFailureDiscardsWriterWithoutResetAndDoesNotReturnACasConflict() {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    source.failBeforeCommit = true;
+    source.failRollback = true;
+
+    var failure = assertThrows(CheckpointException.class, () -> repo.save(first, 1, "uncertain"));
+    assertEquals(CheckpointException.Code.RECONCILIATION_REQUIRED, failure.code());
+    assertEquals("Commit rejected", failure.getCause().getCause().getMessage());
+    assertEquals(
+        "Rollback response lost", failure.getCause().getSuppressed()[0].getCause().getMessage());
+    assertEquals(List.of("commit", "rollback", "close"), source.writerCalls);
+    assertFalse(TransactionSynchronizationManager.hasResource(source));
+    assertFalse(repo.recordedEvent("A", "task", "uncertain"));
+    assertEquals(2, repo.save(first, 1, "retry").revision());
+  }
+
+  @Test
+  void resetFailureUsesCommittedRevisionAfterClose() {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    source.failReset = true;
+    int before = source.connections;
+
+    assertEquals(2, repo.save(first, 1, "second").revision());
+    assertEquals(List.of("commit", "reset", "close"), source.writerCalls);
+    assertEquals(before + 2, source.connections);
+    assertFalse(TransactionSynchronizationManager.hasResource(source));
+  }
+
+  @Test
+  void busyReadBackLeavesTheCommitOutcomeUnconfirmedUntilEvidenceCanBeRead() throws SQLException {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    try (var lock = source.getConnection();
+        var statement = lock.createStatement()) {
+      source.failAfterCommit = true;
+      source.afterWriterClose =
+          () -> {
+            try {
+              statement.execute("BEGIN EXCLUSIVE");
+            } catch (SQLException failure) {
+              throw new AssertionError("Could not arrange the read-back lock", failure);
+            }
+          };
+      var failure = assertThrows(CheckpointException.class, () -> repo.save(first, 1, "second"));
+      assertEquals(CheckpointException.Code.RECONCILIATION_REQUIRED, failure.code());
+      assertTrue(failure.getCause().getSuppressed().length > 0);
+      statement.execute("ROLLBACK");
+    }
+    assertTrue(repo.recordedEvent("A", "task", "second"));
+    assertEquals(2, repo.save(first, 1, "second").revision());
+    assertEquals(2, repo.historyUsage().revisions());
+  }
+
+  @Test
+  void interruptedReadBackPreservesInterruptionAndDoesNotOpenAnotherConnection() {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    int before = source.connections;
+    source.failAfterCommit = true;
+    source.afterWriterClose = Thread.currentThread()::interrupt;
+    try {
+      var failure = assertThrows(CheckpointException.class, () -> repo.save(first, 1, "second"));
+      assertEquals(CheckpointException.Code.RECONCILIATION_REQUIRED, failure.code());
+      assertTrue(Thread.currentThread().isInterrupted());
+      assertEquals(before + 1, source.connections);
+    } finally {
+      Thread.interrupted();
+    }
+    assertEquals(2, repo.get("A", "task").revision());
+  }
+
+  @Test
+  void eventKeyWithoutTheExactRevisionDoesNotConfirmALostCommitResponse() {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    source.failAfterCommit = true;
+    source.afterWriterClose =
+        () ->
+            JdbcClient.create(source)
+                .sql("DELETE FROM checkpoint_revisions WHERE revision=2")
+                .update();
+
+    var failure = assertThrows(CheckpointException.class, () -> repo.save(first, 1, "second"));
+    assertEquals(CheckpointException.Code.RECONCILIATION_REQUIRED, failure.code());
+    assertTrue(repo.recordedEvent("A", "task", "second"));
+    assertEquals(1, repo.get("A", "task").revision());
+  }
+
+  @Test
+  void parentAckAndGoalReceiptShareTheCheckpointCommit() {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    repo.parentOrigin();
+    var db = JdbcClient.create(source);
+    db.sql(
+            """
+            INSERT INTO checkpoint_parent_origins(root,project,task,parent,authority,session,principal)
+            VALUES('root','A','task','run','goal/v1/1','session','owner')
+            """)
+        .update();
+    db.sql(
+            """
+            INSERT INTO checkpoint_parent_steps(root,step,head,lease,event,accepted)
+            VALUES('root',1,1,?,'parent:root:1',1)
+            """)
+        .param(PersistentCheckpointRepository.OWNER)
+        .update();
+    db.sql(
+            """
+            INSERT INTO checkpoint_parent_commands(
+              root,step,ordinal,slot,receipt,call_id,input,state,admission,response,digest,version)
+            VALUES('root',1,0,'slot','receipt','call','input','SAVED','receipt','response','digest',1)
+            """)
+        .update();
+    db.sql(
+            """
+            CREATE TABLE goal_delegation_receipts(
+              root TEXT,step INTEGER,receipt TEXT,version INTEGER,response TEXT,digest TEXT,
+              revision INTEGER,PRIMARY KEY(root,step))
+            """)
+        .update();
+    var failReceipt = new AtomicBoolean(true);
+    var ack =
+        new ParentOrigin.Ack(
+            "root",
+            1,
+            List.of("digest"),
+            true,
+            () -> {
+              assertTrue(TransactionSynchronizationManager.isActualTransactionActive());
+              assertTrue(TransactionSynchronizationManager.hasResource(source));
+              db.sql(
+                      """
+                      INSERT INTO goal_delegation_receipts
+                      SELECT c.root,c.step,c.receipt,c.version,c.response,c.digest,s.ack
+                      FROM checkpoint_parent_commands c JOIN checkpoint_parent_steps s USING(root,step)
+                      WHERE c.root='root' AND c.step=1 AND c.state='ACK'
+                      """)
+                  .update();
+              if (failReceipt.get()) throw new IllegalStateException("Receipt callback failed");
+            });
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            ScopedValue.where(ParentOrigin.ACK, ack)
+                .run(() -> repo.save(first, 1, "raw-results:one")));
+    assertFalse(repo.recordedEvent("A", "task", "raw-results:one"));
+    assertEquals(
+        0, db.sql("SELECT count(ack) FROM checkpoint_parent_steps").query(Integer.class).single());
+    assertEquals(
+        0, db.sql("SELECT count(*) FROM goal_delegation_receipts").query(Integer.class).single());
+
+    failReceipt.set(false);
+    source.failAfterCommit = true;
+    assertEquals(
+        2,
+        ScopedValue.where(ParentOrigin.ACK, ack)
+            .call(() -> repo.save(first, 1, "raw-results:one"))
+            .revision());
+    assertEquals(
+        2,
+        ScopedValue.where(ParentOrigin.ACK, ack)
+            .call(() -> repo.save(first, 1, "raw-results:one"))
+            .revision());
+    assertEquals(
+        2, db.sql("SELECT ack FROM checkpoint_parent_steps").query(Integer.class).single());
+    assertEquals(
+        2, db.sql("SELECT revision FROM goal_delegation_receipts").query(Integer.class).single());
+  }
+
+  private final class SaveFaultSource extends DriverManagerDataSource {
+    private boolean failAfterCommit;
+    private boolean failBeforeCommit;
+    private boolean failRollback;
+    private boolean failReset;
+    private Runnable afterWriterClose;
+    private int connections;
+    private Connection releaseReaderOnCommitError;
+    private final List<String> writerCalls = new ArrayList<>();
+
+    private SaveFaultSource() {
+      super("jdbc:sqlite:" + directory.resolve("save-fault.db") + "?busy_timeout=100");
+    }
+
+    @Override
+    public Connection getConnection() throws SQLException {
+      var connection = super.getConnection();
+      connections++;
+      boolean loseResponse = failAfterCommit;
+      boolean rejectCommit = failBeforeCommit;
+      boolean rejectRollback = failRollback;
+      boolean rejectReset = failReset;
+      var onClose = afterWriterClose;
+      var reader = releaseReaderOnCommitError;
+      failAfterCommit = false;
+      failBeforeCommit = false;
+      failRollback = false;
+      failReset = false;
+      afterWriterClose = null;
+      releaseReaderOnCommitError = null;
+      if (!loseResponse && !rejectCommit && !rejectRollback && !rejectReset && reader == null)
+        return connection;
+      return (Connection)
+          Proxy.newProxyInstance(
+              Connection.class.getClassLoader(),
+              new Class<?>[] {Connection.class},
+              (proxy, method, args) -> {
+                String operation = method.getName();
+                if (List.of("commit", "rollback", "close").contains(operation))
+                  writerCalls.add(operation);
+                if (operation.equals("setAutoCommit") && Boolean.TRUE.equals(args[0]))
+                  writerCalls.add("reset");
+                if (operation.equals("commit") && rejectCommit)
+                  throw new SQLException("Commit rejected");
+                if (operation.equals("rollback") && rejectRollback)
+                  throw new SQLException("Rollback response lost");
+                if (operation.equals("setAutoCommit")
+                    && Boolean.TRUE.equals(args[0])
+                    && rejectReset) throw new SQLException("Reset rejected");
+                try {
+                  Object result = method.invoke(connection, args);
+                  if (operation.equals("close") && onClose != null) onClose.run();
+                  if (operation.equals("commit") && loseResponse)
+                    throw new SQLException("Commit response lost");
+                  return result;
+                } catch (InvocationTargetException failure) {
+                  if (operation.equals("commit") && reader != null) reader.rollback();
+                  throw failure.getCause();
+                }
+              });
+    }
   }
 
   /** 作業の中断と再開で、保存した情報を、再起動や復元後の処理へ正しく引き継ぐことを確認する。 */

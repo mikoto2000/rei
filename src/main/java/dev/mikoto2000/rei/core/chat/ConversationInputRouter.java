@@ -403,6 +403,14 @@ public final class ConversationInputRouter {
     return projectQueue.containsRun(projectId, runId);
   }
 
+  /** Check the admission receipt for this exact context without reserving another admission. */
+  public java.util.Optional<dev.mikoto2000.rei.application.run.RunStatus> admissionStatus(
+      AgentRunContext context, java.util.function.Supplier<? extends RuntimeException> onConflict) {
+    return admissions == null
+        ? java.util.Optional.empty()
+        : admissions.statusFor(context, onConflict);
+  }
+
   /** 会話の実行において、受付追加入力に該当するか判定する。 */
   public boolean offerIntervention(
       String projectId, String sessionId, String runId, String message) {

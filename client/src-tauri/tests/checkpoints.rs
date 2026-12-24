@@ -13,7 +13,7 @@ async fn checkpoint_resume_preserves_owner_and_returns_authoritative_run() {
  .route("/api/v1/projects/p/checkpoints",get(move||async move{Json(json!([list]))}))
  .route("/api/v1/projects/p/checkpoints/task",get(move||async move{Json(checkpoint)}))
  .route("/api/v1/projects/p/checkpoints/task/reconciliation",get(||async{Json(json!({"decision":"CONTINUE","usable":[],"changed":[],"recheck":[],"unknownOperations":[],"blockers":[],"nextAction":"verify"}))}))
- .route("/api/v1/projects/p/checkpoints/task/resume",post(|headers:HeaderMap|async move{assert_eq!(headers["authorization"],"Bearer secret");(StatusCode::ACCEPTED,Json(json!({"taskId":"task","runId":"new","previousRunId":"old","checkpointRevision":3,"reconciliation":{"decision":"CONTINUE","usable":[],"changed":[],"recheck":[],"unknownOperations":[],"blockers":[],"nextAction":"verify"}})))}))
+ .route("/api/v1/projects/p/checkpoints/task/resume",post(|headers:HeaderMap, Json(body): Json<serde_json::Value>|async move{assert_eq!(headers["authorization"],"Bearer secret");assert_eq!(body,json!({"current":true,"expectedRevision":3}));(StatusCode::ACCEPTED,Json(json!({"taskId":"task","runId":"new","previousRunId":"old","checkpointRevision":3,"reconciliation":{"decision":"CONTINUE","usable":[],"changed":[],"recheck":[],"unknownOperations":[],"blockers":[],"nextAction":"verify"}})))}))
  .route("/api/v1/runs/new",get(||async{Json(json!({"runId":"new","projectId":"p","sessionId":"session","turnId":null,"status":"QUEUED","failure":null}))}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -42,7 +42,7 @@ async fn checkpoint_resume_preserves_owner_and_returns_authoritative_run() {
         .len(),
         1
     );
-    let receipt = api.resume_checkpoint("p", "task").await.unwrap();
+    let receipt = api.resume_checkpoint("p", "task", 3).await.unwrap();
     assert_eq!(receipt.snapshot.run_id, "new");
     assert_eq!(receipt.snapshot.session_id, "session");
     task.abort();
@@ -91,13 +91,13 @@ async fn native_application_tracks_the_resumed_run_and_track_never_reposts_resum
     client
         .set_credential(&server, Secret::new("secret".into()))
         .unwrap();
-    let run = client.checkpoint(&server, "p", "task", true).await.unwrap();
-    assert_eq!(run.run_id, "new");
-    assert_eq!(run.session_id, "session");
-    let tracked = client
-        .checkpoint(&server, "p", "task", false)
+    let run = client
+        .checkpoint(&server, "p", "task", Some(3))
         .await
         .unwrap();
+    assert_eq!(run.run_id, "new");
+    assert_eq!(run.session_id, "session");
+    let tracked = client.checkpoint(&server, "p", "task", None).await.unwrap();
     assert_eq!(tracked.run_id, "new");
     assert_eq!(posts.load(Ordering::SeqCst), 1);
     assert_eq!(client.runs.all().len(), 1);
@@ -128,12 +128,17 @@ async fn unowned_saved_state_and_post_acceptance_run_mismatch_never_retry_resume
     });
     let api = HttpReiClient::new(&url, Some(Secret::new("secret".into()))).unwrap();
     assert!(matches!(
-        api.resume_checkpoint("p", "foreign").await,
+        api.resume_checkpoint("p", "foreign", 3).await,
         Err(AppError::InvalidResponse)
     ));
     assert_eq!(posts.load(Ordering::SeqCst), 0);
     assert!(matches!(
-        api.resume_checkpoint("p", "task").await,
+        api.resume_checkpoint("p", "task", 2).await,
+        Err(AppError::Conflict)
+    ));
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        api.resume_checkpoint("p", "task", 3).await,
         Err(AppError::InvalidResponse)
     ));
     assert_eq!(posts.load(Ordering::SeqCst), 1);

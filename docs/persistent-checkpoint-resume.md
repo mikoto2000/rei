@@ -44,10 +44,13 @@
 | 現在のプロジェクトの Bluesky 下書き生成も含めて確認 | `/resume list --all` |
 | 候補を上下キーとEnterで選んで再開 | `/resume` |
 | 保存状態と現在の照合結果を確認 | `/resume show <taskId>` |
-| 明示的に再開 | `/resume <taskId>` |
+| task ID を指定して再開（Shell） | `/resume <taskId>` |
+| task ID と版を指定して再開（簡易 CLI） | `/resume <taskId> --revision <revision>` |
 | 候補から除外し、履歴を残す | `/resume abandon <taskId>` |
 
-保存と task ID を直接指定した再開は、選択中のプロジェクトを対象にします。保存先は Run 開始時のプロジェクトで固定されます。再開も保存されたプロジェクトディレクトリと Session を使用します。`/resume <taskId>` で別プロジェクトのタスクを操作することはできません。全プロジェクトの候補から選ぶ場合は `/resume --all` を使用します。`/checkpoint status` と `/checkpoint cleanup` は全プロジェクトの共通保存枠を対象にし、プロジェクト選択は不要です。簡易 CLI でも同じコマンドを使用できます。
+保存と task ID を直接指定した再開は、選択中のプロジェクトを対象にします。保存先は Run 開始時のプロジェクトで固定されます。再開も保存されたプロジェクトディレクトリと Session を使用します。全プロジェクトの候補から選ぶ場合は `/resume --all` を使用します。`/checkpoint status` と `/checkpoint cleanup` は全プロジェクトの共通保存枠を対象にし、プロジェクト選択は不要です。
+
+簡易 CLI で task ID を直接指定するときは、`/resume show <taskId>` で確認した非負整数の `revision` を `--revision` に指定します。受付結果が不明な場合や、サーバーが再開状態の照合を要求した場合は、対象プロジェクトの `/resume show <taskId>` で保存版と Run ID を照合してください。CLI は照合に使うコマンドと元の版を表示します。同じ操作を再提示する場合は元の版を指定します。保存版が進んでいれば版競合として HTTP 409 で拒否されます。別の再開を意図した場合は、使う版を確認して明示的に指定します。
 
 Bluesky 下書き生成のチェックポイントは通常の再開候補一覧と再開概要では省略します。`/resume list --all` は選択中のプロジェクト、`/resume --all` は全プロジェクトの下書き生成も候補に含めます。保存済みの下書き生成は task ID で確認・再開できます。
 
@@ -170,7 +173,7 @@ rei:
 | GET | `/api/v1/projects/{projectId}/checkpoints/{taskId}` |
 | GET | `/api/v1/projects/{projectId}/checkpoints/{taskId}/reconciliation` |
 | POST | `/api/v1/projects/{projectId}/checkpoints`（`{"sessionId":"..."}`） |
-| POST | `/api/v1/projects/{projectId}/checkpoints/{taskId}/resume` |
+| POST | `/api/v1/projects/{projectId}/checkpoints/{taskId}/resume`（`{"expectedRevision":3}`） |
 | POST | `/api/v1/projects/{projectId}/checkpoints/{taskId}/abandon` |
 | GET | `/api/v1/checkpoints/history/status`（全プロジェクトの保存量） |
 | GET | `/api/v1/checkpoints/history/cleanup`（整理候補の確認） |
@@ -178,11 +181,13 @@ rei:
 
 全プロジェクトの履歴整理 API も既存 API キーの認証が必要です。GET は削除せず、POST は `apply` が明示的に `true` の場合だけ整理します。入力が空・`false`・未知のフィールドを含む場合は拒否します。
 
+Resume の `expectedRevision` には、利用者が選択したチェックポイントの `revision` を非負の整数で指定します。省略や不正な値は HTTP 400、保存済みの最新版と異なる値は HTTP 409 です。応答が失われた場合は既存 Run を照合し、同じ要求を再提示するときは元の版を指定します。別の再開操作を行うときは最新版を読み直して確認します。現在のチャット接続で再開する場合は、同じ本文に `"current":true` を追加します。
+
 Resume のレスポンスに新しい `runId`、元 Run、元リビジョン、照合結果を返します。既存の Run 状態・キャンセル・SSE API を利用します。イベント `checkpoint.revision.saved`、`checkpoint.reconciled`、`checkpoint.resumed` はタスクと Run の関係を含みます。
 
-Resume の受付は HTTP 202 です。チェックポイントの容量超過は 507、破損・Schema 不一致は 422、タスクの競合や照合による再開不可は 409 と識別可能なコードで返します。`/session resume` は会話 Session の選択、`/resume` は保存タスクの新 Run での再開です。
+Resume の受付は HTTP 202 です。チェックポイントの容量超過は 507、破損・Schema 不一致は 422 です。版競合は HTTP 409 の `Resource conflict`、照合が必要な状態は HTTP 409 の `Checkpoint: RECONCILIATION_REQUIRED` を `message` に返します。`/session resume` は会話 Session の選択、`/resume` は保存タスクの新 Run での再開です。
 
-Native Client の専用一覧画面・ボタンは未追加です。既存のチャット Tool を通じた操作と Run イベントが利用できます。Work Context は既存の Run 終端処理で更新され、チェックポイントからの Resume と同じ Session の進捗を引き継ぎます。Work Context の更新がチェックポイントの保存を再帰的に引き起こす構成はありません。
+Native Client の復旧・再開画面は、確認した保存状態の版を送ります。簡易 CLI は候補選択で一覧の版を送り、task ID の直接指定では `--revision` の値を送ります。版を送らない旧クライアントは更新が必要です。既存のチャット Tool と Run イベントも利用できます。Work Context は既存の Run 終端処理で更新され、チェックポイントからの Resume と同じ Session の進捗を引き継ぎます。Work Context の更新がチェックポイントの保存を再帰的に引き起こす構成はありません。
 
 ## 制約
 

@@ -20,7 +20,7 @@ Project: rei
 ほか2件: /resume list
 ```
 
-上のIDと内容は表示形式の例。実際には保存済みtaskIdを使用する。`Switched project: rei`の後にも同じ詳細が続く。前回表示と同じプロジェクトへ戻ると、件数と`/resume list`だけを表示する。同じプロジェクトの再選択やSession変更では詳細を繰り返さない。checkpointのrevision、候補件数、状態、破損・フォールバックなどが変われば詳細を再表示する。`/resume overview`は現在のプロジェクトを強制再表示する。
+上のIDと内容はShellでの表示例。簡易 CLI の再開コマンドには `--revision <revision>` が付き、保存版を確認できる候補で表示する。実際には保存済みtaskIdを使用する。`Switched project: rei`の後にも同じ詳細が続く。前回表示と同じプロジェクトへ戻ると、件数と`/resume list`だけを表示する。同じプロジェクトの再選択やSession変更では詳細を繰り返さない。checkpointのrevision、候補件数、状態、破損・フォールバックなどが変われば詳細を再表示する。`/resume overview`は現在のプロジェクトを強制再表示する。
 
 ## 判定と安全性
 
@@ -69,4 +69,4 @@ checkpoint_headsのtask単位で最新revisionへ主キー結合する。正常h
 
 ## 再開時のセッション選択
 
-`/resume <taskId>` が成功すると、Shell・簡易 CLI ともに再開先セッションを選択します。再開した処理の出力表示と、その後の入力先は同じセッションになります。Shell は実行開始前に表示先を切り替え、受付に失敗した場合は元の選択（未選択を含む）へ戻します。簡易 CLI は再開応答の `sessionId` を選択し、`runId` の出力を購読します。一覧・詳細表示・除外では選択を変更しません。
+Shell の `/resume <taskId>` と簡易 CLI の `/resume <taskId> --revision <revision>` は、成功すると再開先セッションを選択します。再開した処理の出力表示と、その後の入力先は同じセッションになります。Shell は実行開始前に表示先を切り替え、受付に失敗した場合は元の選択（未選択を含む）へ戻します。簡易 CLI は再開応答の `sessionId` を選択し、`runId` の出力を購読します。一覧・詳細表示・除外では選択を変更しません。
