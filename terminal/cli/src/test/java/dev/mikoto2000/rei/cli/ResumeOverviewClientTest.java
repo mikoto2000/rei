@@ -84,7 +84,9 @@ class ResumeOverviewClientTest {
                     new DumbTerminal(new ByteArrayInputStream(new byte[0]), output))) {
           client.command("/project select one");
           assertTrue(
-              output.toString(java.nio.charset.StandardCharsets.UTF_8).contains("request-one"));
+              output
+                  .toString(java.nio.charset.StandardCharsets.UTF_8)
+                  .contains("/resume task-one --revision " + revision.get()));
           output.reset();
           client.command("/project select one");
           assertFalse(

@@ -44,10 +44,13 @@
 | 現在のプロジェクトの Bluesky 下書き生成も含めて確認 | `/resume list --all` |
 | 候補を上下キーとEnterで選んで再開 | `/resume` |
 | 保存状態と現在の照合結果を確認 | `/resume show <taskId>` |
-| 明示的に再開 | `/resume <taskId>` |
+| task ID を指定して再開（Shell） | `/resume <taskId>` |
+| task ID と版を指定して再開（簡易 CLI） | `/resume <taskId> --revision <revision>` |
 | 候補から除外し、履歴を残す | `/resume abandon <taskId>` |
 
-保存と task ID を直接指定した再開は、選択中のプロジェクトを対象にします。保存先は Run 開始時のプロジェクトで固定されます。再開も保存されたプロジェクトディレクトリと Session を使用します。`/resume <taskId>` で別プロジェクトのタスクを操作することはできません。全プロジェクトの候補から選ぶ場合は `/resume --all` を使用します。`/checkpoint status` と `/checkpoint cleanup` は全プロジェクトの共通保存枠を対象にし、プロジェクト選択は不要です。簡易 CLI でも同じコマンドを使用できます。
+保存と task ID を直接指定した再開は、選択中のプロジェクトを対象にします。保存先は Run 開始時のプロジェクトで固定されます。再開も保存されたプロジェクトディレクトリと Session を使用します。全プロジェクトの候補から選ぶ場合は `/resume --all` を使用します。`/checkpoint status` と `/checkpoint cleanup` は全プロジェクトの共通保存枠を対象にし、プロジェクト選択は不要です。
+
+簡易 CLI で task ID を直接指定するときは、`/resume show <taskId>` で確認した非負整数の `revision` を `--revision` に指定します。受付結果が不明な場合は、対象プロジェクトの `/resume show <taskId>` で保存版と Run ID を照合してください。同じ操作を再提示する場合は元の版を指定します。保存版が進んでいれば HTTP 409 で拒否されます。別の再開を意図した場合は、使う版を確認して明示的に指定します。
 
 Bluesky 下書き生成のチェックポイントは通常の再開候補一覧と再開概要では省略します。`/resume list --all` は選択中のプロジェクト、`/resume --all` は全プロジェクトの下書き生成も候補に含めます。保存済みの下書き生成は task ID で確認・再開できます。
 
@@ -184,7 +187,7 @@ Resume のレスポンスに新しい `runId`、元 Run、元リビジョン、�
 
 Resume の受付は HTTP 202 です。チェックポイントの容量超過は 507、破損・Schema 不一致は 422、タスクの競合や照合による再開不可は 409 と識別可能なコードで返します。`/session resume` は会話 Session の選択、`/resume` は保存タスクの新 Run での再開です。
 
-Native Client の復旧・再開画面は、確認した保存状態の版を送ります。簡易 CLI の候補選択は一覧の版を送り、task ID の直接指定は送信前に保存状態を取得します。版を送らない旧クライアントは更新が必要です。既存のチャット Tool と Run イベントも利用できます。Work Context は既存の Run 終端処理で更新され、チェックポイントからの Resume と同じ Session の進捗を引き継ぎます。Work Context の更新がチェックポイントの保存を再帰的に引き起こす構成はありません。
+Native Client の復旧・再開画面は、確認した保存状態の版を送ります。簡易 CLI は候補選択で一覧の版を送り、task ID の直接指定では `--revision` の値を送ります。版を送らない旧クライアントは更新が必要です。既存のチャット Tool と Run イベントも利用できます。Work Context は既存の Run 終端処理で更新され、チェックポイントからの Resume と同じ Session の進捗を引き継ぎます。Work Context の更新がチェックポイントの保存を再帰的に引き起こす構成はありません。
 
 ## 制約
 

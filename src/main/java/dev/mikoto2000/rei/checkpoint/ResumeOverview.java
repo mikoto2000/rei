@@ -115,8 +115,16 @@ public record ResumeOverview(
 
   /** 作業の中断と再開で用いる詳細を返す。 */
   public String detail(ZoneId zone) {
+    return detail(zone, false);
+  }
+
+  private String detail(ZoneId zone, boolean explicitRevision) {
     if (count == 0 || latest == null) return "";
     var c = latest;
+    String resume = "";
+    if (!explicitRevision) resume = "\n  再開: /resume " + c.taskId();
+    else if (!c.fallback() && c.revision() >= 0 && c.revision() == c.headRevision())
+      resume = "\n  再開: /resume " + c.taskId() + " --revision " + c.revision();
     return "Project: "
         + safe(projectName, 80)
         + "\n最新の再開候補（全"
@@ -138,8 +146,7 @@ public record ResumeOverview(
         + c.notice()
         + "\n\n  詳細: /resume show "
         + c.taskId()
-        + "\n  再開: /resume "
-        + c.taskId()
+        + resume
         + (count > 1 ? "\nほか" + (count - 1) + "件: /resume list" : "");
   }
 
@@ -158,11 +165,21 @@ public record ResumeOverview(
    * <p>One instance per connection. Empty results also invalidate previous display history.
    */
   public static final class DisplayHistory {
+    private final boolean explicitRevision;
+
     /** 確認済み。 */
     private final Map<String, String> seen = new HashMap<>();
 
     /** 選択中。 */
     private String selected;
+
+    public DisplayHistory() {
+      this(false);
+    }
+
+    public DisplayHistory(boolean explicitRevision) {
+      this.explicitRevision = explicitRevision;
+    }
 
     /** 作業の中断と再開で用いる存在するを返す。 */
     public synchronized String present(ResumeOverview overview, ZoneId zone, boolean force) {
@@ -173,7 +190,7 @@ public record ResumeOverview(
           overview.count() == 0
               ? ""
               : force || !Objects.equals(previous, overview.fingerprint())
-                  ? overview.detail(zone)
+                  ? overview.detail(zone, explicitRevision)
                   : same
                       ? ""
                       : "Project: "

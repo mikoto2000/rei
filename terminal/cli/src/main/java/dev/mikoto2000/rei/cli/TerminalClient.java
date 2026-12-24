@@ -21,7 +21,7 @@ import org.jline.terminal.*;
 public final class TerminalClient implements AutoCloseable {
   /** 再開確認済み。 */
   private final dev.mikoto2000.rei.checkpoint.ResumeOverview.DisplayHistory resumeSeen =
-      new dev.mikoto2000.rei.checkpoint.ResumeOverview.DisplayHistory();
+      new dev.mikoto2000.rei.checkpoint.ResumeOverview.DisplayHistory(true);
 
   /** 再開起動時読み取り／再開自動有効状態。 */
   private boolean resumeStartupRead, resumeAutoEnabled = true;
@@ -779,15 +779,12 @@ public final class TerminalClient implements AutoCloseable {
               + row.path("request").asText()
               + " ("
               + task
+              + " / rev "
+              + row.path("revision").asText()
               + ")";
       candidates.add(new MeetingSelectionMenu.Candidate(key, safeOutput(label)));
       if (!ApprovalDisplayState.interactive(terminal))
-        out(
-            label
-                + " / rev "
-                + row.path("revision").asText()
-                + " / "
-                + row.path("savedAt").asText());
+        out(label + " / " + row.path("savedAt").asText());
     }
     if (!ApprovalDisplayState.interactive(terminal)) return;
     var selected = MeetingSelectionMenu.chooseOne(reader, candidates);
@@ -798,32 +795,51 @@ public final class TerminalClient implements AutoCloseable {
     var row = owners.get(selected.get());
     if (row == null) throw new IOException("Unknown candidate");
     String owner = row.path("projectId").asText(project);
-    var response =
-        backend.post(
-            "/api/v1/projects/"
-                + BackendClient.segment(owner)
-                + "/checkpoints/"
-                + BackendClient.segment(row.path("taskId").asText())
-                + "/resume",
-            checkpointResumeBody(row));
+    String task = row.path("taskId").asText();
+    var revision = row.path("revision");
+    if (!revision.isIntegralNumber() || !revision.canConvertToLong() || revision.asLong() < 0)
+      throw new IOException("Checkpoint revision unavailable");
+    resumeCheckpoint(RemoteCommands.resumeCheckpoint(owner, task, revision.asLong()), owner, task);
+  }
+
+  private void resumeCheckpoint(RemoteCommands.Request request, String owner, String task)
+      throws IOException, InterruptedException {
+    var body = (RemoteCommands.CheckpointResumeBody) request.body();
+    JsonNode response;
+    try {
+      response =
+          backend.mutation(request.method(), request.path(), body, request.mutationTimeout());
+      if (response == null
+          || !response.path("sessionId").isTextual()
+          || response.path("sessionId").asText().isBlank()
+          || !response.path("runId").isTextual()
+          || response.path("runId").asText().isBlank())
+        throw new IOException("Invalid resume response");
+    } catch (IOException | InterruptedException error) {
+      if (!(error instanceof BackendClient.ApiException api)
+          || api.status() == 408
+          || api.status() >= 500)
+        out(
+            "再開の受付結果を確認できません。Project "
+                + owner
+                + " で /resume show "
+                + task
+                + " を実行し、保存版と Run ID を確認してください。\n"
+                + "同じ操作を再提示する場合は /resume "
+                + task
+                + " --revision "
+                + body.expectedRevision()
+                + " を使用してください。別の再開を行う場合は、照合後に使う版を確認してください。");
+      throw error;
+    }
     String resumedSession = response.path("sessionId").asText();
-    String resumedRun = response.path("runId").asText();
-    if (resumedSession.isBlank() || resumedRun.isBlank())
-      throw new IOException("Invalid resume response");
     if (owner.equals(project)) {
       session = resumedSession;
       out("Current session: " + session);
     } else out("Resumed project: " + owner + " / session: " + resumedSession);
-    run = resumedRun;
+    run = response.path("runId").asText();
     out("Run: " + run);
     watch(run);
-  }
-
-  private static Map<String, Object> checkpointResumeBody(JsonNode checkpoint) throws IOException {
-    var revision = checkpoint.path("revision");
-    if (!revision.isIntegralNumber() || !revision.canConvertToLong() || revision.asLong() < 0)
-      throw new IOException("Checkpoint revision unavailable");
-    return Map.of("current", true, "expectedRevision", revision.asLong());
   }
 
   private void chatEndpointCommand(List<String> words) throws IOException, InterruptedException {
@@ -981,12 +997,9 @@ public final class TerminalClient implements AutoCloseable {
               project,
               session,
               projectDirectory == null ? Path.of("").toAbsolutePath() : projectDirectory);
-      if (name.equals("/resume") && request.path().endsWith("/resume")) {
-        String checkpointPath = request.path().substring(0, request.path().lastIndexOf('/'));
-        var body = checkpointResumeBody(backend.get(checkpointPath));
-        request =
-            new RemoteCommands.Request(
-                request.method(), request.path(), body, request.mutationTimeout());
+      if (request.body() instanceof RemoteCommands.CheckpointResumeBody) {
+        resumeCheckpoint(request, project, action);
+        return;
       }
       if (Set.of(
               "/api/v1/activity/commands/coaching/settings",
@@ -1123,7 +1136,6 @@ public final class TerminalClient implements AutoCloseable {
                   "/summarize",
                   "/briefing",
                   "/work",
-                  "/resume",
                   "/embed",
                   "/schedule",
                   "/task")
@@ -1134,12 +1146,6 @@ public final class TerminalClient implements AutoCloseable {
               "追加処理を開始: "
                   + String.join(", ", words.subList(action.equals("add") ? 2 : 1, words.size())));
         if (response.path("text").isTextual()) out(response.path("text").asText());
-        if (name.equals("/resume")) {
-          String resumedSession = response.path("sessionId").asText();
-          if (resumedSession.isBlank()) throw new IOException("Resume response has no Session");
-          session = resumedSession;
-          out("Current session: " + session);
-        }
         run = response.path("runId").asText();
         out("Run: " + run);
         watch(run);
