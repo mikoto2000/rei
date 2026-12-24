@@ -190,7 +190,13 @@ class CheckpointSubmissionRecoveryTest {
         service.finish(owner(), "CANCELLED");
         var original = repo.list("project").getFirst();
         try {
-          assertHeld(service, original.taskId());
+          var loss =
+              assertThrows(
+                  IllegalStateException.class,
+                  () ->
+                      service.resume(
+                          "project", original.taskId(), AgentRunContext.RequestSource.SHELL));
+          assertEquals("Injected loss after worker entry", loss.getMessage());
           assertTrue(repo.holds("project", original.taskId(), original.revision() + 1, run.get()));
         } finally {
           finish.countDown();
@@ -305,10 +311,7 @@ class CheckpointSubmissionRecoveryTest {
         service.start(owner, "request");
         service.finish(owner, "CANCELLED");
         original = repo.list("project").getFirst();
-        assertThrows(
-            IllegalStateException.class,
-            () ->
-                service.resume("project", original.taskId(), AgentRunContext.RequestSource.SHELL));
+        assertHeld(service, original.taskId());
       }
       assertEquals(RunStatus.QUEUED, admissions.get(run.get()).orElseThrow().status());
       restoreCheckpoint(source, original, run.get());
