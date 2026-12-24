@@ -57,7 +57,8 @@ final class CopilotSnapshot {
       Runnable current,
       SourceDisclosure extra,
       CopilotHistory capture,
-      CopilotContinuation resume) {
+      CopilotRetention.Entry pending) {
+    var resume = pending == null ? null : pending.value();
     String instance = extra == null ? UUID.randomUUID().toString() : extra.instance;
     String session = resume == null ? UUID.randomUUID().toString() : resume.session();
     String clientTurn = UUID.randomUUID().toString();
@@ -126,6 +127,7 @@ final class CopilotSnapshot {
                           }
                           if (extra != null) extra.initial(stage);
                           ledger.requireLiveLease(lease, clock.instant());
+                          if (pending != null) pending.requireLive();
                           send.run();
                         }));
             if ("launch".equals(stage)) issue.run();
@@ -278,6 +280,15 @@ final class CopilotSnapshot {
         lease,
         outcomes,
         clock,
-        fence);
+        fence) {
+      @Override
+      public dev.mikoto2000.rei.subagent.SubAgentResult execute(Runnable recheck) {
+        // Run inside the existing writer fence before claim as well as before adoption.
+        return super.execute(() -> {
+          recheck.run();
+          if (pending != null) pending.requireLive();
+        });
+      }
+    };
   }
 }

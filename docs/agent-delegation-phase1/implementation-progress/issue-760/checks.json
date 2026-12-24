@@ -1,0 +1,62 @@
+{
+  "Windows": {
+    "environment": {
+      "osName": "Windows 11",
+      "osVersion": "10.0",
+      "osArch": "amd64",
+      "javaVersion": "25",
+      "javaVendor": "Oracle Corporation",
+      "processors": 24,
+      "maxHeap": 32178700288,
+      "limit": 64,
+      "at": "2026-12-24T17:51:43.866169300Z"
+    },
+    "checks": {
+      "bounded": true,
+      "collected": true,
+      "p95_productAdmitNormal": true,
+      "p95_productAdmitNearLimit": true,
+      "p95_productStateNormal": true,
+      "p95_productStateNearLimit": true,
+      "p95_productContinueNormal": true,
+      "p95_productContinueNearLimit": true,
+      "p95_concurrency": true,
+      "p95_release": true,
+      "no_deadlock": true,
+      "disk_zero": true,
+      "restart_empty": true,
+      "failure_retained": true
+    },
+    "pass": true
+  },
+  "WSL2": {
+    "environment": {
+      "osName": "Linux",
+      "osVersion": "6.18.58.1-microsoft-standard-WSL2",
+      "osArch": "amd64",
+      "javaVersion": "25.0.5.1",
+      "javaVendor": "Ubuntu",
+      "processors": 24,
+      "maxHeap": 16827547648,
+      "limit": 64,
+      "at": "2026-12-24T17:52:41.358375555Z"
+    },
+    "checks": {
+      "bounded": true,
+      "collected": true,
+      "p95_productAdmitNormal": true,
+      "p95_productAdmitNearLimit": true,
+      "p95_productStateNormal": true,
+      "p95_productStateNearLimit": true,
+      "p95_productContinueNormal": true,
+      "p95_productContinueNearLimit": true,
+      "p95_concurrency": true,
+      "p95_release": true,
+      "no_deadlock": true,
+      "disk_zero": true,
+      "restart_empty": true,
+      "failure_retained": true
+    },
+    "pass": true
+  }
+}
