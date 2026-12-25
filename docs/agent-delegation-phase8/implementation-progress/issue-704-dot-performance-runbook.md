@@ -16,6 +16,9 @@ Local は決定的な応答、Plan は 127.0.0.1 の固定テスト HTTP サー�
 `rei.dot.resourceGuard` は外部の負荷監視と連動させる場合に指定する。既存の専用ディレクトリに
 seed と試行ごとの要求ファイルを作り、外部の許可を計時区間外で待つ。
 
+計測入口の `DotPerformanceMeasurement` は明示選択用。Surefire の
+`-Dtest=DotPerformanceMeasurement` と `rei.dot.perf=smoke` または `full` を指定する。
+
 Windows PowerShell
 
 ```powershell
@@ -24,7 +27,7 @@ $harness = '<採用した40桁のハーネスcommit SHA>'
 New-Item -ItemType Directory -Force C:/rei-r92 | Out-Null
 python scripts/pin-dot-r92.py --product-sha $product --harness-sha $harness --output C:/rei-r92/pins.json
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-.\mvnw.cmd -o -Pfull "-Dtest=DotPerformanceTest" "-Drei.dot.perf=smoke" "-Drei.dot.histories=0,1000" "-Drei.dot.phases=BEFORE,DURING" "-Drei.dot.modes=POLL,HOST,MIXED" "-Drei.dot.pins=C:/rei-r92/pins.json" "-Drei.dot.temp=C:/rei-r92/tmp" test
+.\mvnw.cmd -o -Pfull "-Dtest=DotPerformanceMeasurement" "-Drei.dot.perf=smoke" "-Drei.dot.histories=0,1000" "-Drei.dot.phases=BEFORE,DURING" "-Drei.dot.modes=POLL,HOST,MIXED" "-Drei.dot.pins=C:/rei-r92/pins.json" "-Drei.dot.temp=C:/rei-r92/tmp" test
 ```
 
 WSL2
@@ -35,7 +38,7 @@ harness='<採用した40桁のハーネスcommit SHA>'
 mkdir -p "$PWD/target/dot-r92-calibration"
 pins="$PWD/target/dot-r92-calibration/pins.json"
 python3 scripts/pin-dot-r92.py --product-sha "$product" --harness-sha "$harness" --output "$pins" &&
-  ./mvnw -o -Pfull -Dtest=DotPerformanceTest -Drei.dot.perf=smoke \
+  ./mvnw -o -Pfull -Dtest=DotPerformanceMeasurement -Drei.dot.perf=smoke \
     -Drei.dot.histories=0,1000 -Drei.dot.phases=BEFORE,DURING -Drei.dot.modes=POLL,HOST,MIXED \
     "-Drei.dot.pins=$pins" "-Drei.dot.temp=$PWD/target/dot-r92-tmp" test
 ```

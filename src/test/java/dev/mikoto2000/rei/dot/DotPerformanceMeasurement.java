@@ -17,9 +17,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Opt-in, synthetic-only Dot performance measurement. */
+/** An explicitly selected synthetic Dot performance measurement. */
 @EnabledIfSystemProperty(named = "rei.dot.perf", matches = "smoke|full")
-class DotPerformanceTest {
+class DotPerformanceMeasurement {
   enum Mode {
     POLL,
     HOST,
