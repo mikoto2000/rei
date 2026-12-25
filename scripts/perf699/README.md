@@ -2,6 +2,8 @@
 
 [Issue #699](https://github.com/mikoto2000/rei/issues/699) の通常・管理 DAG を、同じ `SubAgentDagSpec` と Local Fake で比較する。通常は `SubAgentDagService.submit`、管理は `select` と `DagDelegation.execute` を呼ぶ。独立枝に同時に入る二つのエージェントは、同じ役割と制約を持つ別の管理ポリシーを使う。同一ポリシーの実行排他は製品どおりに適用される。
 
+[計測結果と未測定範囲](results.md) に、Windows／WSL2 の完走セル、保全原本の識別子と SHA-256 を記録した。
+
 ## 実行
 
 Windows x64 はローカル NTFS、WSL2 x64 は Linux 側のローカル FS で実行する。JDK 25、Python 3.12、Maven とオフライン依存キャッシュを用意する。計測用コピーだけに #735 と共通の writer・Grant 計装と DAG 用のフックを適用する。ビルドと計測で home と tmp を隔離する。Java が使うモデルはインプロセスの Fake のみで、1購読ごとに既知使用量8の固定応答を返す。依存付きノードでは受領済みの先行出力マーカーを突き合わせる。
@@ -37,6 +39,6 @@ python -B scripts/perf699/run.py run <ビルドディレクトリ> <新規ラン
 - `capacity.ndjson` はラン全体の観測点容量。各 arm の `sample.json` と集計の `capacity.csv` に M/C/S の main/WAL/SHM、論理行数と列値の BLOB 換算長、ACK、保護本文、独立証跡の初期値と増分を出す。保護本文と ACK はそれぞれ S と C の内数。閉鎖後の媒体サイズは別列。
 - `manifest.json`、`events.ndjson`、`invariants.json`、`counters.csv`、`summary.csv` と原本指紋を保存する。集計は順序・選択ノード・受領・会計・ペア・ドロップを検査する。正式な p50/p95/p99 とペア差は計測区間だけを使う。ペア差は各 arm 内の同じ段階の中央値を対応付ける。準備やスモークの段階値は `arm-latency.csv` で確認できる。
 
-## 現在の範囲
+## 対象経路
 
-予備試験は合成 Local 経路と発行前停止を確認する。Plan・混在、POSSIBLE や別原資の Operation、非 batch の ACK 増加、Windows/WSL2 の本計測と増加率、候補前後の比較は今後の範囲。権限変更・取消・片側復元・UNKNOWN の判定には既存の DAG 統合テストの対照を適用し、候補差分を作った時点で同じ障害注入点を再実行する。製品の計測対象コード、保存・照合契約、運用設定は基点のものを使う。
+この計測器の実行経路は合成 Local DAG と発行前停止。保存・照合契約には基点の製品コードを使う。Plan／混在や候補前後の検証条件は [未測定として残す範囲](results.md#未測定として残す範囲) を参照。
