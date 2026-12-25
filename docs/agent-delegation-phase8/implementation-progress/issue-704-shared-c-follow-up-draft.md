@@ -1,5 +1,8 @@
 # Issue 下書き　共有 SQLite の依存照会と checkpoint 保存の競合
 
+#764 起票前の記録。製品側の修正は #766 で統合済み。#704 の限定再確認は
+[結果と統合範囲](issue-704-dot-performance-results.md) を参照する。
+
 ## 症状
 
 通常の依存照会と checkpoint 保存が同じ SQLite DB で重なると、依存前提の SELECT と

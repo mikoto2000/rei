@@ -1,7 +1,8 @@
 # #704 Dot 性能試験の実行手順
 
-設計は [R92 設計](issue-704-dot-performance-design.md) を参照する。基点は
-`d7157ae1be8055db3fa6b36be171927a70c98dfa`。差分は opt-in のテスト、集計器、手順からなる。
+差分は opt-in のテスト、集計器、手順からなる。2026-12-25 JST の統合方針では、確認済みの
+合成結果と手順を保全し、残計測を見送る。以下は再現用の手順。[R92 設計](issue-704-dot-performance-design.md) ·
+[確認済み結果と未測定範囲](issue-704-dot-performance-results.md)
 Dot、Goal、DAG、Scheduler は試験用の Project、Session、Run と製品の制御経路を使う。
 Local は決定的な応答、Plan は 127.0.0.1 の固定テスト HTTP サーバーと試験用承認を使う。
 
@@ -11,12 +12,14 @@ Local は決定的な応答、Plan は 127.0.0.1 の固定テスト HTTP サー�
 ハーネス commit SHA を 40 桁で固定する。`pin-dot-r92.py` が checkout HEAD、作業ツリー、
 製品ソース・Maven ビルド入力の一致、ハーネス tree、集計器の SHA-256 を確認する。
 生成した `pins.json` は run と独立証跡に保存する。実行の前後で pin を照合し、同じ製品 SHA と
-ハーネス SHA を使った Windows / WSL2 の run を採用候補とする。
+ハーネス SHA を使った Windows / WSL2 の run を採用候補とする。下のコマンド例は #764 統合後の製品基点を指定する。
+`rei.dot.resourceGuard` は外部の負荷監視と連動させる場合に指定する。既存の専用ディレクトリに
+seed と試行ごとの要求ファイルを作り、外部の許可を計時区間外で待つ。
 
 Windows PowerShell
 
 ```powershell
-$product = 'd7157ae1be8055db3fa6b36be171927a70c98dfa'
+$product = '5c3e53ab718a327451534e75e0f02c06c8c8945c'
 $harness = '<採用した40桁のハーネスcommit SHA>'
 New-Item -ItemType Directory -Force C:/rei-r92 | Out-Null
 python scripts/pin-dot-r92.py --product-sha $product --harness-sha $harness --output C:/rei-r92/pins.json
@@ -27,7 +30,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 WSL2
 
 ```bash
-product=d7157ae1be8055db3fa6b36be171927a70c98dfa
+product=5c3e53ab718a327451534e75e0f02c06c8c8945c
 harness='<採用した40桁のハーネスcommit SHA>'
 mkdir -p "$PWD/target/dot-r92-calibration"
 pins="$PWD/target/dot-r92-calibration/pins.json"
@@ -47,12 +50,12 @@ HOST の非公開・再提示、保持後の件数、区間の記録、復元行
 
 個別実行は `rei.dot.histories`、`rei.dot.phases`、`rei.dot.modes` で絞る。
 背景二系列は明示指定のセルである。Local の背景単独は `BACKGROUND`。
-`FULL_MIXED` は共有 C の別調査により採用保留。
+`FULL_MIXED` は #764 後に限定セルを確認した。共有 C の旧診断と採用範囲は結果文書を参照する。
 loopback Plan の小規模対照は同じ pins で `-Drei.dot.backends=PLAN -Drei.dot.modes=POLL,HOST,MIXED`
 を指定する。Plan の背景併走 `FULL_MIXED` と `BACKGROUND` は試行前に拒否される。
 Plan の遅延は `-Drei.dot.planDelayMs=3` のように与える。製品の別調査と再校正は合意した枠で実施する。
 
-POLL の受領票は各セルの代表試行で停止済み S のコピーから照合する。復元時刻を 91 日後に進め、
+POLL の受領票は 1 poller セルの最初の計測試行で停止済み S のコピーから照合する。復元時刻を 91 日後に進め、
 本文の削除、同一 receipt の返却、異なる内容の拒否、失効 claim の `UNKNOWN` 維持を確認する。
 `-Drei.dot.hostRestore=true -Drei.dot.modes=HOST` は代表試行で S の正式バックアップと C、
 独立 witness、Dot マーカーの停止済みコピー、同じ場所での再起動、submission witness 欠損時の
@@ -141,7 +144,7 @@ Windows の予備 seed は 0 件 532,480 バイト、1,000 件 1,318,912 バイ�
 実行・初期化込みで 20〜30 秒程度、loopback Plan の代表セルは約 34 秒。HOST 100 反復を含む
 1 セットはまず約 35〜60 分を見込む。100k、競合時の WAL、WSL2 の時間と容量は前段の実測で再見積もりする。
 
-## 予備試験と再校正待ち
+## #764 前の予備試験
 
 版固定・重複区間を追加する前の予備試験では、Windows の固定 NTFS、JDK 25、SQLite 3.54.1 で Local の先行 12 セル、loopback Plan の MIXED 1 セル、
 および HOST の停止済み媒体確認と submission witness 欠損確認が完走した。
@@ -155,5 +158,5 @@ checkpoint 保存と依存照会の競合が残った。Windows と WSL2 の最�
 修正候補を [併走時の保留と共有 C の調査](issue-704-dot-coexistence-investigation.md) に記録した。製品側の非機密報告は [別 Issue の下書き](issue-704-shared-c-follow-up-draft.md) を参照する。
 試行の初期化後に切り替えた製品設定は合成 installation 内だけに適用した。
 
-採用版での両 OS 0 / 1,000 件は実行枠待ち。10k / 100k 件、飽和点、5 秒定周期、HOST の過去履歴系列、S/C の片側差し替えと保護応答欠損を含む
-全復元表は未実測。保全した試行の独立検査と実行枠の確定を経て、残セルと採否を判断する。
+#764 後の限定校正と 10,000 / 100,000 件を含む確認結果、未測定の残条件、原本ハッシュは
+[結果と統合範囲](issue-704-dot-performance-results.md) に記録した。

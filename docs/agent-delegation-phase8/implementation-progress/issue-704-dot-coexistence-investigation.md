@@ -1,5 +1,8 @@
 # #704　併走時の保留と共有 C の書き込み競合
 
+#764 前の歴史的な診断。製品側の修正は #764 / #766 で別に統合され、限定セルの再確認は
+[結果と統合範囲](issue-704-dot-performance-results.md) に収録した。
+
 2026-12-25 JST。製品の確認基点は `d7157ae1be8055db3fa6b36be171927a70c98dfa`。
 Windows 固定 NTFS と WSL2 ext4 の使い捨て合成 DB で検証した。試験器の修正対象は
 Local ポリシーの割り当て、fixture の準備時刻、診断採取。現行製品の調査結果は下記の
@@ -62,4 +65,4 @@ latch で固定し、製品の読取り・保存メソッドを呼ぶ。測定�
 - `R92CheckpointContention.java`、`checkpoint-probe-windows-confirmed.log`、
   `checkpoint-probe-wsl.log` に最小再現と単一接続の対照。
 
-0 件の予備診断で再現したため、異常系列の分布採用、本計測、製品側の修正は独立判断待ち。
+0 件の異常系列は製品診断の原本に残し、後続の採用分布から除いた。

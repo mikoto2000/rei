@@ -1,5 +1,7 @@
 # #704（R92） Dot の長期履歴・retention・併走負荷の評価設計
 
+設計時の記録。統合対象の結果、採用版、見送った条件は [結果と統合範囲](issue-704-dot-performance-results.md) を参照する。
+
 ## 対象と基点
 
 2026-12-25 JST、取得した `origin/main` は `d7157ae1be8055db3fa6b36be171927a70c98dfa`。設計ブランチは `codex/issue-704-design`。[#704](https://github.com/mikoto2000/rei/issues/704) のコメントは 0 件。公式 GitHub REST の `PATCH /repos/mikoto2000/rei/issues/704` に `status: In progress` を指定し、別の GET で `open / In progress` を確認した。
