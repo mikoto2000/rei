@@ -2,7 +2,7 @@
 
 選択済み Host の `ReviewCommand` を Plan HTTP の loopback fixture で実行する。`ReviewFixture` と `PlanShellExecutionTest` を元に一時テストクラスをコンパイルする。観測付き実行は製品ソースのコピーに区間観測を挿入し、クラスパスの先頭に置く。観測なし実行は同じテストクラスを使い、製品は既存のビルド成果物からロードする。製品コード、スキーマ、承認設定は変更しない。
 
-設計はローカルの `ceaf63228` にある `docs/agent-delegation-phase8/implementation-progress/issue-709-performance-design.md` を参照する。[Issue と受入条件](https://github.com/mikoto2000/rei/issues/709)
+実測の条件、確認済み回帰、未測定項目を [検証結果](RESULTS.md) にまとめた。[Issue と受入条件](https://github.com/mikoto2000/rei/issues/709)
 
 ## 実行
 
@@ -17,7 +17,7 @@ JDK 25、Python 3.11 以上、対応するローカルファイルシステム�
 Windows では `mvnw.cmd` を使用する。下の例は既存の `target` と JDK を使う。出力パスは新規ディレクトリとして作成される。
 
 ```powershell
-python -B scripts/perf709/run709.py --mode smoke --java-home $env:JAVA_HOME --build target --dependencies target/parent-cp.txt --out target/perf709-smoke --cell-timeout 45 --revision-provenance 'offline build of d7157ae1b'
+python -B scripts/perf709/run709.py --mode smoke --java-home $env:JAVA_HOME --build target --dependencies target/parent-cp.txt --out target/perf709-smoke --cell-timeout 45 --revision-provenance 'offline build of the checked-out product commit'
 python -B scripts/perf709/run709.py --mode pilot --list --out target/perf709-preview
 python -B scripts/perf709/run709.py --mode main --list --out target/perf709-preview
 ```
