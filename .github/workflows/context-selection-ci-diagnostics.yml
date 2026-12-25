@@ -1,0 +1,72 @@
+name: Diagnose Windows shard B
+
+on:
+  push:
+    branches: [codex/context-selection-ci-diagnostics]
+
+permissions:
+  contents: read
+
+jobs:
+  shard-b:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: 5c3e53ab718a327451534e75e0f02c06c8c8945c
+            label: base
+          - revision: 5587365acd26d30db35ca68677299ab0012d1579
+            label: fix
+    name: Windows B (${{ matrix.label }})
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Use canonical temporary paths
+        shell: pwsh
+        run: |
+          $testTemp = Join-Path $env:RUNNER_TEMP 'rei-junit'
+          New-Item -ItemType Directory -Force -Path $testTemp | Out-Null
+          "TMP=$testTemp" >> $env:GITHUB_ENV
+          "TEMP=$testTemp" >> $env:GITHUB_ENV
+      - name: Run the standard shard B selection and print failing class names
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $testSources = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          git ls-files -- 'src/test/java/*.java' | ForEach-Object { [void]$testSources.Add($_) }
+          .\mvnw.cmd -B -Pfull "-Djava.io.tmpdir=$env:TEMP" '-Dmaven.test.redirectTestOutputToFile=true' '-Dsurefire.excludes=**/*$*' '-Dsurefire.excludesFile=.github/ci/java-shard-a.txt' test *> target-shard-b-output.log
+          $mavenExitCode = $LASTEXITCODE
+          Write-Output "Maven exit code: $mavenExitCode"
+          $reports = @(Get-ChildItem -LiteralPath target/surefire-reports -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue)
+          Write-Output "Surefire reports: $($reports.Count)"
+          $failed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($report in $reports) {
+            $settings = [Xml.XmlReaderSettings]::new()
+            $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+            $settings.XmlResolver = $null
+            $reader = [Xml.XmlReader]::Create($report.FullName, $settings)
+            try {
+              $xml = [Xml.XmlDocument]::new()
+              $xml.Load($reader)
+              foreach ($case in $xml.SelectNodes('/testsuite/testcase[failure or error]')) {
+                $suite = ($case.GetAttribute('classname') -split '\$')[0]
+                if ($suite -cmatch '\A(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*\z' -and
+                    $testSources.Contains("src/test/java/$($suite.Replace('.', '/')).java")) {
+                  [void]$failed.Add($suite)
+                }
+              }
+            } finally {
+              $reader.Dispose()
+            }
+          }
+          $failed | Sort-Object | ForEach-Object { Write-Output "Failing test class: $_" }
+          exit $mavenExitCode
