@@ -12,7 +12,7 @@ import re
 
 SESSION_ID = re.compile(r"timer-(?:managed-)?[0-9a-f-]{36}")
 RUN_ID = re.compile(r"[0-9a-f-]{36}")
-PROBE_STAGE = re.compile(
+DETAIL_PROBE_STAGE = re.compile(
     r"(?:C|S|other)\.(?:jdbc|transaction)\..+|dev\.mikoto2000\.rei\..+|"
     r"(?:root|S\.writer)\.(?:wait|held)|witness\.(?:schedule|other)\.read"
 )
@@ -94,12 +94,12 @@ def ingest(sample_dir, cell):
     if len(probe_lines) != 2 or probe.keys() != {"events", "dropped"}:
         raise ValueError(f"Invalid probe counters: {sample_dir}")
     reported_probes = int(probe["events"])
-    if (int(probe["dropped"]) or reported_probes < 0
-            or cell["detail"] != (reported_probes > 0)):
-        raise ValueError(f"Probe drops or detail does not match the fixture: {sample_dir}")
+    if int(probe["dropped"]) or reported_probes < 0:
+        raise ValueError(f"Probe drops or invalid event count: {sample_dir}")
     events = defaultdict(lambda: defaultdict(list))
     seen = set()
-    recorded_probes = 0
+    delay_probes = 0
+    detail_probes = 0
     for event in rows(sample_dir / "events.csv"):
         start, end = int(event["start_ns"]), int(event["end_ns"])
         value = (start, end, event["outcome"])
@@ -107,18 +107,23 @@ def ingest(sample_dir, cell):
         if start > end or key in seen:
             raise ValueError(f"Reversed or duplicate event: {sample_dir}")
         seen.add(key)
-        # The Java counter counts probe() records. Fixture timing spans share the CSV.
-        if PROBE_STAGE.fullmatch(event["stage"]):
-            recorded_probes += 1
+        # Fixed-delay lateness is counted by probe() even when detailed tracing is off.
+        if event["stage"] == "dispatcher.fixed_delay_lateness":
+            delay_probes += 1
+        elif DETAIL_PROBE_STAGE.fullmatch(event["stage"]):
+            detail_probes += 1
         if ".jdbc." in event["stage"]:
             # Aggregate each JDBC operation type and keep per-fingerprint groups.
             family = event["stage"].rsplit(".", 1)[0]
             events[event["sample"]][family].append(value)
         events[event["sample"]][event["stage"]].append(value)
+    recorded_probes = delay_probes + detail_probes
     if recorded_probes != reported_probes:
         raise ValueError(
             f"Probe event count mismatch: {sample_dir} "
             f"(CSV {recorded_probes}, counter {reported_probes})")
+    if cell["detail"] != (detail_probes > 0):
+        raise ValueError(f"Probe detail does not match the fixture: {sample_dir}")
 
     scenario = cell["scenario"]
     if scenario == "checkpoints":

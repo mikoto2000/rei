@@ -33,6 +33,21 @@ def write_trial(root, cell, probe_spans="", probe_count=0):
         spans = ("firing-1,claim,1,2,returned\n"
                  "firing-1,executor.queue,2,3,returned\n"
                  "firing-1,worker,3,8,returned\n")
+        if cell["scenario"] == "fixed-delay":
+            records += ("firing-2,subject,2,2,6000,12,COMPLETED,"
+                        "timer-managed-00000000-0000-0000-0000-000000000001,"
+                        "00000000-0000-0000-0000-000000000003\n")
+            spans += ("firing-2,dispatcher.fixed_delay_lateness,10,11,returned\n"
+                      "firing-2,claim,12,13,returned\n"
+                      "firing-2,executor.queue,13,14,returned\n"
+                      "firing-2,worker,14,19,returned\n")
+            if cell["route"] == "http":
+                spans += ("firing-1,loopback.received,4,4,returned\n"
+                          "firing-1,external.artificial_wait,4,5,returned\n"
+                          "firing-1,loopback.body_written,6,6,returned\n"
+                          "firing-2,loopback.received,15,15,returned\n"
+                          "firing-2,external.artificial_wait,15,16,returned\n"
+                          "firing-2,loopback.body_written,17,17,returned\n")
     (sample / "samples.csv").write_text(
         "sample,role,generation,configured,virtual_due_ms,tick_late_ns,outcome,timer,run\n" + records,
         encoding="utf-8")
@@ -102,6 +117,34 @@ class SummaryTest(unittest.TestCase):
             lines = events.read_text(encoding="utf-8").splitlines(keepends=True)
             events.write_text("".join(lines[:-1]), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "Probe event count mismatch"):
+                accumulate(root)
+
+    def test_fixed_delay_lateness_counts_in_both_trace_modes(self):
+        detail_spans = ("firing-1,C.jdbc.executeUpdate.012abc,4,5,returned\n"
+                        "firing-2,C.jdbc.executeUpdate.012abc,15,16,returned\n")
+        lateness = "firing-2,dispatcher.fixed_delay_lateness,10,11,returned\n"
+        for route in ("local", "http"):
+            for detail in (False, True):
+                with self.subTest(route=route, detail=detail), TemporaryDirectory(
+                        dir=Path.cwd()) as temporary:
+                    root = Path(temporary)
+                    sample = write_trial(root, case(route, "fixed-delay", detail=detail),
+                                         detail_spans if detail else "", probe_count=3 if detail else 1)
+                    measures = accumulate(root)["cases"][0]["measures"]
+                    self.assertEqual(measures["last.dispatcher.fixed_delay_lateness.count"]["n"], 1)
+                    if route == "http":
+                        self.assertEqual(measures["last.loopback.body_written.count"]["n"], 1)
+                    events = sample / "events.csv"
+                    events.write_text(events.read_text(encoding="utf-8").replace(lateness, ""),
+                                      encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "Probe event count mismatch"):
+                        accumulate(root)
+
+    def test_fixed_delay_lateness_alone_does_not_satisfy_detailed_tracing(self):
+        with TemporaryDirectory(dir=Path.cwd()) as temporary:
+            root = Path(temporary)
+            write_trial(root, case("local", "fixed-delay", detail=True), probe_count=1)
+            with self.assertRaisesRegex(ValueError, "Probe detail does not match the fixture"):
                 accumulate(root)
 
     def test_duplicate_cell_round_is_rejected(self):
