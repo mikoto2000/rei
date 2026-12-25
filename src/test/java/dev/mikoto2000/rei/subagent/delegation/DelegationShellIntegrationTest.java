@@ -281,7 +281,27 @@ class DelegationShellIntegrationTest {
     exercise(true, false);
   }
 
+  @org.junit.jupiter.api.Test
+  @org.junit.jupiter.api.condition.EnabledIfSystemProperty(
+      named = "rei.perf701.contract", matches = "(cSnapshot|sSnapshot)")
+  void schedulerSnapshotPerformance701() throws Exception {
+    var output = Path.of(System.getProperty("rei.perf701.output")).toRealPath();
+    root = Files.createDirectory(output.resolve("fixture"));
+    scheduledLocalUsesTheOriginalReceipt(System.getProperty("rei.perf701.contract"));
+  }
+
   private String scheduleMode;
+  private dev.mikoto2000.rei.temporal.SchedulePerformance schedulePerformance;
+
+  @org.junit.jupiter.api.Test
+  @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "rei.perf701.route",
+      matches = "(local|ordinary-local)")
+  void schedulerPerformance701() throws Exception {
+    schedulePerformance = new dev.mikoto2000.rei.temporal.SchedulePerformance(
+        System.getProperty("rei.perf701.route"));
+    root = schedulePerformance.fixtureRoot();
+    exercise(true, false);
+  }
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
@@ -543,6 +563,8 @@ class DelegationShellIntegrationTest {
               @Override
               public Flux<ChatResponse> stream(Prompt request) {
                 calls.incrementAndGet();
+                if (schedulePerformance != null)
+                  schedulePerformance.artificialWait("external.artificial_wait");
                 var hook = duringStream.getAndSet(null);
                 if (hook != null) hook.run();
                 assertThat(request.getOptions().getModel()).isEqualTo("fixture-model");
@@ -688,6 +710,12 @@ class DelegationShellIntegrationTest {
             false,
             duringStream,
             () -> {});
+        return;
+      }
+      if (schedulePerformance != null) {
+        schedulePerformance.run(root, db, owner,
+            (selected, boot) -> ScheduledReview.local(selected, administration, boot, "review", "Inspect"),
+            calls::get);
         return;
       }
       if (scheduleMode != null) {

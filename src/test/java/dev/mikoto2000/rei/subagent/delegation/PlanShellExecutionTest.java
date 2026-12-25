@@ -640,6 +640,19 @@ class PlanShellExecutionTest {
   }
 
   private String scheduleMode;
+  private dev.mikoto2000.rei.temporal.SchedulePerformance schedulePerformance;
+
+  @org.junit.jupiter.api.Test
+  @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "rei.perf701.route",
+      matches = "(http|ordinary-http)")
+  void schedulerPerformance701() throws Exception {
+    schedulePerformance = new dev.mikoto2000.rei.temporal.SchedulePerformance(
+        System.getProperty("rei.perf701.route"));
+    root = schedulePerformance.fixtureRoot();
+    scheduleMode = "performance";
+    multi = true;
+    scenario(false, false, false, null, null, true);
+  }
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
@@ -786,6 +799,20 @@ class PlanShellExecutionTest {
     assertThat(json(shell, output, 0, apply).path("state").asString()).isEqualTo("ACTIVE");
     assertThat(json(shell, output, 0, apply).path("approval").asString())
         .isEqualTo(pending.path("approval").asString());
+  }
+
+  private static void appendSchedulerGrantHistory(CommandLine shell, StringWriter output, int rows)
+      throws Exception {
+    var comparison = json(shell, output, 0, "grant", "compare", "docs-review");
+    var config = comparison.path("config").asString();
+    var ceiling = comparison.path("ceiling").asText();
+    long serial = comparison.path("serial").asLong();
+    for (int i = 0; i < rows; i++) {
+      var changed = json(shell, output, 0, "grant", "limit", "docs-review",
+          "--expect", config, "--serial", Long.toString(serial), "--limit", ceiling,
+          "--reason", "synthetic Scheduler history");
+      assertThat(changed.path("serial").asLong()).isEqualTo(++serial);
+    }
   }
 
   private boolean useParentModel;
@@ -974,6 +1001,7 @@ class PlanShellExecutionTest {
       throws Exception {
     var onReceipt = new java.util.concurrent.atomic.AtomicReference<Runnable>(() -> {});
     var wire = new CopyOnWriteArrayList<String>();
+    var perfBody = new java.util.concurrent.atomic.AtomicReference<byte[]>();
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
         "/v1/models",
@@ -993,6 +1021,8 @@ class PlanShellExecutionTest {
           try (exchange) {
             var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             wire.add(body);
+            boolean timed = schedulePerformance != null && wire.size() > 2;
+            if (timed) schedulePerformance.httpResponseStart();
             onReceipt.get().run();
             if (("disconnect".equals(dotMode)
                     || "disconnect".equals(scheduleMode)
@@ -1022,8 +1052,21 @@ class PlanShellExecutionTest {
             exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, bytes.length);
             exchange.getResponseBody().write(bytes);
+            if (schedulePerformance != null) perfBody.set(bytes);
+            if (timed) schedulePerformance.httpResponseEnd();
           }
         });
+    if (schedulePerformance != null && "ordinary-http".equals(System.getProperty("rei.perf701.route"))) {
+      server.createContext("/perf701-control", exchange -> {
+        try (exchange) {
+          byte[] bytes = java.util.Objects.requireNonNull(perfBody.get());
+          schedulePerformance.httpResponseStart();
+          exchange.sendResponseHeaders(200, bytes.length);
+          exchange.getResponseBody().write(bytes);
+          schedulePerformance.httpResponseEnd();
+        }
+      });
+    }
     server.start();
     try (var gate = new StorageMigrationCoordinator(root.resolve("data"))) {
       gate.prepare();
@@ -2729,6 +2772,9 @@ class PlanShellExecutionTest {
                         : "[local-shell, scheduler]");
             if (scheduleMode.equals("lifetime"))
               standing = standing.replace("lifetime-attempts: 3", "lifetime-attempts: 2");
+            if (schedulePerformance != null)
+              standing = standing.replace("lifetime-attempts: 3",
+                  "lifetime-attempts: " + schedulePerformance.requiredPlanSlots());
           }
           if (goalMode != null && !"parent-only".equals(goalMode))
             standing = standing.replace("[local-shell, parent-run]", "[local-shell, goal]");
@@ -2814,9 +2860,12 @@ class PlanShellExecutionTest {
           if (multi) {
             json(shell, output, 4, "grant", "compare", "docs-review");
             json(shell, output, 4, "grant", "apply", "docs-review");
+            int fixtureCeiling = schedulePerformance == null
+                ? 5 : Math.max(5, schedulePerformance.requiredPlanSlots());
+            int fixtureExecutionLimit = Math.max(9, fixtureCeiling);
             var manager =
                 new java.util.concurrent.atomic.AtomicReference<>(
-                    new PlanShellExecution.GrantManager("separate-admin", 5));
+                    new PlanShellExecution.GrantManager("separate-admin", fixtureCeiling));
             fixedPlans.installGrantReviewer((owner, scope) -> manager.get());
             json(
                 shell,
@@ -2833,15 +2882,20 @@ class PlanShellExecutionTest {
                 "independent",
                 "--reason",
                 "missing-policy");
-            fixedPlans.publishGrantPolicy(account.billingScope(), 1, 9);
+            fixedPlans.publishGrantPolicy(account.billingScope(), 1, fixtureExecutionLimit);
             authorizePurpose(shell, output, approval, "docs-review");
+            if (schedulePerformance != null) {
+              schedulePerformance.seedHistory(
+                  db, account.billingScope(), account.registration(), clock,
+                  rows -> appendSchedulerGrantHistory(shell, output, rows));
+            }
             projects.cd(secondProject.toString());
             projects.selectSession("second-shell");
             authorizePurpose(shell, output, approval, "other-grant");
             var limits = json(shell, output, 0, "grant", "compare", "other-grant");
-            assertThat(limits.path("maximum").asInt()).isEqualTo(5);
-            assertThat(limits.path("executionLimit").asInt()).isEqualTo(9);
-            assertThat(limits.path("effectiveCeiling").asInt()).isEqualTo(5);
+            assertThat(limits.path("maximum").asInt()).isEqualTo(fixtureCeiling);
+            assertThat(limits.path("executionLimit").asInt()).isEqualTo(fixtureExecutionLimit);
+            assertThat(limits.path("effectiveCeiling").asInt()).isEqualTo(fixtureCeiling);
             if (!renewPurpose) {
               manager.set(null);
               json(shell, output, 3, "grant", "compare", "other-grant");
@@ -2918,6 +2972,33 @@ class PlanShellExecutionTest {
                 true,
                 onReceipt,
                 () -> fixedPlans.publishGrantPolicy(account.billingScope(), 2, 1));
+            return;
+          }
+          if (schedulePerformance != null) {
+            try (var fixtureHttp = java.net.http.HttpClient.newBuilder()
+                .proxy(java.net.ProxySelector.of(null))
+                .connectTimeout(java.time.Duration.ofSeconds(2))
+                .build()) {
+              var request = java.net.http.HttpRequest.newBuilder(
+                      java.net.URI.create("http://127.0.0.1:" + server.getAddress().getPort()
+                          + "/perf701-control"))
+                  .timeout(java.time.Duration.ofSeconds(3))
+                  .build();
+              schedulePerformance.ordinaryStimulus(() -> {
+                try {
+                  var response = fixtureHttp.send(request, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+                  assertThat(response.statusCode()).isEqualTo(200);
+                  assertThat(response.body()).isEqualTo(perfBody.get());
+                } catch (java.io.IOException failure) {
+                  throw new java.io.UncheckedIOException(failure);
+                } catch (InterruptedException failure) {
+                  Thread.currentThread().interrupt();
+                  throw new IllegalStateException(failure);
+                }
+              });
+              schedulePerformance.run(root, db, parent,
+                  (reviewOwner, boot) -> fixedPlans.scheduled(reviewOwner, boot, input), wire::size);
+            }
             return;
           }
           if (scheduleMode != null) {
