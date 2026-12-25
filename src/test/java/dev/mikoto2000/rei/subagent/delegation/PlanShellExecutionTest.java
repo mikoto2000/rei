@@ -47,7 +47,7 @@ import picocli.CommandLine;
 import tools.jackson.databind.json.JsonMapper;
 
 @Tag("integration")
-class PlanShellExecutionTest {
+public class PlanShellExecutionTest {
   @TempDir Path root;
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final String YAML =
@@ -628,6 +628,17 @@ class PlanShellExecutionTest {
     scenario(disconnect, grouped, stopped, appMode, window, false);
   }
 
+  private dev.mikoto2000.rei.dot.DotPerformanceFixture dotPerformance;
+
+  public void performance(Path app, dev.mikoto2000.rei.dot.DotPerformanceFixture load)
+      throws Exception {
+    root = app;
+    dotPerformance = load;
+    dotMode = "ok";
+    multi = true;
+    scenario(false, false, false, null, null, true);
+  }
+
   private String dotMode;
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -1032,7 +1043,13 @@ class PlanShellExecutionTest {
             var input =
                 JSON.readTree(JSON.readTree(body).path("input").get(0).path("content").asString());
             var source = input.path("sources").get(0);
+
             var result = review(source);
+            if (dotPerformance != null && wire.size() == 3) {
+              dotPerformance.fakePlanWait();
+              result = new java.util.LinkedHashMap<>(result);
+              result.put("conclusion", dotPerformance.fakeText("checked"));
+            }
             if (reviewFixture != null) result = reviewFixture.response(input, result);
             byte[] bytes =
                 ManagedPlanClientFixture.stream(
@@ -2958,6 +2975,16 @@ class PlanShellExecutionTest {
           org.assertj.core.api.Assertions.assertThatThrownBy(
                   () -> fixedPlans.dispatch(parent, parentQuota, parentRun::checkActive, input))
               .isInstanceOf(IllegalArgumentException.class);
+          if (dotPerformance != null) {
+            dotPerformance.host(
+                root,
+                db,
+                parent,
+                boot -> fixedPlans.dot(parent, boot, input),
+                () -> wire.size() - 2,
+                true);
+            return;
+          }
           if (dotMode != null) {
             dev.mikoto2000.rei.dot.DotJobFixture.exercise(
                 root,

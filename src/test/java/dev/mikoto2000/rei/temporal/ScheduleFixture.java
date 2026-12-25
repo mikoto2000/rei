@@ -136,6 +136,30 @@ public final class ScheduleFixture implements AutoCloseable {
             executor);
   }
 
+  public static Runnable preparePerformance(
+      StorageDatabase db,
+      AgentRunContext owner,
+      DriverManagerDataSource data,
+      ParentBoot boot,
+      DelegationAdministration administration,
+      String agent)
+      throws Exception {
+    var timer =
+        new ScheduleFixture(db, owner, null, data, boot, null, java.util.Set.of(owner), Runnable::run);
+    timer.schedule(ScheduledReview.local(owner, administration, boot, agent, "Inspect"));
+    return () -> {
+      timer.dispatcher.tick();
+      assertThat(timer.service.show(timer.id)).containsEntry("status", "ARMED");
+      assertThat(
+              timer
+                  .c
+                  .sql("SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'")
+                  .query(Integer.class)
+                  .single())
+          .isOne();
+    };
+  }
+
   public static JdbcClient writer(javax.sql.DataSource source) {
     return ScheduleWriter.client(source);
   }
