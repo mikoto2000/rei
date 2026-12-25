@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.mikoto2000.rei.application.run.RunService;
+import dev.mikoto2000.rei.application.run.RunStatus;
 import dev.mikoto2000.rei.chatmemory.WindowedConversationMemory;
 import dev.mikoto2000.rei.conversation.ConversationLogStore;
 import dev.mikoto2000.rei.conversation.ConversationTurnStore;
@@ -38,6 +40,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -587,10 +590,13 @@ class RecentConversationHttpTest {
       HttpClient client,
       JsonNode run)
       throws Exception {
-    var response =
-        send(server, client, "/api/v1/runs/" + run.path("runId").asText() + "/events", null);
+    String runId = run.path("runId").asText();
+    var response = send(server, client, "/api/v1/runs/" + runId + "/events", null);
     assertThat(response.statusCode()).isEqualTo(200);
     assertThat(response.body()).contains("agent.run.completed");
+    // The completion event can arrive before RunService releases the session admission.
+    var outcome = server.getBean(RunService.class).terminalOutcome(runId);
+    assertThat(outcome.toCompletableFuture().get(20, TimeUnit.SECONDS)).isEqualTo(RunStatus.COMPLETED);
     return response.body();
   }
 

@@ -75,6 +75,50 @@ class OriginalHistoryIntegrationTest {
   }
 
   @Test
+  void ordinaryCompressionSelectsWithinTheRequiredGainBeforeCommitting() throws Exception {
+    var preferred = new UserMessage("hold deployment ".repeat(35));
+    var firstReply = new AssistantMessage("acknowledged");
+    var secondary = new UserMessage("obsolete detail ".repeat(35));
+    var secondReply = new AssistantMessage("resolved");
+    var old = List.of(preferred, firstReply, secondary, secondReply);
+    var prompt =
+        new Prompt(
+            List.of(
+                new SystemMessage("system policy"),
+                ContextHistoryAdvisor.historical(preferred, 1),
+                ContextHistoryAdvisor.historical(firstReply, 2),
+                ContextHistoryAdvisor.historical(secondary, 3),
+                ContextHistoryAdvisor.historical(secondReply, 4),
+                ContextHistoryAdvisor.historical(new UserMessage("recent request ".repeat(35)), 5),
+                ContextHistoryAdvisor.historical(new AssistantMessage("recent answer ".repeat(35)), 6),
+                new UserMessage("current task")));
+    long before = old.stream().mapToLong(estimator::message).sum();
+    int gainLimit = (int) (before * (1 - properties().getMinimumCompressionGain()));
+    try (var gate = new StorageMigrationCoordinator(root)) {
+      gate.prepare();
+      var repo = ContextCompressionConfiguration.selectedRepository(root);
+      var assembled =
+          assembler(
+                  repo,
+                  (blocks, data, output, timeout, owner, budget) -> {
+                    assertThat(blocks).hasSize(2);
+                    assertThat(estimator.text(BlockSelector.render(blocks))).isGreaterThan(gainLimit);
+                    assertThat(BlockSelector.tokens(blocks, estimator))
+                        .isLessThanOrEqualTo(properties().getSummaryTokens());
+                    return scores(blocks);
+                  })
+              .assemble(prompt, "conversation", "run", () -> {});
+      var snapshot = repo.snapshot("conversation");
+      assertThat(snapshot.throughSequence()).isEqualTo(4);
+      assertThat(snapshot.blocks()).hasSize(1);
+      assertThat(BlockSelector.tokens(snapshot.blocks(), estimator)).isLessThanOrEqualTo(gainLimit);
+      assertThat(assembled.getContents())
+          .contains(preferred.getText())
+          .doesNotContain(secondary.getText());
+    }
+  }
+
+  @Test
   void firstCompressionSelectsOnlySourceAndProjectsWithoutAnyHistoryAnchorAfterRestart()
       throws Exception {
     new ConversationSummaryRepository(root)
