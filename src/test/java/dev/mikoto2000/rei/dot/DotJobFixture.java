@@ -128,6 +128,15 @@ public final class DotJobFixture {
 
   private void init(Path root, AgentRunContext caller, javax.sql.DataSource source)
       throws Exception {
+    init(root, caller, source, null);
+  }
+
+  private void init(
+      Path root,
+      AgentRunContext caller,
+      javax.sql.DataSource source,
+      DotRequestRepository repository)
+      throws Exception {
     owner = caller;
     var settings = new CheckpointProperties();
     database = source;
@@ -172,7 +181,7 @@ public final class DotJobFixture {
     runs.transition(owner.runId(), RunStatus.RUNNING, null);
     checkpointService.start(owner, "Original human instruction");
     data = root.resolve("data");
-    repo = new DotRequestRepository(data, clock);
+    repo = repository == null ? new DotRequestRepository(data, clock) : repository;
     projects = mock(ProjectService.class);
     when(projects.registeredProjects())
         .thenReturn(List.of(new ProjectContext(owner.projectId(), "project", owner.projectRoot())));
@@ -209,6 +218,289 @@ public final class DotJobFixture {
             new AgentSchedulerProperties(true),
             new dev.mikoto2000.rei.core.policy.ToolPermissionProperties(true, null, null, null),
             clock);
+  }
+
+  /** Runs one genuine HOST request against the synthetic history under the POLL workload. */
+  static Map<String, Object> performance(
+      Path root,
+      StorageDatabase db,
+      AgentRunContext owner,
+      java.util.function.Function<ParentBoot, ParentCommands.Member> select,
+      java.util.function.IntSupplier calls,
+      boolean external,
+      DotPerformanceFixture load,
+      DotPerformanceEvidence.Trial trace,
+      int partials,
+      boolean reject)
+      throws Exception {
+    var f = new DotJobFixture();
+    var source =
+        new org.springframework.jdbc.datasource.DriverManagerDataSource(
+            "jdbc:sqlite:" + root.resolve("dot.db"));
+    // Mirror the application's checkpoint data source without opening the application DB.
+    var checkpointConfig = new org.sqlite.SQLiteConfig();
+    checkpointConfig.setBusyTimeout(5000);
+    source.setConnectionProperties(checkpointConfig.toProperties());
+    f.init(root, owner, source, load.repository());
+    try {
+      var proof = Files.createDirectory(root.resolve("dot-proof"));
+      var result = new java.util.LinkedHashMap<String, Object>();
+      try (var boot = new ParentBoot(db, f.checkpoints.parentOrigin(), proof);
+          var prepared = load.prepareBackground(db, source, boot)) {
+        var background = prepared == null ? null : prepared.work();
+        load.observeCheckpointSettings(source);
+        if (!load.hostsDot()) {
+          load.run(null, background);
+          assertEquals(6, calls.getAsInt());
+          assertEquals(0, rows(db, "dot_members"));
+          return Map.of("backgroundFakeCalls", calls.getAsInt());
+        }
+        var previous = new java.util.concurrent.atomic.AtomicLong();
+        var host =
+            new DotHost(
+                f.delegation,
+                f.service,
+                boot,
+                stage -> {
+                  long now = System.nanoTime();
+                  long from = previous.getAndSet(now);
+                  if (from != 0) trace.add("host.milestone." + stage, from, now, "OK", 1);
+                });
+        var member = trace.measure("host.select", () -> select.apply(boot));
+        String project = owner.projectId();
+        trace.run("host.requestAndPublish", () -> f.start(host, member));
+        load.assertHostHidden(project, f.id);
+        int before = calls.getAsInt();
+        load.run(
+            () -> {
+              f.clock.now = load.currentTime();
+              previous.set(System.nanoTime());
+              var delivered = trace.measure("host.deliver", () -> host.deliver(f.id, member));
+              assertEquals(
+                  delivered,
+                  trace.measure("host.deliver.replay", () -> host.deliver(f.id, member)));
+              assertEquals(
+                  "PENDING_REVIEW",
+                  trace
+                      .measure("host.status.pending", () -> f.service.status(project, f.id))
+                      .get("validation_status"));
+              assertThrows(DotException.class, () -> f.service.status("wrong-owner", f.id));
+              for (int rev = 0; rev < partials; rev++) {
+                var partial =
+                    Map.<String, Object>of(
+                        "confirmed",
+                        true,
+                        "status",
+                        "PARTIALLY_VERIFIED",
+                        "note",
+                        "Synthetic review revision " + rev);
+                trace.measure(
+                    "host.verify.partial", () -> f.service.verify(project, f.id, partial));
+              }
+              var finalReview =
+                  Map.<String, Object>of(
+                      "confirmed",
+                      true,
+                      "status",
+                      reject ? "REJECTED" : "VERIFIED",
+                      "note",
+                      "Synthetic final review",
+                      "satisfied",
+                      reject ? List.of() : List.of(0));
+              previous.set(System.nanoTime());
+              trace.measure(
+                  reject ? "host.verify.rejected" : "host.verify.verified",
+                  () -> f.service.verify(project, f.id, finalReview));
+              trace.measure(
+                  "host.verify.replay", () -> f.service.verify(project, f.id, finalReview));
+              if (reject) {
+                assertThrows(
+                    DotException.class,
+                    () -> f.service.resume(project, f.id, Map.of("confirmed", true)));
+                assertTrue(f.queue.isEmpty());
+                return;
+              }
+              assertEquals(
+                  "MATCHED",
+                  trace
+                      .measure("host.status.verified", () -> f.service.status(project, f.id))
+                      .get("integrity"));
+
+              load.awaitScheduler();
+              var confirmed = Map.<String, Object>of("confirmed", true);
+              previous.set(System.nanoTime());
+              trace.measure(
+                  "host.resume.request", () -> f.service.resume(project, f.id, confirmed));
+              trace.measure("host.resume.replay", () -> f.service.resume(project, f.id, confirmed));
+              f.advance();
+              var entry =
+                  trace
+                      .measure("host.resume.timerClaim", () -> f.scheduler.claimDue())
+                      .orElseThrow();
+              assertTrue(
+                  trace.measure("host.resume.dispatch", () -> f.service.dispatch(entry)).success());
+              assertEquals(1, f.queue.size());
+              trace.run("host.resume.workerEntry", f.queue.removeFirst());
+              assertEquals(1, f.started.size());
+              assertTrue(f.scheduler.claimDue().isEmpty());
+            },
+            background);
+        assertEquals(background == null ? 1 : 7, calls.getAsInt() - before);
+        assertEquals(1, rows(db, "dot_members"));
+        assertEquals(1, rows(db, "dot_receipts JOIN dot_members USING(request)"));
+        assertEquals(
+            1, rows(db, "dot_audit JOIN dot_members USING(request) WHERE operation='CLAIM'"));
+        assertEquals(
+            reject ? 0 : 1,
+            rows(
+                db,
+                "dot_members WHERE adopted IS NOT NULL AND notified IS NOT NULL AND resumed IS NOT"
+                    + " NULL"));
+        assertEquals(
+            external ? 1 : 0,
+            rows(
+                db,
+                "delegation_grant_debits WHERE attempt_id IN (SELECT attempt FROM"
+                    + " delegation_parent_admissions WHERE path='dot')"));
+        if (!external)
+          assertEquals(
+              1,
+              rows(
+                  db,
+                  "delegation_parent_admissions WHERE path='dot' AND local_calls=1 AND"
+                      + " local_reserved=1"));
+        result.put("request", f.id);
+        result.put("fakeCalls", 1);
+        result.put("backgroundFakeCalls", background == null ? 0 : 6);
+        result.put("workerEntries", f.started.size());
+        result.put("partialRevisions", partials);
+        result.put("rejected", reject);
+        result.put("state", f.service.status(project, f.id));
+        result.put("checkpointFacts", DotPerformanceFixture.checkpointFacts(source));
+      }
+      if (load.hostRestore())
+        result.put("recovery", f.performanceRecovery(root, db, proof, calls, reject));
+      return result;
+    } finally {
+      f.checkpointService.close();
+      f.admissions.close();
+    }
+  }
+
+  private Map<String, Object> performanceRecovery(
+      Path root,
+      StorageDatabase db,
+      Path proof,
+      java.util.function.IntSupplier fakeCalls,
+      boolean rejected)
+      throws Exception {
+    var storage = root.resolve("data");
+    var checkpoint = root.resolve("dot.db");
+    var sourceMedia = DotPerformanceFixture.media(root);
+    var archive = Files.createDirectory(root.resolve("recovery"));
+    var restored = archive.resolve("restored");
+    DotPerformanceFixture.checkpoint(storage.resolve("storage.db"));
+    DotPerformanceFixture.checkpoint(checkpoint);
+    var image = Files.createDirectory(archive.resolve("stopped-s"));
+    Files.copy(storage.resolve("storage.db"), image.resolve("storage.db"));
+    assertEquals(
+        DotPerformanceFixture.sha256(storage.resolve("storage.db")),
+        DotPerformanceFixture.sha256(image.resolve("storage.db")));
+    dev.mikoto2000.rei.storage.DotPerformanceStorage.backupAndRestore(
+        image, archive.resolve("verified-s"), restored.resolve("data"));
+    var hashes = new java.util.LinkedHashMap<String, String>();
+    for (String name : sourceMedia.keySet()) {
+      if (name.endsWith("-wal") || name.endsWith("-shm")) continue;
+      Path original = root.resolve(name);
+      Path target = restored.resolve(name);
+      if (!name.equals("data/storage.db")) {
+        Files.createDirectories(target.getParent());
+        Files.copy(original, target);
+        assertEquals(DotPerformanceFixture.sha256(original), DotPerformanceFixture.sha256(target));
+      }
+      hashes.put(name, DotPerformanceFixture.sha256(target));
+    }
+    assertEquals(
+        "ok",
+        DotPerformanceFixture.sqlite(
+            restored.resolve("data/storage.db"), "PRAGMA integrity_check"));
+    assertEquals(
+        "ok", DotPerformanceFixture.sqlite(restored.resolve("dot.db"), "PRAGMA integrity_check"));
+    var before = performanceAccounting(db);
+    assertEquals(before, performanceAccounting(new StorageDatabase(restored.resolve("data"))));
+    int sent = fakeCalls.getAsInt();
+    int entered = started.size();
+    String project = owner.projectId();
+    var report = new java.util.LinkedHashMap<String, Object>();
+    report.put("stoppedMediaHashes", hashes);
+    report.put("stoppedCopyAccounting", before);
+    try (var boot = new ParentBoot(db, checkpoints.parentOrigin(), proof)) {
+      new DotHost(delegation, service, boot);
+      var status = service.status(project, id);
+      if (!rejected) assertEquals("MATCHED", status.get("integrity"));
+      report.put("sameLocationRestart", status);
+    }
+    Path missing;
+    try (var files = Files.list(proof)) {
+      missing =
+          files
+              .filter(file -> file.getFileName().toString().endsWith(".submission"))
+              .findFirst()
+              .orElseThrow();
+    }
+    Path detached = archive.resolve("detached-submission");
+    Files.move(missing, detached);
+    try (var boot = new ParentBoot(db, checkpoints.parentOrigin(), proof)) {
+      new DotHost(delegation, service, boot);
+      var status = service.status(project, id);
+      assertEquals("INCONSISTENT", status.get("integrity"));
+      assertThrows(
+          RuntimeException.class, () -> service.resume(project, id, Map.of("confirmed", true)));
+      assertThrows(
+          RuntimeException.class,
+          () ->
+              service.verify(
+                  project,
+                  id,
+                  Map.of(
+                      "confirmed",
+                      true,
+                      "status",
+                      "VERIFIED",
+                      "note",
+                      "Synthetic",
+                      "satisfied",
+                      List.of(0))));
+      report.put("missingSubmissionWitness", status);
+    } finally {
+      Files.move(detached, missing);
+    }
+    assertTrue(queue.isEmpty());
+    assertEquals(entered, started.size());
+    assertEquals(sent, fakeCalls.getAsInt());
+    assertEquals(before, performanceAccounting(db));
+    return report;
+  }
+
+  private static Map<String, Integer> performanceAccounting(StorageDatabase db) {
+    var counts = new java.util.LinkedHashMap<String, Integer>();
+    for (String query :
+        List.of(
+            "dot_members",
+            "dot_receipts JOIN dot_members USING(request)",
+            "dot_resume_intents JOIN dot_members USING(request)",
+            "dot_members WHERE adopted IS NOT NULL",
+            "dot_members WHERE notified IS NOT NULL",
+            "dot_members WHERE resumed IS NOT NULL",
+            "delegation_parent_admissions WHERE path='dot'",
+            "delegation_parent_admissions WHERE path='dot' AND local_calls=1",
+            "delegation_operations WHERE attempt_id IN (SELECT attempt FROM"
+                + " delegation_parent_admissions WHERE path='dot')",
+            "delegation_grant_debits WHERE attempt_id IN (SELECT attempt FROM"
+                + " delegation_parent_admissions WHERE path='dot')")) {
+      counts.put(query, rows(db, query));
+    }
+    return counts;
   }
 
   public static Runnable competitor(
