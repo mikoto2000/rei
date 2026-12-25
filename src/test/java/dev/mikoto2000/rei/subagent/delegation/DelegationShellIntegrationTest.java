@@ -281,10 +281,7 @@ class DelegationShellIntegrationTest {
     exercise(true, false);
   }
 
-  @org.junit.jupiter.api.Test
-  @org.junit.jupiter.api.condition.EnabledIfSystemProperty(
-      named = "rei.perf701.contract", matches = "(cSnapshot|sSnapshot)")
-  void schedulerSnapshotPerformance701() throws Exception {
+  void measureSchedulerSnapshot() throws Exception {
     var output = Path.of(System.getProperty("rei.perf701.output")).toRealPath();
     root = Files.createDirectory(output.resolve("fixture"));
     scheduledLocalUsesTheOriginalReceipt(System.getProperty("rei.perf701.contract"));
@@ -293,10 +290,7 @@ class DelegationShellIntegrationTest {
   private String scheduleMode;
   private dev.mikoto2000.rei.temporal.SchedulePerformance schedulePerformance;
 
-  @org.junit.jupiter.api.Test
-  @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "rei.perf701.route",
-      matches = "(local|ordinary-local)")
-  void schedulerPerformance701() throws Exception {
+  void measureLocalScheduler() throws Exception {
     schedulePerformance = new dev.mikoto2000.rei.temporal.SchedulePerformance(
         System.getProperty("rei.perf701.route"));
     root = schedulePerformance.fixtureRoot();

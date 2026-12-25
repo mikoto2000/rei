@@ -22,6 +22,7 @@ REPO = SCRIPT.parents[1]
 PACKAGE = "dev.mikoto2000.rei.subagent.delegation"
 LOCAL = f"{PACKAGE}.DelegationShellIntegrationTest"
 PLAN = f"{PACKAGE}.PlanShellExecutionTest"
+MEASUREMENT = f"{PACKAGE}.SchedulerMeasurement"
 BOOK = "dev.mikoto2000.rei.storage.GrantBookTest"
 LOCAL_CASE = f"{LOCAL}#scheduledLocalUsesTheOriginalReceipt(java.lang.String)"
 PLAN_CASE = f"{PLAN}#scheduledPlanPinsApprovedContentAndGrant(java.lang.String)"
@@ -30,8 +31,8 @@ CONTRACTS = {
     "stop-after": f"{PLAN_CASE}|4|stop",
     "revoked-grant": f"{PLAN_CASE}|6|revoke",
     "expired-owner": f"{LOCAL_CASE}|17|expired",
-    "cSnapshot": f"{LOCAL}#schedulerSnapshotPerformance701",
-    "sSnapshot": f"{LOCAL}#schedulerSnapshotPerformance701",
+    "cSnapshot": f"{MEASUREMENT}#schedulerSnapshot",
+    "sSnapshot": f"{MEASUREMENT}#schedulerSnapshot",
     "missing-witness": f"{LOCAL_CASE}|35|priorSeal",
     "disconnect": f"{PLAN_CASE}|3|disconnect",
     "replay": f"{PLAN_CASE}|5|lifetime",
@@ -221,8 +222,8 @@ def selector(cell):
             f"{PLAN}#scheduledPlanPinsApprovedContentAndGrant(java.lang.String)",
             f"{PLAN}#goalAndTimerShareTheLastSlot",
         ]
-    target = PLAN if route.endswith("http") else LOCAL
-    return [f"{target}#schedulerPerformance701"]
+    entry = "planScheduler" if route.endswith("http") else "localScheduler"
+    return [f"{MEASUREMENT}#{entry}"]
 
 
 def java_argument(value):

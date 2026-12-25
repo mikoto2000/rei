@@ -642,10 +642,7 @@ class PlanShellExecutionTest {
   private String scheduleMode;
   private dev.mikoto2000.rei.temporal.SchedulePerformance schedulePerformance;
 
-  @org.junit.jupiter.api.Test
-  @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "rei.perf701.route",
-      matches = "(http|ordinary-http)")
-  void schedulerPerformance701() throws Exception {
+  void measurePlanScheduler() throws Exception {
     schedulePerformance = new dev.mikoto2000.rei.temporal.SchedulePerformance(
         System.getProperty("rei.perf701.route"));
     root = schedulePerformance.fixtureRoot();

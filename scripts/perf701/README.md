@@ -40,6 +40,8 @@ python -B scripts/perf701/run.py --stamp-build
 
 進行役が選んだ共通 lock と、隔離用ディレクトリ配下の未使用の出力名を指定する。Windows と WSL 間では同じファイルに解決される lock を使用する。JVM の home と temp も各試行の出力先に作る。
 
+実行時は `run.py` が `SchedulerMeasurement` の `localScheduler`、`planScheduler`、`schedulerSnapshot` をセルごとに明示選択する。このクラスは通常の Surefire のクラス名パターンの対象外で、計測器が渡す試験用プロパティで入口を有効にする。
+
 ```text
 python -B scripts/perf701/run.py --profile probe --cell 1 --execute --out <isolated-dir>/perf701-local-01 --host-lock <shared-dir>/perf-host.lock --classpath target/perf701-classpath.txt
 python -B scripts/perf701/summarize.py <isolated-dir>/perf701-local-01
