@@ -16,7 +16,12 @@
 
 ## 依頼別の観測
 
-同一入力に対応する子 Run を合算する前の一覧。時間は 1 回の合成実行における終端件数／中央値／合計（ミリ秒）。0 ms はイベントの整数ミリ秒精度。Fake・JVM 初期化・試験の待機を含むため性能比較には使わない。全件で開始 ID と Timing span が照合できた。
+同一入力に対応する子 Run を合算する前の一覧。表の終端件数／中央値／合計（ミリ秒）と、下記の親 Run の並列区間・実経過は、初回採取 `capture-final` の集計値。0 ms はイベントの整数ミリ秒精度。Fake・JVM 初期化・試験の待機を含むため性能比較には使わない。全件で開始 ID と Timing span が照合できた。
+
+- 初回採取 `capture-final` の集計原本は `aggregate.json`。SHA-256 は `8cb047756d4866d79bd4b3573deb8171e84bc55a18612a19b8d2b6cc4a8e3033`。
+- 試験コードを固定した `9ebe55a9f079c0e987ba4ca7792ffbe7a127e6c5` での再採取 `capture-head` の集計原本は `aggregate-head.json`。SHA-256 は `65d543207698d5774db2ea2ae285a1f126b2628dd0480faab81250c40ce1103a`。
+
+再採取でも依頼・Run 別の dispatch 数、用途、モデル、終端分類は一致した。終端時間の中央値・合計は `files-split`、`history-excerpt`、`history-limits`、`history-stale`、`loopback-retry`、`normal` の 6 ケースで変動した。親 Run の並列区間の重複分も初回の 1.342 ms から再採取の 0.932 ms に変わった。
 
 | ケース | dispatch | 完了／失敗／終端なし | 終端時間 | 往復の理由 |
 | --- | ---: | --- | --- | --- |
@@ -74,7 +79,7 @@ $more = 'FileOperationsOptimizationTest,FileBatchArgumentRepairTest,ToolLoopSupp
 ./mvnw.cmd -o -Pfull "-Dtest=$more" surefire:test
 ```
 
-対象 117 試験と追加の 45 試験が成功した。採取した 14 JSONL からの集計は、同じ入力で 2 回実行し出力 SHA-256 が一致した。固定した元データを使い、終了時刻の逆転、終端欠落、重複開始、旧 `duration` 優先と負値、親未解決の対照も個別に検算した。再採取時は合成 ID と時刻が変わる。
+対象 117 試験と追加の 45 試験が成功した。各採取回の 14 JSONL は、それぞれ同じ入力で 2 回集計し、回ごとに出力 SHA-256 が一致した。固定した元データを使い、終了時刻の逆転、終端欠落、重複開始、旧 `duration` 優先と負値、親未解決の対照も個別に検算した。再採取時は合成 ID と時刻が変わる。
 
 | 受け入れ条件 | 確認 |
 | --- | --- |
