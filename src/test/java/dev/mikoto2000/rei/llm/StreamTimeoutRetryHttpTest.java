@@ -78,19 +78,18 @@ class StreamTimeoutRetryHttpTest {
                   builder.interceptor(new ChatStreamTimeoutInterceptor(Duration.ofMillis(200))))
               .build();
       var budget = new OutputLimitRunBudget(2, 5);
+      var capture = new InferenceInvestigationCapture();
+      var factory = new AgentEventFactory(Clock.systemUTC());
+      capture.store().beginRun("run", "project", "session");
       var context =
           new RunExecutionContext(
-              "run",
-              budget,
-              new ProgressEvaluator(root),
-              new AgentEventFactory(Clock.systemUTC()),
-              event -> {});
+              "run", budget, new ProgressEvaluator(root), factory, capture::accept);
       context.setRunContext(new AgentRunContext("run", "session", root, "project"));
       context.consumeNextLlmCall();
       var promptOptions =
           options.mutate().toolContext(Map.of(RunExecutionContext.KEY, context)).build();
       var chunks =
-          new StagnationChatModel(model, null, 2)
+          new StagnationChatModel(capture.wrap(model, factory, capture::accept), null, 2)
               .stream(new Prompt("work", promptOptions))
                   .collectList()
                   .block(Duration.ofSeconds(20));
@@ -98,6 +97,12 @@ class StreamTimeoutRetryHttpTest {
       assertThat(chunks).anyMatch(chunk -> ToolLoopSupport.streamRetryAttempt(chunk) == 1);
       assertThat(chunks.getLast().getResult().getOutput().getText()).isEqualTo("success");
       assertThat(budget.snapshot().llmCalls()).isEqualTo(2);
+      assertThat(capture.starts("run")).isEqualTo(2);
+      capture.store().finishRun("run", dev.mikoto2000.rei.timing.TimingRecorder.Status.SUCCESS);
+      capture.save(
+          "loopback-retry",
+          capture.store().snapshot("project", "session", "run").orElseThrow(),
+          Map.of("httpPosts", calls.get(), "budgetCalls", budget.snapshot().llmCalls()));
     } finally {
       server.stop(0);
       executor.close();
