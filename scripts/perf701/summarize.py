@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 import csv
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -11,6 +12,10 @@ import re
 
 SESSION_ID = re.compile(r"timer-(?:managed-)?[0-9a-f-]{36}")
 RUN_ID = re.compile(r"[0-9a-f-]{36}")
+PROBE_STAGE = re.compile(
+    r"(?:C|S|other)\.(?:jdbc|transaction)\..+|dev\.mikoto2000\.rei\..+|"
+    r"(?:root|S\.writer)\.(?:wait|held)|witness\.(?:schedule|other)\.read"
+)
 
 
 def rows(path):
@@ -84,12 +89,17 @@ def ingest(sample_dir, cell):
         raise ValueError(f"History fixture mismatch: {sample_dir}")
     if history != "none":
         validate_seed(sample_dir, history, number)
-    probe = dict(line.split("=", 1) for line in
-                 (sample_dir / "probe-counts.txt").read_text(encoding="utf-8").splitlines())
-    if int(probe["dropped"]) or (cell["detail"] and int(probe["events"]) <= 0):
-        raise ValueError(f"Probe drops or missing detail: {sample_dir}")
+    probe_lines = (sample_dir / "probe-counts.txt").read_text(encoding="utf-8").splitlines()
+    probe = dict(line.split("=", 1) for line in probe_lines)
+    if len(probe_lines) != 2 or probe.keys() != {"events", "dropped"}:
+        raise ValueError(f"Invalid probe counters: {sample_dir}")
+    reported_probes = int(probe["events"])
+    if (int(probe["dropped"]) or reported_probes < 0
+            or cell["detail"] != (reported_probes > 0)):
+        raise ValueError(f"Probe drops or detail does not match the fixture: {sample_dir}")
     events = defaultdict(lambda: defaultdict(list))
     seen = set()
+    recorded_probes = 0
     for event in rows(sample_dir / "events.csv"):
         start, end = int(event["start_ns"]), int(event["end_ns"])
         value = (start, end, event["outcome"])
@@ -97,11 +107,18 @@ def ingest(sample_dir, cell):
         if start > end or key in seen:
             raise ValueError(f"Reversed or duplicate event: {sample_dir}")
         seen.add(key)
+        # The Java counter counts probe() records. Fixture timing spans share the CSV.
+        if PROBE_STAGE.fullmatch(event["stage"]):
+            recorded_probes += 1
         if ".jdbc." in event["stage"]:
             # Aggregate each JDBC operation type and keep per-fingerprint groups.
             family = event["stage"].rsplit(".", 1)[0]
             events[event["sample"]][family].append(value)
         events[event["sample"]][event["stage"]].append(value)
+    if recorded_probes != reported_probes:
+        raise ValueError(
+            f"Probe event count mismatch: {sample_dir} "
+            f"(CSV {recorded_probes}, counter {reported_probes})")
 
     scenario = cell["scenario"]
     if scenario == "checkpoints":
@@ -194,7 +211,7 @@ def ingest(sample_dir, cell):
         packed["first"] = packed["generation-1"]
         packed["last"] = packed[f"generation-{expected}"]
         packed["inspection"] = summarize_spans(events["inspection"])
-    return packed, list(rows(sample_dir / "inventory.csv"))
+    return packed, list(rows(sample_dir / "inventory.csv")), runs
 
 
 def summarize_spans(spans):
@@ -224,8 +241,16 @@ def accumulate(root):
     cells = {}
     validation = defaultdict(list)
     contracts = []
+    seen_rounds = set()
+    seen_runs = set()
+    empty_evidence = set()
     for ordinal, sample in enumerate(manifest["samples"], 1):
         folder = root / f"sample-{ordinal:03}"
+        key = json.dumps(sample["cell"], sort_keys=True)
+        trial = (key, sample["round"])
+        if trial in seen_rounds:
+            raise ValueError(f"Duplicate round for the same cell: {folder}")
+        seen_rounds.add(trial)
         execution = json.loads((folder / "result.json").read_text(encoding="utf-8"))
         if (execution.get("returncode") != 0 or execution.get("stopped") is not None
                 or any(execution.get(key) != sample[key] for key in ("cell", "warmup", "round"))):
@@ -234,10 +259,19 @@ def accumulate(root):
             contracts.append(dict(case=sample["cell"]["scenario"], round=sample["round"],
                                   outcome="passed"))
             continue
-        observations, inventory = ingest(folder, sample["cell"])
+        observations, inventory, runs = ingest(folder, sample["cell"])
+        if seen_runs.intersection(runs):
+            raise ValueError(f"Duplicate run identity across trials: {folder}")
+        seen_runs.update(runs)
+        if not runs:
+            # Empty ticks have no run ID. Detect identical evidence even if the round was changed.
+            with (folder / "events.csv").open("rb") as stream:
+                identity = key, hashlib.file_digest(stream, "sha256").hexdigest()
+            if identity in empty_evidence:
+                raise ValueError(f"Duplicate empty trial evidence: {folder}")
+            empty_evidence.add(identity)
         if sample["warmup"]:
             continue
-        key = json.dumps(sample["cell"], sort_keys=True)
         cells[key] = sample["cell"]
         for position, stages in observations.items():
             for stage, value in stages.items():

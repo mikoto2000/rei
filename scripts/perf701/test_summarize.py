@@ -1,9 +1,56 @@
+import json
+import shutil
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from run import checkpointed_rows
-from summarize import ordered_stages, stats, union_ns, validate_seed
+from run import case, checkpointed_rows
+from summarize import accumulate, ordered_stages, stats, union_ns, validate_seed
+
+
+def write_trial(root, cell, probe_spans="", probe_count=0):
+    entry = dict(cell=cell, warmup=False, round=1)
+    (root / "manifest.json").write_text(
+        json.dumps(dict(commit="fixture", tree="fixture", profile="matrix", samples=[entry])),
+        encoding="utf-8")
+    sample = root / "sample-001"
+    sample.mkdir()
+    (sample / "result.json").write_text(json.dumps(dict(entry, returncode=0, stopped=None)),
+                                        encoding="utf-8")
+    lines = [f"{'fake_delay_ms' if key == 'delay_ms' else key}={str(value).lower()}"
+             for key, value in cell.items()]
+    (sample / "fixture.properties").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (sample / "probe-counts.txt").write_text(f"events={probe_count}\ndropped=0\n", encoding="utf-8")
+    (sample / "inventory.csv").write_text(
+        "point,kind,files,logical_bytes,unique_logical_bytes,rows\n", encoding="utf-8")
+    if cell["scenario"] == "empty":
+        records = "empty,empty,0,0,0,0,EMPTY,,\n"
+        spans = "empty,claim,1,2,returned\n"
+    else:
+        records = ("firing-1,subject,1,2,1000,1,COMPLETED,"
+                   "timer-managed-00000000-0000-0000-0000-000000000001,"
+                   "00000000-0000-0000-0000-000000000002\n")
+        spans = ("firing-1,claim,1,2,returned\n"
+                 "firing-1,executor.queue,2,3,returned\n"
+                 "firing-1,worker,3,8,returned\n")
+    (sample / "samples.csv").write_text(
+        "sample,role,generation,configured,virtual_due_ms,tick_late_ns,outcome,timer,run\n" + records,
+        encoding="utf-8")
+    (sample / "events.csv").write_text(
+        "sample,stage,start_ns,end_ns,outcome\n" + spans + probe_spans, encoding="utf-8")
+    return sample
+
+
+def copy_trial(root, original, round_number):
+    copied = root / "sample-002"
+    shutil.copytree(original, copied)
+    manifest_path = root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["samples"].append(dict(manifest["samples"][0], round=round_number))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    result_path = copied / "result.json"
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    result_path.write_text(json.dumps(dict(result, round=round_number)), encoding="utf-8")
 
 
 class SummaryTest(unittest.TestCase):
@@ -42,6 +89,51 @@ class SummaryTest(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(checkpointed_rows(root), 1)
+
+    def test_probe_count_excludes_fixture_spans_and_detects_a_missing_probe(self):
+        with TemporaryDirectory(dir=Path.cwd()) as temporary:
+            root = Path(temporary)
+            sample = write_trial(root, case("local", detail=True),
+                                 "firing-1,C.jdbc.executeUpdate.012abc,4,5,returned\n"
+                                 "firing-1,root.wait,5,6,returned\n", probe_count=2)
+            summary = accumulate(root)["cases"][0]
+            self.assertEqual(summary["measures"]["first.worker.sum_ns"]["n"], 1)
+            events = sample / "events.csv"
+            lines = events.read_text(encoding="utf-8").splitlines(keepends=True)
+            events.write_text("".join(lines[:-1]), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Probe event count mismatch"):
+                accumulate(root)
+
+    def test_duplicate_cell_round_is_rejected(self):
+        with TemporaryDirectory(dir=Path.cwd()) as temporary:
+            root = Path(temporary)
+            sample = write_trial(root, case("local"))
+            copy_trial(root, sample, round_number=1)
+            with self.assertRaisesRegex(ValueError, "Duplicate round"):
+                accumulate(root)
+
+    def test_duplicate_run_or_empty_evidence_is_rejected_after_relabeling(self):
+        for scenario, error in (("repeat", "Duplicate run identity"),
+                                ("empty", "Duplicate empty trial evidence")):
+            with self.subTest(scenario=scenario), TemporaryDirectory(dir=Path.cwd()) as temporary:
+                root = Path(temporary)
+                sample = write_trial(root, case("local", scenario))
+                copy_trial(root, sample, round_number=2)
+                with self.assertRaisesRegex(ValueError, error):
+                    accumulate(root)
+
+    def test_distinct_runs_in_different_rounds_are_counted(self):
+        with TemporaryDirectory(dir=Path.cwd()) as temporary:
+            root = Path(temporary)
+            sample = write_trial(root, case("local"))
+            copy_trial(root, sample, round_number=2)
+            records = root / "sample-002" / "samples.csv"
+            records.write_text(records.read_text(encoding="utf-8").replace(
+                "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003"),
+                encoding="utf-8")
+            summary = accumulate(root)["cases"][0]
+            self.assertEqual(summary["independent_trials"], 2)
+            self.assertEqual(summary["measures"]["first.worker.sum_ns"]["n"], 2)
 
 
 if __name__ == "__main__":
