@@ -945,6 +945,8 @@ public class ContextAssembler {
       after = before;
       through = prefix.getLast().sequence();
       var messages = prefix.stream().map(Entry::message).toList();
+      long gainLimit = (long) (before * (1 - settings.minimumCompressionGain()));
+      boolean boundedRebuild = false;
       ContextSelectionSnapshot previousSelection = null;
       List<ContextBlock> selectedBlocks = null;
       var selections =
@@ -970,6 +972,13 @@ public class ContextAssembler {
         active.run();
         selections.requireSourceRange(segment.key, through);
         previousSelection = selections.snapshot(segment.key);
+        boundedRebuild =
+            previousSelection.throughSequence() < previousSelection.legacyThrough()
+                && through <= sourceLimit;
+        int projectionLimit =
+            boundedRebuild
+                ? settings.summaryTokens()
+                : (int) Math.min(settings.summaryTokens(), gainLimit);
         active.run();
         selectedBlocks =
             originalSelector.select(
@@ -978,7 +987,7 @@ public class ContextAssembler {
                     .map(e -> new CandidateBuilder.Positioned(e.sequence(), e.source()))
                     .toList(),
                 max,
-                settings.summaryTokens(),
+                projectionLimit,
                 deadline::remaining,
                 raw,
                 budget,
@@ -1019,15 +1028,9 @@ public class ContextAssembler {
             ContextCompressionException.Reason.SUMMARY_TOO_LONG,
             outputTokens,
             settings.summaryTokens());
-      boolean boundedRebuild =
-          previousSelection != null
-              && previousSelection.throughSequence() < previousSelection.legacyThrough()
-              && through <= sourceLimit;
-      if (!boundedRebuild && after > before * (1 - settings.minimumCompressionGain()))
+      if (!boundedRebuild && after > gainLimit)
         throw new ContextCompressionException(
-            ContextCompressionException.Reason.INSUFFICIENT_GAIN,
-            after,
-            (long) (before * (1 - settings.minimumCompressionGain())));
+            ContextCompressionException.Reason.INSUFFICIENT_GAIN, after, gainLimit);
       var summary = new ConversationSummary(text, through, Instant.now());
       // Cancellation and commit share the run monitor, preventing a late write after cancel().
       var execution = execution(raw);
