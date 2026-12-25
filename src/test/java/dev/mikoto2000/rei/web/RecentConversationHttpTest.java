@@ -26,7 +26,9 @@ import dev.mikoto2000.rei.core.service.ModelHolderService;
 import dev.mikoto2000.rei.core.stagnation.StagnationChatModel;
 import dev.mikoto2000.rei.event.AgentEventBus;
 import dev.mikoto2000.rei.event.AgentEventFactory;
+import dev.mikoto2000.rei.llm.InferenceInvestigationCapture;
 import dev.mikoto2000.rei.llm.RunAwareToolCallingAdvisor;
+import dev.mikoto2000.rei.timing.TimingExecution;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -117,6 +119,11 @@ class RecentConversationHttpTest {
     }
 
     @Bean
+    InferenceInvestigationCapture inferenceCapture() {
+      return new InferenceInvestigationCapture();
+    }
+
+    @Bean
     @Primary
     ConversationInputRouter recentRouter(
         ExecutorService workers,
@@ -126,6 +133,7 @@ class RecentConversationHttpTest {
         ConversationLogStore logs,
         CommandCancellationService cancellation,
         Fixture fixture,
+        InferenceInvestigationCapture capture,
         ContextCompressionProperties settings,
         dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore payloads,
         @Value("${rei.data-dir}") String root) {
@@ -149,8 +157,16 @@ class RecentConversationHttpTest {
       var history =
           new RecentConversationHistory(() -> payloads, ESTIMATOR, config.readingStateStore(root));
       var advisor = config.contextHistoryAdvisor(turns, memory, summaries, logs, history, settings);
+      var observed =
+          capture.wrap(
+              fixture,
+              events,
+              event -> {
+                capture.accept(event);
+                bus.publish(event);
+              });
       var client =
-          ChatClient.builder(new StagnationChatModel(fixture, assembler))
+          ChatClient.builder(new StagnationChatModel(observed, assembler))
               .defaultSystem("Current policy")
               .defaultTools(fixture)
               .defaultAdvisors(new RunAwareToolCallingAdvisor())
@@ -164,6 +180,8 @@ class RecentConversationHttpTest {
       ReflectionTestUtils.invokeMethod(execution, "setConversationTurnStore", turns);
       ReflectionTestUtils.invokeMethod(execution, "setConversationLogStore", logs);
       ReflectionTestUtils.invokeMethod(execution, "setChatMemory", memory);
+      ReflectionTestUtils.invokeMethod(
+          execution, "setTiming", new TimingExecution(capture.store()));
       return new ConversationInputRouter(workers, execution::execute);
     }
   }
@@ -406,7 +424,8 @@ class RecentConversationHttpTest {
         var client = HttpClient.newHttpClient()) {
       var fixture = server.getBean(Fixture.class);
       String standalone =
-          events(server, client, submit(server, client, projectId, sessionId, "self-contained"));
+          observedTurn(
+              server, client, projectId, sessionId, "self-contained", "history-local-batch", 2);
       assertThat(standalone)
           .contains("standalone answer")
           .doesNotContain("context.compression", SEARCH, READ, "searchConversationHistory");
@@ -414,22 +433,25 @@ class RecentConversationHttpTest {
       assertThat(fixture.inputs).hasSize(2);
       assertThat(fixture.inputs.getFirst().getContents()).contains("recent-original-104");
       var recovered =
-          events(
+          observedTurn(
               server,
               client,
-              submit(server, client, projectId, sessionId, "find the earlier decision"));
+              projectId,
+              sessionId,
+              "find the earlier decision",
+              "history-source",
+              3);
       assertThat(recovered)
           .contains("Decision and follow-up verified at turn:", SEARCH, READ)
           .doesNotContain(KEYWORD, FIXTURE_SECRET, DECISION, CONDITION, "context.compression");
       assertThat(fixture.inputs).hasSize(5);
       var stale =
-          events(
-              server,
-              client,
-              submit(server, client, projectId, sessionId, "check stale reference"));
+          observedTurn(
+              server, client, projectId, sessionId, "check stale reference", "history-stale", 2);
       assertThat(stale).contains("Could not verify earlier evidence");
       var intervention =
-          events(server, client, submit(server, client, projectId, sessionId, "find intervention"));
+          observedTurn(
+              server, client, projectId, sessionId, "find intervention", "history-excerpt", 2);
       assertThat(intervention)
           .contains("Intervention verified")
           .doesNotContain(INTERVENTION + "\"");
@@ -442,8 +464,8 @@ class RecentConversationHttpTest {
           .contains("Saved observation verified")
           .doesNotContain("saved-tool-marker");
       var limits =
-          events(
-              server, client, submit(server, client, projectId, sessionId, "check search limits"));
+          observedTurn(
+              server, client, projectId, sessionId, "check search limits", "history-limits", 4);
       assertThat(limits).contains("Search budget exhausted").doesNotContain("no-match-fixture");
       server
           .getBean(dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore.class)
@@ -460,6 +482,9 @@ class RecentConversationHttpTest {
       assertThat(unavailable)
           .contains("Saved observation unavailable")
           .doesNotContain("saved-tool-marker");
+      assertThat(observedTurn(server, client, projectId, sessionId, "hello", "normal", 1))
+          .contains("initial answer")
+          .doesNotContain("context.compression", SEARCH, READ);
     }
   }
 
@@ -585,6 +610,31 @@ class RecentConversationHttpTest {
     return parse(response.body());
   }
 
+  private static String observedTurn(
+      org.springframework.context.ConfigurableApplicationContext server,
+      HttpClient client,
+      String projectId,
+      String sessionId,
+      String message,
+      String label,
+      int expected)
+      throws Exception {
+    var fixture = server.getBean(Fixture.class);
+    int before = fixture.inputs.size();
+    var accepted = submit(server, client, projectId, sessionId, message);
+    var response = events(server, client, accepted);
+    String runId = accepted.path("runId").asText();
+    var capture = server.getBean(InferenceInvestigationCapture.class);
+    int calls = fixture.inputs.size() - before;
+    assertThat(calls).isEqualTo(expected);
+    assertThat(capture.starts(runId)).isEqualTo(expected);
+    capture.save(
+        label,
+        capture.store().snapshot(projectId, sessionId, runId).orElseThrow(),
+        Map.of("fakeCalls", calls));
+    return response;
+  }
+
   private static String events(
       org.springframework.context.ConfigurableApplicationContext server,
       HttpClient client,
@@ -596,7 +646,8 @@ class RecentConversationHttpTest {
     assertThat(response.body()).contains("agent.run.completed");
     // The completion event can arrive before RunService releases the session admission.
     var outcome = server.getBean(RunService.class).terminalOutcome(runId);
-    assertThat(outcome.toCompletableFuture().get(20, TimeUnit.SECONDS)).isEqualTo(RunStatus.COMPLETED);
+    assertThat(outcome.toCompletableFuture().get(20, TimeUnit.SECONDS))
+        .isEqualTo(RunStatus.COMPLETED);
     return response.body();
   }
 
