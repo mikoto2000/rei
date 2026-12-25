@@ -36,14 +36,24 @@ final class DagFixture implements AutoCloseable {
   final RunExecutionContext run;
   final StorageDatabase db;
   private final Path proof;
+  private final boolean ownsBoot;
   private final PersistentCheckpointRepository checkpoints;
 
   DagFixture(Path root, StorageDatabase db, RunExecutionContext run) throws Exception {
+    this(root, db, run, new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("c.db")), null);
+  }
+
+  DagFixture(
+      Path root,
+      StorageDatabase db,
+      RunExecutionContext run,
+      DriverManagerDataSource data,
+      ParentBoot shared)
+      throws Exception {
     this.db = db;
     this.run = run;
     var owner = run.runContext();
     var clock = Clock.systemUTC();
-    var data = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("c.db"));
     c = JdbcClient.create(data);
     checkpoints = new PersistentCheckpointRepository(data, new CheckpointProperties());
     checkpoints.save(
@@ -65,8 +75,9 @@ final class DagFixture implements AutoCloseable {
     props.setDurableEnabled(true);
     workers = new ParallelSubAgentDelegator(null, null, new CommandCancellationService(clock));
     graphs = new SubAgentDagService(props, memory, null, null, workers, clock);
-    proof = Files.createDirectory(root.resolve("owner-proof"));
-    boot = new ParentBoot(db, checkpoints.parentOrigin(), proof);
+    ownsBoot = shared == null;
+    proof = ownsBoot ? Files.createDirectory(root.resolve("owner-proof")) : null;
+    boot = ownsBoot ? new ParentBoot(db, checkpoints.parentOrigin(), proof) : shared;
   }
 
   void changeOwner() throws java.io.IOException {
@@ -96,7 +107,7 @@ final class DagFixture implements AutoCloseable {
 
   public void close() throws java.io.IOException {
     workers.close();
-    boot.close();
+    if (ownsBoot) boot.close();
   }
 
   static LocalAgentBackend local(Path dir, SubAgentToolPolicy tools, Clock clock) {
