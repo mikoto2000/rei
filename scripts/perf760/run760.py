@@ -1,197 +1,666 @@
-"""Synthetic before/after measurement for #760 on Windows and WSL2."""
-from pathlib import Path
+"""Windows and WSL2 synthetic evidence collection for #767."""
+import argparse
 import csv
+import hashlib
 import json
 import os
+from pathlib import Path
+import platform
+import re
+import shlex
 import shutil
+import statistics
 import subprocess
-import sys
+import uuid
 import zipfile
+from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = ROOT / 'target'
-WORK = TARGET / 'perf760'
-OUT = ROOT / 'docs/agent-delegation-phase1/implementation-progress/issue-760'
-DISTRO = 'Ubuntu-24.04'
-WSL_DIR = '/tmp/rei760'
+OUT = ROOT / "docs/agent-delegation-phase1/implementation-progress/issue-767"
+TARGET = ROOT / "target" / "perf767"
+HARNESS = Path(__file__).with_name("Retention760.java")
+MAIN = "dev.mikoto2000.rei.delegationplan.Retention760"
+OPTIONS = ["-Xms512m", "-Xmx512m", "-XX:+UseG1GC"]
+REPEATS = 3
+SYSTEMS = ("windows", "wsl2")
+SETTINGS = {"samples": 2000, "cycles": 100, "overload": 6400, "threads": 4, "perThread": 1000}
+
+def integers(*values):
+    return all(type(value) is int and value >= 0 for value in values)
 
 
-def java_home():
-    configured = os.environ.get('JAVA_HOME')
-    if configured and (Path(configured) / 'bin' / 'java.exe').exists():
-        return Path(configured)
-    found = shutil.which('java')
-    if found:
-        return Path(found).resolve().parent.parent
-    raise SystemExit('java not found')
+def subset(observed, expected):
+    return all(type(observed.get(k)) is type(v) and observed[k] == v for k, v in expected.items())
 
 
-def dependencies():
-    text = (TARGET / 'cp760.txt').read_text('utf-8-sig').strip()
-    return [part for part in text.split(';') if part]
-
-
-def windows_classpath():
-    parts = [str(WORK / 'classes'), str(TARGET / 'classes')] + dependencies()
-    return os.pathsep.join(parts)
-
-
-def posix(path):
-    text = Path(path).as_posix()
-    if len(text) > 1 and text[1] == ':':
-        text = '/mnt/' + text[0].lower() + text[2:]
-    return text
-
-
-def compile_harness():
-    classes = WORK / 'classes'
-    classes.mkdir(parents=True, exist_ok=True)
-    classpath = str(TARGET / 'classes') + ';' + ';'.join(dependencies())
-    subprocess.run(
-        [str(java_home() / 'bin' / 'javac.exe'), '-proc:none', '-encoding', 'UTF-8',
-         '-cp', classpath, '-d', str(classes),
-         str(ROOT / 'scripts/perf760/Retention760.java')], check=True)
-    return classes
-
-
-def run_windows(samples, cycles, overload, threads, per_thread):
-    OUT.mkdir(parents=True, exist_ok=True)
-    target = OUT / 'Windows.json'
-    subprocess.run(
-        [str(java_home() / 'bin' / 'java.exe'), '-cp', windows_classpath(),
-         'dev.mikoto2000.rei.delegationplan.Retention760', str(target), str(WORK / 'disk'),
-         str(samples), str(cycles), str(overload), str(threads), str(per_thread)], check=True)
-    return target
-
-
-def run_wsl(classes, samples, cycles, overload, threads, per_thread):
-    stage = WORK / 'wsl-stage'
-    if stage.exists():
-        shutil.rmtree(stage)
-    shutil.copytree(TARGET / 'classes', stage / 'classes')
-    shutil.copytree(classes, stage / 'classes', dirs_exist_ok=True)
-    archive = WORK / 'wsl760.zip'
-    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
-        for file in sorted(stage.rglob('*')):
-            if file.is_file():
-                bundle.write(file, file.relative_to(stage))
-    classpath = ':'.join([WSL_DIR + '/classes'] + [posix(part) for part in dependencies()])
-    target = OUT / 'Linux.json'
-    OUT.mkdir(parents=True, exist_ok=True)
-    script = (
-        'set -euo pipefail\n'
-        f'rm -rf {WSL_DIR}\nmkdir -p {WSL_DIR}\n'
-        f'python3 -c "import zipfile;zipfile.ZipFile(\'{posix(archive)}\').extractall(\'{WSL_DIR}\')"\n'
-        f'java -version 2>&1 | head -1\n'
-        f'printf "%s\\n" "-cp" "{classpath}" "dev.mikoto2000.rei.delegationplan.Retention760" '
-        f'"{posix(target)}" "{WSL_DIR}/disk" "{samples}" "{cycles}" "{overload}" {threads} {per_thread} '
-        f'> {WSL_DIR}/args.txt\n'
-        f'java @{WSL_DIR}/args.txt\n'
+def valid_stats(value, minimum, initial=None):
+    samples = value["samples"]
+    p50, p95, p99 = (value[key] for key in ("p50", "p95", "p99"))
+    return (
+        value["unit"] == "ns" and integers(samples, p50, p95, p99)
+        and samples >= minimum and p50 <= p95 <= p99
+        and (initial is None or subset(value, {"initial": initial, "verified": samples}))
     )
-    script_path = WORK / 'wsl760.sh'
-    script_path.write_text(script, encoding='utf-8', newline='\n')
-    subprocess.run(['wsl.exe', '-d', DISTRO, '--', 'bash', posix(script_path)], check=True)
-    return target
 
 
-def ms(nanos):
-    return round(nanos / 1_000_000, 3)
+def valid_heap(points, sizes):
+    if len(points) != len(sizes):
+        return False
+    base = points[0]["usedBytes"]
+    return all(
+        subset(point, dict(target=n, registrations=n, beforeGc=n, afterGc=n))
+        and integers(point["usedBytes"]) and type(point["deltaBytes"]) is int
+        and point["deltaBytes"] == point["usedBytes"] - base
+        for n, point in zip(sizes, points)
+    )
+
+
+def valid_manifest(doc):
+    lengths = []
+    for key, value in doc["entries"].items():
+        if not key or any(part in ("", ".", "..") for part in key.split("/")):
+            return False
+        if value["kind"] == "file":
+            if not integers(value["bytes"]) or not re.fullmatch("[0-9a-f]{64}", value["sha256"]):
+                return False
+            lengths.append(value["bytes"])
+        elif value["kind"] != "directory":
+            return False
+    return subset(doc, dict(files=len(lengths), bytes=sum(lengths)))
+
+
+def valid_jvm(value):
+    return re.fullmatch("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", value) is not None
+
+
+def fresh_jvm(value):
+    return valid_jvm(value["jvm"]) and subset(
+        value, {"state": "NOT_RETAINED", "noCandidate": True, "retained": 0}
+    )
+
+
+def restarted(value, mode):
+    return (
+        subset(value, dict(oldRetained=64, termination=mode, newExit=0))
+        and valid_jvm(value["oldJvm"]) and fresh_jvm(value["inNewJvm"])
+        and value["oldJvm"] != value["inNewJvm"]["jvm"]
+        and type(value["oldExit"]) is int and (value["oldExit"] == 0) == (mode == "NORMAL")
+    )
+
+
+def residue(value, forced):
+    before_exit = value["beforeExit"]
+    after_exit = value["beforeNewJvm"]
+    before, child, after = after_exit, value["inNewJvm"]["disk"], value["afterNewJvm"]
+    return (
+        all(valid_manifest(item) for item in (before_exit, before, child, after))
+        and set(before_exit["entries"]) == {"owned", "owned/synthetic.txt"}
+        and before_exit["files"] == 1 and before_exit["bytes"] > 0
+        and before == child == after
+        and (after == before_exit if forced else after["entries"] == {})
+    )
+
+
+def expiry_valid(cases):
+    if [case["deadline"] for case in cases] != [9, 10, 11]:
+        return False
+    for case in cases:
+        deadline = case["deadline"]
+        due = 10 if deadline <= 10 else 20
+        expected = [
+            dict(due=tick, actual=tick, before=1, remaining=int(tick < deadline),
+                 pending=int(tick < deadline))
+            for tick in range(10, due + 1, 10)
+        ]
+        if case["maxPending"] != 1 or case["runs"] != expected or not 0 <= due - deadline <= 10:
+            return False
+    return True
 
 
 def check(doc):
-    capacity = doc['capacity']
-    timing = doc['timing']
-    concurrency = doc['concurrency']
-    restart = doc['restart']
-    failure = doc['failure']
-    limit = doc['environment']['limit']
-    checks = {}
-    checks['bounded'] = (capacity['productMaxRetained'] <= limit
-                         and capacity['productOverloadMaxRetained'] <= limit
-                         and capacity['productOverloadAccepted'] == limit)
-    checks['collected'] = (capacity['productRetainedAfterExpiry'] == 0
-                           and capacity['productOverloadAfterExpiry'] == 0
-                           and capacity['productLeftover'] == 0
-                           and capacity['productPendingTimersAfterDrain'] == 0)
-    for op in ('Admit', 'State', 'Continue'):
-        for tier in ('Normal', 'NearLimit'):
-            name = f'product{op}{tier}'
-            control = 'control' + name[len('product'):]
-            checks['p95_' + name] = (timing[name]['p95'] <= timing[control]['p95'] + 1_000_000)
-    checks['p95_concurrency'] = (concurrency['admit']['p95'] <= 10_000_000
-                                 and concurrency['state']['p95'] <= 10_000_000)
-    checks['p95_release'] = timing['productRelease']['p95'] <= 10_000_000
-    checks['no_deadlock'] = not concurrency['deadlock'] and not concurrency['errors']
-    checks['disk_zero'] = doc['diskDelta'] == 0
-    checks['restart_empty'] = (restart['newBootState'] == 'NOT_RETAINED'
-                               and restart['newBootCandidate'] is True
-                               and restart['newBootSize'] == 0)
-    checks['failure_retained'] = (failure['retryScheduledAfterFailure'] == 1
-                                  and failure['retainedAfterFailedReap'] == 'CANDIDATE'
-                                  and failure['retainedAfterRecovery'] == 0)
-    return checks
+    """Each row records its own evidence and fails closed if it is absent or malformed."""
+    rows = {}
+
+    def criterion(name, path, expected, evaluate):
+        evidence = "#/" + "/".join(path)
+        value = doc
+        try:
+            for key in path:
+                value = value[key]
+        except (TypeError, KeyError):
+            rows[name] = dict(status="NOT_RUN", expected=expected, observed=None,
+                              evidence=evidence, reason="Required evidence is missing")
+            return
+        try:
+            valid = evaluate(value)
+        except (TypeError, KeyError, ValueError, IndexError, AttributeError):
+            valid = False
+        rows[name] = dict(status="PASS" if valid else "FAIL", expected=expected,
+                          observed=value, evidence=evidence,
+                          reason="Expected evidence present" if valid else "Criterion not met")
+
+    def same(name, path, expected):
+        criterion(name, path, expected, lambda value: subset(value, expected))
+
+    same("harness.selfCheck", ("selfCheck",), dict(
+        validFill=True, duplicateRejected=True, wrongCountRejected=True,
+        changedBytesDetected=True, threadFailureRecorded=True,
+    ))
+    same("capacity.limit", ("environment",), {"limit": 64})
+    same("capacity.bounded", ("capacity",), dict(
+        checkpoints=[0, 8, 63, 64], phases=["CANDIDATE", "PREPARING", "BOUND"],
+        overflowRefused=True, reusedSlot=True, afterExpiry=0,
+    ))
+    same("capacity.borrow", ("capacity",), dict(
+        unchangedAfterRelease=True, unchangedAfterExpiry=True, duplicateIssued=False,
+        expiredCanIssue=False,
+    ))
+    criterion("capacity.cycles", ("capacity", "cycles"),
+              "100 or more complete cycles, each at 64 with 65 rejections and no residue",
+              lambda cycles: len(cycles) >= 100 and all(subset(cycle, dict(
+                  accepted=64, rejected=65, max=64, remaining=0, pending=0)) for cycle in cycles))
+
+    def overload_valid(value):
+        offers = value["offers"]
+        return integers(offers) and offers >= 6400 and subset(value, dict(
+            accepted=64, rejected=offers - 64, max=64, retained=64, after=0, pending=0,
+            controlAccepted=offers, controlRetained=offers,
+        ))
+
+    criterion("capacity.overload", ("capacity", "overload"),
+              "At least 6400 offers, product accepts 64 and reaps all, control keeps all",
+              overload_valid)
+    criterion("memory.product", ("memory", "product"),
+              "Verified 0, 8 and 64 held across GC, zero after scheduled reap, bytes informational",
+              lambda value: valid_heap(value["points"], [0, 8, 64])
+              and subset(value["collected"], dict(target=0, registrations=0, beforeGc=0, afterGc=0))
+              and integers(value["collected"]["usedBytes"])
+              and type(value["collected"]["deltaBytes"]) is int
+              and value["collected"]["deltaBytes"]
+              == value["collected"]["usedBytes"] - value["points"][0]["usedBytes"])
+    criterion("memory.control", ("memory", "control"),
+              "Same fixture at 0, 8 and 64 across GC, 1000 trend, bytes informational",
+              lambda value: valid_heap(value["points"], [0, 8, 64, 1000]))
+
+    def pair(value, initial, release=False):
+        product, control = value["product"], value["control"]
+        return (valid_stats(product, 1000, initial) and valid_stats(control, 1000, initial)
+                and (product["p95"] <= 10_000_000 if release
+                     else product["p95"] - control["p95"] <= 1_000_000))
+
+    for operation, near in (("admit", 63), ("state", 64), ("continue", 64)):
+        for tier, initial in (("Normal", 8), ("NearLimit", near)):
+            name = operation + tier
+            criterion("timing." + name, ("timing", name),
+                      "Each side: at least 1000 verified samples; product p95 <= control + 1 ms",
+                      lambda value: pair(value, initial))
+    criterion("timing.release", ("timing", "release"),
+              "Each side: at least 1000 verified samples; product p95 <= 10 ms",
+              lambda value: pair(value, 64, release=True))
+    for held in (8, 64):
+        name = f"reap{held}"
+        criterion("timing." + name, ("timing", name),
+                  f"At least 1000 scheduled reap samples of {held} to zero, p95 <= 1 ms",
+                  lambda value: valid_stats(value, 1000, held) and value["p95"] <= 1_000_000
+                  and subset(value, {"remaining": 0}))
+        rows["timing." + name + ".control"] = dict(
+            status="NOT_APPLICABLE", expected=None, observed=None, evidence=None,
+            reason="Unbounded control has no reap operation")
+    criterion("expiry.logical", ("expiry",),
+              "Due ticks at 10 and 20s, before/equal/after cases, expiry to reap <= 10s",
+              expiry_valid)
+
+    cx = ("concurrency",)
+    same("concurrency.completion", cx, dict(
+        timedOut=False, reaperEnded=True, workersEnded=True,
+        deadlock=False, errors=[], liveThreads=[],
+    ))
+    same("concurrency.bounded", cx, dict(
+        maxRetained=64, maxPending=1, reusedSlot=True, remaining=0, pending=0,
+    ))
+
+    def completed_operations(value):
+        rounds = value["opsPerThread"]
+        return (
+            integers(rounds) and rounds >= 1000
+            and subset(value, dict(threads=4, collisionWinners=1, collisionLosers=3))
+            and len(value["workers"]) == 4
+            and all(
+                subset(worker, dict(rounds=rounds, admit=rounds, state=rounds, release=rounds,
+                                    accepted=rounds, refusedAtLimit=rounds))
+                for worker in value["workers"]
+            )
+        )
+
+    criterion("concurrency.operations", cx,
+              "4 workers complete each operation for all rounds; one continuation claim winner",
+              completed_operations)
+    for key in ("admit", "atLimit", "state", "release", "reap"):
+        criterion("concurrency." + key, cx + (key,),
+                  "A recorded sample for each operation and p95 <= 10 ms",
+                  lambda value: valid_stats(value, 1000 if key == "reap" else 4000)
+                  and value["samples"] == doc["concurrency"]["opsPerThread"] * (1 if key == "reap" else 4)
+                  and value["p95"] <= 10_000_000)
+
+    def disk_match(value, compare):
+        before, after = value["before"], value["after"]
+        return valid_manifest(before) and valid_manifest(after) and compare(before, after)
+
+    for name, key in (("count", "files"), ("bytes", "bytes"), ("content", "entries")):
+        criterion("disk." + name, ("disk",), f"Unchanged {key} in an isolated directory",
+                  lambda value: disk_match(value, lambda before, after: before[key] == after[key]))
+    criterion("disk.paths", ("disk",), "Unchanged path set",
+              lambda value: disk_match(value, lambda before, after:
+                                       before["entries"].keys() == after["entries"].keys()))
+    criterion("disk.emptyStart", ("disk",), "Initial isolated directory is empty",
+              lambda value: value["before"]["entries"] == {})
+
+    criterion("restart.sameJvm", ("restart", "sameJvm"),
+              "Old retains 64; fresh manager empty within same JVM identity",
+              lambda value: value["oldRetained"] == 64 and fresh_jvm(value["new"])
+              and value["oldJvm"] == value["new"]["jvm"])
+    for scenario, mode in (("normalExit", "NORMAL"), ("forcedExit", "FORCED")):
+        location = ("restart", scenario)
+        criterion("restart." + scenario, location,
+                  f"{mode} old exit at 64, distinct successful new JVM reports no retained candidate",
+                  lambda value: restarted(value, mode))
+        criterion("restart." + scenario + ".residue", location,
+                  f"{mode} shutdown, exact directory manifest preserved by the new JVM",
+                  lambda value: residue(value, mode == "FORCED"))
+
+    time_failure = dict(
+        afterFailedReap=1, retryPending=1, authorizedDuringFault=False,
+        keptDuringFault=False, afterRecovery=0, pendingAfterRecovery=0,
+    )
+    for source in ("clock", "ticker"):
+        same("failure." + source, ("failure", source), time_failure)
+    same("failure.reservation", ("failure", "reservation"), dict(
+        acceptedWithoutFirstTimer=False, remainingWithoutFirstTimer=0,
+        remainingWithoutReschedule=1, pendingWithoutReschedule=0,
+        acceptedDuringFailure=False, remainingAfterFailedOffer=1,
+        existingUnchanged=True, failedOfferVisible=False,
+        pendingAfterRestore=1, afterRecovery=0, pendingAfterRecovery=0,
+    ))
+    return rows
 
 
-def summarize():
+def matches_identity(observed, expected):
+    return observed.get("status") == "COMPLETE" and subset(observed, expected)
+
+
+
+def object_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def file_digest(path):
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def tree_digest(root):
+    return object_digest({
+        path.relative_to(root).as_posix(): file_digest(path)
+        for path in sorted(root.rglob("*")) if path.is_file()
+    })
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT, text=True, timeout=15).strip()
+
+
+def write_new(path, value):
+    with path.open("x", encoding="utf-8", newline="\n") as handle:
+        json.dump(value, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def measurement_env():
+    env = os.environ.copy()
+    for name in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "CLASSPATH"):
+        env.pop(name, None)
+    return env
+
+
+def java_bin():
+    configured = os.environ.get("JAVA_HOME")
+    if configured:
+        folder = Path(configured) / "bin"
+        if (folder / "javac.exe").is_file():
+            return folder
+    found = shutil.which("javac.exe")
+    if found:
+        return Path(found).resolve().parent
+    raise RuntimeError("Windows JDK 25 javac was not found")
+
+
+def argfile(path, args):
+    def quote(value):
+        return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    path.write_text("\n".join(map(quote, args)) + "\n", encoding="utf-8", newline="\n")
+
+
+def build(work, sha, tree):
+    """Use an isolated Maven output directory and fingerprint the actual JVM inputs."""
+    build_dir = work / "maven"
+    classpath = work / "dependencies.txt"
+    command = [str(ROOT / "mvnw.cmd"), "-o", "-B"]
+    if settings_file := os.environ.get("REI760_MAVEN_SETTINGS"):
+        command.extend(["-s", str(Path(settings_file).resolve())])
+    if repo := os.environ.get("REI760_MAVEN_REPOSITORY"):
+        command.append(f"-Dmaven.repo.local={Path(repo).resolve()}")
+    command.extend([f"-Drei.build.directory={build_dir}", f"-Dmdep.outputFile={classpath}",
+                    "compile", "dependency:build-classpath"])
+    env = measurement_env()
+    env.pop("MAVEN_ARGS", None)
+    with (work / "build.log").open("xb") as log:
+        subprocess.run(
+            command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
+            timeout=900, check=True,
+        )
+    stage = work / "bundle"
+    libs = stage / "lib"
+    libs.mkdir(parents=True)
+    classes = stage / "classes"
+    shutil.copytree(build_dir / "classes", classes)
+    dependencies = {}
+    for index, name in enumerate(classpath.read_text(encoding="utf-8-sig").strip().split(os.pathsep)):
+        path = Path(name)
+        if not path.is_file() or path.suffix.lower() != ".jar":
+            raise RuntimeError("Measurement classpath contains a missing or non-JAR dependency")
+        staged = libs / f"{index:04}.jar"
+        shutil.copyfile(path, staged)
+        dependencies[staged.name] = {"name": path.name, "sha256": file_digest(staged)}
+    compiler = work / "javac.args"
+    argfile(compiler, [
+        "-proc:none", "-encoding", "UTF-8", "-cp", f"{classes};{libs / '*'}",
+        "-d", classes, HARNESS,
+    ])
+    with (work / "build.log").open("ab") as log:
+        subprocess.run(
+            [str(java_bin() / "javac.exe"), f"@{compiler}"], cwd=ROOT, env=measurement_env(),
+            stdout=log, stderr=subprocess.STDOUT, timeout=90, check=True,
+        )
+    if git("status", "--porcelain") or git("rev-parse", "HEAD") != sha:
+        raise RuntimeError("Source checkout changed during build")
+    archive = work / "bundle.zip"
+    with zipfile.ZipFile(archive, "x", zipfile.ZIP_STORED) as writer:
+        for path in sorted(stage.rglob("*")):
+            if path.is_file():
+                writer.write(path, path.relative_to(stage))
+    evidence = dict(sha=sha, tree=tree, harness=file_digest(HARNESS),
+                    runner=file_digest(Path(__file__)), classes=tree_digest(classes),
+                    deps=dependencies, archive=file_digest(archive))
+    return stage, archive, evidence
+
+
+def wsl_path(path):
+    path = Path(path).resolve()
+    if len(path.drive) == 2 and path.drive[1] == ":":
+        return f"/mnt/{path.drive[0].lower()}/{Path(*path.parts[1:]).as_posix()}"
+    raise RuntimeError("WSL2 measurement requires a Windows drive path")
+
+
+def windows_filesystem(path):
+    import ctypes
+
+    fs = ctypes.create_unicode_buffer(32)
+    ok = ctypes.windll.kernel32.GetVolumeInformationW(
+        str(Path(path).anchor), None, 0, None, None, None, fs, len(fs)
+    )
+    if not ok:
+        raise RuntimeError("Windows work volume could not be identified")
+    return fs.value
+
+
+def execute_windows(work, stage, result, trial, arguments, log):
+    args = work / f"windows-{trial}.args"
+    disk = work / f"windows-disk-{trial}"
+    argfile(args, [*OPTIONS, "-cp", f"{stage / 'classes'};{stage / 'lib' / '*'}",
+                  MAIN, result, disk, *arguments])
+    with log.open("xb") as handle:
+        process = subprocess.Popen(
+            [str(java_bin() / "java.exe"), f"@{args}"], cwd=work, env=measurement_env(),
+            stdout=handle, stderr=subprocess.STDOUT,
+        )
+        try:
+            exit_code = process.wait(timeout=300)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            subprocess.run(
+                ["taskkill.exe", "/pid", str(process.pid), "/T", "/F"],
+                stdout=handle, stderr=subprocess.STDOUT, timeout=15, check=False,
+            )
+            raise
+    if exit_code:
+        raise subprocess.CalledProcessError(exit_code, "Windows measurement")
+    return {"filesystem": windows_filesystem(work), "hostRelease": platform.release()}
+
+
+def execute_wsl(work, archive, result, trial, arguments, log, distro):
+    script = work / f"wsl2-{trial}.sh"
+    quoted = " ".join(shlex.quote(str(argument)) for argument in arguments)
+    out = shlex.quote(wsl_path(result))
+    archive_arg = shlex.quote(wsl_path(archive))
+    fs_note = work / f"wsl2-{trial}-fs"
+    fs_arg = shlex.quote(wsl_path(fs_note))
+    script.write_text(f"""set -euo pipefail
+unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS CLASSPATH
+work=$(mktemp -d /tmp/rei767.XXXXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+python3 -m zipfile -e {archive_arg} .
+findmnt -n -o FSTYPE -T "$work" > {fs_arg}
+timeout --kill-after=10s 300s java {' '.join(OPTIONS)} -cp 'classes:lib/*' \\
+  {MAIN} result.json "$work/disk" {quoted}
+cp result.json {out}
+""", encoding="utf-8", newline="\n")
+    with log.open("xb") as handle:
+        subprocess.run(
+            ["wsl.exe", "-d", distro, "--exec", "bash", wsl_path(script)],
+            check=True, timeout=420, stdout=handle, stderr=subprocess.STDOUT,
+        )
+    return {"filesystem": fs_note.read_text(encoding="utf-8").strip(), "distro": distro}
+
+
+def settings():
+    env_keys = {"samples": "SAMPLES", "cycles": "CYCLES", "overload": "OVERLOAD",
+                "threads": "THREADS", "perThread": "PER_THREAD"}
+    return {key: int(os.environ.get("REI760_" + env_keys[key], default))
+            for key, default in SETTINGS.items()}
+
+
+def identity(run, system, trial):
+    return {key: run[key] for key in ("runId", "sha", "tree", "conditions", "build")} | {
+        "os": system, "repeat": trial,
+    }
+
+
+def run_measurements(systems, run_id):
+    if os.name != "nt":
+        raise RuntimeError("Run collection from the Windows worktree")
+    if git("status", "--porcelain"):
+        raise RuntimeError("Commit the measurement inputs before collecting evidence")
+    sha = git("rev-parse", "HEAD")
+    tree = git("rev-parse", "HEAD^{tree}")
+    out = OUT / run_id
+    out.mkdir(parents=True, exist_ok=False)
+    work = TARGET / run_id
+    work.mkdir(parents=True, exist_ok=False)
+    stage, archive, build_evidence = build(work, sha, tree)
+    choices = settings()
+    distro = os.environ.get("REI760_WSL_DISTRO", "Ubuntu-24.04")
+    conditions = {
+        "scenarios": choices, "repeatCount": REPEATS, "vmOptions": OPTIONS,
+        "distro": distro, "warmup": 500, "hostCpu": os.environ.get("PROCESSOR_IDENTIFIER"),
+    }
+    run = dict(runId=run_id, sha=sha, tree=tree, conditions=object_digest(conditions),
+               build=object_digest(build_evidence), buildEvidence=build_evidence,
+               configuration=conditions, created=datetime.now(timezone.utc).isoformat())
+    write_new(out / "run.json", run)
+    for system in systems:
+        for trial in range(1, REPEATS + 1):
+            label = f"{system}-{trial}"
+            raw = work / f"{label}-raw.json"
+            log = work / f"{label}.log"
+            arguments = [*choices.values(), str(trial % 2 == 0).lower()]
+            metadata = identity(run, system, trial)
+            try:
+                if system == "windows":
+                    os_evidence = execute_windows(work, stage, raw, trial, arguments, log)
+                else:
+                    os_evidence = execute_wsl(work, archive, raw, trial, arguments, log, distro)
+                measurement = load(raw)
+                report = dict(metadata, status="COMPLETE", host=os_evidence, measurements=measurement)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                report = dict(metadata, status="FAIL", reason=type(error).__name__, log=log.name)
+            write_new(out / f"{label}.json", report)
+    return out
+
+
+def environment_valid(report, system, trial):
+    data = report["measurements"]
+    env = data["environment"]
+    kernel = env["osVersion"].lower()
+    return (
+        (env["osName"].startswith("Windows") if system == "windows"
+         else env["osName"] == "Linux" and ("wsl2" in kernel or "microsoft-standard" in kernel))
+        and env["osArch"] in ("amd64", "x86_64") and env["javaFeature"] == 25
+        and env["maxHeap"] == 512 * 1024 * 1024 and env["vmOptions"] == OPTIONS
+        and env["javaVersion"] and env["javaVendor"]
+        and valid_jvm(env["jvm"]) and env["jvm"] == data["restart"]["sameJvm"]["oldJvm"]
+        and integers(env["processors"], data["durationNs"])
+        and env["processors"] > 0 and data["durationNs"] > 0
+        and report["host"]["filesystem"]
+        and data["memory"]["payload"]
+        and data["memory"]["order"] == ("PRODUCT_FIRST" if trial % 2 else "CONTROL_FIRST")
+    )
+
+
+def measurement_rows(system, repeat, data):
+    for name, item in data.get("timing", {}).items():
+        series = item if "product" in item else {"product": item}
+        for variant, measurements in series.items():
+            for key in ("samples", "p50", "p95", "p99"):
+                if key in measurements:
+                    yield system, repeat, f"timing.{name}.{variant}.{key}", measurements[key]
+        if "control" in series:
+            left, right = (series[key].get("p95") for key in ("product", "control"))
+            if integers(left, right):
+                yield system, repeat, f"timing.{name}.p95Difference", left - right
+    for name in ("admit", "atLimit", "state", "release", "reap"):
+        for key, val in data.get("concurrency", {}).get(name, {}).items():
+            if key in ("samples", "p50", "p95", "p99"):
+                yield system, repeat, f"concurrency.{name}.{key}", val
+    for variant, value in data.get("memory", {}).items():
+        if not isinstance(value, dict):
+            continue
+        for point in value.get("points", []):
+            for key in ("beforeGc", "afterGc", "usedBytes", "deltaBytes"):
+                yield system, repeat, f"memory.{variant}.{point['target']}.{key}", point[key]
+        if "collected" in value:
+            yield system, repeat, "memory.product.collected.deltaBytes", value["collected"]["deltaBytes"]
+
+
+def summarize(out):
+    run = load(out / "run.json")
+    valid_run = (
+        run["runId"] == out.name
+        and run["configuration"]["scenarios"] == SETTINGS
+        and run["configuration"]["vmOptions"] == OPTIONS
+        and run["configuration"]["repeatCount"] == REPEATS
+        and run["conditions"] == object_digest(run["configuration"])
+        and run["build"] == object_digest(run["buildEvidence"])
+        and subset(run["buildEvidence"], {key: run[key] for key in ("sha", "tree")})
+        and all(re.fullmatch("[a-f0-9]{40}", run[key]) for key in ("sha", "tree"))
+    )
+    summary = {key: run[key] for key in ("runId", "sha", "tree", "conditions", "build")}
+    summary["results"] = {}
+    summary["scope"] = "Synthetic performance and retention only"
+    summary["productRegression"] = "NOT_RUN"
     rows = []
-    summary = {}
-    for environment, name in (('Windows', 'Windows.json'), ('WSL2', 'Linux.json')):
-        document = json.loads((OUT / name).read_text('utf-8'))
-        checks = check(document)
-        summary[environment] = {'environment': document['environment'],
-                                'checks': checks,
-                                'pass': all(checks.values())}
-        timing = document['timing']
-        rows.append([environment, 'capacity', 'productMaxRetained',
-                     document['capacity']['productMaxRetained']])
-        rows.append([environment, 'capacity', 'productOverloadRetained',
-                     document['capacity']['productOverloadRetained']])
-        rows.append([environment, 'capacity', 'productCollected',
-                     document['capacity']['productCollected']])
-        rows.append([environment, 'capacity', 'controlRetained',
-                     document['capacity']['controlRetained']])
-        rows.append([environment, 'memory', 'productDeltaAt64',
-                     document['memory']['productDeltaAt64']])
-        rows.append([environment, 'memory', 'controlDeltaAt1000',
-                     document['memory']['controlDeltaAt1000']])
-        for key, value in timing.items():
-            if value is None:
+    check_rows = []
+    vms = set()
+    for system in SYSTEMS:
+        builds = set()
+        for trial in range(1, REPEATS + 1):
+            label = f"{system}-{trial}"
+            path = out / f"{label}.json"
+            result = summary["results"][label] = {"evidence": path.name, "status": "NOT_RUN"}
+            if not path.exists():
+                result["reason"] = "Required independent repetition is missing"
                 continue
-            rows.append([environment, 'timing', key, ms(value['p50'])])
-            rows.append([environment, 'timing', key + '.p95', ms(value['p95'])])
-            rows.append([environment, 'timing', key + '.p99', ms(value['p99'])])
-        for key in ('admit', 'state'):
-            rows.append([environment, 'concurrency', key + '.p95', ms(document['concurrency'][key]['p95'])])
-        rows.append([environment, 'disk', 'delta', document['diskDelta']])
-        for key, value in checks.items():
-            rows.append([environment, 'check', key, value])
-    OUT.mkdir(parents=True, exist_ok=True)
-    with (OUT / 'summary.csv').open('w', encoding='utf-8', newline='') as handle:
+            try:
+                doc = load(path)
+                if not matches_identity(doc, identity(run, system, trial)):
+                    result.update(status="FAIL", reason="Run identity or process completion differs")
+                    continue
+                data = doc["measurements"]
+                env_ok = bool(environment_valid(doc, system, trial))
+                if env_ok:
+                    builds.add((data["environment"]["javaVersion"], data["environment"]["javaVendor"]))
+                    vms.add(data["environment"]["jvm"])
+                checks = check(data)
+                result.update(
+                    status="PASS" if env_ok and all(
+                        row["status"] in ("PASS", "NOT_APPLICABLE") for row in checks.values()
+                    ) else "FAIL",
+                    environment=data["environment"], host=doc["host"], checks=checks,
+                )
+                if not env_ok:
+                    result["reason"] = "Required JVM or host conditions differ"
+                rows.extend(measurement_rows(system, trial, data))
+                check_rows.extend((system, trial, name, row["status"])
+                                  for name, row in checks.items())
+            except (KeyError, ValueError, TypeError, OSError) as error:
+                result.update(status="FAIL", reason=f"Unreadable evidence ({type(error).__name__})")
+        if len(builds) != 1:
+            valid_run = False
+    valid_run = valid_run and len(vms) == REPEATS * len(SYSTEMS)
+    summary["pass"] = valid_run and all(
+        result["status"] == "PASS" for result in summary["results"].values()
+    )
+    summary["runConditions"] = "PASS" if valid_run else "FAIL"
+    groups = {}
+    for system, _, metric, value in rows:
+        if type(value) is int:
+            groups.setdefault((system, metric), []).append(value)
+    with (out / "summary.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(['environment', 'group', 'metric', 'value'])
-        writer.writerows(rows)
-    (OUT / 'checks.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
-    return summary
+        writer.writerow(["runId", "sha", "conditions", "os", "repeat", "metric", "value"])
+        prefix = [run["runId"], run["sha"], run["conditions"]]
+        for row in rows + check_rows:
+            writer.writerow([*prefix, *row])
+        for (system, metric), values in sorted(groups.items()):
+            if len(values) == REPEATS:
+                writer.writerow([*prefix, system, "median", metric, statistics.median(values)])
+                writer.writerow([*prefix, system, "maximum", metric, max(values)])
+    (out / "checks.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+                                     encoding="utf-8")
+    return summary["pass"]
 
 
 def main():
-    samples = int(os.environ.get('REI760_SAMPLES', '2000'))
-    cycles = int(os.environ.get('REI760_CYCLES', '100'))
-    overload = int(os.environ.get('REI760_OVERLOAD', str(64 * 100)))
-    threads = int(os.environ.get('REI760_THREADS', '4'))
-    per_thread = int(os.environ.get('REI760_PER_THREAD', '1000'))
-    targets = sys.argv[1:] or ['windows', 'wsl2', 'summary']
-    classes = compile_harness() if ('windows' in targets or 'wsl2' in targets) else None
-    if 'windows' in targets:
-        run_windows(samples, cycles, overload, threads, per_thread)
-    if 'wsl2' in targets:
-        run_wsl(classes, samples, cycles, overload, threads, per_thread)
-    if 'summary' in targets:
-        summary = summarize()
-        if not all(entry['pass'] for entry in summary.values()):
-            raise SystemExit('criteria failed')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("targets", choices=(*SYSTEMS, "summary"), nargs="*")
+    parser.add_argument("--run-id", help="Select an existing run for summary-only use")
+    args = parser.parse_args()
+    targets = args.targets or [*SYSTEMS, "summary"]
+    systems = [system for system in SYSTEMS if system in targets]
+    run_id = args.run_id or uuid.uuid4().hex
+    if not re.fullmatch("[a-f0-9]{32}", run_id):
+        parser.error("run ID must be 32 lowercase hex digits")
+    if not systems and not args.run_id:
+        parser.error("summary-only use requires --run-id")
+    out = run_measurements(systems, run_id) if systems else OUT / run_id
+    print(f"Evidence run {run_id}")
+    if "summary" in targets and not summarize(out):
+        raise SystemExit("Measurement criteria failed or evidence is incomplete")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

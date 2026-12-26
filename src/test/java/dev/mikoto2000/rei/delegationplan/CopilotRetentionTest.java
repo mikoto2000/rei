@@ -12,8 +12,10 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -115,6 +117,83 @@ class CopilotRetentionTest {
     assertThat(tasks).isEmpty();
     assertThat(registry.size()).isZero();
     assertThat(copy.session()).isEqualTo("sa");
+  }
+
+  @Test
+  void rejectedReservationRollsBackOnlyTheNewOfferAndCanRetry() {
+    var reject = new AtomicBoolean(true);
+    var registry =
+        new CopilotRetention(
+            clock,
+            ticks::get,
+            task -> {
+              if (reject.get()) throw new RejectedExecutionException("injected");
+              tasks.add(task);
+            });
+    assertThat(registry.keep(value("first"), END)).isFalse();
+    assertThat(registry.size()).isZero();
+    assertThat(tasks).isEmpty();
+
+    reject.set(false);
+    var existing = value("existing");
+    assertThat(registry.keep(existing, END)).isTrue();
+    reject.set(true);
+    tasks.remove().run();
+    assertThat(tasks).isEmpty();
+    assertThat(registry.keep(value("next"), END)).isFalse();
+    assertThat(registry.size()).isOne();
+    assertThat(registry.candidate("existing").value()).isSameAs(existing);
+    assertThat(registry.candidate("next")).isNull();
+
+    reject.set(false);
+    assertThat(registry.candidate("existing").value()).isSameAs(existing);
+    assertThat(tasks).hasSize(1);
+    clock.advance(Duration.ofSeconds(300));
+    tasks.remove().run();
+    assertThat(registry.size()).isZero();
+    assertThat(tasks).isEmpty();
+  }
+
+  @Test
+  void unavailableTimeRejectsOnlyTheOptionalOfferAndForegroundStillFailsClosed() {
+    var broken = new AtomicBoolean();
+    var registry =
+        new CopilotRetention(
+            clock,
+            () -> {
+              if (broken.get()) throw new IllegalStateException("injected");
+              return ticks.get();
+            },
+            tasks::add);
+    var existing = value("existing");
+    assertThat(registry.keep(existing, END)).isTrue();
+    broken.set(true);
+    assertThat(registry.keep(value("next"), END)).isFalse();
+    assertThatThrownBy(() -> registry.candidate("existing"))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(tasks).hasSize(1);
+    broken.set(false);
+    assertThat(registry.candidate("existing").value()).isSameAs(existing);
+    assertThat(registry.candidate("next")).isNull();
+  }
+
+  @Test
+  void optionalOfferDoesNotConvertCancellationOrProtectionDiagnostics() {
+    var cancellation = new CancellationException("injected");
+    var revoked = new DelegationProblem(DelegationProblem.Code.PROFILE_REVOKED);
+    var unsupported = new UnsupportedOperationException("injected");
+    for (var failure :
+        List.of(cancellation, revoked, new IllegalStateException(revoked), unsupported)) {
+      var registry =
+          new CopilotRetention(
+              clock,
+              () -> {
+                throw failure;
+              },
+              tasks::add);
+      assertThatThrownBy(() -> registry.keep(value("a"), END)).isSameAs(failure);
+      assertThat(tasks).isEmpty();
+    }
   }
 
   @Test

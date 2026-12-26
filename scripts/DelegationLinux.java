@@ -103,6 +103,7 @@ public class DelegationLinux {
         "copilot.CopilotManagementTest",
         "subagent.delegation.PlanShellExecutionTest#copilotDisclosure(java.lang.String)",
         "subagent.delegation.PlanShellExecutionTest#copilotContinue(java.lang.String)",
+        "subagent.delegation.PlanShellExecutionTest#copilotContinueRetentionFailure(java.lang.String)",
         "subagent.delegation.PlanShellExecutionTest#copilotParent(java.lang.String)",
         "subagent.delegation.PlanShellExecutionTest#copilotImplementation(java.lang.String)",
         "subagent.delegation.PlanShellExecutionTest#copilotDisconnectAfterIdleKeepsEvidenceAndExposure",
