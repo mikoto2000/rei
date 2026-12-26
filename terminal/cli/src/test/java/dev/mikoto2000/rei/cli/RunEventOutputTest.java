@@ -2,6 +2,7 @@ package dev.mikoto2000.rei.cli;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,34 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** 実行イベント出力の結果と状態の契約を検証するテスト。 */
 class RunEventOutputTest {
+  @Test
+  void routineNoticesDoNotFlushPendingAnswerOrConsumeTopicThrottle() throws Exception {
+    var time = Instant.parse("2026-10-30T00:00:00Z");
+    var completion =
+        BackendClient.JSON
+            .createObjectNode()
+            .put("kind", "RUN_COMPLETED")
+            .put("attentionId", "attention")
+            .put("message", "Routine completion");
+    var noCandidate = BackendClient.JSON.createObjectNode().put("reason", "NO_CANDIDATE");
+    output.accept("attention.required", completion, time);
+    output.accept("topic.speak.skipped", noCandidate, time);
+    assertTrue(lines.isEmpty());
+
+    event("message.delta", "m", "first");
+    output.accept("attention.required", completion, time);
+    output.accept("topic.speak.skipped", noCandidate, time);
+    assertTrue(lines.isEmpty());
+    event("message.delta", "m", " second");
+    event("message.completed", "m", "first second");
+    output.accept(
+        "topic.speak.skipped",
+        BackendClient.JSON.createObjectNode().put("reason", "USER_ACTIVE"),
+        time);
+    assertEquals(List.of("first second", "[topic] speak skipped: USER_ACTIVE"), lines);
+    assertEquals(1, headings.size());
+  }
+
   @Test
   void suppressesDraftEventsWithoutInterruptingChatOutput() throws Exception {
     event("message.delta", "chat", "通常の");

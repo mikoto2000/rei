@@ -4,7 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventFactory;
+import dev.mikoto2000.rei.event.AgentEventType;
+import dev.mikoto2000.rei.event.AttentionRequiredPayload;
 import dev.mikoto2000.rei.event.ErrorInformation;
 import dev.mikoto2000.rei.event.SkillCandidatesEvaluatedPayload;
 import dev.mikoto2000.rei.topic.IdleTriggerRejectReason;
@@ -19,6 +22,66 @@ import org.junit.jupiter.api.Test;
 
 /** シェルエージェントイベント表示への変換の結果と状態の契約を検証するテスト。 */
 class ShellAgentEventRendererTest {
+  @Test
+  void routineNoticesDoNotTouchTheAnswerStreamOrTopicThrottle() {
+    var output = new RecordingOutput();
+    var renderer = new ShellAgentEventRenderer(output);
+    var completion =
+        new AgentEvent(
+            "event",
+            0,
+            Instant.EPOCH,
+            AgentEventType.ATTENTION_REQUIRED,
+            1,
+            "session",
+            null,
+            "run",
+            "attention",
+            null,
+            new AttentionRequiredPayload("attention", "RUN_COMPLETED", "Routine completion"),
+            "project");
+    var noCandidate =
+        events.topicSpeakSkipped("run", "topic-run", null, TopicSpeakSkipReason.NO_CANDIDATE, null);
+
+    renderer.onEvent(completion);
+    renderer.onEvent(noCandidate);
+    assertEquals("", output.text());
+    assertEquals(0, output.flushes);
+
+    renderer.onEvent(events.messageStarted("m", "assistant"));
+    renderer.onEvent(events.messageDelta("m", "first"));
+    String before = output.text();
+    int flushes = output.flushes;
+    renderer.onEvent(completion.withContext("subagent:child", null));
+    renderer.onEvent(noCandidate);
+    assertEquals(before, output.text());
+    assertEquals(flushes, output.flushes);
+    renderer.onEvent(events.messageDelta("m", " second"));
+    renderer.onEvent(events.messageCompleted("m", "assistant", "first second"));
+    renderer.onEvent(
+        events.topicSpeakSkipped(
+            "run", "topic-run", "topic", TopicSpeakSkipReason.USER_ACTIVE, null));
+    assertEquals(before + " second\n[topic] speak skipped: USER_ACTIVE\n", output.text());
+  }
+
+  @Test
+  void noCandidateRemainsAvailableInVerboseTopicDiagnostics() {
+    var noCandidate =
+        events.topicSpeakSkipped("run", "topic-run", null, TopicSpeakSkipReason.NO_CANDIDATE, null);
+    var output = new RecordingOutput();
+    var quiet =
+        new ShellAgentEventRenderer.TopicNotificationOptions(
+            ShellAgentEventRenderer.TopicNotificationVerbosity.QUIET,
+            java.time.Duration.ofMinutes(30),
+            true);
+    new ShellAgentEventRenderer(output, quiet).onEvent(noCandidate);
+    assertEquals("", output.text());
+    assertEquals(0, output.flushes);
+    new ShellAgentEventRenderer(output, ShellAgentEventRenderer.TopicNotificationOptions.verbose())
+        .onEvent(noCandidate);
+    assertTrue(output.text().contains("reason: NO_CANDIDATE"));
+  }
+
   @Test
   void displaysFileReadPageMetadataWithCallIdWithoutShorteningIt() {
     var output = new RecordingOutput();
@@ -968,6 +1031,8 @@ class ShellAgentEventRendererTest {
     /** 検証に使う値。 */
     private final StringBuilder value = new StringBuilder();
 
+    private int flushes;
+
     /** 検証で受け取った案内や結果を、表示の確認先へ出力する。 */
     public void print(String text) {
       value.append(text);
@@ -979,7 +1044,9 @@ class ShellAgentEventRendererTest {
     }
 
     /** 検証で保留している出力の確定を扱う。 */
-    public void flush() {}
+    public void flush() {
+      flushes++;
+    }
 
     /** {@code text} の条件を再現するための補助情報を返す。 */
     String text() {

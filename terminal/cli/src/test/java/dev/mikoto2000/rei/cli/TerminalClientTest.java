@@ -114,6 +114,124 @@ class TerminalClientTest {
   }
 
   @Test
+  void sseHidesRoutineNoticesAndRetainsRunOutputAndAttentionCommands() throws Exception {
+    var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    var output = new ByteArrayOutputStream();
+    var attentionRequests = new java.util.concurrent.CopyOnWriteArrayList<String>();
+    var count = new java.util.concurrent.atomic.AtomicInteger(1);
+    String attention =
+        """
+        {"id":"saved","projectId":"p","sessionId":"s","runId":"run","kind":"RUN_COMPLETED",
+         "status":"OPEN","message":"Routine completion"}
+        """;
+    StringBuilder sse = new StringBuilder();
+    String[][] events = {
+      {"message.delta", "{\"messageId\":\"m\",\"delta\":\"first\"}"},
+      {
+        "attention.required",
+        "{\"attentionId\":\"saved\",\"kind\":\"RUN_COMPLETED\",\"message\":\"Routine completion\"}"
+      },
+      {"topic.speak.skipped", "{\"reason\":\"NO_CANDIDATE\"}"},
+      {"message.delta", "{\"messageId\":\"m\",\"delta\":\" second\"}"},
+      {"message.completed", "{\"messageId\":\"m\",\"text\":\"first second\"}"},
+      {"goal.updated", "{\"goalId\":\"g\",\"status\":\"BLOCKED\",\"attempts\":3,\"maxRuns\":3}"},
+      {
+        "attention.required",
+        "{\"attentionId\":\"stop\",\"kind\":\"GOAL_STOPPED\",\"message\":\"Review Goal\"}"
+      },
+      {
+        "attention.required",
+        "{\"attentionId\":\"approval\",\"kind\":\"APPROVAL_REQUIRED\",\"message\":\"Review approval\\n/approval approve ca880320-1482-4d84-8fb9-53c0b3234997 --continue\"}"
+      },
+      {
+        "agent.run.completed",
+        "{\"duration\":1000,\"completionTokens\":12,\"timeToFirstTokenMillis\":25}"
+      }
+    };
+    for (int i = 0; i < events.length; i++) {
+      sse.append(
+          ("id: %d\nevent: %s\ndata: {\"runId\":\"run\",\"projectId\":\"p\",\"sessionId\":\"s\","
+                  + "\"timestamp\":\"2026-10-30T00:00:00Z\",\"payload\":%s}\n\n")
+              .formatted(i + 1, events[i][0], events[i][1]));
+    }
+    server.createContext(
+        "/api/v1/",
+        exchange -> {
+          try (exchange) {
+            String path = exchange.getRequestURI().getPath();
+            String body =
+                switch (path) {
+                  case "/api/v1/projects" -> "[{\"id\":\"p\",\"name\":\"Fixture\"}]";
+                  case "/api/v1/sessions" -> "{\"items\":[]}";
+                  case "/api/v1/runs/active" -> "{\"count\":" + count.get() + "}";
+                  case "/api/v1/runs/run/events" -> {
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    count.set(0);
+                    yield sse.toString();
+                  }
+                  case "/api/v1/projects/p/attention", "/api/v1/projects/p/attention/saved" -> {
+                    attentionRequests.add(exchange.getRequestMethod() + " " + path);
+                    yield path.endsWith("/saved") ? attention : "[" + attention + "]";
+                  }
+                  default -> {
+                    exchange.sendResponseHeaders(404, -1);
+                    yield null;
+                  }
+                };
+            if (body == null) return;
+            var bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+          }
+        });
+    server.start();
+    try (var backend =
+            new BackendClient(
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "fixture");
+        var client =
+            new TerminalClient(
+                backend,
+                directory,
+                true,
+                new DumbTerminal(new ByteArrayInputStream(new byte[0]), output))) {
+      var time = java.time.LocalTime.of(12, 34);
+      client.command("/project select p");
+      client.refreshRunStatus();
+      assertTrue(client.buildPrompt(time).contains("[Fixture] [1 running]"));
+      client.command("/watch run");
+      long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+      while (!output.toString(java.nio.charset.StandardCharsets.UTF_8).contains("[agent] completed")
+          && System.nanoTime() < deadline) Thread.sleep(10);
+      String text = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+      assertTrue(text.contains("[agent] completed (1.0 s, 12 tokens, TTFT 25.0 ms"), text);
+      assertTrue(text.contains("first second"), text);
+      assertTrue(text.contains("[goal] g BLOCKED"), text);
+      assertTrue(text.contains("[attention] GOAL_STOPPED: Review Goal"), text);
+      assertTrue(
+          text.contains("/approval approve ca880320-1482-4d84-8fb9-53c0b3234997 --continue"), text);
+      assertFalse(text.contains("RUN_COMPLETED"), text);
+      assertFalse(text.contains("NO_CANDIDATE"), text);
+      client.refreshRunStatus();
+      assertTrue(client.buildPrompt(time).contains("[Fixture] [0 running]"));
+
+      for (String command : java.util.List.of("/attention list", "/attention show saved")) {
+        output.reset();
+        client.command(command);
+        text = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(text.contains("RUN_COMPLETED"), text);
+        assertTrue(text.contains("saved"), text);
+        assertTrue(text.contains("run"), text);
+      }
+      assertEquals(
+          java.util.List.of(
+              "GET /api/v1/projects/p/attention", "GET /api/v1/projects/p/attention/saved"),
+          attentionRequests);
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
   void promptShowsSelectedProjectAndGlobalCountAndClearsStaleCounts() throws Exception {
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     var response = new java.util.concurrent.atomic.AtomicReference<>("{\"count\":3}");
