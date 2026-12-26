@@ -813,7 +813,7 @@ public class PlanShellExecutionTest {
       throws Exception {
     var comparison = json(shell, output, 0, "grant", "compare", "docs-review");
     var config = comparison.path("config").asString();
-    var ceiling = comparison.path("ceiling").asText();
+    var ceiling = comparison.path("ceiling").asString();
     long serial = comparison.path("serial").asLong();
     for (int i = 0; i < rows; i++) {
       var changed = json(shell, output, 0, "grant", "limit", "docs-review",
