@@ -2,8 +2,10 @@ package dev.mikoto2000.rei.ui.shell;
 
 import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventListener;
+import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.AgentRunCompletedPayload;
 import dev.mikoto2000.rei.event.AgentRunFailedPayload;
+import dev.mikoto2000.rei.event.AttentionRequiredPayload;
 import dev.mikoto2000.rei.event.BackgroundProcessCompletedPayload;
 import dev.mikoto2000.rei.event.BackgroundProcessFailedPayload;
 import dev.mikoto2000.rei.event.BackgroundProcessKilledPayload;
@@ -140,6 +142,13 @@ public final class ShellAgentEventRenderer implements AgentEventListener {
   @Override
   public synchronized void onEvent(AgentEvent event) {
     if (event.autonomousDraft()) return;
+    if (event.type() == AgentEventType.ATTENTION_REQUIRED
+        && event.payload() instanceof AttentionRequiredPayload attention
+        && "RUN_COMPLETED".equals(attention.kind())) return;
+    if (event.type() == AgentEventType.TOPIC_SPEAK_SKIPPED
+        && topicNotificationOptions.verbosity() != TopicNotificationVerbosity.VERBOSE
+        && event.payload() instanceof TopicSpeakSkippedPayload skipped
+        && skipped.reason() == TopicSpeakSkipReason.NO_CANDIDATE) return;
     // Progress and checkpoint bookkeeping must not interrupt answer/thinking streams.
     switch (event.type()) {
       case PROGRESS_DETECTED,
@@ -367,7 +376,7 @@ public final class ShellAgentEventRenderer implements AgentEventListener {
       case ATTENTION_REQUIRED -> {
         closeAssistantLine();
         closeThinkingLine();
-        var payload = (dev.mikoto2000.rei.event.AttentionRequiredPayload) event.payload();
+        var payload = (AttentionRequiredPayload) event.payload();
         if ("APPROVAL_REQUIRED".equals(payload.kind())) {
           output.approvalRequired(payload.message());
           var match =

@@ -359,6 +359,26 @@ class AttentionServiceTest {
             .filter(i -> i.kind().equals("RUN_COMPLETED"))
             .findFirst()
             .orElseThrow();
+    assertEquals("complete", item.runId());
+    var api = new dev.mikoto2000.rei.web.AttentionController(repository);
+    assertTrue(api.list("project").contains(item));
+    assertEquals(item, api.show("project", item.id()));
+    assertThrows(IllegalArgumentException.class, () -> api.show("other", item.id()));
+
+    var projects = org.mockito.Mockito.mock(dev.mikoto2000.rei.core.project.ProjectService.class);
+    var project = org.mockito.Mockito.mock(dev.mikoto2000.rei.core.project.ProjectContext.class);
+    org.mockito.Mockito.when(project.id()).thenReturn("project");
+    org.mockito.Mockito.when(projects.currentContext()).thenReturn(project);
+    var command = new AttentionCommand(repository, projects);
+    var output = new java.io.StringWriter();
+    command.setShellOutput(new java.io.PrintWriter(output));
+    var cli = new picocli.CommandLine(command);
+    assertEquals(0, cli.execute("list"));
+    assertTrue(output.toString().contains(item.toString()));
+    output.getBuffer().setLength(0);
+    assertEquals(0, cli.execute("show", item.id()));
+    assertTrue(output.toString().contains(item.toString()));
+
     repository.acknowledge("project", item.id());
     bus.publish(complete);
     assertEquals(1, repository.list("project").size());

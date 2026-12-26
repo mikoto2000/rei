@@ -113,6 +113,48 @@
     ]
   },
   {
+    "type": "goal.updated",
+    "payloadType": "GoalLifecyclePayload",
+    "payload": {
+      "goalId": "g1",
+      "status": "BLOCKED",
+      "attempts": 3,
+      "maxRuns": 3,
+      "llmCallsUsed": 5,
+      "maxLlmCalls": 20
+    },
+    "lines": [
+      "[goal] g1 BLOCKED runs=3/3 llm=5/20"
+    ],
+    "requiredFields": ["goalId", "status"]
+  },
+  {
+    "type": "attention.required",
+    "payloadType": "AttentionRequiredPayload",
+    "payload": {
+      "attentionId": "a2",
+      "kind": "GOAL_STOPPED",
+      "message": "Review the stopped Goal"
+    },
+    "lines": [
+      "[attention] GOAL_STOPPED: Review the stopped Goal (/attention show a2)"
+    ],
+    "requiredFields": ["attentionId", "kind", "message"]
+  },
+  {
+    "type": "attention.required",
+    "payloadType": "AttentionRequiredPayload",
+    "payload": {
+      "attentionId": "a3",
+      "kind": "RUN_FAILED",
+      "message": "Review the failed Run"
+    },
+    "lines": [
+      "[attention] RUN_FAILED: Review the failed Run (/attention show a3)"
+    ],
+    "requiredFields": ["attentionId", "kind", "message"]
+  },
+  {
     "type": "work_context.update.failed",
     "payloadType": "WorkContextPayload",
     "payload": {
@@ -813,6 +855,32 @@
     ],
     "requiredFields": [
       "reason"
+    ]
+  },
+  {
+    "type": "topic.speak.skipped",
+    "payloadType": "TopicSpeakSkippedPayload",
+    "payload": {
+      "reason": "NO_CANDIDATE"
+    },
+    "lines": [],
+    "requiredFields": [
+      "reason"
+    ]
+  },
+  {
+    "type": "attention.required",
+    "payloadType": "AttentionRequiredPayload",
+    "payload": {
+      "attentionId": "a1",
+      "kind": "RUN_COMPLETED",
+      "message": "Routine completion"
+    },
+    "lines": [],
+    "requiredFields": [
+      "attentionId",
+      "kind",
+      "message"
     ]
   },
   {

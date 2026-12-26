@@ -26,6 +26,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -38,6 +40,8 @@ import org.springframework.stereotype.Component;
 public class AttentionService
     implements dev.mikoto2000.rei.secretary.SecretaryNotifications,
         dev.mikoto2000.rei.autonomous.AutonomousDraftNotifications {
+  private static final Logger log = LoggerFactory.getLogger(AttentionService.class);
+
   public void deliver(dev.mikoto2000.rei.autonomous.AutonomousDraftNotice notice) {
     if (notice == null) throw new IllegalArgumentException("Notice is required");
     if (notice.reviewRequired()
@@ -422,7 +426,15 @@ public class AttentionService
 
   /** 状態の変化を利用先へ伝えるため、注意サービスを通知する。 */
   private void notify(AgentEvent source, String kind, String reference, String message) {
-    publishAttention(source, inbox.create(source, kind, reference, message), kind, message);
+    var item = inbox.create(source, kind, reference, message);
+    if ("RUN_COMPLETED".equals(kind)) {
+      item.ifPresent(saved ->
+          log.info(
+              "Attention recorded: kind=RUN_COMPLETED runId={} attentionId={}",
+              saved.runId(),
+              saved.id()));
+    }
+    publishAttention(source, item, kind, message);
   }
 
   /** 利用先の上限を超えない量へ、指定された内容を調整する。 */
