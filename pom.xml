@@ -197,7 +197,7 @@
 		<dependency>
 			<groupId>com.google.apis</groupId>
 			<artifactId>google-api-services-calendar</artifactId>
-			<version>v3-rev20261030-2.9.2</version>
+			<version>v3-rev20261030-2.9.3</version>
 		</dependency>
 		<dependency>
 			<groupId>com.google.apis</groupId>
