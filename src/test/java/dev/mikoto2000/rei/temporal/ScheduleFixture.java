@@ -55,7 +55,16 @@ public final class ScheduleFixture implements AutoCloseable {
         owner,
         Files.createDirectory(root.resolve("schedule-proof")),
         new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("timer.db")),
-        null);
+        null, null, java.util.Set.of(owner), Runnable::run);
+  }
+
+  ScheduleFixture(
+      Path root, StorageDatabase db, AgentRunContext owner, SchedulePerformance performance,
+      java.util.Set<AgentRunContext> owners, java.util.concurrent.Executor executor)
+      throws java.io.IOException {
+    this(db, owner, Files.createDirectory(root.resolve("schedule-proof")),
+        new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("timer.db")),
+        null, performance, owners, executor);
   }
 
   private ScheduleFixture(
@@ -63,7 +72,10 @@ public final class ScheduleFixture implements AutoCloseable {
       AgentRunContext owner,
       Path proof,
       DriverManagerDataSource source,
-      ParentBoot shared)
+      ParentBoot shared,
+      SchedulePerformance performance,
+      java.util.Set<AgentRunContext> owners,
+      java.util.concurrent.Executor executor)
       throws java.io.IOException {
     this.db = db;
     this.owner = owner;
@@ -73,29 +85,42 @@ public final class ScheduleFixture implements AutoCloseable {
     c = ScheduleWriter.client(source);
     checkpoints = new PersistentCheckpointRepository(source, new CheckpointProperties());
     boot = shared == null ? new ParentBoot(db, checkpoints.parentOrigin(), proof) : shared;
-    timers =
-        new PersistentAgentScheduler(
-            source,
-            new Clock() {
-              public ZoneId getZone() {
-                return ZoneOffset.UTC;
-              }
+    Clock clock = new Clock() {
+      public ZoneId getZone() {
+        return ZoneOffset.UTC;
+      }
 
-              public Clock withZone(ZoneId zone) {
-                throw new UnsupportedOperationException();
-              }
+      public Clock withZone(ZoneId zone) {
+        throw new UnsupportedOperationException();
+      }
 
-              public Instant instant() {
-                return now;
-              }
-            });
+      public Instant instant() {
+        return now;
+      }
+    };
+    timers = performance == null
+        ? new PersistentAgentScheduler(source, clock)
+        : new PersistentAgentScheduler(source, clock) {
+          @Override
+          public java.util.Optional<Entry> claimDue() {
+            var result = performance.time("claim", super::claimDue);
+            result.ifPresent(performance::claimReturned);
+            return result;
+          }
+
+          @Override
+          public void finish(Entry claim, String state, String detail) {
+            performance.time("timer.finish", () -> super.finish(claim, state, detail));
+          }
+        };
     dispatcher =
         new AgentScheduleDispatcher(
             timers,
             new AgentSchedulerProperties(true),
             new ToolPermissionProperties(true, null, null, null),
             (e, done) -> {
-              throw new AssertionError("chat fallback");
+              if (performance == null) throw new AssertionError("chat fallback");
+              performance.ordinaryFake(e, done);
             });
     service =
         new ScheduleDelegations(
@@ -104,11 +129,11 @@ public final class ScheduleFixture implements AutoCloseable {
             () -> viewer,
             (who, actor, policy) -> {
               if (revoked
-                  || !who.equals(owner)
+                  || !owners.contains(who)
                   || !actor.equals("rei-scheduler")
                   || !policy.equals("policy1")) throw new IllegalStateException("revoked");
             },
-            Runnable::run);
+            executor);
   }
 
   public static Runnable preparePerformance(
@@ -119,7 +144,8 @@ public final class ScheduleFixture implements AutoCloseable {
       DelegationAdministration administration,
       String agent)
       throws Exception {
-    var timer = new ScheduleFixture(db, owner, null, data, boot);
+    var timer =
+        new ScheduleFixture(db, owner, null, data, boot, null, java.util.Set.of(owner), Runnable::run);
     timer.schedule(ScheduledReview.local(owner, administration, boot, agent, "Inspect"));
     return () -> {
       timer.dispatcher.tick();
@@ -146,7 +172,8 @@ public final class ScheduleFixture implements AutoCloseable {
       dev.mikoto2000.rei.toolcontract.ParentCommands.Review review) {
     final ScheduleFixture timer;
     try {
-      timer = new ScheduleFixture(db, owner, null, data, shared);
+      timer = new ScheduleFixture(db, owner, null, data, shared, null, java.util.Set.of(owner),
+          Runnable::run);
     } catch (java.io.IOException error) {
       throw new java.io.UncheckedIOException(error);
     }
@@ -323,6 +350,10 @@ public final class ScheduleFixture implements AutoCloseable {
             .transaction(org.mockito.ArgumentMatchers.any());
       }
       var review = ScheduledReview.local(owner, admin, f.boot, "review", "Inspect");
+      if (mode.equals("cSnapshot") || mode.equals("sSnapshot")) {
+        f.restoreOneStore(review, root, mode, calls);
+        return;
+      }
       if (mode.equals("active")) {
         f.holdBeforeSubscription(review);
         assertThat(calls).hasValue(0);
@@ -589,6 +620,65 @@ public final class ScheduleFixture implements AutoCloseable {
         return;
       }
       f.localScenario(mode, calls);
+    }
+  }
+
+  private void restoreOneStore(
+      dev.mikoto2000.rei.toolcontract.ParentCommands.Review review,
+      Path root, String mode, AtomicInteger calls) throws Exception {
+    schedule(review);
+    boolean contextOnly = mode.equals("cSnapshot");
+    var base = root.toRealPath();
+    var file = contextOnly ? base.resolve("timer.db") : base.resolve("data/storage.db");
+    assertThat(Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)).isTrue();
+    assertThat(file.toRealPath()).startsWith(base);
+    var before = base.resolve("before-" + mode + ".db");
+    backupStore(file, before);
+    var original = timers.claimDue().orElseThrow();
+    service.dispatch(original, () -> {});
+    assertThat(service.show(id)).containsEntry("held", false);
+    assertThat(calls).hasValue(1);
+    assertThat(count(CHILDREN + " AND adopted=1")).isOne();
+
+    boot.close();
+    backupStore(file, base.resolve("after-" + mode + ".db"));
+    try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file)) {
+      var sqlite = connection.unwrap(org.sqlite.SQLiteConnection.class);
+      assertThat(sqlite.getDatabase().restore("main", before.toString(), null)).isZero();
+    }
+    assertThatThrownBy(() -> {
+      try (var replacement = new ParentBoot(db, checkpoints.parentOrigin(), proof)) {
+        assertThat(replacement.installed()).isTrue();
+      }
+    }).isInstanceOf(contextOnly
+        ? org.springframework.dao.EmptyResultDataAccessException.class : IllegalStateException.class);
+    assertThat(boot.installed()).isFalse();
+    service.dispatch(original, () -> {});
+    if (contextOnly) {
+      assertThatThrownBy(() -> service.reconcile(id, original.runId()))
+          .isInstanceOf(RuntimeException.class);
+    } else {
+      assertThat(service.reconcile(id, original.runId())).containsEntry("held", true);
+    }
+    now = now.plusSeconds(60);
+    dispatcher.tick();
+    assertThat(calls).hasValue(1);
+    assertThat(count(CHILDREN + " AND adopted=1")).isEqualTo(contextOnly ? 1 : 0);
+    assertThat(count("SELECT count(*) FROM delegation_operations")).isZero();
+    assertThat(count("SELECT count(*) FROM delegation_grant_debits")).isZero();
+    assertThat(c.sql("SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'")
+        .query(Integer.class).single()).isEqualTo(contextOnly ? 0 : 1);
+    try (var files = Files.list(proof)) {
+      assertThat(files.filter(path -> path.getFileName().toString().endsWith(".schedule")).count())
+          .isOne();
+    }
+  }
+
+  private static void backupStore(Path source, Path target) throws java.sql.SQLException {
+    assertThat(Files.notExists(target)).isTrue();
+    try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + source)) {
+      var sqlite = connection.unwrap(org.sqlite.SQLiteConnection.class);
+      assertThat(sqlite.getDatabase().backup("main", target.toString(), null)).isZero();
     }
   }
 

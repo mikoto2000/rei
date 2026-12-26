@@ -407,7 +407,21 @@ public class DelegationShellIntegrationTest {
     exercise(true, false);
   }
 
+  void measureSchedulerSnapshot() throws Exception {
+    var output = Path.of(System.getProperty("rei.perf701.output")).toRealPath();
+    root = Files.createDirectory(output.resolve("fixture"));
+    scheduledLocalUsesTheOriginalReceipt(System.getProperty("rei.perf701.contract"));
+  }
+
   private String scheduleMode;
+  private dev.mikoto2000.rei.temporal.SchedulePerformance schedulePerformance;
+
+  void measureLocalScheduler() throws Exception {
+    schedulePerformance = new dev.mikoto2000.rei.temporal.SchedulePerformance(
+        System.getProperty("rei.perf701.route"));
+    root = schedulePerformance.fixtureRoot();
+    exercise(true, false);
+  }
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
@@ -674,6 +688,8 @@ public class DelegationShellIntegrationTest {
               @Override
               public Flux<ChatResponse> stream(Prompt request) {
                 calls.incrementAndGet();
+                if (schedulePerformance != null)
+                  schedulePerformance.artificialWait("external.artificial_wait");
                 var hook = duringStream.getAndSet(null);
                 if (hook != null) hook.run();
                 assertThat(request.getOptions().getModel()).isEqualTo("fixture-model");
@@ -833,6 +849,12 @@ public class DelegationShellIntegrationTest {
             false,
             duringStream,
             () -> {});
+        return;
+      }
+      if (schedulePerformance != null) {
+        schedulePerformance.run(root, db, owner,
+            (selected, boot) -> ScheduledReview.local(selected, administration, boot, "review", "Inspect"),
+            calls::get);
         return;
       }
       if (scheduleMode != null) {
