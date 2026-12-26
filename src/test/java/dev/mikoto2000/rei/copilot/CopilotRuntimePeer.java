@@ -391,6 +391,10 @@ public final class CopilotRuntimePeer {
               usage.put("resumeGeneration", "resume-generation");
           }
         }
+        if (mode.endsWith("no-counters")) {
+          usage.remove("inputTokens");
+          usage.remove("outputTokens");
+        }
         if (mode.endsWith("other-session")) event("other-session", "assistant.usage", usage);
         if (mode.endsWith("late-turn")) {
           event(

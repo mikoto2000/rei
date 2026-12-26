@@ -20,8 +20,9 @@ OUT = ROOT / "docs/agent-delegation-phase1/implementation-progress/issue-767"
 TARGET = ROOT / "target" / "perf767"
 HARNESS = Path(__file__).with_name("Retention760.java")
 MAIN = "dev.mikoto2000.rei.delegationplan.Retention760"
-OPTIONS = ["-Xms512m", "-Xmx512m", "-XX:+UseG1GC"]
+OPTIONS = ["-Xms512m", "-Xmx512m", "-XX:+UseG1GC", "-XX:-UsePerfData"]
 REPEATS = 3
+WARMUP = 500
 SYSTEMS = ("windows", "wsl2")
 SETTINGS = {"samples": 2000, "cycles": 100, "overload": 6400, "threads": 4, "perThread": 1000}
 
@@ -33,13 +34,14 @@ def subset(observed, expected):
     return all(type(observed.get(k)) is type(v) and observed[k] == v for k, v in expected.items())
 
 
-def valid_stats(value, minimum, initial=None):
+def valid_stats(value, minimum, expected, initial=None, warmup=None):
     samples = value["samples"]
     p50, p95, p99 = (value[key] for key in ("p50", "p95", "p99"))
     return (
         value["unit"] == "ns" and integers(samples, p50, p95, p99)
-        and samples >= minimum and p50 <= p95 <= p99
-        and (initial is None or subset(value, {"initial": initial, "verified": samples}))
+        and samples == expected and samples >= minimum and p50 <= p95 <= p99
+        and (initial is None or subset(value, {"initial": initial, "verified": expected,
+                                                "warmupSamples": warmup}))
     )
 
 
@@ -109,7 +111,8 @@ def expiry_valid(cases):
         due = 10 if deadline <= 10 else 20
         expected = [
             dict(due=tick, actual=tick, before=1, remaining=int(tick < deadline),
-                 pending=int(tick < deadline))
+                 pending=int(tick < deadline), scheduledRemoved=int(tick >= deadline),
+                 foregroundRemoved=0)
             for tick in range(10, due + 1, 10)
         ]
         if case["maxPending"] != 1 or case["runs"] != expected or not 0 <= due - deadline <= 10:
@@ -117,7 +120,7 @@ def expiry_valid(cases):
     return True
 
 
-def check(doc):
+def check(doc, settings=SETTINGS, warmup=WARMUP):
     """Each row records its own evidence and fails closed if it is absent or malformed."""
     rows = {}
 
@@ -142,6 +145,7 @@ def check(doc):
     def same(name, path, expected):
         criterion(name, path, expected, lambda value: subset(value, expected))
 
+    same("run.parameters", ("parameters",), settings)
     same("harness.selfCheck", ("selfCheck",), dict(
         validFill=True, duplicateRejected=True, wrongCountRejected=True,
         changedBytesDetected=True, threadFailureRecorded=True,
@@ -156,19 +160,20 @@ def check(doc):
         expiredCanIssue=False,
     ))
     criterion("capacity.cycles", ("capacity", "cycles"),
-              "100 or more complete cycles, each at 64 with 65 rejections and no residue",
-              lambda cycles: len(cycles) >= 100 and all(subset(cycle, dict(
+              f"Exactly {settings['cycles']} complete cycles, at least 100, with no residue",
+              lambda cycles: len(cycles) == settings["cycles"] and len(cycles) >= 100
+              and all(subset(cycle, dict(
                   accepted=64, rejected=65, max=64, remaining=0, pending=0)) for cycle in cycles))
 
     def overload_valid(value):
         offers = value["offers"]
-        return integers(offers) and offers >= 6400 and subset(value, dict(
+        return integers(offers) and offers == settings["overload"] and offers >= 6400 and subset(value, dict(
             accepted=64, rejected=offers - 64, max=64, retained=64, after=0, pending=0,
             controlAccepted=offers, controlRetained=offers,
         ))
 
     criterion("capacity.overload", ("capacity", "overload"),
-              "At least 6400 offers, product accepts 64 and reaps all, control keeps all",
+              f"Exactly {settings['overload']} offers, at least 6400, controls keep all",
               overload_valid)
     criterion("memory.product", ("memory", "product"),
               "Verified 0, 8 and 64 held across GC, zero after scheduled reap, bytes informational",
@@ -182,9 +187,12 @@ def check(doc):
               "Same fixture at 0, 8 and 64 across GC, 1000 trend, bytes informational",
               lambda value: valid_heap(value["points"], [0, 8, 64, 1000]))
 
+    samples = settings["samples"]
+
     def pair(value, initial, release=False):
         product, control = value["product"], value["control"]
-        return (valid_stats(product, 1000, initial) and valid_stats(control, 1000, initial)
+        return (valid_stats(product, 1000, samples, initial, warmup)
+                and valid_stats(control, 1000, samples, initial, warmup)
                 and (product["p95"] <= 10_000_000 if release
                      else product["p95"] - control["p95"] <= 1_000_000))
 
@@ -192,17 +200,19 @@ def check(doc):
         for tier, initial in (("Normal", 8), ("NearLimit", near)):
             name = operation + tier
             criterion("timing." + name, ("timing", name),
-                      "Each side: at least 1000 verified samples; product p95 <= control + 1 ms",
+                      f"Each side: {samples} verified samples (minimum 1000); product p95 <= control + 1 ms",
                       lambda value: pair(value, initial))
     criterion("timing.release", ("timing", "release"),
-              "Each side: at least 1000 verified samples; product p95 <= 10 ms",
+              f"Each side: {samples} verified samples (minimum 1000); product p95 <= 10 ms",
               lambda value: pair(value, 64, release=True))
     for held in (8, 64):
         name = f"reap{held}"
         criterion("timing." + name, ("timing", name),
-                  f"At least 1000 scheduled reap samples of {held} to zero, p95 <= 1 ms",
-                  lambda value: valid_stats(value, 1000, held) and value["p95"] <= 1_000_000
-                  and subset(value, {"remaining": 0}))
+                  f"Exactly {samples} samples (minimum 1000) of scheduled reap from {held} to zero, p95 <= 1 ms",
+                  lambda value: valid_stats(value, 1000, samples, held, warmup)
+                  and value["p95"] <= 1_000_000
+                  and subset(value, {"remaining": 0, "scheduledRemovedPerSample": held,
+                                     "foregroundRemovedPerSample": 0}))
         rows["timing." + name + ".control"] = dict(
             status="NOT_APPLICABLE", expected=None, observed=None, evidence=None,
             reason="Unbounded control has no reap operation")
@@ -219,12 +229,15 @@ def check(doc):
         maxRetained=64, maxPending=1, reusedSlot=True, remaining=0, pending=0,
     ))
 
+    rounds = settings["perThread"]
+    threads = settings["threads"]
+
     def completed_operations(value):
-        rounds = value["opsPerThread"]
         return (
-            integers(rounds) and rounds >= 1000
-            and subset(value, dict(threads=4, collisionWinners=1, collisionLosers=3))
-            and len(value["workers"]) == 4
+            integers(rounds, threads) and rounds >= 1000 and threads == 4
+            and subset(value, dict(threads=threads, opsPerThread=rounds, collisionWinners=1,
+                                   collisionLosers=threads - 1))
+            and len(value["workers"]) == threads
             and all(
                 subset(worker, dict(rounds=rounds, admit=rounds, state=rounds, release=rounds,
                                     accepted=rounds, refusedAtLimit=rounds))
@@ -233,27 +246,41 @@ def check(doc):
         )
 
     criterion("concurrency.operations", cx,
-              "4 workers complete each operation for all rounds; one continuation claim winner",
+              f"{threads} workers complete the registered {rounds} rounds; one continuation claim winner",
               completed_operations)
+    criterion("concurrency.expiryByPath", cx + ("expiryByPath",),
+              "One distinct expiry per round, attributed to its removing path",
+              lambda value: integers(value["scheduled"], value["foreground"])
+              and value["scheduled"] + value["foreground"] == rounds)
+    same("concurrency.contentionWitness", cx + ("contentionWitness",), dict(
+        blockedOnReaper=dict(admit=True, state=True, release=True),
+        completed=["admit", "release", "state"], expiry=dict(scheduled=1, foreground=0),
+        foregroundControl=dict(scheduled=0, foreground=1), releaseVerified=True,
+        errors=[], liveThreads=[],
+    ))
     for key in ("admit", "atLimit", "state", "release", "reap"):
+        expected = rounds if key == "reap" else threads * rounds
         criterion("concurrency." + key, cx + (key,),
-                  "A recorded sample for each operation and p95 <= 10 ms",
-                  lambda value: valid_stats(value, 1000 if key == "reap" else 4000)
-                  and value["samples"] == doc["concurrency"]["opsPerThread"] * (1 if key == "reap" else 4)
+                  f"Exactly {expected} samples and p95 <= 10 ms",
+                  lambda value: valid_stats(value, 1000 if key == "reap" else 4000, expected)
                   and value["p95"] <= 10_000_000)
 
     def disk_match(value, compare):
         before, after = value["before"], value["after"]
         return valid_manifest(before) and valid_manifest(after) and compare(before, after)
 
+    same("disk.scope", ("disk",), dict(
+        workDir=".", javaTmpDir="tmp", jvmUserHome=".", evidenceAndFixturesOutside=True,
+    ))
     for name, key in (("count", "files"), ("bytes", "bytes"), ("content", "entries")):
         criterion("disk." + name, ("disk",), f"Unchanged {key} in an isolated directory",
                   lambda value: disk_match(value, lambda before, after: before[key] == after[key]))
     criterion("disk.paths", ("disk",), "Unchanged path set",
               lambda value: disk_match(value, lambda before, after:
                                        before["entries"].keys() == after["entries"].keys()))
-    criterion("disk.emptyStart", ("disk",), "Initial isolated directory is empty",
-              lambda value: value["before"]["entries"] == {})
+    criterion("disk.emptyStart", ("disk",), "Only the empty JVM temporary directory is present",
+              lambda value: valid_manifest(value["before"])
+              and value["before"]["entries"] == {"tmp": {"kind": "directory"}})
 
     criterion("restart.sameJvm", ("restart", "sameJvm"),
               "Old retains 64; fresh manager empty within same JVM identity",
@@ -418,14 +445,20 @@ def windows_filesystem(path):
     return fs.value
 
 
-def execute_windows(work, stage, result, trial, arguments, log):
+def execute_windows(work, classpath, result, trial, arguments, log):
     args = work / f"windows-{trial}.args"
     disk = work / f"windows-disk-{trial}"
-    argfile(args, [*OPTIONS, "-cp", f"{stage / 'classes'};{stage / 'lib' / '*'}",
+    temporary = disk / "tmp"
+    disk.mkdir()
+    temporary.mkdir()
+    env = measurement_env()
+    env.update(TMP=str(temporary), TEMP=str(temporary), TMPDIR=str(temporary), HOME=str(disk))
+    argfile(args, [*OPTIONS, f"-Djava.io.tmpdir={temporary}", f"-Duser.home={disk}",
+                  "-cp", classpath,
                   MAIN, result, disk, *arguments])
     with log.open("xb") as handle:
         process = subprocess.Popen(
-            [str(java_bin() / "java.exe"), f"@{args}"], cwd=work, env=measurement_env(),
+            [str(java_bin() / "java.exe"), f"@{args}"], cwd=disk, env=env,
             stdout=handle, stderr=subprocess.STDOUT,
         )
         try:
@@ -454,10 +487,13 @@ work=$(mktemp -d /tmp/rei767.XXXXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 python3 -m zipfile -e {archive_arg} .
-findmnt -n -o FSTYPE -T "$work" > {fs_arg}
-timeout --kill-after=10s 300s java {' '.join(OPTIONS)} -cp 'classes:lib/*' \\
-  {MAIN} result.json "$work/disk" {quoted}
-cp result.json {out}
+mkdir -p "$work/measure/tmp"
+findmnt -n -o FSTYPE -T "$work/measure" > {fs_arg}
+cd "$work/measure"
+export TMPDIR="$PWD/tmp" TMP="$PWD/tmp" TEMP="$PWD/tmp" HOME="$PWD"
+timeout --kill-after=10s 300s java {' '.join(OPTIONS)} "-Djava.io.tmpdir=$TMPDIR" "-Duser.home=$HOME" \\
+  -cp "$work/classes:$work/lib/*" {MAIN} "$work/result.json" "$PWD" {quoted}
+cp "$work/result.json" {out}
 """, encoding="utf-8", newline="\n")
     with log.open("xb") as handle:
         subprocess.run(
@@ -496,7 +532,7 @@ def run_measurements(systems, run_id):
     distro = os.environ.get("REI760_WSL_DISTRO", "Ubuntu-24.04")
     conditions = {
         "scenarios": choices, "repeatCount": REPEATS, "vmOptions": OPTIONS,
-        "distro": distro, "warmup": 500, "hostCpu": os.environ.get("PROCESSOR_IDENTIFIER"),
+        "distro": distro, "warmup": WARMUP, "hostCpu": os.environ.get("PROCESSOR_IDENTIFIER"),
     }
     run = dict(runId=run_id, sha=sha, tree=tree, conditions=object_digest(conditions),
                build=object_digest(build_evidence), buildEvidence=build_evidence,
@@ -511,7 +547,8 @@ def run_measurements(systems, run_id):
             metadata = identity(run, system, trial)
             try:
                 if system == "windows":
-                    os_evidence = execute_windows(work, stage, raw, trial, arguments, log)
+                    classpath = f"{stage / 'classes'};{stage / 'lib' / '*'}"
+                    os_evidence = execute_windows(work, classpath, raw, trial, arguments, log)
                 else:
                     os_evidence = execute_wsl(work, archive, raw, trial, arguments, log, distro)
                 measurement = load(raw)
@@ -568,12 +605,18 @@ def measurement_rows(system, repeat, data):
 
 def summarize(out):
     run = load(out / "run.json")
+    configuration = run["configuration"]
+    registered_files = {f"{system}-{repeat}.json"
+                        for system in SYSTEMS for repeat in range(1, REPEATS + 1)}
+    repeat_files = {path.name for path in out.iterdir()
+                    if re.fullmatch(r"(?:windows|wsl2)-[0-9]+\.json", path.name)}
     valid_run = (
         run["runId"] == out.name
-        and run["configuration"]["scenarios"] == SETTINGS
-        and run["configuration"]["vmOptions"] == OPTIONS
-        and run["configuration"]["repeatCount"] == REPEATS
-        and run["conditions"] == object_digest(run["configuration"])
+        and subset(configuration, dict(vmOptions=OPTIONS, repeatCount=REPEATS, warmup=WARMUP))
+        and set(configuration["scenarios"]) == set(SETTINGS)
+        and subset(configuration["scenarios"], SETTINGS)
+        and repeat_files == registered_files
+        and run["conditions"] == object_digest(configuration)
         and run["build"] == object_digest(run["buildEvidence"])
         and subset(run["buildEvidence"], {key: run[key] for key in ("sha", "tree")})
         and all(re.fullmatch("[a-f0-9]{40}", run[key]) for key in ("sha", "tree"))
@@ -582,6 +625,8 @@ def summarize(out):
     summary["results"] = {}
     summary["scope"] = "Synthetic performance and retention only"
     summary["productRegression"] = "NOT_RUN"
+    summary["registeredRepetitions"] = sorted(registered_files)
+    summary["unexpectedRepetitions"] = sorted(repeat_files - registered_files)
     rows = []
     check_rows = []
     vms = set()
@@ -604,7 +649,7 @@ def summarize(out):
                 if env_ok:
                     builds.add((data["environment"]["javaVersion"], data["environment"]["javaVendor"]))
                     vms.add(data["environment"]["jvm"])
-                checks = check(data)
+                checks = check(data, configuration["scenarios"], configuration["warmup"])
                 result.update(
                     status="PASS" if env_ok and all(
                         row["status"] in ("PASS", "NOT_APPLICABLE") for row in checks.values()

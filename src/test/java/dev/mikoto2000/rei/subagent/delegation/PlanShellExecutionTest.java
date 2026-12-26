@@ -588,14 +588,20 @@ public class PlanShellExecutionTest {
       strings = {
         "ok",
         "clock",
+        "clock-no-counters",
         "reservation",
         "missing",
         "validated",
         "session",
         "witness",
         "accounting",
+        "usage-malformed-clock",
+        "usage-subtotal-clock",
+        "usage-rewritten-reservation",
+        "usage-confirmed-clock",
         "stop",
         "revoked",
+        "expiry",
         "cancel-approval",
         "disconnect"
       })
@@ -1814,7 +1820,9 @@ public class PlanShellExecutionTest {
             clock.advance(Duration.ofSeconds(window.elapsed()));
           });
         }
-        if ("denied".equals(appMode) || "product-cancel-approval".equals(appMode)) {
+        if ("denied".equals(appMode)
+            || "product-cancel-approval".equals(appMode)
+            || "product-resume-retention-cancel-approval".equals(appMode)) {
           var authoritative =
               new org.springframework.jdbc.core.JdbcTemplate(
                   new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db")));
@@ -1939,6 +1947,7 @@ public class PlanShellExecutionTest {
                 || Set.of(
                         "product-resume-retention-stop",
                         "product-resume-retention-revoked",
+                        "product-resume-retention-expiry",
                         "product-resume-retention-cancel-approval")
                     .contains(appMode))) {
           Thread.ofVirtual()
@@ -1975,7 +1984,8 @@ public class PlanShellExecutionTest {
           var scope =
               new SqliteDelegationLedger.Scope(
                   stoppingOwner.projectId(), "test-shell", "local-shell");
-          boolean healthy = Set.of("ok", "clock", "reservation").contains(mode);
+          boolean healthy =
+              Set.of("ok", "clock", "clock-no-counters", "reservation").contains(mode);
           if (healthy) {
             assertThat(exit).as(output.toString()).isZero();
             assertThat(retentionFault.attempts()).isEqualTo("ok".equals(mode) ? 0 : 1);
@@ -2004,8 +2014,13 @@ public class PlanShellExecutionTest {
             assertThat(usage.path("unknownUsage").asInt()).isOne();
             assertThat(usage.path("observedTokens").isNull()).isTrue();
             assertThat(usage.path("unconfirmedExternal").asInt()).isZero();
-            assertThat(usage.path("observedTokenSubtotal").asLong())
-                .isEqualTo(Long.parseLong(journal.get("observed_tokens")));
+            if ("clock-no-counters".equals(mode)) {
+              assertThat(journal).doesNotContainKey("observed_tokens");
+              assertThat(usage.path("observedTokenSubtotal").isNull()).isTrue();
+            } else {
+              assertThat(usage.path("observedTokenSubtotal").asLong())
+                  .isEqualTo(Long.parseLong(journal.get("observed_tokens")));
+            }
             assertThat(json(shell, output, 0, "attempt", "show", id).path("state").asString())
                 .isEqualTo("COMPLETE");
             assertThat(json(shell, output, 0, "attempt", "reconcile", id).path("state").asString())
@@ -2016,12 +2031,21 @@ public class PlanShellExecutionTest {
                   .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
           } else {
             assertThat(exit).as(output.toString()).isNotZero();
-            assertThat(JSON.readTree(output.toString()).path("data").path("state").asString())
-                .isNotEqualTo("COMPLETED");
+            var failure = JSON.readTree(output.toString());
+            assertThat(failure.path("data").path("state").asString()).isNotEqualTo("COMPLETED");
             assertThat(retentionFault.attempts()).isZero();
             retentionFault.disarm();
-            if ("disconnect".equals(mode)) {
-              assertThat(output.toString()).contains("OUTCOME_UNKNOWN");
+            if (mode.startsWith("usage-")) {
+              assertThat(retentionFault.mutations()).isOne();
+              assertThat(failure.path("code").asString()).isEqualTo("CONFLICT");
+              assertThat(exit).isEqualTo(6);
+              assertThat(ledger.inspect(scope, id).orElseThrow().state())
+                  .isEqualTo(SqliteDelegationLedger.State.COMPLETE);
+            }
+            if (Set.of("stop", "revoked", "expiry", "cancel-approval", "disconnect")
+                .contains(mode)) {
+              assertThat(failure.path("code").asString()).isEqualTo("OUTCOME_UNKNOWN");
+              assertThat(exit).isEqualTo(6);
               var saved = ledger.inspect(scope, id).orElseThrow();
               assertThat(saved.state()).isEqualTo(SqliteDelegationLedger.State.UNKNOWN);
               assertThat(saved.operations()).hasSize(1);

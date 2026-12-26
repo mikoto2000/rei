@@ -1847,6 +1847,10 @@ public final class PlanShellExecution
                 && resolved.policy().grants().isEmpty()
             ? new dev.mikoto2000.rei.copilot.CopilotHistory()
             : null;
+    var captureAccounting =
+        capture == null
+            ? null
+            : new java.util.concurrent.atomic.AtomicReference<CopilotSnapshot.Accounting>();
     int slots = extra == null ? expectedSlots.size() : 2;
     var decision = approval(attempt, plan);
     Runnable recheck =
@@ -2073,6 +2077,7 @@ public final class PlanShellExecution
                         extra == null ? currentPolicy : extra::check,
                         extra,
                         capture,
+                        captureAccounting,
                         pendingResume)
                     : nativeTurn
                         ? AppServerSnapshot.operation(
@@ -2168,15 +2173,16 @@ public final class PlanShellExecution
           if (saved.state() == SqliteDelegationLedger.State.STOPPED
               || Thread.currentThread().isInterrupted())
             throw new DelegationProblem(Code.CANCEL_REQUESTED);
+          var journal = ledger.copilotSession(scope, id);
           var candidate =
               new CopilotContinuation(
-                  saved,
-                  ledger.copilotSession(scope, id),
-                  capture,
-                  new java.util.concurrent.atomic.AtomicBoolean());
+                  saved, journal, capture, new java.util.concurrent.atomic.AtomicBoolean());
           candidate.verify(ledger, scope);
-          outcomes.requireCommittedSummary(saved.operations().getFirst(), result);
+          var adopted = saved.operations().getFirst();
+          outcomes.requireCommittedSummary(adopted, result);
           ledger.requireManualCopilotAccounting(scope, id);
+          CopilotSnapshot.Accounting.from(journal)
+              .requirePreserved(captureAccounting.get(), adopted.observedTokens());
           retained = retention.keep(candidate, authorizedUntil);
         }
         return Map.of(

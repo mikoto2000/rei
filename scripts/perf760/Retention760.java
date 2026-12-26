@@ -27,12 +27,14 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 
 /**
@@ -42,6 +44,7 @@ import java.util.stream.Stream;
 public final class Retention760 {
   static final int LIMIT = CopilotRetention.LIMIT;
   static final int REAP_INTERVAL_SECONDS = CopilotRetention.REAP_INTERVAL_SECONDS;
+  static final int WARMUP = 500;
   static final Instant START = Instant.parse("2026-01-01T00:00:00Z");
 
   static final class ManualClock extends Clock {
@@ -134,6 +137,11 @@ public final class Retention760 {
     }
 
     Fixture(java.util.function.IntConsumer observeSize) {
+      this(observeSize, null);
+    }
+
+    Fixture(
+        java.util.function.IntConsumer observeSize, CopilotRetention.ExpiryObserver observeExpiry) {
       store = new CopilotRetention(
           clock,
           () -> {
@@ -144,7 +152,8 @@ public final class Retention760 {
             if (reject.get()) throw new RejectedExecutionException("Injected reservation refusal");
             tasks.add(new Reservation(clock.wall().plusSeconds(REAP_INTERVAL_SECONDS), task));
           },
-          observeSize);
+          observeSize,
+          observeExpiry);
     }
 
     Instant deadline(long seconds) {
@@ -514,10 +523,11 @@ public final class Retention760 {
     return out;
   }
 
-  static Map<String, Object> measured(long[] samples, int initial) {
+  static Map<String, Object> measured(long[] samples, int initial, int warmupSamples) {
     var fields = stats(samples);
     fields.put("initial", initial);
     fields.put("verified", samples.length);
+    fields.put("warmupSamples", warmupSamples);
     return fields;
   }
 
@@ -531,10 +541,10 @@ public final class Retention760 {
       java.util.function.IntFunction<long[]> control) {
     var first = controlFirst ? control : product;
     var second = controlFirst ? product : control;
-    first.apply(500);
-    second.apply(500);
-    var firstStats = measured(first.apply(samples), initial);
-    var secondStats = measured(second.apply(samples), initial);
+    int firstWarmup = first.apply(WARMUP).length;
+    int secondWarmup = second.apply(WARMUP).length;
+    var firstStats = measured(first.apply(samples), initial, firstWarmup);
+    var secondStats = measured(second.apply(samples), initial, secondWarmup);
     out.put(name, Map.of(
         "product", controlFirst ? secondStats : firstStats,
         "control", controlFirst ? firstStats : secondStats));
@@ -554,9 +564,11 @@ public final class Retention760 {
     comparison(out, "release", LIMIT, samples, controlFirst,
         Retention760::timeProductRelease, Retention760::timeControlRelease);
     for (int count : List.of(8, LIMIT)) {
-      timeProductReap(count, 500);
-      var reap = measured(timeProductReap(count, samples), count);
+      int warmup = timeProductReap(count, WARMUP).length;
+      var reap = measured(timeProductReap(count, samples), count, warmup);
       reap.put("remaining", 0);
+      reap.put("scheduledRemovedPerSample", count);
+      reap.put("foregroundRemovedPerSample", 0);
       out.put("reap" + count, reap);
     }
     return out;
@@ -602,10 +614,107 @@ public final class Retention760 {
     return samples.mapToLong(Long::longValue).toArray();
   }
 
+  static final class ExpiryTrace implements CopilotRetention.ExpiryObserver {
+    private final AtomicInteger scheduled = new AtomicInteger();
+    private final AtomicInteger foreground = new AtomicInteger();
+
+    @Override
+    public void removed(boolean reservation, int count) {
+      (reservation ? scheduled : foreground).addAndGet(count);
+    }
+
+    Map<String, Integer> counts() {
+      return Map.of("scheduled", scheduled.get(), "foreground", foreground.get());
+    }
+  }
+
+  static void joinUntil(List<Thread> participants, long deadline) throws InterruptedException {
+    for (var participant : participants) {
+      long remaining = deadline - System.nanoTime();
+      if (remaining > 0) participant.join(Duration.ofNanos(remaining));
+    }
+  }
+
+  /** A separate, untimed witness round verifies actual contention for the registry monitor. */
+  static Map<String, Object> contentionWitness() throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    var errors = new ConcurrentLinkedQueue<String>();
+    var sweeping = new CountDownLatch(1);
+    var operations = new ArrayList<Thread>();
+    var overlaps = new AtomicReference<Map<String, Boolean>>(Map.of());
+    var expiry = new ExpiryTrace();
+    var fixture =
+        new Fixture(
+            null,
+            (reservation, count) -> {
+              expiry.removed(reservation, count);
+              if (!reservation) return;
+              sweeping.countDown();
+              var ids = operations.stream().mapToLong(Thread::threadId).toArray();
+              var monitor = ManagementFactory.getThreadMXBean();
+              long owner = Thread.currentThread().threadId();
+              while (System.nanoTime() < deadline && !Thread.currentThread().isInterrupted()) {
+                var infos = monitor.getThreadInfo(ids);
+                var blocked = new LinkedHashMap<String, Boolean>();
+                for (int index = 0; index < infos.length; index++) {
+                  var info = infos[index];
+                  blocked.put(operations.get(index).getName(), info != null
+                      && info.getThreadState() == Thread.State.BLOCKED
+                      && info.getLockOwnerId() == owner);
+                }
+                overlaps.set(Map.copyOf(blocked));
+                if (blocked.values().stream().allMatch(Boolean.TRUE::equals)) return;
+                LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(100));
+              }
+              errors.add("reaper: operation did not contend for the registry monitor");
+            });
+    fixture.fill(2, 300);
+    var held = fixture.store.candidate("v1");
+    require(fixture.store.keep(value("expires"), fixture.deadline(10)), "Missing witness expiry");
+    var admitted = value("admitted");
+    var completed = new ConcurrentLinkedQueue<String>();
+    Map<String, Runnable> actions = Map.of(
+        "admit", () -> require(fixture.store.keep(admitted, fixture.deadline(300)), "Witness admit"),
+        "state", () -> require("CANDIDATE".equals(fixture.store.state("v0")), "Witness state"),
+        "release", () -> fixture.store.release("v1", held));
+    for (var action : actions.entrySet()) {
+      operations.add(concurrentThread(action.getKey(), () -> {
+        long remaining = deadline - System.nanoTime();
+        require(remaining > 0 && sweeping.await(remaining, TimeUnit.NANOSECONDS),
+            "Reservation did not remove the witness");
+        action.getValue().run();
+        completed.add(action.getKey());
+      }, errors));
+    }
+    var reaper = concurrentThread("reaper", () -> {
+      fixture.clock.advance(Duration.ofSeconds(10));
+      require(fixture.runOne(), "Missing contention reservation");
+    }, errors);
+    var participants = new ArrayList<>(operations);
+    participants.add(reaper);
+    participants.forEach(Thread::start);
+    joinUntil(participants, deadline);
+    var survivors = participants.stream().filter(Thread::isAlive).map(Thread::getName).toList();
+    if (!survivors.isEmpty()) participants.forEach(Thread::interrupt);
+
+    var frontExpiry = new ExpiryTrace();
+    var front = new Fixture(null, frontExpiry);
+    front.fill(1, 10);
+    front.clock.advance(Duration.ofSeconds(10));
+    require("NOT_RETAINED".equals(front.store.state("v0")) && front.runOne(),
+        "Foreground witness did not remove its expired entry");
+    return Map.of(
+        "blockedOnReaper", overlaps.get(), "completed", completed.stream().sorted().toList(),
+        "expiry", expiry.counts(), "foregroundControl", frontExpiry.counts(),
+        "errors", List.copyOf(errors), "liveThreads", survivors,
+        "releaseVerified", survivors.isEmpty() && fixture.store.candidate("v1") == null);
+  }
+
   static Map<String, Object> concurrency(int threads, int perThread) throws InterruptedException {
     require(threads > 1 && threads < LIMIT - 1, "Invalid worker count");
     var peak = new AtomicInteger();
-    var fixture = new Fixture(size -> peak.accumulateAndGet(size, Math::max));
+    var expiry = new ExpiryTrace();
+    var fixture = new Fixture(size -> peak.accumulateAndGet(size, Math::max), expiry);
     var errors = new ConcurrentLinkedQueue<String>();
     var barrier = new CyclicBarrier(threads + 1);
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
@@ -690,10 +799,7 @@ public final class Retention760 {
     var participants = new ArrayList<>(workers);
     participants.add(reaper);
     participants.forEach(Thread::start);
-    for (var participant : participants) {
-      long remaining = deadline - System.nanoTime();
-      if (remaining > 0) participant.join(Duration.ofNanos(remaining));
-    }
+    joinUntil(participants, deadline);
     boolean timedOut = participants.stream().anyMatch(Thread::isAlive);
     var deadlocked = ManagementFactory.getThreadMXBean().findDeadlockedThreads();
     if (timedOut) participants.forEach(Thread::interrupt);
@@ -710,6 +816,8 @@ public final class Retention760 {
     out.put("maxPending", maxPending.get());
     out.put("reaperEnded", !reaper.isAlive());
     out.put("workersEnded", workers.stream().noneMatch(Thread::isAlive));
+    out.put("expiryByPath", expiry.counts());
+    out.put("contentionWitness", contentionWitness());
     if (!timedOut) {
       out.put("workers", traces.stream().map(WorkerTrace::counts).toList());
       out.put("atLimit", stats(nanos(traces.stream().flatMap(trace -> trace.atLimit.stream()))));
@@ -734,7 +842,8 @@ public final class Retention760 {
   static List<Map<String, Object>> expiry() {
     var cases = new ArrayList<Map<String, Object>>();
     for (int deadlineSeconds : List.of(9, 10, 11)) {
-      var fixture = new Fixture();
+      var trace = new ExpiryTrace();
+      var fixture = new Fixture(null, trace);
       fixture.fill(1, deadlineSeconds);
       int maxPending = fixture.tasks.size();
       var releases = new ArrayList<Map<String, Long>>();
@@ -744,12 +853,15 @@ public final class Retention760 {
         require(due <= 20, "Expiry did not finish within two scheduled ticks");
         fixture.clock.advance(Duration.between(fixture.clock.instant(), next.due()));
         int before = fixture.store.retainedCount();
+        long scheduled = trace.counts().get("scheduled");
         require(fixture.runOne(), "Missing logical expiry reservation");
         maxPending = Math.max(maxPending, fixture.tasks.size());
         releases.add(Map.of("due", due, "actual",
             Duration.between(START, fixture.clock.instant()).toSeconds(),
             "before", (long) before, "remaining", (long) fixture.store.retainedCount(),
-            "pending", (long) fixture.tasks.size()));
+            "pending", (long) fixture.tasks.size(), "scheduledRemoved",
+            trace.counts().get("scheduled") - scheduled, "foregroundRemoved",
+            (long) trace.counts().get("foreground")));
       }
       cases.add(Map.of("deadline", deadlineSeconds, "maxPending", maxPending, "runs", releases));
     }
@@ -777,6 +889,37 @@ public final class Retention760 {
       }
     }
     return Map.of("entries", entries, "bytes", bytes, "files", files);
+  }
+
+  static Map<String, Object> observeDisk(Path work, Path output, ConcurrentTask workload)
+      throws Exception {
+    var root = work.toRealPath();
+    var processDirectory = Path.of("").toRealPath();
+    var temp = Path.of(System.getProperty("java.io.tmpdir")).toRealPath();
+    var home = Path.of(System.getProperty("user.home")).toRealPath();
+    var destination = output.toAbsolutePath().getParent().toRealPath();
+    require(root.equals(processDirectory) && root.equals(home) && temp.equals(root.resolve("tmp")),
+        "Measurement must use the observed working, home and temporary directories");
+    require(!destination.startsWith(root), "Evidence output must be outside measured storage");
+    var before = manifest(root);
+    workload.run();
+    return Map.of(
+        "workDir", ".", "javaTmpDir", "tmp", "jvmUserHome", ".", "evidenceAndFixturesOutside", true,
+        "before", before, "after", manifest(root));
+  }
+
+  static void diskProbe(Path output, Path work, String fault) throws Exception {
+    if ("rewrite".equals(fault)) Files.writeString(Path.of("existing.synthetic"), "abc");
+    var report = observeDisk(work, output, () -> {
+      switch (fault) {
+        case "clean" -> {}
+        case "cwd" -> Files.writeString(Path.of("unexpected.synthetic"), "x");
+        case "temp" -> Files.writeString(Files.createTempFile("unexpected-", ".synthetic"), "x");
+        case "rewrite" -> Files.writeString(Path.of("existing.synthetic"), "acb");
+        default -> throw new IllegalArgumentException("Unknown disk probe");
+      }
+    });
+    writeReport(output, Map.of("disk", report));
   }
 
   static Map<String, Boolean> selfCheck(Path work) throws IOException, InterruptedException {
@@ -1027,7 +1170,9 @@ public final class Retention760 {
     out.put("javaVersion", System.getProperty("java.version"));
     out.put("javaVendor", System.getProperty("java.vendor"));
     out.put("javaFeature", Runtime.version().feature());
-    out.put("vmOptions", ManagementFactory.getRuntimeMXBean().getInputArguments());
+    out.put("vmOptions", ManagementFactory.getRuntimeMXBean().getInputArguments().stream()
+        .filter(option -> !option.startsWith("-Djava.io.tmpdir=")
+            && !option.startsWith("-Duser.home=")).toList());
     out.put("gc", ManagementFactory.getGarbageCollectorMXBeans().stream().map(bean -> bean.getName()).toList());
     out.put("processors", Runtime.getRuntime().availableProcessors());
     out.put("maxHeap", Runtime.getRuntime().maxMemory());
@@ -1048,9 +1193,13 @@ public final class Retention760 {
       require(checks.values().stream().allMatch(Boolean.TRUE::equals), "Harness self-check failed");
       return;
     }
+    if (args.length == 4 && "--disk-probe".equals(args[2])) {
+      diskProbe(Path.of(args[0]), Path.of(args[1]), args[3]);
+      return;
+    }
     require(args.length == 8, "Use the run760.py entry point");
     Path output = Path.of(args[0]);
-    Path work = Files.createDirectory(Path.of(args[1]));
+    Path work = Path.of(args[1]);
     int samples = Integer.parseInt(args[2]);
     int cycles = Integer.parseInt(args[3]);
     int overload = Integer.parseInt(args[4]);
@@ -1058,21 +1207,28 @@ public final class Retention760 {
     int perThread = Integer.parseInt(args[6]);
     boolean controlFirst = Boolean.parseBoolean(args[7]);
     require(samples > 0 && cycles > 0 && overload >= LIMIT && perThread > 0, "Invalid scenario size");
-    var disk = Files.createDirectory(work.resolve("disk"));
-    var before = manifest(disk);
     long start = System.nanoTime();
     Map<String, Object> report = new LinkedHashMap<>();
     report.put("environment", environment());
-    report.put("selfCheck", selfCheck(work));
-    report.put("capacity", capacity(cycles, overload));
-    report.put("memory", memory(controlFirst));
-    report.put("timing", timing(samples, controlFirst));
-    report.put("expiry", expiry());
-    report.put("concurrency", concurrency(threads, perThread));
-    report.put("restart", restart(Files.createDirectory(work.resolve("restart"))));
-    report.put("failure", failure());
-    report.put("disk", Map.of("before", before, "after", manifest(disk)));
+    report.put("parameters", Map.of("samples", samples, "cycles", cycles, "overload", overload,
+        "threads", threads, "perThread", perThread));
+    report.put("disk", observeDisk(work, output, () -> {
+      var fixtures = Files.createDirectory(output.toAbsolutePath().resolveSibling(
+          output.getFileName() + ".fixtures"));
+      report.put("selfCheck", selfCheck(fixtures));
+      report.put("capacity", capacity(cycles, overload));
+      report.put("memory", memory(controlFirst));
+      report.put("timing", timing(samples, controlFirst));
+      report.put("expiry", expiry());
+      report.put("concurrency", concurrency(threads, perThread));
+      report.put("restart", restart(Files.createDirectory(fixtures.resolve("restart"))));
+      report.put("failure", failure());
+    }));
     report.put("durationNs", System.nanoTime() - start);
+    writeReport(output, report);
+  }
+
+  static void writeReport(Path output, Map<String, Object> report) throws IOException {
     Files.writeString(output, json(report) + "\n", java.nio.file.StandardOpenOption.CREATE_NEW);
   }
 }

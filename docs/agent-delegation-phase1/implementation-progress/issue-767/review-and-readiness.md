@@ -1,6 +1,6 @@
 # #767 独立レビューと次回実行の準備
 
-候補は専用ブランチ `codex/issue-767-copilot-retention-evidence` のローカル固定コミット。基点は `8c0a6289200d208aebe5f53ed7c3e0e0b9dbd71f`、基点ツリーは `439a1b04475b55c96d8ac970614f0a780dc62484`。レビューへ渡すコミット・ツリー・確定差分のハッシュはローカルの `target/review767/candidate.json` に記録する。 [Windows 検証記録](../issue-767-retention-verification.md) · [試験とソースの SHA-256](correctness-windows.json)
+この文書と Windows 証跡は初回候補 `d969d225dc0fca3ad5b818589cf95121b34b0020` の記録。基点は `8c0a6289200d208aebe5f53ed7c3e0e0b9dbd71f`、基点ツリーは `439a1b04475b55c96d8ac970614f0a780dc62484`。初回候補のコミット・ツリー・確定差分のハッシュはローカルの `target/review767/candidate.json` に記録した。 [Windows 検証記録](../issue-767-retention-verification.md) · [初回試験とソースの SHA-256](correctness-windows.json) · [独立レビュー指摘への対応と再試験](review-followup.md)
 
 ## 差分の確認点
 

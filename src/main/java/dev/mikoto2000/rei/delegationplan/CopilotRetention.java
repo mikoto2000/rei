@@ -72,6 +72,7 @@ final class CopilotRetention {
   private final LongSupplier ticker;
   private final Executor delayed;
   private final IntConsumer observeSize;
+  private final ExpiryObserver observeExpiry;
   private final Map<String, Entry> entries = new HashMap<>();
   private long tick;
   private Instant observed;
@@ -89,10 +90,25 @@ final class CopilotRetention {
   }
 
   CopilotRetention(Clock clock, LongSupplier ticker, Executor delayed, IntConsumer observeSize) {
+    this(clock, ticker, delayed, observeSize, null);
+  }
+
+  @FunctionalInterface
+  interface ExpiryObserver {
+    void removed(boolean reservation, int count);
+  }
+
+  CopilotRetention(
+      Clock clock,
+      LongSupplier ticker,
+      Executor delayed,
+      IntConsumer observeSize,
+      ExpiryObserver observeExpiry) {
     this.clock = clock;
     this.ticker = ticker;
     this.delayed = delayed;
     this.observeSize = observeSize;
+    this.observeExpiry = observeExpiry;
   }
 
   /** Wall time may advance the effective clock but cannot return time already spent. */
@@ -131,12 +147,15 @@ final class CopilotRetention {
   }
 
   private void sweepLocked() {
-    removeExpiredLocked(sampleLocked());
+    removeExpiredLocked(sampleLocked(), false);
     scheduleLocked();
   }
 
-  private void removeExpiredLocked(Instant now) {
+  private void removeExpiredLocked(Instant now, boolean reservation) {
+    int before = observeExpiry == null ? 0 : entries.size();
     entries.values().removeIf(entry -> !now.isBefore(entry.until));
+    if (observeExpiry != null && entries.size() < before)
+      observeExpiry.removed(reservation, before - entries.size());
   }
 
   private static final class TimeUnavailable extends IllegalStateException {
@@ -185,7 +204,7 @@ final class CopilotRetention {
       scheduled = false;
       try {
         wallTimeLocked(true);
-        removeExpiredLocked(observed);
+        removeExpiredLocked(observed, true);
       } catch (TimeUnavailable unavailable) {
         // Keep references on a failed read. Foreground checks still require a fresh time sample.
         System.getLogger(CopilotRetention.class.getName())
@@ -206,7 +225,7 @@ final class CopilotRetention {
         return false;
       }
       var now = observed;
-      removeExpiredLocked(now);
+      removeExpiredLocked(now, false);
       String id = value.original().id();
       if (!now.isBefore(until) || entries.size() >= LIMIT || entries.containsKey(id)) {
         scheduleLocked();

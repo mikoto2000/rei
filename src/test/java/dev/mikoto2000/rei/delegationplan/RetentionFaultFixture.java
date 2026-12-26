@@ -35,6 +35,7 @@ public final class RetentionFaultFixture {
   private final String mode;
   private final AtomicBoolean armed = new AtomicBoolean();
   private final AtomicInteger attempts = new AtomicInteger();
+  private final AtomicInteger mutations = new AtomicInteger();
 
   public RetentionFaultFixture(String mode) {
     this.mode = mode;
@@ -44,8 +45,16 @@ public final class RetentionFaultFixture {
     return attempts.get();
   }
 
+  public int mutations() {
+    return mutations.get();
+  }
+
+  private boolean refusesReservation() {
+    return "reservation".equals(mode) || mode.endsWith("-reservation");
+  }
+
   public void waitingForOptionalSave() {
-    armed.set(!Set.of("ok", "reservation").contains(mode));
+    armed.set(!"ok".equals(mode) && !refusesReservation());
   }
 
   public void disarm() {
@@ -54,21 +63,35 @@ public final class RetentionFaultFixture {
 
   public SqliteDelegationLedger ledger(StorageDatabase db, Path root) {
     var actual = new SqliteDelegationLedger(db);
-    if (!Set.of("missing", "session", "validated", "witness", "accounting").contains(mode))
-      return actual;
+    if (!Set.of("missing", "session", "validated", "witness", "accounting").contains(mode)
+        && !mode.startsWith("usage-")) return actual;
     var ledger = spy(actual);
     doAnswer(
             call -> {
               call.callRealMethod();
               String operation = call.getArgument(1);
-              if (Set.of("session", "validated", "accounting").contains(mode)) {
+              if (Set.of("session", "validated", "accounting").contains(mode)
+                  || mode.startsWith("usage-")) {
                 var sql =
                     switch (mode) {
                       case "session" -> "DELETE FROM delegation_copilot_sessions WHERE operation=?";
                       case "validated" ->
                           "UPDATE delegation_operations SET validated_ref=NULL WHERE id=?";
-                      default ->
+                      case "accounting" ->
                           "UPDATE delegation_shell_activations SET reserved=0 WHERE attempt=?";
+                      case "usage-malformed-clock" ->
+                          "UPDATE delegation_copilot_sessions SET usage_samples='{broken' WHERE operation=?";
+                      case "usage-subtotal-clock" ->
+                          "UPDATE delegation_copilot_sessions SET observed_tokens=99 WHERE operation=?";
+                      case "usage-rewritten-reservation" ->
+                          """
+                          UPDATE delegation_copilot_sessions
+                          SET usage_samples=json_set(usage_samples,'$.calls[0].input',11),observed_tokens=15
+                          WHERE operation=?
+                          """;
+                      case "usage-confirmed-clock" ->
+                          "UPDATE delegation_operations SET observed_tokens=14 WHERE id=?";
+                      default -> throw new AssertionError("Unknown test corruption");
                     };
                 SqliteDelegationLedger.Lease lease = call.getArgument(0);
                 db.transaction(connection -> {
@@ -79,6 +102,7 @@ public final class RetentionFaultFixture {
                   }
                   return null;
                 });
+                mutations.incrementAndGet();
               } else if ("witness".equals(mode)) {
                 Path witness;
                 try (var paths = Files.walk(root.resolve("credentials/delegation-witnesses"))) {
@@ -167,7 +191,7 @@ public final class RetentionFaultFixture {
             retentionClock,
             System::nanoTime,
             task -> {
-              if ("reservation".equals(fault.mode)) {
+              if (fault.refusesReservation()) {
                 fault.attempts.incrementAndGet();
                 throw new RejectedExecutionException("Injected retention reservation refusal");
               }

@@ -10,7 +10,7 @@ import run760
 def latency(samples, initial=None):
     value = {"unit": "ns", "samples": samples, "p50": 1, "p95": 2, "p99": 3}
     if initial is not None:
-        value.update(initial=initial, verified=samples)
+        value.update(initial=initial, verified=samples, warmupSamples=500)
     return value
 
 
@@ -39,10 +39,12 @@ def evidence():
             timing[op + tier] = {kind: latency(2000, held) for kind in ("product", "control")}
     timing["release"] = {kind: latency(2000, 64) for kind in ("product", "control")}
     for n in (8, 64):
-        timing["reap" + str(n)] = dict(latency(2000, n), remaining=0)
+        timing["reap" + str(n)] = dict(latency(2000, n), remaining=0,
+                                     scheduledRemovedPerSample=n, foregroundRemovedPerSample=0)
     expiry = [
         {"deadline": n, "maxPending": 1, "runs": [
-            dict(due=t, actual=t, before=1, remaining=int(t < n), pending=int(t < n))
+            dict(due=t, actual=t, before=1, remaining=int(t < n), pending=int(t < n),
+                 scheduledRemoved=int(t >= n), foregroundRemoved=0)
             for t in range(10, 21 if n > 10 else 11, 10)
         ]}
         for n in (9, 10, 11)
@@ -55,8 +57,16 @@ def evidence():
                       admit=1000, state=1000, release=1000) for _ in range(4)],
         admit=latency(4000), atLimit=latency(4000), state=latency(4000),
         release=latency(4000), reap=latency(1000),
+        expiryByPath=dict(scheduled=253, foreground=747),
+        contentionWitness=dict(
+            blockedOnReaper=dict(admit=True, state=True, release=True),
+            completed=["admit", "release", "state"], expiry=dict(scheduled=1, foreground=0),
+            foregroundControl=dict(scheduled=0, foreground=1),
+            releaseVerified=True, errors=[], liveThreads=[],
+        ),
     )
     empty = dict(entries={}, bytes=0, files=0)
+    work = dict(entries={"tmp": {"kind": "directory"}}, bytes=0, files=0)
     residue = dict(
         entries={"owned": dict(kind="directory"),
                  "owned/synthetic.txt": dict(kind="file", bytes=22, sha256="1" * 64)},
@@ -77,13 +87,17 @@ def evidence():
     time_fault = dict(afterFailedReap=1, retryPending=1, authorizedDuringFault=False,
                       keptDuringFault=False, afterRecovery=0, pendingAfterRecovery=0)
     return dict(
+        parameters=run760.SETTINGS.copy(),
         environment=dict(limit=64), capacity=capacity, timing=timing, expiry=expiry,
         selfCheck=dict(validFill=True, duplicateRejected=True, wrongCountRejected=True,
                        changedBytesDetected=True, threadFailureRecorded=True),
         memory=dict(product=dict(points=heap_points([0, 8, 64]), collected=heap_points([0])[0]),
                     control=dict(points=heap_points([0, 8, 64, 1000])),
                     order="PRODUCT_FIRST", payload="synthetic empty history"),
-        concurrency=concurrency, disk=dict(before=empty, after=empty), restart=restart,
+        concurrency=concurrency, disk=dict(
+            before=work, after=work, workDir=".", javaTmpDir="tmp", jvmUserHome=".",
+            evidenceAndFixturesOutside=True,
+        ), restart=restart,
         failure=dict(
             clock=time_fault.copy(), ticker=time_fault.copy(),
             reservation=dict(acceptedWithoutFirstTimer=False, remainingWithoutFirstTimer=0,
@@ -156,8 +170,27 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(run760.matches_identity(dict(expected, status="COMPLETE", sha="f" * 40), expected))
         self.assertFalse(run760.matches_identity(dict(expected, status="FAIL"), expected))
 
+    def test_preregistered_counts_and_reap_attribution_are_required(self):
+        for metric, change in (
+            ("timing.admitNormal", lambda d: d["timing"]["admitNormal"]["product"]
+             .update(samples=1000, verified=1000)),
+            ("timing.reap64", lambda d: d["timing"]["reap64"].update(samples=2001, verified=2001)),
+            ("timing.release", lambda d: d["timing"]["release"]["control"].update(warmupSamples=499)),
+            ("capacity.cycles", lambda d: d["capacity"]["cycles"].append(d["capacity"]["cycles"][0])),
+            ("disk.scope", lambda d: d["disk"].update(javaTmpDir="elsewhere")),
+            ("concurrency.expiryByPath", lambda d: d["concurrency"]
+             .update(expiryByPath={"scheduled": 0, "foreground": 999})),
+            ("concurrency.contentionWitness", lambda d: d["concurrency"]
+             .update(contentionWitness={"blockedOnReaper": {"admit": False}})),
+        ):
+            with self.subTest(metric=metric):
+                doc = evidence()
+                change(doc)
+                self.assertIn(run760.check(doc).get(metric, {}).get("status"), {"FAIL", "NOT_RUN"})
+
     def test_summary_needs_six_distinct_repetitions_from_one_run(self):
-        configuration = dict(scenarios=run760.SETTINGS, vmOptions=run760.OPTIONS, repeatCount=3)
+        configuration = dict(scenarios=run760.SETTINGS, vmOptions=run760.OPTIONS,
+                             repeatCount=3, warmup=500)
         sha, tree, run_id = "a" * 40, "b" * 40, "c" * 32
         build = dict(sha=sha, tree=tree)
         run = dict(runId=run_id, sha=sha, tree=tree, configuration=configuration,
@@ -191,6 +224,10 @@ class CheckTest(unittest.TestCase):
                     )
                     run760.write_new(out / f"{system}-{repeat}.json", report)
             self.assertTrue(run760.summarize(out))
+            unexpected = out / "windows-4.json"
+            run760.write_new(unexpected, run760.load(out / "windows-1.json"))
+            self.assertFalse(run760.summarize(out))
+            unexpected.unlink()
             (out / "wsl2-3.json").unlink()
             self.assertFalse(run760.summarize(out))
             latest = run760.load(out / "checks.json")

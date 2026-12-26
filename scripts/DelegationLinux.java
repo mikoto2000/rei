@@ -99,6 +99,7 @@ public class DelegationLinux {
         "externalagent.CodexExternalAgentExecutorTest",
         "subagent.delegation.PlanShellExecutionTest#codexCliUsesOnlyItsApprovedProcess(java.lang.String)",
         "delegationplan.CopilotRetentionTest",
+        "delegationplan.CopilotSnapshotAccountingTest",
         "copilot.CopilotRuntimeTest",
         "copilot.CopilotManagementTest",
         "subagent.delegation.PlanShellExecutionTest#copilotDisclosure(java.lang.String)",
