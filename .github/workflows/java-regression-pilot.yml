@@ -1,0 +1,158 @@
+name: Java regression timing pilot
+on:
+  workflow_dispatch:
+    inputs:
+      run_approved:
+        description: Use the separately approved runner capacity and budget
+        required: true
+        default: false
+        type: boolean
+      mode:
+        description: Use the existing A/B/C control or the nine-lane timing plan
+        required: true
+        default: control
+        type: choice
+        options: [control, timed-09]
+      expected_sha:
+        description: Exact lowercase SHA approved for both arms
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: java-regression-timing-pilot
+  cancel-in-progress: false
+jobs:
+  plan:
+    name: Java pilot / prepare
+    if: ${{ inputs.run_approved }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Check approved SHA
+        env:
+          APPROVED_SHA: ${{ inputs.expected_sha }}
+        run: test "$APPROVED_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@v7
+      - name: Set matrix
+        id: matrix
+        env:
+          PILOT_MODE: ${{ inputs.mode }}
+        run: |
+          rows=$(python -B scripts/java-ci-pilot.py matrix "$PILOT_MODE")
+          printf 'matrix=%s\n' "$rows" >> "$GITHUB_OUTPUT"
+  regression:
+    name: Java pilot / Windows (${{ matrix.lane }})
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 9
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Preserve repository LF fixtures
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Use canonical temporary paths
+        shell: pwsh
+        run: |
+          $testTemp = Join-Path $env:RUNNER_TEMP 'rei-junit'
+          New-Item -ItemType Directory -Force -Path $testTemp | Out-Null
+          "TMP=$testTemp" >> $env:GITHUB_ENV
+          "TEMP=$testTemp" >> $env:GITHUB_ENV
+      - name: Run the approved lane and sanitize evidence
+        id: verify_lane
+        shell: pwsh
+        env:
+          PILOT_MODE: ${{ inputs.mode }}
+          PILOT_LANE: ${{ matrix.lane }}
+        run: ./scripts/run-java-ci-pilot.ps1 -Mode $env:PILOT_MODE -Lane $env:PILOT_LANE
+      - name: Preserve architecture evidence
+        if: success() && steps.verify_lane.outcome == 'success' && ((inputs.mode == 'control' && matrix.lane == 'A') || (inputs.mode == 'timed-09' && matrix.lane == 'shard-01'))
+        uses: actions/upload-artifact@v7
+        with:
+          name: java-pilot-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.mode }}-architecture
+          retention-days: 14
+          path: target/java-pilot/verified-architecture/
+          if-no-files-found: error
+      - name: Upload sanitized testcase evidence
+        if: success() && steps.verify_lane.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: java-pilot-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.mode }}-${{ matrix.lane }}
+          path: target/regression-tests/
+          retention-days: 7
+          if-no-files-found: error
+  posix:
+    needs: plan
+    name: Java pilot / POSIX regressions and launcher smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Build Backend and CLI
+        run: sh ./build.sh -B
+      - name: Test both launch scripts
+        run: |
+          sh ./rei.sh --help
+          sh ./start.sh --help
+      - name: Test POSIX file and process behavior
+        run: >-
+          sh ./mvnw -B -Pfull
+          '-Dtest=MultiHunkChangeSetTest#atomicWritingPreservesPermissionsAndPolicyDenialStillPrecedesCallback,FileOperationsOptimizationTest#directoryLinksCannotAliasTheReadingBoundary,ExternalAgentProcessRunnerTest'
+          test
+  gate:
+    name: Java pilot / verify regression coverage
+    runs-on: ubuntu-latest
+    needs: [plan, regression, posix]
+    if: always() && inputs.run_approved && needs.plan.result == 'success'
+    timeout-minutes: 5
+    steps:
+      - name: Require successful Windows and POSIX regressions
+        if: needs.regression.result != 'success' || needs.posix.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@v7
+      - name: Test report and partition checks
+        shell: pwsh
+        run: |
+          ./scripts/test-test-performance-report.ps1
+          ./scripts/test-check-test-partition.ps1
+      - name: Test offline Responses live trial planning
+        run: python -B -m unittest discover -s scripts -p test_responses_live_preflight.py
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: java-pilot-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.mode }}-*
+          path: target/java-pilot-evidence
+      - name: Reuse the normal control partition gate
+        if: inputs.mode == 'control'
+        shell: pwsh
+        env:
+          PILOT_PREFIX: java-pilot-${{ github.run_id }}-${{ github.run_attempt }}-control-
+        run: >
+          ./scripts/check-test-partition.ps1
+          -ShardA "target/java-pilot-evidence/$($env:PILOT_PREFIX)A"
+          -ShardB "target/java-pilot-evidence/$($env:PILOT_PREFIX)B" -ShardList .github/ci/java-shard-a.txt
+          -ShardC "target/java-pilot-evidence/$($env:PILOT_PREFIX)C" -ShardCList .github/ci/java-shard-c.txt
+      - name: Verify run, full IDs, skip reasons and Architecture
+        env:
+          PILOT_MODE: ${{ inputs.mode }}
+        run: python -B scripts/java-ci-pilot.py gate "$PILOT_MODE" target/java-pilot-result.json target/java-pilot-evidence
+      - uses: actions/upload-artifact@v7
+        with:
+          name: java-pilot-verdict-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.mode }}
+          path: target/java-pilot-result.json
+          retention-days: 7
+          if-no-files-found: error
