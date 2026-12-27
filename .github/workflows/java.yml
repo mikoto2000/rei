@@ -31,8 +31,32 @@ jobs:
           New-Item -ItemType Directory -Force -Path $testTemp | Out-Null
           "TMP=$testTemp" >> $env:GITHUB_ENV
           "TEMP=$testTemp" >> $env:GITHUB_ENV
-      - name: Full regression
+      - name: Select approved Java runner overlap
+        id: runner-overlap
+        shell: pwsh
+        env:
+          REI_JAVA_IN_RUNNER_OVERLAP: ${{ vars.REI_JAVA_IN_RUNNER_OVERLAP }}
+          REI_JAVA_IN_RUNNER_OVERLAP_SHA: ${{ vars.REI_JAVA_IN_RUNNER_OVERLAP_SHA }}
+          REI_JAVA_SHARD: ${{ matrix.shard }}
         run: |
+          $approvedSha = $env:REI_JAVA_IN_RUNNER_OVERLAP_SHA
+          $enabled = (
+            $env:REI_JAVA_IN_RUNNER_OVERLAP -ceq '1' -and
+            $env:GITHUB_EVENT_NAME -ceq 'push' -and
+            $env:GITHUB_REF -ceq 'refs/heads/main' -and
+            $approvedSha -cmatch '\A[a-f0-9]{40}\z' -and
+            $approvedSha -ceq $env:GITHUB_SHA -and
+            $env:REI_JAVA_SHARD -cin @('A', 'C')
+          )
+          "enabled=$($enabled.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - name: Full regression
+        env:
+          REI_JAVA_OVERLAP_ENABLED: ${{ steps.runner-overlap.outputs.enabled }}
+        run: |
+          if ($env:REI_JAVA_OVERLAP_ENABLED -ceq 'true') {
+            python -B scripts/run-java-runner-overlap.py '${{ matrix.shard }}'
+            exit $LASTEXITCODE
+          }
           $selection = @(switch ('${{ matrix.shard }}') {
             'A' {
               '-Dsurefire.includesFile=.github/ci/java-shard-a.txt'
@@ -69,6 +93,7 @@ jobs:
           retention-days: 14
           path: target/architecture/**
       - name: Export testcase evidence
+        if: steps.runner-overlap.outputs.enabled != 'true'
         run: ./.github/ci/export-regression-tests.ps1
       - name: Upload testcase evidence
         uses: actions/upload-artifact@v7
