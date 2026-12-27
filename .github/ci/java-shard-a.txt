@@ -142,6 +142,7 @@ dev/mikoto2000/rei/core/SearchRankingBudgetTest.java
 dev/mikoto2000/rei/core/ShellFileReadExecutionTest.java
 dev/mikoto2000/rei/core/TestReportDiagnosisTest.java
 dev/mikoto2000/rei/core/TreeSitterNativeLifetimeTest.java
+dev/mikoto2000/rei/core/WindowsShellExecutionTest.java
 dev/mikoto2000/rei/core/WriteDiffResultTest.java
 dev/mikoto2000/rei/core/WriteVerificationTest.java
 dev/mikoto2000/rei/core/actionplan/ActionPlanAdvisorTest.java
@@ -366,6 +367,7 @@ dev/mikoto2000/rei/llm/LlmModelProviderTest.java
 dev/mikoto2000/rei/llm/LlmPropertiesTest.java
 dev/mikoto2000/rei/llm/OutputLimitReplannerTest.java
 dev/mikoto2000/rei/llm/OutputLimitRunBudgetTest.java
+dev/mikoto2000/rei/llm/ResponsesReplayContractTest.java
 dev/mikoto2000/rei/llm/RunTokenBoundaryTest.java
 dev/mikoto2000/rei/llm/StableToolDefinitionsTest.java
 dev/mikoto2000/rei/llm/TimingOverheadProbeTest.java
