@@ -34,41 +34,38 @@ public final class SchedulerHistorySeed {
   }
 
   public static Counts counts(StorageDatabase db, String payer) {
-    return db.read(
-        c ->
-            new Counts(
-                count(c, "SELECT count(*) FROM delegation_grant_history WHERE scope=?", payer),
-                count(
-                    c,
-                    """
-                    SELECT count(*) FROM delegation_operations o
-                    JOIN delegation_attempts a ON a.id=o.attempt_id WHERE a.exposure_scope=?
-                    """,
-                    payer),
-                count(
-                    c,
-                    """
-                    SELECT count(*) FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
-                    WHERE a.exposure_scope=? AND o.state='TERMINAL'
-                    """,
-                    payer),
-                count(
-                    c,
-                    """
-                    SELECT count(*) FROM delegation_grant_debits d
-                    JOIN delegation_attempts a ON a.id=d.attempt_id WHERE a.exposure_scope=?
-                    """,
-                    payer),
-                count(
-                    c, "SELECT count(*) FROM delegation_attempts WHERE exposure_scope=?", payer)));
+    return db.read(c ->
+        new Counts(
+            count(c, "SELECT count(*) FROM delegation_grant_history WHERE scope=?", payer),
+            count(
+                c,
+                """
+                SELECT count(*) FROM delegation_operations o
+                JOIN delegation_attempts a ON a.id=o.attempt_id WHERE a.exposure_scope=?
+                """,
+                payer),
+            count(
+                c,
+                """
+                SELECT count(*) FROM delegation_operations o JOIN delegation_attempts a ON a.id=o.attempt_id
+                WHERE a.exposure_scope=? AND o.state='TERMINAL'
+                """,
+                payer),
+            count(
+                c,
+                """
+                SELECT count(*) FROM delegation_grant_debits d
+                JOIN delegation_attempts a ON a.id=d.attempt_id WHERE a.exposure_scope=?
+                """,
+                payer),
+            count(c, "SELECT count(*) FROM delegation_attempts WHERE exposure_scope=?", payer)));
   }
 
   public static void verify(StorageDatabase db, String payer) {
-    db.transaction(
-        connection -> {
-          GrantBook.verify(db, connection, payer);
-          return null;
-        });
+    db.transaction(connection -> {
+      GrantBook.verify(db, connection, payer);
+      return null;
+    });
   }
 
   public static void operations(

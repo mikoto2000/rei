@@ -174,7 +174,8 @@ class DotPerformanceMeasurement {
                         awaitResourceGuard(
                             guard,
                             "%s %s %s history=%d expiry=%d partials=%d pollers=%d repetition=%d"
-                                .formatted(mode, backend, phase, history, expired, partial, clients, rep));
+                                .formatted(
+                                    mode, backend, phase, history, expired, partial, clients, rep));
                         trial(
                             evidence,
                             seed,

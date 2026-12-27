@@ -259,24 +259,23 @@ public final class SchedulePerformance {
     long submitted = timestamp();
     String selected = sample;
     work =
-        worker.submit(
-            () -> {
-              spans.add(new Span(selected, "executor.queue", submitted, timestamp(), "returned"));
-              if (scenario.equals("busy")) {
-                time(
-                    "test.worker_gate",
-                    () -> {
-                      try {
-                        if (!dispatchGate.await(10, TimeUnit.SECONDS))
-                          throw new IllegalStateException("Busy tick was not requested");
-                      } catch (InterruptedException failure) {
-                        Thread.currentThread().interrupt();
-                        throw new IllegalStateException(failure);
-                      }
-                    });
-              }
-              time("worker", command);
-            });
+        worker.submit(() -> {
+          spans.add(new Span(selected, "executor.queue", submitted, timestamp(), "returned"));
+          if (scenario.equals("busy")) {
+            time(
+                "test.worker_gate",
+                () -> {
+                  try {
+                    if (!dispatchGate.await(10, TimeUnit.SECONDS))
+                      throw new IllegalStateException("Busy tick was not requested");
+                  } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(failure);
+                  }
+                });
+          }
+          time("worker", command);
+        });
   }
 
   private void tick(ScheduleFixture f) throws Exception {
@@ -337,11 +336,10 @@ public final class SchedulePerformance {
     try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
       for (var independent : contenders) {
         claims.add(
-            workers.submit(
-                () -> {
-                  barrier.await(30, TimeUnit.SECONDS);
-                  return time("contended.claim", independent::claimDue);
-                }));
+            workers.submit(() -> {
+              barrier.await(30, TimeUnit.SECONDS);
+              return time("contended.claim", independent::claimDue);
+            }));
       }
       var accepted = new ArrayList<PersistentAgentScheduler.Entry>();
       for (var claim : claims) claim.get(90, TimeUnit.SECONDS).ifPresent(accepted::add);
@@ -741,11 +739,10 @@ public final class SchedulePerformance {
     try (var c = f.source.getConnection()) {
       pragmas("C", c, lines);
     }
-    f.db.read(
-        c -> {
-          pragmas("S", c, lines);
-          return null;
-        });
+    f.db.read(c -> {
+      pragmas("S", c, lines);
+      return null;
+    });
     Files.write(output.resolve("fixture.properties"), lines);
   }
 

@@ -55,16 +55,29 @@ public final class ScheduleFixture implements AutoCloseable {
         owner,
         Files.createDirectory(root.resolve("schedule-proof")),
         new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("timer.db")),
-        null, null, java.util.Set.of(owner), Runnable::run);
+        null,
+        null,
+        java.util.Set.of(owner),
+        Runnable::run);
   }
 
   ScheduleFixture(
-      Path root, StorageDatabase db, AgentRunContext owner, SchedulePerformance performance,
-      java.util.Set<AgentRunContext> owners, java.util.concurrent.Executor executor)
+      Path root,
+      StorageDatabase db,
+      AgentRunContext owner,
+      SchedulePerformance performance,
+      java.util.Set<AgentRunContext> owners,
+      java.util.concurrent.Executor executor)
       throws java.io.IOException {
-    this(db, owner, Files.createDirectory(root.resolve("schedule-proof")),
+    this(
+        db,
+        owner,
+        Files.createDirectory(root.resolve("schedule-proof")),
         new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("timer.db")),
-        null, performance, owners, executor);
+        null,
+        performance,
+        owners,
+        executor);
   }
 
   private ScheduleFixture(
@@ -85,34 +98,36 @@ public final class ScheduleFixture implements AutoCloseable {
     c = ScheduleWriter.client(source);
     checkpoints = new PersistentCheckpointRepository(source, new CheckpointProperties());
     boot = shared == null ? new ParentBoot(db, checkpoints.parentOrigin(), proof) : shared;
-    Clock clock = new Clock() {
-      public ZoneId getZone() {
-        return ZoneOffset.UTC;
-      }
-
-      public Clock withZone(ZoneId zone) {
-        throw new UnsupportedOperationException();
-      }
-
-      public Instant instant() {
-        return now;
-      }
-    };
-    timers = performance == null
-        ? new PersistentAgentScheduler(source, clock)
-        : new PersistentAgentScheduler(source, clock) {
-          @Override
-          public java.util.Optional<Entry> claimDue() {
-            var result = performance.time("claim", super::claimDue);
-            result.ifPresent(performance::claimReturned);
-            return result;
+    Clock clock =
+        new Clock() {
+          public ZoneId getZone() {
+            return ZoneOffset.UTC;
           }
 
-          @Override
-          public void finish(Entry claim, String state, String detail) {
-            performance.time("timer.finish", () -> super.finish(claim, state, detail));
+          public Clock withZone(ZoneId zone) {
+            throw new UnsupportedOperationException();
+          }
+
+          public Instant instant() {
+            return now;
           }
         };
+    timers =
+        performance == null
+            ? new PersistentAgentScheduler(source, clock)
+            : new PersistentAgentScheduler(source, clock) {
+              @Override
+              public java.util.Optional<Entry> claimDue() {
+                var result = performance.time("claim", super::claimDue);
+                result.ifPresent(performance::claimReturned);
+                return result;
+              }
+
+              @Override
+              public void finish(Entry claim, String state, String detail) {
+                performance.time("timer.finish", () -> super.finish(claim, state, detail));
+              }
+            };
     dispatcher =
         new AgentScheduleDispatcher(
             timers,
@@ -145,7 +160,8 @@ public final class ScheduleFixture implements AutoCloseable {
       String agent)
       throws Exception {
     var timer =
-        new ScheduleFixture(db, owner, null, data, boot, null, java.util.Set.of(owner), Runnable::run);
+        new ScheduleFixture(
+            db, owner, null, data, boot, null, java.util.Set.of(owner), Runnable::run);
     timer.schedule(ScheduledReview.local(owner, administration, boot, agent, "Inspect"));
     return () -> {
       timer.dispatcher.tick();
@@ -172,8 +188,9 @@ public final class ScheduleFixture implements AutoCloseable {
       dev.mikoto2000.rei.toolcontract.ParentCommands.Review review) {
     final ScheduleFixture timer;
     try {
-      timer = new ScheduleFixture(db, owner, null, data, shared, null, java.util.Set.of(owner),
-          Runnable::run);
+      timer =
+          new ScheduleFixture(
+              db, owner, null, data, shared, null, java.util.Set.of(owner), Runnable::run);
     } catch (java.io.IOException error) {
       throw new java.io.UncheckedIOException(error);
     }
@@ -625,7 +642,10 @@ public final class ScheduleFixture implements AutoCloseable {
 
   private void restoreOneStore(
       dev.mikoto2000.rei.toolcontract.ParentCommands.Review review,
-      Path root, String mode, AtomicInteger calls) throws Exception {
+      Path root,
+      String mode,
+      AtomicInteger calls)
+      throws Exception {
     schedule(review);
     boolean contextOnly = mode.equals("cSnapshot");
     var base = root.toRealPath();
@@ -646,12 +666,16 @@ public final class ScheduleFixture implements AutoCloseable {
       var sqlite = connection.unwrap(org.sqlite.SQLiteConnection.class);
       assertThat(sqlite.getDatabase().restore("main", before.toString(), null)).isZero();
     }
-    assertThatThrownBy(() -> {
-      try (var replacement = new ParentBoot(db, checkpoints.parentOrigin(), proof)) {
-        assertThat(replacement.installed()).isTrue();
-      }
-    }).isInstanceOf(contextOnly
-        ? org.springframework.dao.EmptyResultDataAccessException.class : IllegalStateException.class);
+    assertThatThrownBy(
+            () -> {
+              try (var replacement = new ParentBoot(db, checkpoints.parentOrigin(), proof)) {
+                assertThat(replacement.installed()).isTrue();
+              }
+            })
+        .isInstanceOf(
+            contextOnly
+                ? org.springframework.dao.EmptyResultDataAccessException.class
+                : IllegalStateException.class);
     assertThat(boot.installed()).isFalse();
     service.dispatch(original, () -> {});
     if (contextOnly) {
@@ -666,8 +690,11 @@ public final class ScheduleFixture implements AutoCloseable {
     assertThat(count(CHILDREN + " AND adopted=1")).isEqualTo(contextOnly ? 1 : 0);
     assertThat(count("SELECT count(*) FROM delegation_operations")).isZero();
     assertThat(count("SELECT count(*) FROM delegation_grant_debits")).isZero();
-    assertThat(c.sql("SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'")
-        .query(Integer.class).single()).isEqualTo(contextOnly ? 0 : 1);
+    assertThat(
+            c.sql("SELECT count(*) FROM agent_schedule_firings WHERE state='COMPLETED'")
+                .query(Integer.class)
+                .single())
+        .isEqualTo(contextOnly ? 0 : 1);
     try (var files = Files.list(proof)) {
       assertThat(files.filter(path -> path.getFileName().toString().endsWith(".schedule")).count())
           .isOne();
