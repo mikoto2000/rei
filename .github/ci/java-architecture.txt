@@ -1,0 +1,3 @@
+dev/mikoto2000/rei/architecture/ArchitectureGuardTest.java
+dev/mikoto2000/rei/architecture/ArchitectureSourceReportTest.java
+dev/mikoto2000/rei/architecture/PackageArchitectureTest.java
