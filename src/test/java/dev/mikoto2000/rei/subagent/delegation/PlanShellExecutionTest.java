@@ -584,6 +584,33 @@ public class PlanShellExecutionTest {
   }
 
   @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "ok",
+        "clock",
+        "clock-no-counters",
+        "reservation",
+        "missing",
+        "validated",
+        "session",
+        "witness",
+        "accounting",
+        "usage-malformed-clock",
+        "usage-before-adoption-clock",
+        "usage-subtotal-clock",
+        "usage-rewritten-reservation",
+        "usage-confirmed-clock",
+        "stop",
+        "revoked",
+        "expiry",
+        "cancel-approval",
+        "disconnect"
+      })
+  void copilotContinueRetentionFailure(String mode) throws Exception {
+    scenario(false, false, false, "product-resume-retention-" + mode);
+  }
+
+  @ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings = {"ok", "disconnect", "mismatch", "stop"})
   void copilotParent(String mode) throws Exception {
     scenario(false, false, false, "product-parent-" + mode);
@@ -654,8 +681,9 @@ public class PlanShellExecutionTest {
   private dev.mikoto2000.rei.temporal.SchedulePerformance schedulePerformance;
 
   void measurePlanScheduler() throws Exception {
-    schedulePerformance = new dev.mikoto2000.rei.temporal.SchedulePerformance(
-        System.getProperty("rei.perf701.route"));
+    schedulePerformance =
+        new dev.mikoto2000.rei.temporal.SchedulePerformance(
+            System.getProperty("rei.perf701.route"));
     root = schedulePerformance.fixtureRoot();
     scheduleMode = "performance";
     multi = true;
@@ -816,9 +844,22 @@ public class PlanShellExecutionTest {
     var ceiling = comparison.path("ceiling").asString();
     long serial = comparison.path("serial").asLong();
     for (int i = 0; i < rows; i++) {
-      var changed = json(shell, output, 0, "grant", "limit", "docs-review",
-          "--expect", config, "--serial", Long.toString(serial), "--limit", ceiling,
-          "--reason", "synthetic Scheduler history");
+      var changed =
+          json(
+              shell,
+              output,
+              0,
+              "grant",
+              "limit",
+              "docs-review",
+              "--expect",
+              config,
+              "--serial",
+              Long.toString(serial),
+              "--limit",
+              ceiling,
+              "--reason",
+              "synthetic Scheduler history");
       assertThat(changed.path("serial").asLong()).isEqualTo(++serial);
     }
   }
@@ -1070,22 +1111,34 @@ public class PlanShellExecutionTest {
             if (timed) schedulePerformance.httpResponseEnd();
           }
         });
-    if (schedulePerformance != null && "ordinary-http".equals(System.getProperty("rei.perf701.route"))) {
-      server.createContext("/perf701-control", exchange -> {
-        try (exchange) {
-          byte[] bytes = java.util.Objects.requireNonNull(perfBody.get());
-          schedulePerformance.httpResponseStart();
-          exchange.sendResponseHeaders(200, bytes.length);
-          exchange.getResponseBody().write(bytes);
-          schedulePerformance.httpResponseEnd();
-        }
-      });
+    if (schedulePerformance != null
+        && "ordinary-http".equals(System.getProperty("rei.perf701.route"))) {
+      server.createContext(
+          "/perf701-control",
+          exchange -> {
+            try (exchange) {
+              byte[] bytes = java.util.Objects.requireNonNull(perfBody.get());
+              schedulePerformance.httpResponseStart();
+              exchange.sendResponseHeaders(200, bytes.length);
+              exchange.getResponseBody().write(bytes);
+              schedulePerformance.httpResponseEnd();
+            }
+          });
     }
     server.start();
     try (var gate = new StorageMigrationCoordinator(root.resolve("data"))) {
       gate.prepare();
       var db = new StorageDatabase(root.resolve("data"));
-      var ledger = new SqliteDelegationLedger(db);
+      var retentionMode =
+          appMode != null && appMode.startsWith("product-resume-retention-")
+              ? appMode.substring("product-resume-retention-".length())
+              : null;
+      var retentionFault =
+          retentionMode == null
+              ? null
+              : new dev.mikoto2000.rei.delegationplan.RetentionFaultFixture(retentionMode);
+      var ledger =
+          retentionFault == null ? new SqliteDelegationLedger(db) : retentionFault.ledger(db, root);
       var clock = new AdjustableClock(Instant.ofEpochMilli(System.currentTimeMillis()));
       var ownership = new SqlitePlanDispatchOwnership(db);
       var client =
@@ -1261,7 +1314,8 @@ public class PlanShellExecutionTest {
                         root, clock, appMode, () -> beforeOpen.get().run())
                     : null;
         var fixedPlans =
-            new PlanShellExecution(
+            dev.mikoto2000.rei.delegationplan.RetentionFaultFixture.execution(
+                retentionFault,
                 administration,
                 copilotMode || claudeMode ? null : client,
                 java.util.Optional.ofNullable(copilotBackend),
@@ -1767,7 +1821,9 @@ public class PlanShellExecutionTest {
             clock.advance(Duration.ofSeconds(window.elapsed()));
           });
         }
-        if ("denied".equals(appMode) || "product-cancel-approval".equals(appMode)) {
+        if ("denied".equals(appMode)
+            || "product-cancel-approval".equals(appMode)
+            || "product-resume-retention-cancel-approval".equals(appMode)) {
           var authoritative =
               new org.springframework.jdbc.core.JdbcTemplate(
                   new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("approvals.db")));
@@ -1883,9 +1939,18 @@ public class PlanShellExecutionTest {
             }
           });
         } else if (copilotMode
-            && Set.of(
-                    "product-stop", "product-revoked", "product-expiry", "product-cancel-approval")
-                .contains(appMode)) {
+            && (Set.of(
+                        "product-stop",
+                        "product-revoked",
+                        "product-expiry",
+                        "product-cancel-approval")
+                    .contains(appMode)
+                || Set.of(
+                        "product-resume-retention-stop",
+                        "product-resume-retention-revoked",
+                        "product-resume-retention-expiry",
+                        "product-resume-retention-cancel-approval")
+                    .contains(appMode))) {
           Thread.ofVirtual()
               .start(() -> {
                 try {
@@ -1907,6 +1972,7 @@ public class PlanShellExecutionTest {
                 }
               });
         } else changing.complete(null);
+        if (retentionFault != null) beforeOpen.set(retentionFault::waitingForOptionalSave);
         int exit;
         try {
           exit = shell.execute(run);
@@ -1914,6 +1980,89 @@ public class PlanShellExecutionTest {
           if (waitRace != null) waitRace.releaseResponse();
         }
         changing.get(12, java.util.concurrent.TimeUnit.SECONDS);
+        if (retentionFault != null) {
+          var mode = java.util.Objects.requireNonNull(retentionMode);
+          var scope =
+              new SqliteDelegationLedger.Scope(
+                  stoppingOwner.projectId(), "test-shell", "local-shell");
+          boolean healthy =
+              Set.of("ok", "clock", "clock-no-counters", "reservation").contains(mode);
+          if (healthy) {
+            assertThat(exit).as(output.toString()).isZero();
+            assertThat(retentionFault.attempts()).isEqualTo("ok".equals(mode) ? 0 : 1);
+            var runData = JSON.readTree(output.toString()).path("data");
+            assertThat(runData.path("attempt").asString()).isEqualTo(id);
+            assertThat(runData.path("state").asString()).isEqualTo("COMPLETED");
+            assertThat(runData.path("summary").asString()).isEqualTo("checked");
+            var expected = "ok".equals(mode) ? "CANDIDATE" : "NOT_RETAINED";
+            assertThat(runData.path("continuationRetention").asString()).isEqualTo(expected);
+            assertThat(runData.path("continuationLimit").asInt()).isEqualTo(64);
+            var saved = ledger.inspect(scope, id).orElseThrow();
+            assertThat(saved.state()).isEqualTo(SqliteDelegationLedger.State.COMPLETE);
+            assertThat(saved.operations()).hasSize(1);
+            var op = saved.operations().getFirst();
+            assertThat(op.terminal()).isTrue();
+            assertThat(op.validatedRef()).isNotBlank();
+            var journal = ledger.copilotSession(scope, id);
+            assertThat(journal)
+                .containsEntry("operation", op.id())
+                .containsEntry("stage", "RECEIVED");
+            ledger.requireCopilotIssue(scope, id, op.id());
+            var usage = json(shell, output, 0, "budget", "usage", id);
+            assertThat(usage.path("continuationRetention").asString()).isEqualTo(expected);
+            assertThat(usage.path("continuationLimit").asInt()).isEqualTo(64);
+            assertThat(usage.path("runtimeOperationsClaimed").asInt()).isOne();
+            assertThat(usage.path("unknownUsage").asInt()).isOne();
+            assertThat(usage.path("observedTokens").isNull()).isTrue();
+            assertThat(usage.path("unconfirmedExternal").asInt()).isZero();
+            if ("clock-no-counters".equals(mode)) {
+              assertThat(journal).doesNotContainKey("observed_tokens");
+              assertThat(usage.path("observedTokenSubtotal").isNull()).isTrue();
+            } else {
+              assertThat(usage.path("observedTokenSubtotal").asLong())
+                  .isEqualTo(Long.parseLong(journal.get("observed_tokens")));
+            }
+            assertThat(json(shell, output, 0, "attempt", "show", id).path("state").asString())
+                .isEqualTo("COMPLETE");
+            assertThat(json(shell, output, 0, "attempt", "reconcile", id).path("state").asString())
+                .isEqualTo("COMPLETE");
+            if (!"ok".equals(mode))
+              org.assertj.core.api.Assertions.assertThatThrownBy(
+                      () -> fixedPlans.continueCopilot(stoppingOwner, id, "unavailable"))
+                  .isInstanceOf(dev.mikoto2000.rei.toolcontract.DelegationProblem.class);
+          } else {
+            assertThat(exit).as(output.toString()).isNotZero();
+            var failure = JSON.readTree(output.toString());
+            assertThat(failure.path("data").path("state").asString()).isNotEqualTo("COMPLETED");
+            assertThat(retentionFault.attempts()).isZero();
+            retentionFault.disarm();
+            if (mode.startsWith("usage-")) {
+              assertThat(retentionFault.mutations()).isOne();
+              assertThat(failure.path("code").asString()).isEqualTo("CONFLICT");
+              assertThat(exit).isEqualTo(6);
+              assertThat(ledger.inspect(scope, id).orElseThrow().state())
+                  .isEqualTo(SqliteDelegationLedger.State.COMPLETE);
+            }
+            if (Set.of("stop", "revoked", "expiry", "cancel-approval", "disconnect")
+                .contains(mode)) {
+              assertThat(failure.path("code").asString()).isEqualTo("OUTCOME_UNKNOWN");
+              assertThat(exit).isEqualTo(6);
+              var saved = ledger.inspect(scope, id).orElseThrow();
+              assertThat(saved.state()).isEqualTo(SqliteDelegationLedger.State.UNKNOWN);
+              assertThat(saved.operations()).hasSize(1);
+              ledger.requireCopilotIssue(scope, id, saved.operations().getFirst().id());
+              var usage = json(shell, output, 0, "budget", "usage", id);
+              assertThat(usage.path("runtimeOperationsClaimed").asInt()).isOne();
+              assertThat(usage.path("unconfirmedExternal").asInt()).isOne();
+              assertThat(usage.path("unknownUsage").asInt()).isOne();
+              assertThat(usage.path("continuationRetention").asString()).isEqualTo("NOT_RETAINED");
+            }
+          }
+          retentionFault.disarm();
+          assertThat(shell.execute(run)).isNotZero();
+          assertThat(Files.readAllLines(root.resolve("retention-send-count"))).hasSize(1);
+          return;
+        }
         if (copilotMode && appMode.startsWith("product-resume-")) {
           assertThat(exit).as(output.toString()).isZero();
           var scope =
@@ -2787,8 +2936,10 @@ public class PlanShellExecutionTest {
             if (scheduleMode.equals("lifetime"))
               standing = standing.replace("lifetime-attempts: 3", "lifetime-attempts: 2");
             if (schedulePerformance != null)
-              standing = standing.replace("lifetime-attempts: 3",
-                  "lifetime-attempts: " + schedulePerformance.requiredPlanSlots());
+              standing =
+                  standing.replace(
+                      "lifetime-attempts: 3",
+                      "lifetime-attempts: " + schedulePerformance.requiredPlanSlots());
           }
           if (goalMode != null && !"parent-only".equals(goalMode))
             standing = standing.replace("[local-shell, parent-run]", "[local-shell, goal]");
@@ -2874,8 +3025,10 @@ public class PlanShellExecutionTest {
           if (multi) {
             json(shell, output, 4, "grant", "compare", "docs-review");
             json(shell, output, 4, "grant", "apply", "docs-review");
-            int fixtureCeiling = schedulePerformance == null
-                ? 5 : Math.max(5, schedulePerformance.requiredPlanSlots());
+            int fixtureCeiling =
+                schedulePerformance == null
+                    ? 5
+                    : Math.max(5, schedulePerformance.requiredPlanSlots());
             int fixtureExecutionLimit = Math.max(9, fixtureCeiling);
             var manager =
                 new java.util.concurrent.atomic.AtomicReference<>(
@@ -2900,7 +3053,10 @@ public class PlanShellExecutionTest {
             authorizePurpose(shell, output, approval, "docs-review");
             if (schedulePerformance != null) {
               schedulePerformance.seedHistory(
-                  db, account.billingScope(), account.registration(), clock,
+                  db,
+                  account.billingScope(),
+                  account.registration(),
+                  clock,
                   rows -> appendSchedulerGrantHistory(shell, output, rows));
             }
             projects.cd(secondProject.toString());
@@ -2999,18 +3155,24 @@ public class PlanShellExecutionTest {
             return;
           }
           if (schedulePerformance != null) {
-            try (var fixtureHttp = java.net.http.HttpClient.newBuilder()
-                .proxy(java.net.ProxySelector.of(null))
-                .connectTimeout(java.time.Duration.ofSeconds(2))
-                .build()) {
-              var request = java.net.http.HttpRequest.newBuilder(
-                      java.net.URI.create("http://127.0.0.1:" + server.getAddress().getPort()
-                          + "/perf701-control"))
-                  .timeout(java.time.Duration.ofSeconds(3))
-                  .build();
+            try (var fixtureHttp =
+                java.net.http.HttpClient.newBuilder()
+                    .proxy(java.net.ProxySelector.of(null))
+                    .connectTimeout(java.time.Duration.ofSeconds(2))
+                    .build()) {
+              var request =
+                  java.net.http.HttpRequest.newBuilder(
+                          java.net.URI.create(
+                              "http://127.0.0.1:"
+                                  + server.getAddress().getPort()
+                                  + "/perf701-control"))
+                      .timeout(java.time.Duration.ofSeconds(3))
+                      .build();
               schedulePerformance.ordinaryStimulus(() -> {
                 try {
-                  var response = fixtureHttp.send(request, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+                  var response =
+                      fixtureHttp.send(
+                          request, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
                   assertThat(response.statusCode()).isEqualTo(200);
                   assertThat(response.body()).isEqualTo(perfBody.get());
                 } catch (java.io.IOException failure) {
@@ -3020,8 +3182,12 @@ public class PlanShellExecutionTest {
                   throw new IllegalStateException(failure);
                 }
               });
-              schedulePerformance.run(root, db, parent,
-                  (reviewOwner, boot) -> fixedPlans.scheduled(reviewOwner, boot, input), wire::size);
+              schedulePerformance.run(
+                  root,
+                  db,
+                  parent,
+                  (reviewOwner, boot) -> fixedPlans.scheduled(reviewOwner, boot, input),
+                  wire::size);
             }
             return;
           }

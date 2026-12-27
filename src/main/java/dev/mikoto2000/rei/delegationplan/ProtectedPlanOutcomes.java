@@ -9,6 +9,7 @@ import dev.mikoto2000.rei.subagent.SubAgentDefinition;
 import dev.mikoto2000.rei.subagent.SubAgentOutput;
 import dev.mikoto2000.rei.subagent.SubAgentResult;
 import dev.mikoto2000.rei.subagent.ValidationError;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -94,6 +95,17 @@ final class ProtectedPlanOutcomes implements FixedSnapshotOperation.Outcomes {
       return storage.save(owner, StorageDatabase.JSON.writeValueAsBytes(value)).encoded();
     } catch (java.io.IOException error) {
       throw new IllegalStateException("Cannot preserve protected result", error);
+    }
+  }
+
+  void requireCommittedSummary(SqliteDelegationLedger.Operation operation, SubAgentResult result) {
+    var ref = ProtectedDelegationSnapshots.Ref.parse(operation.validatedRef());
+    try {
+      var summary = StorageDatabase.JSON.readValue(storage.read(owner, ref), String.class);
+      if (result.status() != SubAgentResult.Status.COMPLETED || !result.output().equals(summary))
+        throw new DelegationProblem(DelegationProblem.Code.CONFLICT);
+    } catch (java.io.IOException invalid) {
+      throw new IllegalStateException("Protected result unreadable", invalid);
     }
   }
 }

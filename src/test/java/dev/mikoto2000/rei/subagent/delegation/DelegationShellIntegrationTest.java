@@ -417,8 +417,9 @@ public class DelegationShellIntegrationTest {
   private dev.mikoto2000.rei.temporal.SchedulePerformance schedulePerformance;
 
   void measureLocalScheduler() throws Exception {
-    schedulePerformance = new dev.mikoto2000.rei.temporal.SchedulePerformance(
-        System.getProperty("rei.perf701.route"));
+    schedulePerformance =
+        new dev.mikoto2000.rei.temporal.SchedulePerformance(
+            System.getProperty("rei.perf701.route"));
     root = schedulePerformance.fixtureRoot();
     exercise(true, false);
   }
@@ -852,8 +853,12 @@ public class DelegationShellIntegrationTest {
         return;
       }
       if (schedulePerformance != null) {
-        schedulePerformance.run(root, db, owner,
-            (selected, boot) -> ScheduledReview.local(selected, administration, boot, "review", "Inspect"),
+        schedulePerformance.run(
+            root,
+            db,
+            owner,
+            (selected, boot) ->
+                ScheduledReview.local(selected, administration, boot, "review", "Inspect"),
             calls::get);
         return;
       }

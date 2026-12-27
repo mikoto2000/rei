@@ -1,21 +1,77 @@
 package dev.mikoto2000.rei.delegationplan;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import dev.mikoto2000.rei.copilot.CopilotDelegation;
 import dev.mikoto2000.rei.copilot.CopilotHistory;
 import dev.mikoto2000.rei.copilot.CopilotTurn;
 import dev.mikoto2000.rei.storage.ProtectedDelegationSnapshots;
 import dev.mikoto2000.rei.storage.SqliteDelegationLedger;
 import dev.mikoto2000.rei.storage.StorageDatabase;
+import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 final class CopilotSnapshot {
   private CopilotSnapshot() {}
+
+  /**
+   * Partial provider observations are evidence for a subtotal, even when final usage is unknown.
+   */
+  record ObservedAccounting(String calls, Long subtotal) {
+    void requirePreserved(Map<String, String> journal, Long finalTokens) {
+      if (finalTokens != null || !matchesJournal(journal))
+        throw new DelegationProblem(DelegationProblem.Code.CONFLICT);
+    }
+
+    private boolean matchesJournal(Map<String, String> recorded) {
+      String samples = recorded.get("usage_samples");
+      if (samples == null) return false;
+      try {
+        var reader =
+            StorageDatabase.JSON
+                .readerFor(JsonNode.class)
+                .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        JsonNode journal = reader.readValue(samples);
+        if (journal == null || !journal.isObject()) return false;
+        var persistedCalls = journal.path("calls");
+        if (!persistedCalls.isArray()
+            || persistedCalls.size() != 1
+            || !persistedCalls.equals(reader.readValue(calls))) return false;
+        var call = persistedCalls.get(0);
+        var request = call.path("request");
+        var input = counter(call.path("input"));
+        var output = counter(call.path("output"));
+        Long total =
+            input == null && output == null
+                ? null
+                : Math.addExact(input == null ? 0L : input, output == null ? 0L : output);
+        return request.isTextual()
+            && !request.textValue().isBlank()
+            && Objects.equals(subtotal, total)
+            && Objects.equals(recorded.get("observed_tokens"), Objects.toString(total, null));
+      } catch (IOException | IllegalArgumentException | ArithmeticException malformed) {
+        return false;
+      }
+    }
+
+    private static Long counter(JsonNode value) {
+      if (value.isNull()) return null;
+      if (value.isIntegralNumber() && value.canConvertToLong() && value.longValue() >= 0)
+        return value.longValue();
+      throw new IllegalArgumentException("Invalid Copilot token counter");
+    }
+  }
 
   static String digest(PlanDisclosure.Document doc, CopilotDelegation.Binding binding, int limit) {
     try {
@@ -57,6 +113,7 @@ final class CopilotSnapshot {
       Runnable current,
       SourceDisclosure extra,
       CopilotHistory capture,
+      AtomicReference<ObservedAccounting> accounting,
       CopilotRetention.Entry pending) {
     var resume = pending == null ? null : pending.value();
     String instance = extra == null ? UUID.randomUUID().toString() : extra.instance;
@@ -176,6 +233,9 @@ final class CopilotSnapshot {
           }
 
           public void usage(List<CopilotTurn.Usage> samples, Long subtotal) {
+            String calls = encode(samples);
+            if (accounting != null)
+              accounting.compareAndSet(null, new ObservedAccounting(calls, subtotal));
             updateObserved(
                 subtotal,
                 """
@@ -185,7 +245,7 @@ final class CopilotSnapshot {
                 """
                     + OWNER
                     + " AND stage IN ('SEND_INTENT','RECEIVED')",
-                encode(samples),
+                calls,
                 subtotal,
                 instance,
                 lease.attempt(),

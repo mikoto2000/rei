@@ -90,7 +90,8 @@ class OriginalHistoryIntegrationTest {
                 ContextHistoryAdvisor.historical(secondary, 3),
                 ContextHistoryAdvisor.historical(secondReply, 4),
                 ContextHistoryAdvisor.historical(new UserMessage("recent request ".repeat(35)), 5),
-                ContextHistoryAdvisor.historical(new AssistantMessage("recent answer ".repeat(35)), 6),
+                ContextHistoryAdvisor.historical(
+                    new AssistantMessage("recent answer ".repeat(35)), 6),
                 new UserMessage("current task")));
     long before = old.stream().mapToLong(estimator::message).sum();
     int gainLimit = (int) (before * (1 - properties().getMinimumCompressionGain()));
@@ -102,7 +103,8 @@ class OriginalHistoryIntegrationTest {
                   repo,
                   (blocks, data, output, timeout, owner, budget) -> {
                     assertThat(blocks).hasSize(2);
-                    assertThat(estimator.text(BlockSelector.render(blocks))).isGreaterThan(gainLimit);
+                    assertThat(estimator.text(BlockSelector.render(blocks)))
+                        .isGreaterThan(gainLimit);
                     assertThat(BlockSelector.tokens(blocks, estimator))
                         .isLessThanOrEqualTo(properties().getSummaryTokens());
                     return scores(blocks);

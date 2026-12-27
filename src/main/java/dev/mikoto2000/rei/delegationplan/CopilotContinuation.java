@@ -41,16 +41,18 @@ record CopilotContinuation(
   }
 
   void verify(SqliteDelegationLedger ledger, SqliteDelegationLedger.Scope scope) {
-    ledger.requireCopilotIssue(scope, original.id(), journal.get("operation"));
     if (original.state() != SqliteDelegationLedger.State.COMPLETE
         || original.operations().size() != 1
         || !original.operations().getFirst().terminal()
         || original.operations().getFirst().validatedRef() == null
-        || !original.equals(ledger.inspect(scope, original.id()).orElseThrow())
+        || !original.operations().getFirst().id().equals(journal.get("operation"))
+        || !original.equals(ledger.inspect(scope, original.id()).orElse(null))
+        || !"RECEIVED".equals(journal.get("stage"))
         || journal.containsKey("observationAfterClose")
         || !journal.containsKey("idle_event")
         || !journal.equals(ledger.copilotSession(scope, original.id())))
       throw new DelegationProblem(DelegationProblem.Code.CONFLICT);
+    ledger.requireCopilotIssue(scope, original.id(), journal.get("operation"));
   }
 
   void claim() {

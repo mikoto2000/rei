@@ -3,7 +3,8 @@ Windows,capacity,productMaxRetained,64
 Windows,capacity,productOverloadRetained,64
 Windows,capacity,productCollected,6400
 Windows,capacity,controlRetained,6400
-Windows,memory,productDeltaAt64,5992
+Windows,memory,legacyMislabelledAt64ActuallyHeld8DeltaBytes,5992
+Windows,memory,verifiedAt64,NOT_RUN_SEE_ISSUE_767
 Windows,memory,controlDeltaAt1000,729256
 Windows,timing,productAdmitNormal,0.0
 Windows,timing,productAdmitNormal.p95,0.001
@@ -71,7 +72,8 @@ WSL2,capacity,productMaxRetained,64
 WSL2,capacity,productOverloadRetained,64
 WSL2,capacity,productCollected,6400
 WSL2,capacity,controlRetained,6400
-WSL2,memory,productDeltaAt64,5992
+WSL2,memory,legacyMislabelledAt64ActuallyHeld8DeltaBytes,5992
+WSL2,memory,verifiedAt64,NOT_RUN_SEE_ISSUE_767
 WSL2,memory,controlDeltaAt1000,727592
 WSL2,timing,productAdmitNormal,0.0
 WSL2,timing,productAdmitNormal.p95,0.002

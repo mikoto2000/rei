@@ -48,51 +48,44 @@ public final class SchedulePerformanceProbe {
         .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
         .with(listener)
         .type(named(RECEIPTS))
-        .transform(
-            (b, t, l, m, d) ->
-                b.visit(
-                    Advice.to(Domain.class)
-                        .on(namedOneOf("integrity", "finish", "history", "reconcile"))))
+        .transform((b, t, l, m, d) ->
+            b.visit(
+                Advice.to(Domain.class)
+                    .on(namedOneOf("integrity", "finish", "history", "reconcile"))))
         .type(named(RECEIPTS + "$Delivery"))
-        .transform(
-            (b, t, l, m, d) ->
-                b.visit(Advice.to(Domain.class).on(namedOneOf("verifyHistory", "receive"))))
+        .transform((b, t, l, m, d) ->
+            b.visit(Advice.to(Domain.class).on(namedOneOf("verifyHistory", "receive"))))
         .type(named(STORAGE + "ParentBoot"))
-        .transform(
-            (b, t, l, m, d) ->
-                b.visit(
-                        Advice.to(Domain.class)
-                            .on(
-                                namedOneOf(
-                                    "guard",
-                                    "inspectFiring",
-                                    "openFiring",
-                                    "witness",
-                                    "scheduleUsage",
-                                    "verify")))
-                    .visit(monitors("root", "guard", "inspectBatch", "openRoot"))
-                    .visit(witnessReads()))
+        .transform((b, t, l, m, d) ->
+            b.visit(
+                    Advice.to(Domain.class)
+                        .on(
+                            namedOneOf(
+                                "guard",
+                                "inspectFiring",
+                                "openFiring",
+                                "witness",
+                                "scheduleUsage",
+                                "verify")))
+                .visit(monitors("root", "guard", "inspectBatch", "openRoot"))
+                .visit(witnessReads()))
         .type(nameStartsWith(STORAGE + "ParentActivation$"))
         .transform((b, t, l, m, d) -> b.visit(Advice.to(Domain.class).on(named("adoptHeld"))))
         .type(named(STORAGE + "StorageDatabase"))
-        .transform(
-            (b, t, l, m, d) ->
-                b.visit(Advice.to(Domain.class).on(named("transactionGuarded")))
-                    .visit(monitors("S.writer", "transactionGuarded")))
+        .transform((b, t, l, m, d) ->
+            b.visit(Advice.to(Domain.class).on(named("transactionGuarded")))
+                .visit(monitors("S.writer", "transactionGuarded")))
         .type(named(STORAGE + "PlanRouteWitness"))
-        .transform(
-            (b, t, l, m, d) ->
-                b.visit(Advice.to(Domain.class).on(named("recorded"))).visit(witnessReads()))
+        .transform((b, t, l, m, d) ->
+            b.visit(Advice.to(Domain.class).on(named("recorded"))).visit(witnessReads()))
         .type(
             namedOneOf(
                 "org.sqlite.jdbc3.JDBC3Statement", "org.sqlite.jdbc3.JDBC3PreparedStatement"))
         .transform((b, t, l, m, d) -> b.visit(Advice.to(Jdbc.class).on(nameStartsWith("execute"))))
         .type(named("org.sqlite.SQLiteConnection"))
-        .transform(
-            (b, t, l, m, d) ->
-                b.visit(
-                    Advice.to(Transaction.class)
-                        .on(namedOneOf("setAutoCommit", "commit", "rollback"))))
+        .transform((b, t, l, m, d) ->
+            b.visit(
+                Advice.to(Transaction.class).on(namedOneOf("setAutoCommit", "commit", "rollback"))))
         .installOn(ByteBuddyAgent.getInstrumentation());
     // Force verification of all targets before a timed sample.
     for (String type :

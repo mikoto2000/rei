@@ -2,6 +2,8 @@
 
 [設計](issue-760-session-retention-design.md) · [性能](issue-760-performance-results.md)
 
+> #767 で旧ヒープ測定のラベルと旧判定の適用範囲を訂正した。両 OS の実測と製品回帰の再検証は #767 に記録する。 [#767 の検証記録](issue-767-retention-verification.md)
+
 ## 作業Ⅰ（Phase 10）の確認結果（再利用）
 
 * 提出ブランチ `codex/agent-delegation-phase10-def` の HEAD は承認済み `0f306e42e951bd0732793380ad6decf089823ee9`。

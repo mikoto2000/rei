@@ -132,7 +132,15 @@ public final class CopilotRuntimePeer {
             case "session.detach" -> Map.of("success", true);
             default -> Map.of();
           };
-      if ("session.send".equals(req.path("method").asText()) && mode.endsWith("disconnect")) return;
+      if ("session.send".equals(req.path("method").asText())) {
+        if (mode.startsWith("product-resume-retention-"))
+          java.nio.file.Files.writeString(
+              history.resolveSibling("retention-send-count"),
+              "send\n",
+              java.nio.file.StandardOpenOption.CREATE,
+              java.nio.file.StandardOpenOption.APPEND);
+        if (mode.endsWith("disconnect")) return;
+      }
       boolean response = "session.tools.handlePendingToolCall".equals(req.path("method").asText());
       if (response) {
         if (issued
@@ -382,6 +390,10 @@ public final class CopilotRuntimePeer {
             if (!mode.endsWith("-no-generation"))
               usage.put("resumeGeneration", "resume-generation");
           }
+        }
+        if (mode.endsWith("no-counters")) {
+          usage.remove("inputTokens");
+          usage.remove("outputTokens");
         }
         if (mode.endsWith("other-session")) event("other-session", "assistant.usage", usage);
         if (mode.endsWith("late-turn")) {

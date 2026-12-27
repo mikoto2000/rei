@@ -1,0 +1,1120 @@
+{
+  "platform": "Windows x64, local fixed NTFS, OpenJDK 25+36-3489",
+  "baseSha": "8c0a6289200d208aebe5f53ed7c3e0e0b9dbd71f",
+  "baseTree": "439a1b04475b55c96d8ac970614f0a780dc62484",
+  "branch": "codex/issue-767-copilot-retention-evidence",
+  "compiledSha256": {
+    "red": {
+      "CopilotRetention": "20bcb0a5b9f197b068903f6956266ff5bfa4d56ef6f20ee4a26ce16fae7bd562",
+      "CopilotContinuation": "a822b1994a9fbb84cbcbfa0f9cdea3695b7b272d4a22e71535b0b26635388f55",
+      "PlanShellExecution": "167cba56b8943790577cf77ba0d7c780c8bd034da977c7892c9b6a052e4f99c4",
+      "ProtectedPlanOutcomes": "d816ac863d5b29cbbc5294667e743671177220091e3dbefaed118bd100094de1",
+      "SqliteDelegationLedger": "03acfed2bf5459c96ec8e9abeba19a34a6697742183cc339d6ad2d59fc6617f6"
+    },
+    "green": {
+      "CopilotRetention": "1cebb38c8619cb2208717fa02eb273553e189831577a92360c702416eb3d5c9d",
+      "CopilotContinuation": "894b9206d37994f62a6d4ae683723961ac3403a8532267b8012fb58447ad1b21",
+      "PlanShellExecution": "9e8960ee39a333122a65eaa86bce3dbf98de0b55460e6b57f59188f0427f432c",
+      "ProtectedPlanOutcomes": "48319e267e27ecace9fe67e504091e970a91a06c7ca4f457e5edc2751f77e555",
+      "SqliteDelegationLedger": "bdb366c353513efbf3b51e1eadffc0b4be166b3e61f2f21a98c755a80d837700"
+    }
+  },
+  "preStaticRefactorCompiledSha256": {
+    "CopilotRetention": "d376a937b79d98282259828626007f4f1f492ce8cf5c430a81616217a43cb480",
+    "CopilotContinuation": "894b9206d37994f62a6d4ae683723961ac3403a8532267b8012fb58447ad1b21",
+    "PlanShellExecution": "9e8960ee39a333122a65eaa86bce3dbf98de0b55460e6b57f59188f0427f432c",
+    "ProtectedPlanOutcomes": "48319e267e27ecace9fe67e504091e970a91a06c7ca4f457e5edc2751f77e555",
+    "SqliteDelegationLedger": "bdb366c353513efbf3b51e1eadffc0b4be166b3e61f2f21a98c755a80d837700"
+  },
+  "changedSourceSha256": {
+    "scripts/DelegationLinux.java": "3d5a288c5eab2967cc350345553ec76e8b99ab759a0399742f0d7e20b26a3264",
+    "scripts/perf760/Retention760.java": "087d1c9ea93e3575b11148f234784253a6a2ff317a738254e4585dc57e1c2f72",
+    "scripts/perf760/run760.py": "30f8e3fb379b7fbfc261fc32c20bd9c642ab623693bada277ea6e601c60afd14",
+    "scripts/perf760/test_run760.py": "1e4e7419addd221374b3f809da3f7f5c03df59c039a641b6a57e3084ce01bbdc",
+    "src/main/java/dev/mikoto2000/rei/delegationplan/CopilotContinuation.java": "faa3e529e98dfa688b141261ddac99c2fa4fcbef30e6e067bd6703fedf1115fa",
+    "src/main/java/dev/mikoto2000/rei/delegationplan/CopilotRetention.java": "64692eed6f2f09b1f4f7d198fb43509d2758f376ab2258e733cb5b57379a9618",
+    "src/main/java/dev/mikoto2000/rei/delegationplan/PlanShellExecution.java": "974f8d3422c9da5e5c41d4fc316c95c5f6010fd58c7737c332dda9dc072c7e8d",
+    "src/main/java/dev/mikoto2000/rei/delegationplan/ProtectedPlanOutcomes.java": "f66b841b635543a558b7c4c1f73f8d0fdc27a4114acfb8177dd19d98b675d76c",
+    "src/main/java/dev/mikoto2000/rei/storage/SqliteDelegationLedger.java": "8c0e24a24239475e1ad8dae138825671735bc438e6350288e9de960d6b51c383",
+    "src/test/java/dev/mikoto2000/rei/copilot/CopilotRuntimePeer.java": "0f3505125eb6ca7e0507a4140f08f21c92ebde61b2f3d25427c4cde04c52c92b",
+    "src/test/java/dev/mikoto2000/rei/delegationplan/CopilotRetentionTest.java": "6b563aca9da45a572c04c11f114b4802a2947cbb6c0b78d09c74ebf0a0a25264",
+    "src/test/java/dev/mikoto2000/rei/delegationplan/RetentionFaultFixture.java": "7173ad67e17e6f010d261d4f9f6af0c636e958d7fb728cc6cf72f35a456250f2",
+    "src/test/java/dev/mikoto2000/rei/subagent/delegation/PlanShellExecutionTest.java": "072604462d0ccd45be0b82006f42dc05b35f1e950a816d0531b43b34064b3146"
+  },
+  "availability": {
+    "windowsPerformance": "NOT_RUN",
+    "wsl2Performance": "NOT_RUN",
+    "wsl2ProductRegression": "NOT_RUN",
+    "fullBackendRegression": "NOT_RUN",
+    "independentReview": "NOT_RUN",
+    "pullRequestCI": "NOT_RUN"
+  },
+  "red": {
+    "exitCode": 1,
+    "suites": [
+      {
+        "suite": "dev.mikoto2000.rei.delegationplan.CopilotRetentionTest",
+        "counts": {
+          "tests": 3,
+          "failures": 0,
+          "errors": 2,
+          "skipped": 0,
+          "passed": 1
+        },
+        "reportSha256": "d1519e2a498af1cb925b05af48e9018410008a25417ced532487ed86efb9f777",
+        "cases": [
+          {
+            "name": "unavailableTimeRejectsOnlyTheOptionalOfferAndForegroundStillFailsClosed",
+            "status": "ERROR"
+          },
+          {
+            "name": "rejectedReservationRollsBackOnlyTheNewOfferAndCanRetry",
+            "status": "ERROR"
+          },
+          {
+            "name": "optionalOfferDoesNotConvertCancellationOrProtectionDiagnostics",
+            "status": "PASS"
+          }
+        ]
+      },
+      {
+        "suite": "dev.mikoto2000.rei.subagent.delegation.PlanShellExecutionTest",
+        "counts": {
+          "tests": 12,
+          "failures": 6,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 6
+        },
+        "reportSha256": "6c4922c3c595f829c82bda40ba17e3a76927dc097bde468345047d8bfa7f50e7",
+        "cases": [
+          {
+            "name": "copilotContinueRetentionFailure(String)[1]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[2]",
+            "status": "FAILURE"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[3]",
+            "status": "FAILURE"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[4]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[5]",
+            "status": "FAILURE"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[6]",
+            "status": "FAILURE"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[7]",
+            "status": "FAILURE"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[8]",
+            "status": "FAILURE"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[9]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[10]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[11]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[12]",
+            "status": "PASS"
+          }
+        ]
+      }
+    ]
+  },
+  "green": {
+    "exitCode": 0,
+    "suites": [
+      {
+        "suite": "dev.mikoto2000.rei.delegationplan.CopilotRetentionTest",
+        "counts": {
+          "tests": 9,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 9
+        },
+        "reportSha256": "fa4dc3d7c902cd691a1a3dc60fb7307994f4c01b0ddcd20878dc47f79dc28434",
+        "cases": [
+          {
+            "name": "simultaneousOffersHaveOneWinnerAndAnExpiredBorrowCannotPublish",
+            "status": "PASS"
+          },
+          {
+            "name": "failedSweepKeepsEvidenceAndRetriesWithoutRelyingOnNewAdmission",
+            "status": "PASS"
+          },
+          {
+            "name": "unavailableTimeRejectsOnlyTheOptionalOfferAndForegroundStillFailsClosed",
+            "status": "PASS"
+          },
+          {
+            "name": "wallAndElapsedTimeAreIrreversibleEvenWhenEmpty",
+            "status": "PASS"
+          },
+          {
+            "name": "pendingAndPreparingUseTheSameLimitAsUnused",
+            "status": "PASS"
+          },
+          {
+            "name": "rejectedReservationRollsBackOnlyTheNewOfferAndCanRetry",
+            "status": "PASS"
+          },
+          {
+            "name": "idleSweepLeavesOnlyUnexpiredReferences",
+            "status": "PASS"
+          },
+          {
+            "name": "optionalOfferDoesNotConvertCancellationOrProtectionDiagnostics",
+            "status": "PASS"
+          },
+          {
+            "name": "consumedOrRestartedAuthorityCannotReturn",
+            "status": "PASS"
+          }
+        ]
+      },
+      {
+        "suite": "dev.mikoto2000.rei.subagent.delegation.PlanShellExecutionTest",
+        "counts": {
+          "tests": 12,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 12
+        },
+        "reportSha256": "54283c906f697dc2cdded838217efd0698eca3597a2ca506160c334a993a481a",
+        "cases": [
+          {
+            "name": "copilotContinueRetentionFailure(String)[1]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[2]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[3]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[4]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[5]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[6]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[7]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[8]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[9]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[10]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[11]",
+            "status": "PASS"
+          },
+          {
+            "name": "copilotContinueRetentionFailure(String)[12]",
+            "status": "PASS"
+          }
+        ]
+      }
+    ]
+  },
+  "existingRegression": {
+    "exitCode": 0,
+    "suites": [
+      {
+        "suite": "dev.mikoto2000.rei.copilot.CopilotManagementTest",
+        "counts": {
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 4
+        },
+        "reportSha256": "0bf2b819d16eafd46045973e1ad17e6f52e35e1f58325c4b0468dc29d7b1f15d"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.copilot.CopilotRuntimeTest",
+        "counts": {
+          "tests": 6,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 6
+        },
+        "reportSha256": "98d7723294d02506708be1be87ecbd13c33e9403d600b8201a26331407fd2c0e"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.storage.ParentActivationTest",
+        "counts": {
+          "tests": 52,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 52
+        },
+        "reportSha256": "b5002b4e3f217f52355e785019180a9c29d8345e0bba464f4834ad12f48472c2"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.storage.SqliteDelegationLedgerTest",
+        "counts": {
+          "tests": 14,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 14
+        },
+        "reportSha256": "d24868decf080153f57a111a6e060e8039798e6a4650788adf5f2e7e3d0d0cf9"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.subagent.delegation.DelegationShellIntegrationTest",
+        "counts": {
+          "tests": 242,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 242
+        },
+        "reportSha256": "dc54f889516ee2de6ba0004d0c0d1c7bc2817226be822eb2f1ee0d4c4d613b7f"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.subagent.delegation.PlanShellExecutionTest",
+        "counts": {
+          "tests": 88,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 88
+        },
+        "reportSha256": "2c173b2b6c5e9cca6d95d694fc018e4f0d2aca661ed3170965069b2f8792db32"
+      }
+    ]
+  },
+  "finalCopilotRegression": {
+    "exitCode": 0,
+    "suites": [
+      {
+        "suite": "dev.mikoto2000.rei.delegationplan.CopilotRetentionTest",
+        "counts": {
+          "tests": 9,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 9
+        },
+        "reportSha256": "84225c7ae18b6eb13b0be841dc09df221f1bc0cef21b8fed3d7a1f572d655319"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.subagent.delegation.PlanShellExecutionTest",
+        "counts": {
+          "tests": 100,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 100
+        },
+        "reportSha256": "9440d857afab845ac934cf2e021087d5adf1a8485b8490389e9d476af20a53a3"
+      }
+    ]
+  },
+  "terminal": {
+    "exitCode": 0,
+    "suites": [
+      {
+        "suite": "dev.mikoto2000.rei.cli.ActivityRequestTest",
+        "counts": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 1
+        },
+        "reportSha256": "eceb6d970a74af7c96e203b72bd77a1686cc87dfcb5af0616b4bb403d4223ddc"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ApprovalActionMenuTest",
+        "counts": {
+          "tests": 7,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 7
+        },
+        "reportSha256": "351e73182581926dc6212d3423e26394ebee47864d4646699f92084ab6993cdd"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ApprovalAliasesTest",
+        "counts": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 2
+        },
+        "reportSha256": "003e7f6e0547f91c6df1a932c2e4660dcb1cb0e98b851715f807d433f012bd17"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ApprovalDisplayTest",
+        "counts": {
+          "tests": 9,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 9
+        },
+        "reportSha256": "cbfe47b2e8f6bc5c109cc175b94ce588fdda7080c2769a4aa666fc355e71dfdc"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.AutonomousPublicationMenuTest",
+        "counts": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 1
+        },
+        "reportSha256": "bc569f74aacf2353035fe41067c820165c1f61f1b0560f67e48ff5b944cc6ef5"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.AutonomousRemoteCommandsTest",
+        "counts": {
+          "tests": 10,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 10
+        },
+        "reportSha256": "3b111b5b300fded2af87b621de602bef9bcc0924bdc6a4d190548025fad180f9"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.BackendClientTest",
+        "counts": {
+          "tests": 22,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 22
+        },
+        "reportSha256": "36f93bd7d294689bc65d6c7d1ca861d07e61400134dcde40afd31a7b78320992"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.CachedCatalogTest",
+        "counts": {
+          "tests": 6,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 6
+        },
+        "reportSha256": "06271e34e07ff4b6beab7036b01d0645bdd021056e2f29a11b9b6a63c29607e1"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ChatEndpointClientTest",
+        "counts": {
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 4
+        },
+        "reportSha256": "d03430a9f4b4c0cb590cadef8c3af9987b834111562ef51bdf3379f031dcdccc"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ChatEndpointMenuTest",
+        "counts": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 2
+        },
+        "reportSha256": "ade338beac51166b24a76a81cb6e769e83edcc3e8ac93b06890d64068d177255"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ChatEndpointOutputTest",
+        "counts": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 2
+        },
+        "reportSha256": "0423e4e863c499924da232249ee031b240bdc2426bdc25fc792f765b57e965d9"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ChatEndpointRemoteCommandsTest",
+        "counts": {
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 3
+        },
+        "reportSha256": "ce0fa44fc4b18ccb408a950189068f6f6ffe87bd5eadc834fec7ab31fb7804dd"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ChatInputTest",
+        "counts": {
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 3
+        },
+        "reportSha256": "280b72fd291d7c1c09b6e999e27f594ad4c6b3545e9e650f381af7e42baa325e"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ClientHistoryTest",
+        "counts": {
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 4
+        },
+        "reportSha256": "667ef5113b93c3536e0f8b15bee5cd2ac0193a0000c0e30f946d18c6c3255a3a"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.CommandHelpTest",
+        "counts": {
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 4
+        },
+        "reportSha256": "c22b070f794202ecf647cfd8207d1b56852f870ae8cd664b684540b60c77a027"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.DocumentPathResolverTest",
+        "counts": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 1
+        },
+        "reportSha256": "b310f681606d38a6036209d2d81d381a9202426b345ed202feb1f99b4d36c38a"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.DotRemoteCommandsTest",
+        "counts": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 1
+        },
+        "reportSha256": "5f66f1bbc492101993dfb2abd0abc2760e6bf4ee0a71d65cde8a5b932082c0a1"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.InteractiveShellTest",
+        "counts": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 1
+        },
+        "reportSha256": "c8a8d2f83f46cfc46243b3592fbf0fffa452f3d61baf2851c336bf876a5dba44"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ListingCommandsTest",
+        "counts": {
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 3
+        },
+        "reportSha256": "47d22d8f305daad79f9fd22df2c19d5d9f7158b9854c8f608bda7a4542603f63"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.MouseCapabilityInputTest",
+        "counts": {
+          "tests": 7,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 7
+        },
+        "reportSha256": "19100f98be6679045a169194176e5fdd123299e585acf55723445e33f8c542cd"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.PublicationSelectionMenuTest",
+        "counts": {
+          "tests": 6,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 6
+        },
+        "reportSha256": "012b94b7160b119f3dcdbdf43b8c60ea864d5f80c5a3d5e1a2ee02ca2b24bd23"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.RemoteCommandsTest",
+        "counts": {
+          "tests": 43,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 43
+        },
+        "reportSha256": "de290d38c52d1cdce2f571c4eec63349fd2839428b48b09f8d3108b45b3f0bf7"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ResumeMenuInputTest",
+        "counts": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 2
+        },
+        "reportSha256": "4d790cd7ded9d5c4177903b2d75ffc0c4a0034cd6e14a57ef291efd10d017d35"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ResumeOverviewClientTest",
+        "counts": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 2
+        },
+        "reportSha256": "07fe760b937e3f16f9e7ab0d197be1ef94849588d59ba952a1a2b8fd0dffdb77"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.ResumeSessionClientTest",
+        "counts": {
+          "tests": 7,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 7
+        },
+        "reportSha256": "b622778708f7d76baa194c5abb70357d9541cf61a311b1443f412a3b0a423e1b"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.RunEventNoticesTest",
+        "counts": {
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 4
+        },
+        "reportSha256": "921e71b9ad8bb5c4605479c47f3b155302cb1798cecc0ecc793714899f059d25"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.RunEventOutputTest",
+        "counts": {
+          "tests": 27,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 27
+        },
+        "reportSha256": "1db76314912a052bf21927fe14d451524bdd8751ac83b57e35229324fb422d8a"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.SecretaryMeetingOutputTest",
+        "counts": {
+          "tests": 6,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 6
+        },
+        "reportSha256": "c2f382c5b0b8807a0f44783785f53ec09d005ebb121f25a676c3c7d41b85b05c"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.SecretaryRemoteCommandsTest",
+        "counts": {
+          "tests": 10,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 10
+        },
+        "reportSha256": "8dc40571de103e45a3bfe7ec27ff4d90581026d95b56e3d93979f032bd80fa9f"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.SseDecoderTest",
+        "counts": {
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 3
+        },
+        "reportSha256": "e74345a2498df31552d95e7ae9b1faf7a379417bf099d76afec2236fefba5551"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.TerminalApprovalStateTest",
+        "counts": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 1
+        },
+        "reportSha256": "1c12b995206abf01245e97373c51474664561f08d2eff669e8fb1b62474188ae"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.TerminalClientTest",
+        "counts": {
+          "tests": 17,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 17
+        },
+        "reportSha256": "399ef0710dcb37dcba53d53a35436ce5ef6e564119d509df0f490203284a8090"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.TerminalCompletionTest",
+        "counts": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 2
+        },
+        "reportSha256": "8c39a51ffdc9d907b5f0c39ae13e245bdeb79f0d0200e5cf92a3b33f144d54a4"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.TerminalInputHistoryTest",
+        "counts": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 1
+        },
+        "reportSha256": "07823bbccf4a93bab8ca5dbe9966b6bb857126ee67c2b7f152ab9673c0c9fd58"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.cli.TerminalMultilineInputTest",
+        "counts": {
+          "tests": 10,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 10
+        },
+        "reportSha256": "ea97d487f99218e07c92b8b42d0a19f358c5959f40e11ef53088250e0c8b2b40"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.terminal.ApprovalWindowsPtyTest",
+        "counts": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 1
+        },
+        "reportSha256": "5075fdbbbed66160b6a69e4207f9a3ea886ffbfe919afc7d45b35bda3466eacb"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.terminal.DetachedBackendTest",
+        "counts": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 2
+        },
+        "reportSha256": "cbe0ac288222d0b587fee4ca7c23552d24b4d4c06933d5e9eac467cae3c5d70f"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.terminal.LauncherOptionsTest",
+        "counts": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 2
+        },
+        "reportSha256": "f733b3ecaa27f4b77a4aaddd96fc5901255b67874315f360df797769858b4f1e"
+      },
+      {
+        "suite": "dev.mikoto2000.rei.terminal.WindowsPtyTest",
+        "counts": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "passed": 1
+        },
+        "reportSha256": "597811efd07b512bceb7615e7aa86392d7628913c4cbdb783cbdb9e63e9fba96"
+      }
+    ]
+  },
+  "harnessSelfCheck": {
+    "duplicateRejected": true,
+    "validFill": true,
+    "threadFailureRecorded": true,
+    "wrongCountRejected": true,
+    "changedBytesDetected": true
+  },
+  "harnessFixtures": {
+    "capacity": {
+      "checkpoints": [
+        0,
+        8,
+        63,
+        64
+      ],
+      "phases": [
+        "CANDIDATE",
+        "PREPARING",
+        "BOUND"
+      ],
+      "overflowRefused": true,
+      "reusedSlot": true,
+      "unchangedAfterRelease": true,
+      "duplicateIssued": false,
+      "afterExpiry": 0,
+      "unchangedAfterExpiry": true,
+      "expiredCanIssue": false,
+      "cycles": [
+        {
+          "remaining": 0,
+          "max": 64,
+          "accepted": 64,
+          "rejected": 65,
+          "pending": 0
+        },
+        {
+          "remaining": 0,
+          "max": 64,
+          "accepted": 64,
+          "rejected": 65,
+          "pending": 0
+        }
+      ],
+      "overload": {
+        "accepted": 64,
+        "controlRetained": 128,
+        "controlAccepted": 128,
+        "pending": 0,
+        "after": 0,
+        "offers": 128,
+        "retained": 64,
+        "max": 64,
+        "rejected": 64
+      }
+    },
+    "concurrency": {
+      "threads": 4,
+      "opsPerThread": 8,
+      "timedOut": false,
+      "liveThreads": [],
+      "deadlock": false,
+      "errors": [],
+      "maxRetained": 64,
+      "maxPending": 1,
+      "reaperEnded": true,
+      "workersEnded": true,
+      "workers": [
+        {
+          "accepted": 8,
+          "rounds": 8,
+          "state": 8,
+          "admit": 8,
+          "refusedAtLimit": 8,
+          "release": 8
+        },
+        {
+          "accepted": 8,
+          "rounds": 8,
+          "state": 8,
+          "admit": 8,
+          "refusedAtLimit": 8,
+          "release": 8
+        },
+        {
+          "accepted": 8,
+          "rounds": 8,
+          "state": 8,
+          "admit": 8,
+          "refusedAtLimit": 8,
+          "release": 8
+        },
+        {
+          "accepted": 8,
+          "rounds": 8,
+          "state": 8,
+          "admit": 8,
+          "refusedAtLimit": 8,
+          "release": 8
+        }
+      ],
+      "collisionWinners": 1,
+      "collisionLosers": 3,
+      "reusedSlot": true,
+      "remaining": 0,
+      "pending": 0
+    },
+    "expiry": [
+      {
+        "deadline": 9,
+        "maxPending": 1,
+        "runs": [
+          {
+            "actual": 10,
+            "due": 10,
+            "pending": 0,
+            "remaining": 0,
+            "before": 1
+          }
+        ]
+      },
+      {
+        "deadline": 10,
+        "maxPending": 1,
+        "runs": [
+          {
+            "actual": 10,
+            "due": 10,
+            "pending": 0,
+            "remaining": 0,
+            "before": 1
+          }
+        ]
+      },
+      {
+        "deadline": 11,
+        "maxPending": 1,
+        "runs": [
+          {
+            "actual": 10,
+            "due": 10,
+            "pending": 1,
+            "remaining": 1,
+            "before": 1
+          },
+          {
+            "actual": 20,
+            "due": 20,
+            "pending": 0,
+            "remaining": 0,
+            "before": 1
+          }
+        ]
+      }
+    ],
+    "restart": {
+      "normalExit": {
+        "oldRetained": 64,
+        "beforeNewJvm": {
+          "bytes": 0,
+          "files": 0,
+          "entries": {}
+        },
+        "oldExit": 0,
+        "afterNewJvm": {
+          "bytes": 0,
+          "files": 0,
+          "entries": {}
+        },
+        "oldJvm": "2e7822e0-db72-42e9-a18d-466587d0d6e0",
+        "termination": "NORMAL",
+        "inNewJvm": {
+          "retained": 0,
+          "jvm": "1daefa1b-ab9f-404f-b41d-69f07b8402f2",
+          "state": "NOT_RETAINED",
+          "disk": {
+            "entries": {},
+            "files": 0,
+            "bytes": 0
+          },
+          "noCandidate": true
+        },
+        "beforeExit": {
+          "bytes": 22,
+          "files": 1,
+          "entries": {
+            "owned": {
+              "kind": "directory"
+            },
+            "owned/synthetic.txt": {
+              "bytes": 22,
+              "kind": "file",
+              "sha256": "5ea7b0c3490b5f4535411a4a0329c370fc6b27a24ea1a2dc488882450ceacaf0"
+            }
+          }
+        },
+        "newExit": 0
+      },
+      "sameJvm": {
+        "oldRetained": 64,
+        "oldJvm": "251a0cb2-11a0-49bb-a837-5b295f0b9a03",
+        "new": {
+          "disk": {
+            "bytes": 0,
+            "files": 0,
+            "entries": {}
+          },
+          "state": "NOT_RETAINED",
+          "jvm": "251a0cb2-11a0-49bb-a837-5b295f0b9a03",
+          "retained": 0,
+          "noCandidate": true
+        }
+      },
+      "forcedExit": {
+        "oldRetained": 64,
+        "beforeNewJvm": {
+          "bytes": 22,
+          "files": 1,
+          "entries": {
+            "owned": {
+              "kind": "directory"
+            },
+            "owned/synthetic.txt": {
+              "bytes": 22,
+              "kind": "file",
+              "sha256": "5ea7b0c3490b5f4535411a4a0329c370fc6b27a24ea1a2dc488882450ceacaf0"
+            }
+          }
+        },
+        "oldExit": 1,
+        "afterNewJvm": {
+          "bytes": 22,
+          "files": 1,
+          "entries": {
+            "owned": {
+              "kind": "directory"
+            },
+            "owned/synthetic.txt": {
+              "bytes": 22,
+              "kind": "file",
+              "sha256": "5ea7b0c3490b5f4535411a4a0329c370fc6b27a24ea1a2dc488882450ceacaf0"
+            }
+          }
+        },
+        "oldJvm": "cd04450f-86bc-425b-8ed2-ebb3e2465adf",
+        "termination": "FORCED",
+        "inNewJvm": {
+          "jvm": "eb070996-c935-4867-a3c0-7cba64577346",
+          "retained": 0,
+          "noCandidate": true,
+          "disk": {
+            "bytes": 22,
+            "files": 1,
+            "entries": {
+              "owned": {
+                "kind": "directory"
+              },
+              "owned/synthetic.txt": {
+                "sha256": "5ea7b0c3490b5f4535411a4a0329c370fc6b27a24ea1a2dc488882450ceacaf0",
+                "bytes": 22,
+                "kind": "file"
+              }
+            }
+          },
+          "state": "NOT_RETAINED"
+        },
+        "beforeExit": {
+          "bytes": 22,
+          "files": 1,
+          "entries": {
+            "owned": {
+              "kind": "directory"
+            },
+            "owned/synthetic.txt": {
+              "bytes": 22,
+              "kind": "file",
+              "sha256": "5ea7b0c3490b5f4535411a4a0329c370fc6b27a24ea1a2dc488882450ceacaf0"
+            }
+          }
+        },
+        "newExit": 0
+      }
+    },
+    "failure": {
+      "ticker": {
+        "authorizedDuringFault": false,
+        "keptDuringFault": false,
+        "retryPending": 1,
+        "pendingAfterRecovery": 0,
+        "afterRecovery": 0,
+        "afterFailedReap": 1
+      },
+      "clock": {
+        "authorizedDuringFault": false,
+        "keptDuringFault": false,
+        "retryPending": 1,
+        "pendingAfterRecovery": 0,
+        "afterRecovery": 0,
+        "afterFailedReap": 1
+      },
+      "reservation": {
+        "remainingWithoutFirstTimer": 0,
+        "pendingWithoutReschedule": 0,
+        "failedOfferVisible": false,
+        "acceptedDuringFailure": false,
+        "pendingAfterRecovery": 0,
+        "acceptedWithoutFirstTimer": false,
+        "pendingAfterRestore": 1,
+        "remainingWithoutReschedule": 1,
+        "afterRecovery": 0,
+        "existingUnchanged": true,
+        "remainingAfterFailedOffer": 1
+      }
+    }
+  },
+  "reservationProbe": {
+    "red": "THREW retained=1",
+    "green": "false retained=0"
+  },
+  "qualityGate": {
+    "reportSha256": "1dac49f5d220d037d6732850149304a2de26fb29f6d54cb475c0d28d33657762",
+    "mavenExitCode": 0,
+    "checkstyle-result.xml": {
+      "sha256": "91886274336f38ad034c44333b36a1b0d828c1989fe7448ea220eb7cf6f57486",
+      "findings": 0
+    },
+    "spotbugsXml.xml": {
+      "sha256": "eab2bd8deccad54741c2a3ee8540586de6f2186b4e6f1e4bba31d3c7426967c9",
+      "findings": 0
+    }
+  }
+}

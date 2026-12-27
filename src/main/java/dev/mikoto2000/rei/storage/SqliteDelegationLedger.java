@@ -1136,6 +1136,29 @@ public final class SqliteDelegationLedger
     });
   }
 
+  /** A completed manual turn must still own its consumed approval and single-call reservation. */
+  public void requireManualCopilotAccounting(Scope scope, String attempt) {
+    database.read(c -> {
+      var row = owned(c, scope, attempt);
+      requireAllowed(c, row.exposureScope());
+      try (var query =
+              statement(
+                  c,
+                  """
+                  SELECT 1 FROM delegation_attempts a
+                  JOIN delegation_shell_activations s ON s.attempt=a.id AND s.reserved=1 AND s.call_slots=1
+                  JOIN delegation_preparations p ON p.attempt_id=a.id
+                    AND p.approval_receipt=a.approval AND p.budget_receipt=s.run
+                  WHERE a.id=? AND a.state='COMPLETE' AND a.approval_consumed=1
+                  """,
+                  row.id());
+          var result = query.executeQuery()) {
+        if (!result.next()) throw refused("Missing manual Copilot accounting");
+      }
+      return null;
+    });
+  }
+
   public java.util.Map<String, String> copilotSession(Scope scope, String attempt) {
     return database.read(db -> {
       var row = owned(db, scope, attempt);

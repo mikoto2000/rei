@@ -190,6 +190,7 @@ public final class PlanShellExecution
   private final java.util.function.IntSupplier callCeiling;
   private final java.util.function.LongSupplier tokenCeiling;
 
+  @org.springframework.beans.factory.annotation.Autowired
   public PlanShellExecution(
       DelegationAdministration administration,
       @org.jspecify.annotations.Nullable PlanClient client,
@@ -204,6 +205,38 @@ public final class PlanShellExecution
       VerifiedPlanRoutes verifiedRoutes,
       dev.mikoto2000.rei.chatgpt.PlanExecutionProperties execution,
       dev.mikoto2000.rei.chatgpt.PlanDelegationProperties automatic) {
+    this(
+        administration,
+        client,
+        copilot,
+        ledger,
+        storage,
+        approvals,
+        permissions,
+        clock,
+        budgets,
+        settings,
+        verifiedRoutes,
+        execution,
+        automatic,
+        new CopilotRetention(clock));
+  }
+
+  PlanShellExecution(
+      DelegationAdministration administration,
+      @org.jspecify.annotations.Nullable PlanClient client,
+      java.util.Optional<CopilotDelegation> copilot,
+      SqliteDelegationLedger ledger,
+      StorageObjectRegistry storage,
+      DelegationApprovalPort approvals,
+      FixedPlanPermissions permissions,
+      Clock clock,
+      dev.mikoto2000.rei.subagent.SubAgentProperties budgets,
+      dev.mikoto2000.rei.chatgpt.PlanProperties settings,
+      VerifiedPlanRoutes verifiedRoutes,
+      dev.mikoto2000.rei.chatgpt.PlanExecutionProperties execution,
+      dev.mikoto2000.rei.chatgpt.PlanDelegationProperties automatic,
+      CopilotRetention retention) {
     this.automatic = automatic;
     this.execution = execution;
     this.settings = settings;
@@ -228,7 +261,7 @@ public final class PlanShellExecution
     this.activations = new PlanShellActivations(database);
     this.safety = new dev.mikoto2000.rei.storage.PlanSafetyControls(database);
     this.approvals = approvals;
-    this.retention = new CopilotRetention(clock);
+    this.retention = retention;
     this.management =
         new PlanBudgetManagement(
             database,
@@ -1809,10 +1842,15 @@ public final class PlanShellExecution
                 && copilot.isolated()
                 && extra == null
                 && command == null
+                && !business
                 && frozen.goal().equals("manual")
                 && resolved.policy().grants().isEmpty()
             ? new dev.mikoto2000.rei.copilot.CopilotHistory()
             : null;
+    var captureAccounting =
+        capture == null
+            ? null
+            : new java.util.concurrent.atomic.AtomicReference<CopilotSnapshot.ObservedAccounting>();
     int slots = extra == null ? expectedSlots.size() : 2;
     var decision = approval(attempt, plan);
     Runnable recheck =
@@ -2039,6 +2077,7 @@ public final class PlanShellExecution
                         extra == null ? currentPolicy : extra::check,
                         extra,
                         capture,
+                        captureAccounting,
                         pendingResume)
                     : nativeTurn
                         ? AppServerSnapshot.operation(
@@ -2125,15 +2164,28 @@ public final class PlanShellExecution
       }
       if (extra != null) extra.requireDelivery();
       if (capture != null) {
-        boolean retained =
-            capture.complete()
-                && retention.keep(
-                    new CopilotContinuation(
-                        ledger.inspect(scope, id).orElseThrow(),
-                        ledger.copilotSession(scope, id),
-                        capture,
-                        new java.util.concurrent.atomic.AtomicBoolean()),
-                    authorizedUntil);
+        boolean retained = false;
+        if (capture.complete()) {
+          var saved =
+              ledger.inspect(scope, id).orElseThrow(() -> new DelegationProblem(Code.CONFLICT));
+          if (saved.state() == SqliteDelegationLedger.State.UNKNOWN)
+            throw new DelegationProblem(Code.OUTCOME_UNKNOWN);
+          if (saved.state() == SqliteDelegationLedger.State.STOPPED
+              || Thread.currentThread().isInterrupted())
+            throw new DelegationProblem(Code.CANCEL_REQUESTED);
+          var journal = ledger.copilotSession(scope, id);
+          var candidate =
+              new CopilotContinuation(
+                  saved, journal, capture, new java.util.concurrent.atomic.AtomicBoolean());
+          candidate.verify(ledger, scope);
+          var adopted = saved.operations().getFirst();
+          outcomes.requireCommittedSummary(adopted, result);
+          ledger.requireManualCopilotAccounting(scope, id);
+          var accounting = captureAccounting.get();
+          if (accounting == null) throw new DelegationProblem(Code.CONFLICT);
+          accounting.requirePreserved(journal, adopted.observedTokens());
+          retained = retention.keep(candidate, authorizedUntil);
+        }
         return Map.of(
             "attempt",
             id,
