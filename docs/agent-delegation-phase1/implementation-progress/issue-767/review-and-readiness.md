@@ -24,3 +24,15 @@
 - ローカルの `target/review767/wsl-synthetic/launch.py` は引数なしで候補の入力だけを検査する。承認された実行枠では、WSL2 から `--run focused` または `--run related` と合意済みの `--timeout-seconds` を指定する。ゲストの要件を確認したうえでクラスと JAR を Linux ローカルにコピーし、個別試験状態を含む JUnit ログ・実行 ID・終了コード・依存指紋を保存する。前回の300秒タイムアウトは引き続き未完了として扱う。
 
 Windows／WSL2 の性能本測定、WSL2 製品回帰、Windows 全体回帰、実スケジューラの遅延、独立再レビュー、PR／統合後 CI は未確認。準備段階で性能値は採取していない。 [#767](https://github.com/mikoto2000/rei/issues/767)
+
+## Windows の標準 CLI での起動確認
+
+固定 NTFS 上の短いパスに専用 checkout、Maven Wrapper の展開先、依存キャッシュを用意する。`JAVA_HOME` に JDK 25、`MAVEN_USER_HOME` に専用 Wrapper ディレクトリ、`REI760_MAVEN_REPOSITORY` と `REI760_MAVEN_SETTINGS` に専用の依存キャッシュとオフライン設定を指定する。実行前に `.mvn/wrapper/maven-wrapper.properties` の Maven 版と URL に対応する `bin/mvn.cmd` が展開済みであることを確認する。Wrapper のパスは `MAVEN_USER_HOME/wrapper/dists/apache-maven-<version>/<distributionUrl の SHA-256>/bin/mvn.cmd`。展開先と依存キャッシュは、長い JAR ファイル名も含めて Windows のパス長に収まる場所に置く。
+
+```powershell
+python -B scripts/perf760/run760.py prepare
+```
+
+`prepare` はオフライン Maven で入力を準備し、実測と同じクラスパス順、JVM 引数、Windows Job を使って `Retention760 --self-check` を実行する。通常の checkout では製品のコンパイルが発生する。`target/perf767/<run-id>/` の `maven-exit.json`、`javac-exit.json`、`prepare.json`、`self-check.log` でコンパイルと自検査 JVM の退出、入力とログの指紋を確認できる。この入口で性能反復や WSL2 は実行されない。
+
+性能の原本は実測時の run ID と固定候補にひも付けて保持する。既存 run の集計を確認するときは、固定証跡を保全したコピーで `summary --run-id <run-id>` を実行する。

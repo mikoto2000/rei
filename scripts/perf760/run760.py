@@ -11,6 +11,7 @@ import shlex
 import shutil
 import statistics
 import subprocess
+import sys
 import time
 import uuid
 import zipfile
@@ -30,6 +31,8 @@ REPEATS = 3
 WARMUP = 500
 SYSTEMS = ("windows", "wsl2")
 SETTINGS = {"samples": 2000, "cycles": 100, "overload": 6400, "threads": 4, "perThread": 1000}
+SELF_CHECKS = dict(validFill=True, duplicateRejected=True, wrongCountRejected=True,
+                   changedBytesDetected=True, threadFailureRecorded=True)
 
 def integers(*values):
     return all(type(value) is int and value >= 0 for value in values)
@@ -151,10 +154,7 @@ def check(doc, settings=SETTINGS, warmup=WARMUP):
         criterion(name, path, expected, lambda value: subset(value, expected))
 
     same("run.parameters", ("parameters",), settings)
-    same("harness.selfCheck", ("selfCheck",), dict(
-        validFill=True, duplicateRejected=True, wrongCountRejected=True,
-        changedBytesDetected=True, threadFailureRecorded=True,
-    ))
+    same("harness.selfCheck", ("selfCheck",), SELF_CHECKS)
     same("capacity.limit", ("environment",), {"limit": 64})
     same("capacity.bounded", ("capacity",), dict(
         checkpoints=[0, 8, 63, 64], phases=["CANDIDATE", "PREPARING", "BOUND"],
@@ -380,6 +380,14 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True, timeout=15).strip()
 
 
+def checkout_changed():
+    # Prior run evidence lives under docs and is independent of the build inputs.
+    directory = re.escape(OUT.relative_to(ROOT).as_posix())
+    evidence = rf"\?\? {directory}/[0-9a-f]{{32}}/(?:run\.json|checks\.json|summary\.csv|(?:windows|wsl2)-[123]\.json)"
+    return any(not re.fullmatch(evidence, line)
+               for line in git("status", "--porcelain", "--untracked-files=all").splitlines())
+
+
 def write_new(path, value):
     with path.open("x", encoding="utf-8", newline="\n") as handle:
         json.dump(value, handle, ensure_ascii=False, indent=2)
@@ -416,6 +424,11 @@ def argfile(path, args):
     path.write_text("\n".join(map(quote, args)) + "\n", encoding="utf-8", newline="\n")
 
 
+def windows_classpath(stage, dependencies):
+    paths = [stage / "classes", *(stage / "lib" / name for name in dependencies)]
+    return os.pathsep.join(path.as_posix() for path in paths)
+
+
 def build(work, sha, tree):
     """Use an isolated Maven output directory and fingerprint the actual JVM inputs."""
     build_dir = work / "maven"
@@ -425,15 +438,16 @@ def build(work, sha, tree):
         command.extend(["-s", str(Path(settings_file).resolve())])
     if repo := os.environ.get("REI760_MAVEN_REPOSITORY"):
         command.append(f"-Dmaven.repo.local={Path(repo).resolve()}")
-    command.extend([f"-Drei.build.directory={build_dir}", f"-Dmdep.outputFile={classpath}",
+    command.extend([f"-Drei.build.directory={build_dir}", f"-Dmdep.outputFile={classpath}", "-DexcludeTypes=pom",
                     "compile", "dependency:build-classpath"])
     env = measurement_env()
     env.pop("MAVEN_ARGS", None)
     with (work / "build.log").open("xb") as log:
         result = run_windows([sys.executable, "-B", SUPERVISOR, "command", *command],
                              ROOT, env, log, 900)
-        if not result.successful:
-            raise RuntimeError(f"Build failed: {result}")
+    write_new(work / "maven-exit.json", asdict(result))
+    if not result.successful:
+        raise RuntimeError(f"Build failed: {result}")
     stage = work / "bundle"
     libs = stage / "lib"
     libs.mkdir(parents=True)
@@ -449,15 +463,16 @@ def build(work, sha, tree):
         dependencies[staged.name] = {"name": path.name, "sha256": file_digest(staged)}
     compiler = work / "javac.args"
     argfile(compiler, [
-        "-proc:none", "-encoding", "UTF-8", "-cp", f"{classes};{libs / '*'}",
+        "-proc:none", "-encoding", "UTF-8", "-cp", windows_classpath(stage, dependencies),
         "-d", classes, HARNESS,
     ])
     with (work / "build.log").open("ab") as log:
         result = run_windows([java_bin() / "javac.exe", f"@{compiler}"],
                              ROOT, measurement_env(), log, 90)
-        if not result.successful:
-            raise RuntimeError(f"Harness compilation failed: {result}")
-    if git("status", "--porcelain") or git("rev-parse", "HEAD") != sha:
+    write_new(work / "javac-exit.json", asdict(result))
+    if not result.successful:
+        raise RuntimeError(f"Harness compilation failed: {result}")
+    if checkout_changed() or git("rev-parse", "HEAD") != sha:
         raise RuntimeError("Source checkout changed during build")
     archive = work / "bundle.zip"
     with zipfile.ZipFile(archive, "x", zipfile.ZIP_STORED) as writer:
@@ -490,19 +505,22 @@ def windows_filesystem(path):
     return fs.value
 
 
-def execute_windows(work, classpath, result, trial, arguments, log):
-    args = work / f"windows-{trial}.args"
-    disk = work / f"windows-disk-{trial}"
+def launch_windows_java(args, disk, classpath, arguments, log):
     temporary = disk / "tmp"
     disk.mkdir()
     temporary.mkdir()
     env = measurement_env()
     env.update(TMP=str(temporary), TEMP=str(temporary), TMPDIR=str(temporary), HOME=str(disk))
     argfile(args, [*OPTIONS, f"-Djava.io.tmpdir={temporary}", f"-Duser.home={disk}",
-                  "-cp", classpath,
-                  MAIN, result, disk, *arguments])
+                  "-cp", classpath, MAIN, *arguments])
     with log.open("xb") as handle:
-        outcome = run_windows([java_bin() / "java.exe", f"@{args}"], disk, env, handle, 300)
+        return run_windows([java_bin() / "java.exe", f"@{args}"], disk, env, handle, 300)
+
+
+def execute_windows(work, classpath, result, trial, arguments, log):
+    disk = work / f"windows-disk-{trial}"
+    outcome = launch_windows_java(work / f"windows-{trial}.args", disk, classpath,
+                                  [result, disk, *arguments], log)
     return ({"filesystem": windows_filesystem(work), "hostRelease": platform.release()},
             {"job": asdict(outcome)})
 
@@ -585,13 +603,37 @@ def identity(run, system, trial):
     }
 
 
-def run_measurements(systems, run_id):
+def checkout_identity():
     if os.name != "nt":
         raise RuntimeError("Run collection from the Windows worktree")
-    if git("status", "--porcelain"):
+    if checkout_changed():
         raise RuntimeError("Commit the measurement inputs before collecting evidence")
-    sha = git("rev-parse", "HEAD")
-    tree = git("rev-parse", "HEAD^{tree}")
+    return git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+
+
+def prepare(run_id):
+    """Compile the measurement inputs and verify a single owned JVM self-check."""
+    sha, tree = checkout_identity()
+    work = TARGET / run_id
+    work.mkdir(parents=True, exist_ok=False)
+    stage, _, build_evidence = build(work, sha, tree)
+    log = work / "self-check.log"
+    outcome = launch_windows_java(work / "self-check.args", work / "self-check-disk",
+                                  windows_classpath(stage, build_evidence["deps"]),
+                                  ["--self-check", work / "self-check-fixture"], log)
+    try:
+        checks = load(log) if outcome.successful else {}
+    except (OSError, ValueError):
+        checks = {}
+    passed = outcome.successful and isinstance(checks, dict) and subset(checks, SELF_CHECKS)
+    write_new(work / "prepare.json", {"runId": run_id, "sha": sha, "tree": tree,
+              "buildEvidence": build_evidence, "process": asdict(outcome),
+              "selfCheck": checks, "logSha256": file_digest(log), "passed": passed})
+    return work, passed
+
+
+def run_measurements(systems, run_id):
+    sha, tree = checkout_identity()
     out = OUT / run_id
     out.mkdir(parents=True, exist_ok=False)
     work = TARGET / run_id
@@ -621,7 +663,7 @@ def run_measurements(systems, run_id):
 
             def launch():
                 if system == "windows":
-                    classpath = f"{stage / 'classes'};{stage / 'lib' / '*'}"
+                    classpath = windows_classpath(stage, build_evidence["deps"])
                     return execute_windows(work, classpath, raw, trial, arguments, log)
                 return execute_wsl(work, archive, raw, trial, arguments, log, distro, expected)
 
@@ -776,14 +818,22 @@ def summarize(out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("targets", choices=(*SYSTEMS, "summary"), nargs="*")
-    parser.add_argument("--run-id", help="Select an existing run for summary-only use")
+    parser.add_argument("targets", choices=(*SYSTEMS, "summary", "prepare"), nargs="*")
+    parser.add_argument("--run-id", help="Set the new run ID or select an existing run for summary-only use")
     args = parser.parse_args()
     targets = args.targets or [*SYSTEMS, "summary"]
     systems = [system for system in SYSTEMS if system in targets]
     run_id = args.run_id or uuid.uuid4().hex
     if not re.fullmatch("[a-f0-9]{32}", run_id):
         parser.error("run ID must be 32 lowercase hex digits")
+    if "prepare" in targets:
+        if targets != ["prepare"]:
+            parser.error("prepare must be used by itself")
+        work, passed = prepare(run_id)
+        print(f"Preparation evidence {work}")
+        if not passed:
+            raise SystemExit("Measurement JVM self-check failed")
+        return
     if not systems and not args.run_id:
         parser.error("summary-only use requires --run-id")
     out, collected = run_measurements(systems, run_id) if systems else (OUT / run_id, True)

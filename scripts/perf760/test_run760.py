@@ -1,5 +1,6 @@
 """Synthetic evidence tests. They launch neither Java nor WSL."""
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -15,6 +16,24 @@ def scratch_directory():
     target = run760.ROOT / "target"
     target.mkdir(exist_ok=True)
     return TemporaryDirectory(prefix="perf767-test-", dir=target)
+
+
+class LaunchInputsTest(unittest.TestCase):
+    def test_explicit_classpath_preserves_dependency_order(self):
+        stage = Path("measurement bundle")
+        dependencies = {"0001.jar": {}, "0000.jar": {}}
+        self.assertEqual(run760.windows_classpath(stage, dependencies).split(os.pathsep), [
+            "measurement bundle/classes", "measurement bundle/lib/0001.jar", "measurement bundle/lib/0000.jar",
+        ])
+
+    def test_only_untracked_standard_reports_are_ignored(self):
+        directory = run760.OUT.relative_to(run760.ROOT).as_posix() + "/" + "a" * 32
+        reports = f"?? {directory}/run.json\n?? {directory}/windows-1.json"
+        with patch.object(run760, "git", return_value=reports):
+            self.assertFalse(run760.checkout_changed())
+        for changes in (f" M {directory}/run.json", f"?? {directory}/config.json", "?? src/test/Unexpected.java"):
+            with self.subTest(changes=changes), patch.object(run760, "git", return_value=reports + "\n" + changes):
+                self.assertTrue(run760.checkout_changed())
 
 
 def latency(samples, initial=None):
