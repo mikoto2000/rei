@@ -1850,7 +1850,7 @@ public final class PlanShellExecution
     var captureAccounting =
         capture == null
             ? null
-            : new java.util.concurrent.atomic.AtomicReference<CopilotSnapshot.Accounting>();
+            : new java.util.concurrent.atomic.AtomicReference<CopilotSnapshot.ObservedAccounting>();
     int slots = extra == null ? expectedSlots.size() : 2;
     var decision = approval(attempt, plan);
     Runnable recheck =
@@ -2181,8 +2181,9 @@ public final class PlanShellExecution
           var adopted = saved.operations().getFirst();
           outcomes.requireCommittedSummary(adopted, result);
           ledger.requireManualCopilotAccounting(scope, id);
-          CopilotSnapshot.Accounting.from(journal)
-              .requirePreserved(captureAccounting.get(), adopted.observedTokens());
+          var accounting = captureAccounting.get();
+          if (accounting == null) throw new DelegationProblem(Code.CONFLICT);
+          accounting.requirePreserved(journal, adopted.observedTokens());
           retained = retention.keep(candidate, authorizedUntil);
         }
         return Map.of(

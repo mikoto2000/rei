@@ -30,8 +30,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Isolated faults applied after the actual adoption transaction or at optional retention. */
+/** Isolated faults applied during observation, adoption, or optional retention. */
 public final class RetentionFaultFixture {
+  private static final String REWRITE_USAGE =
+      """
+      UPDATE delegation_copilot_sessions
+      SET usage_samples=json_set(usage_samples,'$.calls[0].input',11),observed_tokens=15
+      """;
   private final String mode;
   private final AtomicBoolean armed = new AtomicBoolean();
   private final AtomicInteger attempts = new AtomicInteger();
@@ -66,6 +71,19 @@ public final class RetentionFaultFixture {
     if (!Set.of("missing", "session", "validated", "witness", "accounting").contains(mode)
         && !mode.startsWith("usage-")) return actual;
     var ledger = spy(actual);
+    if ("usage-before-adoption-clock".equals(mode)) {
+      doAnswer(
+              call -> {
+                call.callRealMethod();
+                Long subtotal = call.getArgument(2);
+                if (subtotal != null)
+                  mutate(db, REWRITE_USAGE + "WHERE instance=?", call.getArgument(1));
+                return null;
+              })
+          .when(ledger)
+          .recordCopilot(any(), anyString(), any(), any());
+      return ledger;
+    }
     doAnswer(
             call -> {
               call.callRealMethod();
@@ -83,26 +101,13 @@ public final class RetentionFaultFixture {
                           "UPDATE delegation_copilot_sessions SET usage_samples='{broken' WHERE operation=?";
                       case "usage-subtotal-clock" ->
                           "UPDATE delegation_copilot_sessions SET observed_tokens=99 WHERE operation=?";
-                      case "usage-rewritten-reservation" ->
-                          """
-                          UPDATE delegation_copilot_sessions
-                          SET usage_samples=json_set(usage_samples,'$.calls[0].input',11),observed_tokens=15
-                          WHERE operation=?
-                          """;
+                      case "usage-rewritten-reservation" -> REWRITE_USAGE + "WHERE operation=?";
                       case "usage-confirmed-clock" ->
                           "UPDATE delegation_operations SET observed_tokens=14 WHERE id=?";
                       default -> throw new AssertionError("Unknown test corruption");
                     };
                 SqliteDelegationLedger.Lease lease = call.getArgument(0);
-                db.transaction(connection -> {
-                  try (var statement = connection.prepareStatement(sql)) {
-                    statement.setString(1, "accounting".equals(mode) ? lease.attempt() : operation);
-                    if (statement.executeUpdate() != 1)
-                      throw new AssertionError("Missing test row");
-                  }
-                  return null;
-                });
-                mutations.incrementAndGet();
+                mutate(db, sql, "accounting".equals(mode) ? lease.attempt() : operation);
               } else if ("witness".equals(mode)) {
                 Path witness;
                 try (var paths = Files.walk(root.resolve("credentials/delegation-witnesses"))) {
@@ -131,6 +136,17 @@ public final class RetentionFaultFixture {
           .inspect(any(), anyString());
     }
     return ledger;
+  }
+
+  private void mutate(StorageDatabase db, String sql, String id) {
+    db.transaction(connection -> {
+      try (var statement = connection.prepareStatement(sql)) {
+        statement.setString(1, id);
+        if (statement.executeUpdate() != 1) throw new AssertionError("Missing test row");
+      }
+      return null;
+    });
+    mutations.incrementAndGet();
   }
 
   public static PlanShellExecution execution(

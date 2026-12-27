@@ -596,6 +596,7 @@ public class PlanShellExecutionTest {
         "witness",
         "accounting",
         "usage-malformed-clock",
+        "usage-before-adoption-clock",
         "usage-subtotal-clock",
         "usage-rewritten-reservation",
         "usage-confirmed-clock",

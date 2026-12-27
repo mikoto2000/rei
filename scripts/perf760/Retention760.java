@@ -1013,6 +1013,11 @@ public final class Retention760 {
     return child.exitValue();
   }
 
+  static void requireChildExit(Process child) throws InterruptedException {
+    if (child.isAlive()) child.destroyForcibly();
+    require(child.waitFor(5, TimeUnit.SECONDS), "Child exit could not be confirmed");
+  }
+
   static String ready(Process old, Path ready) throws IOException, InterruptedException {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
     while (old.isAlive() && System.nanoTime() < deadline) {
@@ -1044,7 +1049,7 @@ public final class Retention760 {
       }
       exit = exit(old);
     } finally {
-      if (old.isAlive()) old.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+      requireChildExit(old);
     }
     var before = manifest(disk);
     var next = childProcess("inspect", disk, result);
@@ -1052,7 +1057,7 @@ public final class Retention760 {
     try {
       nextExit = exit(next);
     } finally {
-      if (next.isAlive()) next.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+      requireChildExit(next);
     }
     require(nextExit == 0 && Files.isRegularFile(result), "New child did not report");
     // The child reports its own JVM identity and manifest. The parent records both exits.
@@ -1197,7 +1202,7 @@ public final class Retention760 {
       diskProbe(Path.of(args[0]), Path.of(args[1]), args[3]);
       return;
     }
-    require(args.length == 8, "Use the run760.py entry point");
+    require(args.length == 12, "Use the run760.py entry point");
     Path output = Path.of(args[0]);
     Path work = Path.of(args[1]);
     int samples = Integer.parseInt(args[2]);
@@ -1206,9 +1211,17 @@ public final class Retention760 {
     int threads = Integer.parseInt(args[5]);
     int perThread = Integer.parseInt(args[6]);
     boolean controlFirst = Boolean.parseBoolean(args[7]);
+    String runId = args[8];
+    String system = args[9];
+    int repeat = Integer.parseInt(args[10]);
+    String trialId = args[11];
+    require(runId.matches("[0-9a-f]{32}") && trialId.matches("[0-9a-f]{32}")
+            && ("windows".equals(system) || "wsl2".equals(system)) && repeat > 0,
+        "Invalid repetition identity");
     require(samples > 0 && cycles > 0 && overload >= LIMIT && perThread > 0, "Invalid scenario size");
     long start = System.nanoTime();
     Map<String, Object> report = new LinkedHashMap<>();
+    report.put("producer", Map.of("runId", runId, "os", system, "repeat", repeat, "trialId", trialId));
     report.put("environment", environment());
     report.put("parameters", Map.of("samples", samples, "cycles", cycles, "overload", overload,
         "threads", threads, "perThread", perThread));

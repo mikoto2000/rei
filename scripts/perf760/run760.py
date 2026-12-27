@@ -11,14 +11,19 @@ import shlex
 import shutil
 import statistics
 import subprocess
+import time
 import uuid
 import zipfile
+from dataclasses import asdict
 from datetime import datetime, timezone
+
+from owned_process import Exit, read_exit, run_windows
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "docs/agent-delegation-phase1/implementation-progress/issue-767"
 TARGET = ROOT / "target" / "perf767"
 HARNESS = Path(__file__).with_name("Retention760.java")
+SUPERVISOR = Path(__file__).with_name("owned_process.py")
 MAIN = "dev.mikoto2000.rei.delegationplan.Retention760"
 OPTIONS = ["-Xms512m", "-Xmx512m", "-XX:+UseG1GC", "-XX:-UsePerfData"]
 REPEATS = 3
@@ -315,6 +320,45 @@ def matches_identity(observed, expected):
     return observed.get("status") == "COMPLETE" and subset(observed, expected)
 
 
+def producer(metadata):
+    return {key: metadata[key] for key in ("runId", "os", "repeat", "trialId")}
+
+
+def matches_producer(actual, expected):
+    return isinstance(actual, dict) and actual.keys() == expected.keys() and subset(actual, expected)
+
+
+def verified_exit(system, processes):
+    expected = {"job"} if system == "windows" else {"bridge", "guest"}
+    return set(processes) == expected and all(read_exit(value).successful for value in processes.values())
+
+
+def collect_trial(metadata, raw, launch, log_name):
+    """The launcher reports exit before provisional output can become evidence."""
+    report = dict(metadata, status="FAIL", log=log_name)
+    if raw.exists():
+        return dict(report, reason="PreexistingResult")
+    try:
+        host, processes = launch()
+        report.update(host=host, processes=processes)
+        if not verified_exit(metadata["os"], processes):
+            return dict(report, reason="ProcessExitNotSuccessful")
+        measurement = load(raw)
+        if not matches_producer(measurement["producer"], producer(metadata)):
+            return dict(report, reason="ResultIdentityMismatch")
+        return dict(report, status="COMPLETE", measurements=measurement)
+    except KeyboardInterrupt:
+        return dict(report, reason="Interrupted")
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, RuntimeError,
+            subprocess.SubprocessError) as error:
+        return dict(report, reason=type(error).__name__)
+
+
+def trial_interrupted(report):
+    return (report.get("reason") == "Interrupted"
+            or any(item.get("reason") == "INTERRUPTED"
+                   for item in report.get("processes", {}).values()))
+
 
 def object_digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
@@ -386,10 +430,10 @@ def build(work, sha, tree):
     env = measurement_env()
     env.pop("MAVEN_ARGS", None)
     with (work / "build.log").open("xb") as log:
-        subprocess.run(
-            command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
-            timeout=900, check=True,
-        )
+        result = run_windows([sys.executable, "-B", SUPERVISOR, "command", *command],
+                             ROOT, env, log, 900)
+        if not result.successful:
+            raise RuntimeError(f"Build failed: {result}")
     stage = work / "bundle"
     libs = stage / "lib"
     libs.mkdir(parents=True)
@@ -409,10 +453,10 @@ def build(work, sha, tree):
         "-d", classes, HARNESS,
     ])
     with (work / "build.log").open("ab") as log:
-        subprocess.run(
-            [str(java_bin() / "javac.exe"), f"@{compiler}"], cwd=ROOT, env=measurement_env(),
-            stdout=log, stderr=subprocess.STDOUT, timeout=90, check=True,
-        )
+        result = run_windows([java_bin() / "javac.exe", f"@{compiler}"],
+                             ROOT, measurement_env(), log, 90)
+        if not result.successful:
+            raise RuntimeError(f"Harness compilation failed: {result}")
     if git("status", "--porcelain") or git("rev-parse", "HEAD") != sha:
         raise RuntimeError("Source checkout changed during build")
     archive = work / "bundle.zip"
@@ -421,7 +465,8 @@ def build(work, sha, tree):
             if path.is_file():
                 writer.write(path, path.relative_to(stage))
     evidence = dict(sha=sha, tree=tree, harness=file_digest(HARNESS),
-                    runner=file_digest(Path(__file__)), classes=tree_digest(classes),
+                    runner=file_digest(Path(__file__)), supervisor=file_digest(SUPERVISOR),
+                    classes=tree_digest(classes),
                     deps=dependencies, archive=file_digest(archive))
     return stage, archive, evidence
 
@@ -457,25 +502,34 @@ def execute_windows(work, classpath, result, trial, arguments, log):
                   "-cp", classpath,
                   MAIN, result, disk, *arguments])
     with log.open("xb") as handle:
-        process = subprocess.Popen(
-            [str(java_bin() / "java.exe"), f"@{args}"], cwd=disk, env=env,
-            stdout=handle, stderr=subprocess.STDOUT,
-        )
+        outcome = run_windows([java_bin() / "java.exe", f"@{args}"], disk, env, handle, 300)
+    return ({"filesystem": windows_filesystem(work), "hostRelease": platform.release()},
+            {"job": asdict(outcome)})
+
+
+def guest_exit(receipt, expected, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
         try:
-            exit_code = process.wait(timeout=300)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
-            subprocess.run(
-                ["taskkill.exe", "/pid", str(process.pid), "/T", "/F"],
-                stdout=handle, stderr=subprocess.STDOUT, timeout=15, check=False,
-            )
-            raise
-    if exit_code:
-        raise subprocess.CalledProcessError(exit_code, "Windows measurement")
-    return {"filesystem": windows_filesystem(work), "hostRelease": platform.release()}
+            report = load(receipt)
+            if matches_producer(report["producer"], expected):
+                return read_exit(report["exit"])
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            pass
+        if time.monotonic() >= deadline:
+            return Exit("SUPERVISOR_ERROR", None, False)
+        time.sleep(0.05)
 
 
-def execute_wsl(work, archive, result, trial, arguments, log, distro):
+def execute_wsl(work, archive, result, trial, arguments, log, distro, expected):
     script = work / f"wsl2-{trial}.sh"
+    request = work / f"wsl2-{trial}-request.json"
+    cancel = work / f"wsl2-{trial}-cancel.json"
+    exited = work / f"wsl2-{trial}-exit.json"
+    if any(path.exists() for path in (cancel, exited)):
+        raise ValueError("Preexisting WSL process evidence")
+    write_new(request, dict(producer=expected, cancel=wsl_path(cancel),
+                            receipt=wsl_path(exited), script=wsl_path(script), seconds=300))
     quoted = " ".join(shlex.quote(str(argument)) for argument in arguments)
     out = shlex.quote(wsl_path(result))
     archive_arg = shlex.quote(wsl_path(archive))
@@ -483,24 +537,39 @@ def execute_wsl(work, archive, result, trial, arguments, log, distro):
     fs_arg = shlex.quote(wsl_path(fs_note))
     script.write_text(f"""set -euo pipefail
 unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS CLASSPATH
-work=$(mktemp -d /tmp/rei767.XXXXXXXXXX)
-trap 'rm -rf -- "$work"' EXIT
-cd "$work"
+work=$PWD
 python3 -m zipfile -e {archive_arg} .
 mkdir -p "$work/measure/tmp"
 findmnt -n -o FSTYPE -T "$work/measure" > {fs_arg}
 cd "$work/measure"
 export TMPDIR="$PWD/tmp" TMP="$PWD/tmp" TEMP="$PWD/tmp" HOME="$PWD"
-timeout --kill-after=10s 300s java {' '.join(OPTIONS)} "-Djava.io.tmpdir=$TMPDIR" "-Duser.home=$HOME" \\
+java {' '.join(OPTIONS)} "-Djava.io.tmpdir=$TMPDIR" "-Duser.home=$HOME" \\
   -cp "$work/classes:$work/lib/*" {MAIN} "$work/result.json" "$PWD" {quoted}
-cp "$work/result.json" {out}
+set -o noclobber
+cat "$work/result.json" > {out}
 """, encoding="utf-8", newline="\n")
+    bridge = shutil.which("wsl.exe")
+    if bridge is None:
+        raise RuntimeError("WSL bridge not found")
+
+    def request_cancel():
+        try:
+            write_new(cancel, expected)
+        except FileExistsError:
+            pass  # Idempotent request for this same repetition.
+        return guest_exit(exited, expected, 15)
+
     with log.open("xb") as handle:
-        subprocess.run(
-            ["wsl.exe", "-d", distro, "--exec", "bash", wsl_path(script)],
-            check=True, timeout=420, stdout=handle, stderr=subprocess.STDOUT,
-        )
-    return {"filesystem": fs_note.read_text(encoding="utf-8").strip(), "distro": distro}
+        client = run_windows(
+            [bridge, "-d", distro, "--exec", "/usr/bin/python3", "-B",
+             wsl_path(SUPERVISOR), "guest", wsl_path(request)],
+            work, measurement_env(), handle, 420, on_abort=request_cancel)
+    guest = guest_exit(exited, expected, 0)
+    if not guest.verified and not cancel.exists():
+        # A bridge can exit without reaching the guest, or disappear before it exits.
+        guest = request_cancel()
+    return ({"filesystem": fs_note.read_text(encoding="utf-8").strip() if fs_note.is_file() else None,
+             "distro": distro}, {"bridge": asdict(client), "guest": asdict(guest)})
 
 
 def settings():
@@ -512,7 +581,7 @@ def settings():
 
 def identity(run, system, trial):
     return {key: run[key] for key in ("runId", "sha", "tree", "conditions", "build")} | {
-        "os": system, "repeat": trial,
+        "os": system, "repeat": trial, "trialId": run["trialIds"][f"{system}-{trial}"],
     }
 
 
@@ -536,27 +605,34 @@ def run_measurements(systems, run_id):
     }
     run = dict(runId=run_id, sha=sha, tree=tree, conditions=object_digest(conditions),
                build=object_digest(build_evidence), buildEvidence=build_evidence,
-               configuration=conditions, created=datetime.now(timezone.utc).isoformat())
+               configuration=conditions, created=datetime.now(timezone.utc).isoformat(),
+               trialIds={f"{system}-{repeat}": uuid.uuid4().hex
+                         for system in SYSTEMS for repeat in range(1, REPEATS + 1)})
     write_new(out / "run.json", run)
+    succeeded = True
     for system in systems:
         for trial in range(1, REPEATS + 1):
             label = f"{system}-{trial}"
             raw = work / f"{label}-raw.json"
             log = work / f"{label}.log"
-            arguments = [*choices.values(), str(trial % 2 == 0).lower()]
             metadata = identity(run, system, trial)
-            try:
+            expected = producer(metadata)
+            arguments = [*choices.values(), str(trial % 2 == 0).lower(), *expected.values()]
+
+            def launch():
                 if system == "windows":
                     classpath = f"{stage / 'classes'};{stage / 'lib' / '*'}"
-                    os_evidence = execute_windows(work, classpath, raw, trial, arguments, log)
-                else:
-                    os_evidence = execute_wsl(work, archive, raw, trial, arguments, log, distro)
-                measurement = load(raw)
-                report = dict(metadata, status="COMPLETE", host=os_evidence, measurements=measurement)
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                report = dict(metadata, status="FAIL", reason=type(error).__name__, log=log.name)
+                    return execute_windows(work, classpath, raw, trial, arguments, log)
+                return execute_wsl(work, archive, raw, trial, arguments, log, distro, expected)
+
+            report = collect_trial(metadata, raw, launch, log.name)
             write_new(out / f"{label}.json", report)
-    return out
+            succeeded &= report["status"] == "COMPLETE"
+            processes = report.get("processes", {})
+            if trial_interrupted(report) or not processes or any(
+                    not item["verified"] for item in processes.values()):
+                return out, False
+    return out, succeeded
 
 
 def environment_valid(report, system, trial):
@@ -610,12 +686,17 @@ def summarize(out):
                         for system in SYSTEMS for repeat in range(1, REPEATS + 1)}
     repeat_files = {path.name for path in out.iterdir()
                     if re.fullmatch(r"(?:windows|wsl2)-[0-9]+\.json", path.name)}
+    ids = run.get("trialIds", {})
     valid_run = (
         run["runId"] == out.name
         and subset(configuration, dict(vmOptions=OPTIONS, repeatCount=REPEATS, warmup=WARMUP))
         and set(configuration["scenarios"]) == set(SETTINGS)
         and subset(configuration["scenarios"], SETTINGS)
         and repeat_files == registered_files
+        and {f"{label}.json" for label in ids} == registered_files
+        and all(isinstance(value, str) and re.fullmatch("[a-f0-9]{32}", value)
+                for value in ids.values())
+        and len(set(ids.values())) == len(registered_files)
         and run["conditions"] == object_digest(configuration)
         and run["build"] == object_digest(run["buildEvidence"])
         and subset(run["buildEvidence"], {key: run[key] for key in ("sha", "tree")})
@@ -641,10 +722,14 @@ def summarize(out):
                 continue
             try:
                 doc = load(path)
-                if not matches_identity(doc, identity(run, system, trial)):
+                expected = identity(run, system, trial)
+                if not matches_identity(doc, expected) or not verified_exit(system, doc["processes"]):
                     result.update(status="FAIL", reason="Run identity or process completion differs")
                     continue
                 data = doc["measurements"]
+                if not matches_producer(data["producer"], producer(expected)):
+                    result.update(status="FAIL", reason="Measurement producer identity differs")
+                    continue
                 env_ok = bool(environment_valid(doc, system, trial))
                 if env_ok:
                     builds.add((data["environment"]["javaVersion"], data["environment"]["javaVendor"]))
@@ -661,7 +746,7 @@ def summarize(out):
                 rows.extend(measurement_rows(system, trial, data))
                 check_rows.extend((system, trial, name, row["status"])
                                   for name, row in checks.items())
-            except (KeyError, ValueError, TypeError, OSError) as error:
+            except (AttributeError, KeyError, ValueError, TypeError, OSError) as error:
                 result.update(status="FAIL", reason=f"Unreadable evidence ({type(error).__name__})")
         if len(builds) != 1:
             valid_run = False
@@ -701,10 +786,12 @@ def main():
         parser.error("run ID must be 32 lowercase hex digits")
     if not systems and not args.run_id:
         parser.error("summary-only use requires --run-id")
-    out = run_measurements(systems, run_id) if systems else OUT / run_id
+    out, collected = run_measurements(systems, run_id) if systems else (OUT / run_id, True)
     print(f"Evidence run {run_id}")
     if "summary" in targets and not summarize(out):
         raise SystemExit("Measurement criteria failed or evidence is incomplete")
+    if not collected:
+        raise SystemExit("A requested repetition failed or could not be confirmed")
 
 
 if __name__ == "__main__":

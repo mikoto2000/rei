@@ -27,40 +27,39 @@ final class CopilotSnapshot {
   /**
    * Partial provider observations are evidence for a subtotal, even when final usage is unknown.
    */
-  record Accounting(String samples, String subtotal) {
-    static Accounting from(Map<String, String> journal) {
-      return new Accounting(journal.get("usage_samples"), journal.get("observed_tokens"));
-    }
-
-    void requirePreserved(Accounting beforeAdoption, Long finalTokens) {
-      if (!equals(beforeAdoption) || finalTokens != null || !matchesSubtotal())
+  record ObservedAccounting(String calls, Long subtotal) {
+    void requirePreserved(Map<String, String> journal, Long finalTokens) {
+      if (finalTokens != null || !matchesJournal(journal))
         throw new DelegationProblem(DelegationProblem.Code.CONFLICT);
     }
 
-    private boolean matchesSubtotal() {
+    private boolean matchesJournal(Map<String, String> recorded) {
+      String samples = recorded.get("usage_samples");
       if (samples == null) return false;
       try {
-        JsonNode journal =
+        var reader =
             StorageDatabase.JSON
                 .readerFor(JsonNode.class)
                 .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
-                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                .readValue(samples);
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        JsonNode journal = reader.readValue(samples);
         if (journal == null || !journal.isObject()) return false;
-        var calls = journal.path("calls");
-        if (!calls.isArray() || calls.size() != 1) return false;
-        var call = calls.get(0);
+        var persistedCalls = journal.path("calls");
+        if (!persistedCalls.isArray()
+            || persistedCalls.size() != 1
+            || !persistedCalls.equals(reader.readValue(calls))) return false;
+        var call = persistedCalls.get(0);
         var request = call.path("request");
         var input = counter(call.path("input"));
         var output = counter(call.path("output"));
-        String observed =
+        Long total =
             input == null && output == null
                 ? null
-                : Long.toString(
-                    Math.addExact(input == null ? 0L : input, output == null ? 0L : output));
+                : Math.addExact(input == null ? 0L : input, output == null ? 0L : output);
         return request.isTextual()
             && !request.textValue().isBlank()
-            && Objects.equals(subtotal, observed);
+            && Objects.equals(subtotal, total)
+            && Objects.equals(recorded.get("observed_tokens"), Objects.toString(total, null));
       } catch (IOException | IllegalArgumentException | ArithmeticException malformed) {
         return false;
       }
@@ -114,7 +113,7 @@ final class CopilotSnapshot {
       Runnable current,
       SourceDisclosure extra,
       CopilotHistory capture,
-      AtomicReference<Accounting> accounting,
+      AtomicReference<ObservedAccounting> accounting,
       CopilotRetention.Entry pending) {
     var resume = pending == null ? null : pending.value();
     String instance = extra == null ? UUID.randomUUID().toString() : extra.instance;
@@ -234,6 +233,9 @@ final class CopilotSnapshot {
           }
 
           public void usage(List<CopilotTurn.Usage> samples, Long subtotal) {
+            String calls = encode(samples);
+            if (accounting != null)
+              accounting.compareAndSet(null, new ObservedAccounting(calls, subtotal));
             updateObserved(
                 subtotal,
                 """
@@ -243,7 +245,7 @@ final class CopilotSnapshot {
                 """
                     + OWNER
                     + " AND stage IN ('SEND_INTENT','RECEIVED')",
-                encode(samples),
+                calls,
                 subtotal,
                 instance,
                 lease.attempt(),
@@ -331,8 +333,6 @@ final class CopilotSnapshot {
                   },
                   handoff,
                   journal);
-          if (accounting != null && capture.complete())
-            accounting.set(Accounting.from(ledger.copilotSession(lease.scope(), lease.attempt())));
           return new SnapshotObservation(
               true, extra == null || extra.both(), result.text(), result.tokens(), result);
         },
