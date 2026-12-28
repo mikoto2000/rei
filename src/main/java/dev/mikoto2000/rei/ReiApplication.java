@@ -257,12 +257,7 @@ public class ReiApplication {
       options = StartupOptions.parse(args, ReiPaths.startupDirectory());
       if (options.printHelpIfRequested()) return null;
     } catch (CommandLine.ParameterException invalid) {
-      // Picocli's default message can contain argument values.
-      String guidance =
-          invalid.getCause() instanceof IllegalArgumentException
-              ? "Choose an existing, accessible directory with --project."
-              : "Check the startup arguments with --help.";
-      System.err.println("Invalid startup arguments. " + guidance);
+      System.err.println(StartupOptions.errorMessage(invalid));
       return invalid.getCommandLine().getCommandSpec().exitCodeOnInvalidInput();
     }
     Path root = ReiDataDirectory.current();

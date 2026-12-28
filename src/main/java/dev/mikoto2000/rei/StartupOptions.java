@@ -15,6 +15,9 @@ import picocli.CommandLine;
     mixinStandardHelpOptions = true,
     versionProvider = ReiVersionProvider.class)
 public final class StartupOptions {
+  private static final String PROJECT_GUIDANCE =
+      "Invalid --project. Choose an existing, accessible directory.";
+
   /** 動作モード。 */
   @CommandLine.Option(
       names = "--mode",
@@ -54,11 +57,32 @@ public final class StartupOptions {
         options.project =
             ProjectService.resolveExistingDirectory(startupDirectory, options.directory);
       } catch (IllegalArgumentException error) {
-        throw new CommandLine.ParameterException(
-            command, "Invalid --project. Choose an existing, accessible directory.", error);
+        throw new InvalidProjectException(command, error);
       }
     }
     return options;
+  }
+
+  /** Reports a declared option and its remedy without echoing argument values. */
+  static String errorMessage(CommandLine.ParameterException error) {
+    if (error instanceof InvalidProjectException) return PROJECT_GUIDANCE;
+    if (error instanceof CommandLine.MissingParameterException missing) {
+      for (var argument : missing.getMissing()) {
+        if (argument instanceof CommandLine.Model.OptionSpec option
+            && java.util.Arrays.asList(option.names()).contains("--project")) {
+          return "--project requires a directory. Check --help.";
+        }
+      }
+    }
+    return "Invalid startup arguments. Check the startup options with --help.";
+  }
+
+  private static final class InvalidProjectException extends CommandLine.ParameterException {
+    @java.io.Serial private static final long serialVersionUID = 1L;
+
+    InvalidProjectException(CommandLine command, IllegalArgumentException cause) {
+      super(command, PROJECT_GUIDANCE, cause);
+    }
   }
 
   /** れいの起動で用いるプロジェクトを返す。 */
