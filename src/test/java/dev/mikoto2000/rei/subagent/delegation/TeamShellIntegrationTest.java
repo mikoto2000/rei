@@ -709,6 +709,9 @@ class TeamShellIntegrationTest {
               },
               List::of);
         });
+    runner.install(() -> {
+      if (!allowLocal.get()) throw new DelegationProblem(DelegationProblem.Code.EXECUTION_DISABLED);
+    });
     var backend = new LocalAgentBackend(runner, connections);
     var backends = new BackendRegistry(List.of(backend));
     var configs =
@@ -729,18 +732,7 @@ class TeamShellIntegrationTest {
     when(projects.currentSessionId()).thenReturn(SESSION);
     var owners = new SubAgentCommand(legacy, loader, toolPolicy);
     owners.configureExecution(runner, projects);
-    teamAdmin =
-        new TeamAdministration(
-            teams,
-            configs,
-            delegation,
-            () -> {
-              if (!allowLocal.get())
-                throw new DelegationProblem(DelegationProblem.Code.EXECUTION_DISABLED);
-            },
-            cancellation,
-            properties,
-            timeout);
+    teamAdmin = new TeamAdministration(teams, configs, delegation, backend, properties, timeout);
     var teamCommand = new TeamCommand();
     teamCommand.configure(teamAdmin, owners);
     var rootCommand = new RootCommand();

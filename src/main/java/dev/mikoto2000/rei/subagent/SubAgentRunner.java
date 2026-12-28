@@ -456,6 +456,26 @@ public final class SubAgentRunner {
   }
 
   private final java.util.function.Consumer<String> awaitChildren;
+  private final Function<dev.mikoto2000.rei.tooldelivery.ReadingRun, ShellCancellation>
+      shellCancellation;
+
+  /** A registered Shell stop scope that stays bound to the selected run. */
+  public record ShellCancellation(
+      java.util.function.BooleanSupplier requestStop,
+      java.util.function.Predicate<String> stopped,
+      Function<Runnable, reactor.core.Disposable> onStop,
+      Runnable finish)
+      implements AutoCloseable {
+    @Override
+    public void close() {
+      finish.run();
+    }
+  }
+
+  ShellCancellation prepareShellCancellation(dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {
+    requireShellDelegationOwner(owner);
+    return shellCancellation.apply(owner);
+  }
 
   /** イベント一覧。 */
   private final AgentEventFactory events;
@@ -494,6 +514,18 @@ public final class SubAgentRunner {
           return () -> release.run();
         };
     this.awaitChildren = run -> cancellation.awaitChildren(run);
+    this.shellCancellation =
+        owner -> {
+          String id = owner.runId();
+          cancellation.prepare((AgentRunContext) owner);
+          return new ShellCancellation(
+              () -> cancellation.cancelRegisteredRun(id),
+              member ->
+                  cancellation.isCancellationRequested(id)
+                      || member != null && cancellation.isCancellationRequested(member),
+              action -> cancellation.onCancel(id, action),
+              () -> cancellation.finish(id));
+        };
     this.events = events;
     this.publisher = publisher;
     this.clock = clock;

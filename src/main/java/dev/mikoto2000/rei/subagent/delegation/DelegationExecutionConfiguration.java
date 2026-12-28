@@ -41,15 +41,13 @@ class DelegationExecutionConfiguration {
       SubAgentProperties properties,
       DelegationConfiguration configuration,
       DelegationAdministration delegation,
-      dev.mikoto2000.rei.toolcontract.DelegationAccess access,
-      dev.mikoto2000.rei.core.service.CommandCancellationService cancellation) {
+      LocalAgentBackend backend) {
     var teams =
         new TeamAdministration(
             properties.delegationDirectory().resolveSibling("teams"),
             configuration,
             delegation,
-            access,
-            cancellation,
+            backend,
             properties,
             java.time.Duration.ofMinutes(10));
     teams.reload();

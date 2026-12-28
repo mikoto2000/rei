@@ -709,26 +709,15 @@ public class ReiApplication {
       finishCommandNotification(outcome.get(), false);
       return;
     }
-    var teamCommand = cmd.getSubcommands().get("team");
-    var teamInvocation =
-        args.length > 1
-                && "team".equals(args[0])
-                && "run".equals(args[1])
-                && teamCommand != null
-                && teamCommand.getCommand() instanceof dev.mikoto2000.rei.subagent.TeamCommand
-            ? new dev.mikoto2000.rei.subagent.TeamCommand.Invocation()
-            : null;
-    BooleanSupplier stop = teamInvocation == null ? cancelCommand : teamInvocation::cancel;
+    var stop = new java.util.concurrent.atomic.AtomicReference<>(cancelCommand);
+    var execute =
+        dev.mikoto2000.rei.subagent.SubAgentCommand.prepareTeamDispatch(
+            cmd, args, () -> executeWithOutputPolicy(cmd, args), stop::set);
     Attributes originalAttributes = terminal.enterRawMode();
     try {
       var future =
-          commandExecutor.submit(() ->
-              ChatResponseNarrator.executeShellCommand(
-                  () ->
-                      teamInvocation == null
-                          ? executeWithOutputPolicy(cmd, args)
-                          : teamInvocation.execute(() -> executeWithOutputPolicy(cmd, args)),
-                  observe));
+          commandExecutor.submit(
+              () -> ChatResponseNarrator.executeShellCommand(execute::getAsInt, observe));
       try {
         boolean consoleExit =
             environment != null
@@ -740,7 +729,7 @@ public class ReiApplication {
                     ? ForegroundConsole.readCommandInput(terminal.reader(), timeoutMillis)
                     : terminal.reader().read(timeoutMillis),
             () -> {
-              boolean accepted = stop.getAsBoolean();
+              boolean accepted = stop.get().getAsBoolean();
               cmd.getErr()
                   .println(
                       accepted
@@ -749,11 +738,11 @@ public class ReiApplication {
               cmd.getErr().flush();
             });
       } catch (UserInterruptException interrupted) {
-        stop.getAsBoolean();
+        stop.get().getAsBoolean();
         future.cancel(true);
         throw interrupted;
       } catch (EndOfFileException closed) {
-        stop.getAsBoolean();
+        stop.get().getAsBoolean();
         future.cancel(true);
         throw closed;
       }

@@ -72,6 +72,16 @@ public final class LocalAgentBackend implements AgentBackend<LocalAgentBackend.C
     return new Config(connection(profile.connection(), model));
   }
 
+  public void requireInstalledLocal() {
+    if (!runner.installed()) throw new DelegationProblem(Code.DELEGATION_UNAVAILABLE);
+    runner.checkLocal();
+  }
+
+  public SubAgentRunner.ShellCancellation prepareShellCancellation(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner) {
+    return runner.prepareShellCancellation(owner);
+  }
+
   public static boolean supportsLocalTool(String tool) {
     return LOCAL_READ_TOOLS.contains(tool);
   }

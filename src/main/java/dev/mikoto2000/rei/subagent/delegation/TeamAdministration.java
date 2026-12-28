@@ -1,14 +1,11 @@
 package dev.mikoto2000.rei.subagent.delegation;
 
-import dev.mikoto2000.rei.core.chat.AgentRunContext;
-import dev.mikoto2000.rei.core.service.CommandCancellationService;
 import dev.mikoto2000.rei.subagent.LocalAgentBackend;
 import dev.mikoto2000.rei.subagent.StandaloneSubAgentBudget;
 import dev.mikoto2000.rei.subagent.SubAgentProperties;
 import dev.mikoto2000.rei.subagent.SubAgentResult;
 import dev.mikoto2000.rei.subagent.SubAgentRunner;
 import dev.mikoto2000.rei.toolcontract.CredentialMask;
-import dev.mikoto2000.rei.toolcontract.DelegationAccess;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
@@ -73,8 +70,7 @@ public final class TeamAdministration {
   private final DelegationConfiguration agents;
   private final TeamConfiguration teams;
   private final DelegationAdministration delegation;
-  private final DelegationAccess access;
-  private final CommandCancellationService cancellation;
+  private final LocalAgentBackend backend;
   private final SubAgentProperties properties;
   private final Duration timeout;
 
@@ -82,15 +78,13 @@ public final class TeamAdministration {
       Path directory,
       DelegationConfiguration agents,
       DelegationAdministration delegation,
-      DelegationAccess access,
-      CommandCancellationService cancellation,
+      LocalAgentBackend backend,
       SubAgentProperties properties,
       Duration timeout) {
     this.agents = agents;
     this.teams = new TeamConfiguration(directory);
     this.delegation = delegation;
-    this.access = access;
-    this.cancellation = cancellation;
+    this.backend = backend;
     this.properties = properties;
     this.timeout = timeout;
   }
@@ -143,13 +137,12 @@ public final class TeamAdministration {
       pin = new Pin(teams.snapshot(), agents.snapshot(), agents.grantEpoch());
     }
     var team = require(pin.teams(), id);
-    var scope = new Batch(owner, pin, () -> shellStop.getNow(false));
     var planned = new ArrayList<Prepared>();
     var results = new ArrayList<MemberResult>();
-    cancellation.prepare((AgentRunContext) owner);
-    try {
+    try (var cancellation = backend.prepareShellCancellation(owner)) {
+      var scope = new Batch(owner, pin, () -> shellStop.getNow(false), cancellation);
       shellStop.thenAccept(requested -> {
-        if (requested) cancellation.cancelRegisteredRun(owner.runId());
+        if (requested) cancellation.requestStop().getAsBoolean();
       });
       progress.accept(new Progress(owner.runId(), null, null, "PREFLIGHT"));
       for (var member : team.members()) {
@@ -201,8 +194,6 @@ public final class TeamAdministration {
         progress.accept(new Progress(owner.runId(), member.id(), member.runId(), member.state()));
       }
       return result(team, scope, code, results);
-    } finally {
-      cancellation.finish(owner.runId());
     }
   }
 
@@ -264,7 +255,7 @@ public final class TeamAdministration {
     }
 
     var stop = new CompletableFuture<Void>();
-    var onCancel = cancellation.onCancel(batch.owner.runId(), () -> stop.complete(null));
+    var onCancel = batch.cancellation.onStop().apply(() -> stop.complete(null));
     try {
       var completed = run.result().toCompletableFuture();
       CompletableFuture.anyOf(completed, stop).get(batch.remaining(), TimeUnit.NANOSECONDS);
@@ -388,12 +379,18 @@ public final class TeamAdministration {
     private final ReadingRun owner;
     private final Pin pin;
     private final BooleanSupplier shellStopped;
+    private final SubAgentRunner.ShellCancellation cancellation;
     private final long started = System.nanoTime();
 
-    private Batch(ReadingRun owner, Pin pin, BooleanSupplier shellStopped) {
+    private Batch(
+        ReadingRun owner,
+        Pin pin,
+        BooleanSupplier shellStopped,
+        SubAgentRunner.ShellCancellation cancellation) {
       this.owner = owner;
       this.pin = pin;
       this.shellStopped = shellStopped;
+      this.cancellation = cancellation;
     }
 
     private long remaining() {
@@ -403,13 +400,12 @@ public final class TeamAdministration {
     private void check(String memberRun) {
       if (Thread.currentThread().isInterrupted()
           || shellStopped.getAsBoolean()
-          || cancellation.isCancellationRequested(owner.runId())
-          || memberRun != null && cancellation.isCancellationRequested(memberRun))
+          || cancellation.stopped().test(memberRun))
         throw new DelegationProblem(Code.CANCEL_REQUESTED);
       if (remaining() == 0) throw new DelegationProblem(Code.TIMEOUT);
       if (pin.teams() != teams.snapshot() || !pin.epoch().equals(agents.grantEpoch()))
         throw new DelegationProblem(Code.CONFLICT);
-      access.requireLocal();
+      backend.requireInstalledLocal();
     }
   }
 }
