@@ -386,7 +386,8 @@ public final class ToolDiscovery {
               references,
               unresolved,
               requestDefinitions,
-              endpointDiagnostics));
+              endpointDiagnostics),
+          execution::checkActive);
     }
 
     private String statefulSet(String name) {

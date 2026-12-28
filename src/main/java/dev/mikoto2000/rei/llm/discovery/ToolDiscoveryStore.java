@@ -3,18 +3,24 @@ package dev.mikoto2000.rei.llm.discovery;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.mikoto2000.rei.context.RunCancellationStatus;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.durable.DurableTaskStore;
 import dev.mikoto2000.rei.review.ReviewCoverageLedger;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -59,6 +65,8 @@ public class ToolDiscoveryStore {
   }
 
   private final JdbcClient db;
+  private final ToolDiscoverySave writer;
+  private final RunCancellationStatus runCancellation;
   private final ObjectMapper json = new ObjectMapper();
   private final ObjectProvider<ReviewCoverageLedger> reviews;
   private final ObjectProvider<DurableTaskStore> tasks;
@@ -67,7 +75,19 @@ public class ToolDiscoveryStore {
       @Qualifier("memoryConsolidationDataSource") DataSource source,
       ObjectProvider<ReviewCoverageLedger> reviews,
       ObjectProvider<DurableTaskStore> tasks) {
-    this.db = JdbcClient.create(source);
+    this(source, reviews, tasks, runId -> false);
+  }
+
+  @Autowired
+  public ToolDiscoveryStore(
+      @Qualifier("memoryConsolidationDataSource") DataSource source,
+      ObjectProvider<ReviewCoverageLedger> reviews,
+      ObjectProvider<DurableTaskStore> tasks,
+      RunCancellationStatus runCancellation) {
+    var jdbc = new JdbcTemplate(source);
+    this.db = JdbcClient.create(jdbc);
+    this.writer = new ToolDiscoverySave(source, jdbc);
+    this.runCancellation = runCancellation;
     this.reviews = reviews;
     this.tasks = tasks;
     db.sql(
@@ -93,6 +113,22 @@ public class ToolDiscoveryStore {
   }
 
   public void save(AgentRunContext owner, Saved saved) {
+    save(owner, saved, () -> {});
+  }
+
+  void save(AgentRunContext owner, Saved saved, Runnable checkExecution) {
+    long deadline = ToolDiscoverySave.deadline();
+    String runId = owner.runId();
+    BooleanSupplier cancelled =
+        () ->
+            Thread.currentThread().isInterrupted()
+                || runCancellation.isCancellationRequested(runId);
+    Runnable checkActive =
+        () -> {
+          checkExecution.run();
+          if (cancelled.getAsBoolean()) throw new CancellationException();
+        };
+    checkActive.run();
     try {
       String encoded = json.writeValueAsString(saved);
       // Keep the existing size limit without requiring optional diagnostics to fit.
@@ -109,16 +145,11 @@ public class ToolDiscoveryStore {
       }
       if (encoded.length() > 262144)
         throw new IllegalStateException("Tool discovery metadata exceeds limit");
-      int updated =
-          db.sql(
-                  "INSERT INTO tool_discovery_runs(run,project,root,session,metadata)"
-                      + " VALUES(?,?,?,?,?) ON CONFLICT(run) DO UPDATE SET"
-                      + " metadata=excluded.metadata WHERE project=excluded.project AND"
-                      + " root=excluded.root AND session=excluded.session")
-              .params(
-                  owner.runId(), owner.projectId(), root(owner), owner.conversationId(), encoded)
-              .update();
-      if (updated != 1) throw new IllegalStateException("Tool availability owner mismatch");
+      writer.write(
+          Arrays.asList(runId, owner.projectId(), root(owner), owner.conversationId(), encoded),
+          deadline,
+          checkActive,
+          cancelled);
     } catch (java.io.IOException invalid) {
       throw new IllegalStateException("Cannot save tool availability", invalid);
     }
