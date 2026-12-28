@@ -16,6 +16,8 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
@@ -29,6 +31,7 @@ import org.springframework.stereotype.Component;
 @Component
 @EnableConfigurationProperties(ToolDiscoveryProperties.class)
 public final class ToolDiscovery {
+  private static final Logger log = LoggerFactory.getLogger(ToolDiscovery.class);
   public static final String SNAPSHOT_KEY = ToolDiscovery.class.getName() + ".snapshot";
 
   public record Snapshot(String requestId, long version, Set<String> names) {
@@ -142,7 +145,9 @@ public final class ToolDiscovery {
     private final AgentRunContext owner;
     private final ToolDiscoveryStore store;
     private final ToolCallback search;
-    private final String endpoint;
+    private final ToolDiscoveryEndpoint endpoint;
+    private final String endpointFingerprint;
+    private JsonNode endpointDiagnostics;
     private final Map<String, Set<String>> references = new TreeMap<>();
     private final Set<String> unresolved = new TreeSet<>();
     private Map<String, String> requestDefinitions = Map.of();
@@ -174,7 +179,8 @@ public final class ToolDiscovery {
         throw new IllegalStateException(
             "Tool discovery requires all 31 basic tools in exclusive mode");
       this.availability = new RunToolAvailability(catalog, maximum, maxAddedToolsPerSearch);
-      this.endpoint = endpointFingerprint(initial);
+      this.endpoint = ToolDiscoveryEndpoint.from(options, owner.mode());
+      this.endpointFingerprint = endpoint.fingerprint();
       this.search =
           observe.apply(new SearchToolsCallback(catalog, searchMaxResults, this::publish));
       availability.setRetention(this::retainedNames);
@@ -185,10 +191,17 @@ public final class ToolDiscovery {
     }
 
     private synchronized void restore(ToolDiscoveryStore.Saved saved) {
-      if (!saved.endpoint().equals(endpoint))
+      if (!saved.endpoint().equals(endpointFingerprint)) {
+        var changes = endpoint.changesFrom(saved.endpointDiagnostics());
+        log.warn(
+            "Saved tool endpoint or mode is incompatible. {}",
+            changes.isEmpty()
+                ? "Changed settings could not be identified"
+                : "Changed settings: " + String.join(", ", changes));
         throw new IllegalStateException(
             "Saved tool endpoint or mode is incompatible; explicitly review the resume"
                 + " configuration");
+      }
       saved
           .definitions()
           .forEach((name, digest) -> {
@@ -219,16 +232,6 @@ public final class ToolDiscovery {
               ? search.getToolDefinition()
               : catalog.callback(name).getToolDefinition();
       return hash(d.name() + "\n" + d.description() + "\n" + d.inputSchema());
-    }
-
-    private String endpointFingerprint(Prompt prompt) {
-      var connectionOptions =
-          Objects.requireNonNull(prompt.getOptions(), "Explicit model options required");
-      String connection = Objects.toString(connectionOptions.getModel(), "");
-      if (prompt.getOptions() instanceof org.springframework.ai.openai.OpenAiChatOptions o)
-        connection +=
-            "|" + Objects.toString(o.getBaseUrl(), "") + "|" + Objects.toString(o.getTimeout(), "");
-      return hash(connection + "|" + owner.mode());
     }
 
     private synchronized RunToolAvailability.Change publish(Set<String> sets) {
@@ -286,7 +289,9 @@ public final class ToolDiscovery {
 
     public synchronized Prompt project(Prompt prompt) {
       execution.checkActive();
-      if (!endpoint.equals(endpointFingerprint(prompt)))
+      var options = Objects.requireNonNull(prompt.getOptions(), "Explicit model options required");
+      if (!endpointFingerprint.equals(
+          ToolDiscoveryEndpoint.from(options, owner.mode()).fingerprint()))
         throw new IllegalStateException("Endpoint configuration changed during the Run");
       Set<String> allowed =
           Objects.requireNonNull(
@@ -369,6 +374,7 @@ public final class ToolDiscovery {
 
     private synchronized void save() {
       if (store == null) return;
+      if (endpointDiagnostics == null) endpointDiagnostics = endpoint.diagnostics();
       var definitions = new TreeMap<String, String>();
       availability.names().forEach(n -> definitions.put(n, definitionHash(n)));
       store.save(
@@ -376,10 +382,11 @@ public final class ToolDiscovery {
           new ToolDiscoveryStore.Saved(
               availability.saved(),
               definitions,
-              endpoint,
+              endpointFingerprint,
               references,
               unresolved,
-              requestDefinitions));
+              requestDefinitions,
+              endpointDiagnostics));
     }
 
     private String statefulSet(String name) {
