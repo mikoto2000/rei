@@ -2,6 +2,7 @@ package dev.mikoto2000.rei;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doAnswer;
@@ -117,10 +118,16 @@ class StartupProjectTest {
       for (Path invalid : new Path[] {temp.resolve("missing"), regular}) {
         var app = mock(ReiApplication.class, CALLS_REAL_METHODS);
         ReflectionTestUtils.setField(app, "projects", service);
-        assertThatThrownBy(() -> app.run(new String[] {"--project", invalid.toString()}))
-            .isInstanceOf(CommandLine.ParameterException.class)
-            .hasMessageContaining(invalid.toString())
-            .hasMessageContaining("project");
+        var error =
+            assertThrows(
+                CommandLine.ParameterException.class,
+                () -> app.run(new String[] {"--project", invalid.toString()}));
+        assertThat(error.getMessage().contains(invalid.toString()))
+            .as("invalid project path is omitted")
+            .isFalse();
+        assertThat(error)
+            .hasMessageContaining("--project")
+            .hasMessageContaining("existing, accessible directory");
         verify(app, never()).runShell(any(), any());
         assertThat(Files.readString(file)).isEqualTo(before);
         assertThat(service.currentProject()).isEqualTo(temp.toRealPath());
@@ -156,7 +163,11 @@ class StartupProjectTest {
             + "\"\ndev.mikoto2000.rei.ReiApplication\n");
     for (String[] args :
         new String[][] {
-          {"--project", missing.toString()}, {"-p", regular.toString()}, {"--project"}, {"--help"}
+          {"--project", missing.toString()},
+          {"-p", regular.toString()},
+          {"--project"},
+          {"-p"},
+          {"--help"}
         }) {
       var command = new java.util.ArrayList<String>();
       command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
@@ -175,12 +186,9 @@ class StartupProjectTest {
         assertThat(text).doesNotContain("AI Shell", "Starting ReiApplication");
         if (help) assertThat(text).contains("--project", "-p", "<directory>");
         else if (args.length == 2) {
-          assertThat(text)
-              .contains(
-                  args[1],
-                  "project",
-                  args[1].equals(missing.toString()) ? "does not exist" : "not a directory");
-        } else assertThat(text).contains("--project");
+          assertThat(text.contains(args[1])).as("invalid project path is omitted").isFalse();
+          assertThat(text).contains("Invalid --project", "existing, accessible directory");
+        } else assertThat(text).contains("--project requires a directory");
         assertThat(data).doesNotExist();
         assertThat(missing).doesNotExist();
       } finally {

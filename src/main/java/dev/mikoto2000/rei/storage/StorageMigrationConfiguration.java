@@ -135,10 +135,14 @@ public class StorageMigrationConfiguration {
             var coordinator = new StorageMigrationCoordinator(root);
             try {
               DirectCutover.startup(root);
-              coordinator.prepare();
+              coordinator.prepare(false);
               shared = new Shared(coordinator, new StorageDatabase(root).keepWalOpen());
             } catch (IOException | java.sql.SQLException | RuntimeException error) {
-              coordinator.close();
+              try {
+                coordinator.close();
+              } catch (IOException cleanup) {
+                error.addSuppressed(cleanup);
+              }
               throw error;
             }
             OPEN.put(root, shared);
@@ -151,12 +155,20 @@ public class StorageMigrationConfiguration {
           standard.registerSingleton("storageMigrationLease", shared.coordinator);
           standard.registerDisposableBean("storageMigrationLease", () -> release(root));
         } catch (Exception error) {
-          release(root);
+          try {
+            release(root);
+          } catch (Exception cleanup) {
+            error.addSuppressed(cleanup);
+          }
           throw error;
         }
       } catch (Exception error) {
+        Throwable cause =
+            error instanceof StorageInUseException
+                ? error
+                : new StorageInitializationException(error);
         throw new BeanInitializationException(
-            "Storage migration gate stopped normal startup for " + root, error);
+            "Storage migration gate stopped normal startup", cause);
       }
     }
 

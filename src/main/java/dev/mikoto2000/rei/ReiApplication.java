@@ -3,12 +3,15 @@ package dev.mikoto2000.rei;
 import dev.mikoto2000.rei.core.command.ReiLineReaderFactory;
 import dev.mikoto2000.rei.core.command.UserInputParser;
 import dev.mikoto2000.rei.core.command.UserInputService;
+import dev.mikoto2000.rei.core.datasource.ReiDataDirectory;
+import dev.mikoto2000.rei.core.datasource.ReiPaths;
 import dev.mikoto2000.rei.core.project.ProjectService;
 import dev.mikoto2000.rei.core.service.CommandCancellationService;
 import dev.mikoto2000.rei.core.service.CommandCompletionNotificationPolicy;
 import dev.mikoto2000.rei.core.service.CommandUserInputDisplayPolicy;
 import dev.mikoto2000.rei.core.service.ModelHolderService;
 import dev.mikoto2000.rei.event.AgentEventBus;
+import dev.mikoto2000.rei.launcher.BackendMode;
 import dev.mikoto2000.rei.topic.AgentActivityTracker;
 import dev.mikoto2000.rei.ui.shell.JLineShellEventOutput;
 import dev.mikoto2000.rei.ui.shell.RootCommand;
@@ -21,9 +24,11 @@ import dev.mikoto2000.rei.vectordocument.AsyncVectorDocumentService;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.io.PrintWriter;
+import java.nio.file.Path;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.BooleanSupplier;
@@ -228,56 +233,68 @@ public class ReiApplication {
       System.exit(inventory.getAsInt());
       return;
     }
-    dev.mikoto2000.rei.launcher.BackendMode mode;
+    var startup = new ApplicationStartup();
     try {
-      mode = dev.mikoto2000.rei.launcher.BackendMode.parse(args);
-    } catch (IllegalArgumentException error) {
-      System.err.println("Error: " + error.getMessage());
-      System.exit(2);
-      return;
+      Integer exitCode = runApplication(args, startup);
+      if (exitCode != null) System.exit(exitCode);
+    } catch (IOException | RuntimeException | LinkageError failure) {
+      startup.report(failure);
+      System.exit(1);
     }
+  }
+
+  private static Integer runApplication(String[] args, ApplicationStartup startup)
+      throws IOException {
+    BackendMode mode;
     try {
-      var options =
-          StartupOptions.parse(
-              args, dev.mikoto2000.rei.core.datasource.ReiPaths.startupDirectory());
-      if (options.printHelpIfRequested()) return;
-    } catch (CommandLine.ParameterException error) {
-      System.err.println("Error: " + error.getMessage());
-      System.exit(error.getCommandLine().getCommandSpec().exitCodeOnInvalidInput());
-      return;
+      mode = BackendMode.parse(args);
+    } catch (IllegalArgumentException invalid) {
+      System.err.println("Error: " + invalid.getMessage());
+      return 2;
     }
-    System.setProperty(
-        "rei.data-dir", dev.mikoto2000.rei.core.datasource.ReiDataDirectory.current().toString());
-    if (mode == dev.mikoto2000.rei.launcher.BackendMode.SERVER
-        && (System.getenv("REI_API_KEY") == null || System.getenv("REI_API_KEY").isBlank())) {
-      System.err.println(
-          "Server mode requires REI_API_KEY. Configure the existing API key and restart; no credentials have been generated.");
-      System.exit(2);
-      return;
+    StartupOptions options;
+    try {
+      options = StartupOptions.parse(args, ReiPaths.startupDirectory());
+      if (options.printHelpIfRequested()) return null;
+    } catch (CommandLine.ParameterException invalid) {
+      System.err.println(StartupOptions.errorMessage(invalid));
+      return invalid.getCommandLine().getCommandSpec().exitCodeOnInvalidInput();
     }
-    SpringApplication application = new SpringApplication(ReiApplication.class);
-    boolean backend =
-        StartupOptions.parse(args, dev.mikoto2000.rei.core.datasource.ReiPaths.startupDirectory())
-            .backend();
-    application.addInitializers(c ->
+    Path root = ReiDataDirectory.current();
+    startup.prepare(root);
+    System.setProperty("rei.data-dir", root.toString());
+    String clientKey = System.getenv("REI_API_KEY");
+    if (mode == BackendMode.SERVER && (clientKey == null || clientKey.isBlank())) {
+      startup.missingReiKey();
+      return 2;
+    }
+
+    boolean backend = options.backend();
+    ConfigurableApplicationContext context;
+    try (var logging = new StartupLogging()) {
+      var application = new SpringApplication(ReiApplication.class);
+      logging.configure(application);
+      application.addInitializers(c -> {
+        startup.initializing();
         c.getEnvironment()
             .getPropertySources()
             .addFirst(
                 new org.springframework.core.env.MapPropertySource(
-                    "reiBackendMode", java.util.Map.of("rei.backend-mode", backend))));
-    application.setDefaultProperties(ExternalConfigSupport.defaultProperties());
-    dev.mikoto2000.rei.web.WebApplication.configure(application, System.getenv("REI_API_KEY"));
-    ConfigurableApplicationContext context = application.run(args);
-    boolean consoleExit =
-        context.getEnvironment().getProperty(ForegroundConsole.PROPERTY, Boolean.class, false);
-    if (mode == dev.mikoto2000.rei.launcher.BackendMode.SERVER && !consoleExit) return;
-    int exitCode;
+                    "reiBackendMode", java.util.Map.of("rei.backend-mode", backend)));
+      });
+      application.setDefaultProperties(ExternalConfigSupport.defaultProperties());
+      dev.mikoto2000.rei.web.WebApplication.configure(application, clientKey);
+      context = application.run(args);
+    }
     try {
-      var app = context.getBean(ReiApplication.class);
+      boolean consoleExit =
+          context.getEnvironment().getProperty(ForegroundConsole.PROPERTY, Boolean.class, false);
+      if (mode == BackendMode.SERVER && !consoleExit) return null;
+      startup.enteringConsole(backend);
       if (backend && consoleExit) {
         ForegroundConsole.run(context);
       } else if (backend) {
-        var stopped = new java.util.concurrent.CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
         context.addApplicationListener(
             (org.springframework.context.ApplicationListener<
                     org.springframework.context.event.ContextClosedEvent>)
@@ -285,14 +302,20 @@ public class ReiApplication {
         try {
           stopped.await();
         } catch (InterruptedException interrupted) {
-          // 中断の事実を呼び出し元にも伝え、終了やキャンセルの判断を引き継ぐ。
           Thread.currentThread().interrupt();
         }
-      } else launch(app, args);
-    } finally {
-      exitCode = SpringApplication.exit(context);
+      } else {
+        launch(context.getBean(ReiApplication.class), args);
+      }
+    } catch (IOException | RuntimeException | LinkageError failure) {
+      try {
+        context.close();
+      } catch (RuntimeException | LinkageError cleanup) {
+        failure.addSuppressed(cleanup);
+      }
+      throw failure;
     }
-    System.exit(exitCode);
+    return context.isActive() ? SpringApplication.exit(context) : 0;
   }
 
   /** れいの起動に関する起動を処理する。 */
@@ -304,12 +327,21 @@ public class ReiApplication {
   void run(String[] args) throws IOException {
     var options = StartupOptions.parse(args, projects.startupDirectory());
     if (options.printHelpIfRequested()) return;
-    var client = projects.newClient();
+    dev.mikoto2000.rei.core.project.ProjectClient client;
+    try {
+      client = projects.newClient();
+    } catch (RuntimeException failure) {
+      throw ApplicationStartup.projectFailure(failure);
+    }
     var scope = client.open();
     try (scope) {
       var notifications = projects.notificationsFollow(client);
       try (notifications) {
-        if (options.project() != null) projects.cd(options.project().toString());
+        try {
+          if (options.project() != null) projects.cd(options.project().toString());
+        } catch (RuntimeException failure) {
+          throw ApplicationStartup.projectFailure(failure);
+        }
         runShell(args, client);
       }
     }
@@ -320,7 +352,12 @@ public class ReiApplication {
       throws IOException {
     var cmd = new picocli.CommandLine(rootCommand, factory);
     rootCommand.configureCommands(cmd);
-    var terminal = terminalBuilder(System.out).build();
+    Terminal terminal;
+    try {
+      terminal = terminalBuilder(System.out).build();
+    } catch (IOException | RuntimeException | LinkageError failure) {
+      throw ApplicationStartup.terminalFailure(failure);
+    }
     configureCommandOutput(cmd, terminal);
     var chat = cmd.getSubcommands().get("chat");
     if (chat != null
@@ -331,7 +368,12 @@ public class ReiApplication {
         cmd, projects, client, projectShellActivity);
 
     Completer inputCompleter = ReiLineReaderFactory.completer(cmd, completionEngine);
-    LineReader reader = ReiLineReaderFactory.create(terminal, inputCompleter);
+    LineReader reader;
+    try {
+      reader = ReiLineReaderFactory.create(terminal, inputCompleter);
+    } catch (RuntimeException | LinkageError failure) {
+      throw ApplicationStartup.terminalFailure(failure);
+    }
     var resumeSelection = cmd.getSubcommands().get("resume");
     if (isInteractiveTerminal(terminal)
         && resumeSelection != null

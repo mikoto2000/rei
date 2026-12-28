@@ -25,8 +25,6 @@ final class ForegroundConsole {
       throws IOException {
     try (var terminal = ReiApplication.terminalBuilder(System.out).build()) {
       awaitExit(terminal, context::isActive);
-    } finally {
-      context.close();
     }
   }
 
