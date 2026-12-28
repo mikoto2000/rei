@@ -79,11 +79,7 @@ public class ProjectService {
     var scopedClient = ProjectClientScope.current();
     var selected =
         scopedClient != null && scopedClient.service == this ? scopedClient : notificationClient;
-    if (selected != null)
-      synchronized (selected) {
-        return new NotificationSelection(
-            registry.resolve(selected.selection.get()), selected.sessionId);
-      }
+    if (selected != null) return selectionOf(selected);
     var recent = notificationConversation;
     if (recent != null)
       return new NotificationSelection(
@@ -102,11 +98,10 @@ public class ProjectService {
         scopedClient != null && scopedClient.service == this ? scopedClient : notificationClient;
     if (selected != null)
       synchronized (selected) {
-        if (selected.sessionId == null
-            && registry.resolve(selected.selection.get()).id().equals(projectId)) {
-          selected.sessionId = conversationId;
-          selected.epoch++;
-        }
+        var before = selected.selection;
+        if (before.sessionId() == null && registry.resolve(before.root()).id().equals(projectId))
+          selected.selection =
+              new ProjectClient.Selection(before.root(), conversationId, before.epoch() + 1);
       }
   }
 
@@ -177,34 +172,30 @@ public class ProjectService {
   public NotificationSelection selectionOf(ProjectClient selected) {
     if (selected == null || selected.service != this)
       throw new IllegalArgumentException("Foreign project client");
-    synchronized (selected) {
-      return new NotificationSelection(
-          registry.resolve(selected.selection.get()), selected.sessionId);
-    }
+    var selection = selected.selection;
+    return new NotificationSelection(resolveSelection(selection.root()), selection.sessionId());
   }
 
   /** プロジェクトごとの作業環境で用いる現在会話の識別子を返す。 */
   public String currentSessionId() {
-    synchronized (client()) {
-      return client().sessionId;
-    }
+    return client().selection.sessionId();
   }
 
   /** 条件に合う対象を利用するため、会話を選択する。 */
   public void selectSession(String sessionId) {
-    synchronized (client()) {
-      if (!Objects.equals(client().sessionId, sessionId)) client().epoch++;
-      client().sessionId = sessionId;
+    var client = client();
+    synchronized (client) {
+      var before = client.selection;
+      if (!Objects.equals(before.sessionId(), sessionId))
+        client.selection =
+            new ProjectClient.Selection(before.root(), sessionId, before.epoch() + 1);
     }
   }
 
   /** プロジェクトごとの作業環境で用いる選択中シェル会話を返す。 */
   public static String selectedShellSession() {
     var client = ProjectClientScope.current();
-    if (client == null) return null;
-    synchronized (client) {
-      return client.sessionId;
-    }
+    return client == null ? null : client.selection.sessionId();
   }
 
   /** プロジェクトごとの作業環境で用いるクライアントを返す。 */
@@ -222,12 +213,16 @@ public class ProjectService {
    */
   public Path currentProject() {
     var client = ProjectClientScope.current();
-    return client == null ? startupDirectory : client().selection.get();
+    return client == null ? startupDirectory : client().selection.root();
   }
 
   /** プロジェクトごとの作業環境で用いる現在文脈を返す。 */
   public ProjectContext currentContext() {
-    return registry.resolve(currentProject());
+    return resolveSelection(currentProject());
+  }
+
+  ProjectContext resolveSelection(Path root) {
+    return registry.resolve(root);
   }
 
   /** プロジェクトごとの作業環境で用いる登録済みプロジェクト一覧を返す。 */
@@ -268,15 +263,15 @@ public class ProjectService {
     var client = client();
     var context = registry.resolve(resolveDirectory(directory));
     synchronized (client) {
-      if (!client.selection.get().equals(context.root())) {
-        client.epoch++;
+      var before = client.selection;
+      if (!before.root().equals(context.root())) {
         var latest =
             sessions == null
                 ? List.<dev.mikoto2000.rei.application.session.SessionMetadata>of()
                 : sessions.findPage(context.id(), null, 1);
-        client.sessionId = latest.isEmpty() ? null : latest.getFirst().sessionId();
+        String session = latest.isEmpty() ? null : latest.getFirst().sessionId();
+        client.selection = new ProjectClient.Selection(context.root(), session, before.epoch() + 1);
       }
-      client.selection.set(context.root());
     }
     return context.root();
   }
@@ -287,11 +282,9 @@ public class ProjectService {
     Path path = resolveDirectory(directory);
     registry.remove(path);
     synchronized (client) {
-      if (client.selection.get().equals(path)) {
-        client.epoch++;
-        client.selection.set(startupDirectory);
-        client.sessionId = null;
-      }
+      var before = client.selection;
+      if (before.root().equals(path))
+        client.selection = new ProjectClient.Selection(startupDirectory, null, before.epoch() + 1);
     }
     return path;
   }

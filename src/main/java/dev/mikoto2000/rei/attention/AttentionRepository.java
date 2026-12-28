@@ -140,6 +140,8 @@ public class AttentionRepository {
     db.sql(
             "CREATE INDEX IF NOT EXISTS agent_attention_open ON agent_attention(project,status,created)")
         .update();
+    db.sql("CREATE TABLE IF NOT EXISTS attention_digest_pending(id TEXT PRIMARY KEY)").update();
+    db.sql("CREATE TABLE IF NOT EXISTS attention_digest_delivered(id TEXT PRIMARY KEY)").update();
   }
 
   /** 行。 */
@@ -222,30 +224,58 @@ public class AttentionRepository {
 
   public List<String> heldProjects() {
     return db.sql(
-            "SELECT DISTINCT project FROM agent_attention WHERE status='HELD' ORDER BY project LIMIT 16")
+            """
+            SELECT project FROM (
+              SELECT a.project, 0 AS priority FROM attention_digest_pending p
+                JOIN agent_attention a ON a.id=p.id WHERE a.status IN ('OPEN','HELD')
+              UNION ALL
+              SELECT project, 1 FROM agent_attention WHERE status='HELD'
+              UNION ALL
+              SELECT a.project, 2 FROM agent_attention a
+                WHERE a.kind='LIFE_DIGEST' AND a.status='OPEN' AND NOT EXISTS
+                  (SELECT 1 FROM attention_digest_delivered d WHERE d.id=a.id)
+            )
+            GROUP BY project ORDER BY MIN(priority),project LIMIT 16
+            """)
         .query(String.class)
         .list();
   }
 
+  record Digest(Item item, boolean legacy) {}
+
   /** Reuse the inbox state, atomically moving a bounded group into one persistent digest. */
-  public Optional<Item> releaseHeld(String project) {
+  Optional<Digest> releaseHeld(String project) {
     return transactions.execute(status -> {
+      var existing =
+          db.sql(
+                  """
+                  UPDATE agent_attention SET status='OPEN' WHERE id=(
+                    SELECT a.id FROM agent_attention a WHERE a.project=? AND a.kind='LIFE_DIGEST'
+                      AND a.status IN ('OPEN','HELD') AND NOT EXISTS
+                        (SELECT 1 FROM attention_digest_delivered d WHERE d.id=a.id)
+                    ORDER BY EXISTS(SELECT 1 FROM attention_digest_pending p WHERE p.id=a.id) DESC,
+                      a.created,a.id LIMIT 1
+                  ) RETURNING *
+                  """)
+              .param(project)
+              .query(ROW)
+              .optional();
+      if (existing.isPresent()) {
+        var item = existing.get();
+        boolean pending =
+            db.sql("SELECT id FROM attention_digest_pending WHERE id=?")
+                .param(item.id())
+                .query(String.class)
+                .optional()
+                .isPresent();
+        return Optional.of(new Digest(item, !pending));
+      }
       var held =
           db.sql(
                   "SELECT * FROM agent_attention WHERE project=? AND status='HELD' ORDER BY CASE kind WHEN 'APPROVAL_REQUIRED' THEN 0 WHEN 'RUN_FAILED' THEN 1 ELSE 2 END,created,id LIMIT 8")
               .param(project)
               .query(ROW)
               .list();
-      var existing = held.stream().filter(i -> i.kind().equals("LIFE_DIGEST")).findFirst();
-      if (existing.isPresent()) {
-        var digest = existing.get();
-        int changed =
-            db.sql(
-                    "UPDATE agent_attention SET status='OPEN' WHERE project=? AND id=? AND status='HELD'")
-                .params(project, digest.id())
-                .update();
-        return changed == 1 ? Optional.of(get(project, digest.id())) : Optional.empty();
-      }
       var claimed = new java.util.ArrayList<String>();
       for (var item : held)
         if (db.sql(
@@ -271,7 +301,23 @@ public class AttentionRepository {
               "保留通知 " + claimed.size() + "件。/attention list で判断待ち・失敗・完了を確認してください。",
               clock.millis())
           .update();
-      return Optional.of(get(project, id));
+      markDigestPending(id);
+      return Optional.of(new Digest(get(project, id), false));
+    });
+  }
+
+  boolean markDigestPending(String id) {
+    return db.sql(
+                "INSERT OR IGNORE INTO attention_digest_pending SELECT id FROM agent_attention WHERE id=? AND status='OPEN'")
+            .param(id)
+            .update()
+        == 1;
+  }
+
+  void markDigestDelivered(String id) {
+    transactions.executeWithoutResult(status -> {
+      db.sql("INSERT OR IGNORE INTO attention_digest_delivered VALUES(?)").param(id).update();
+      db.sql("DELETE FROM attention_digest_pending WHERE id=?").param(id).update();
     });
   }
 
@@ -295,10 +341,14 @@ public class AttentionRepository {
 
   /** 注意の管理に関するacknowledgeを処理する。 */
   public void acknowledge(String project, String id) {
-    get(project, id);
-    db.sql(
-            "UPDATE agent_attention SET status='ACKNOWLEDGED' WHERE project=? AND id=? AND status IN ('OPEN','HELD')")
-        .params(project, id)
-        .update();
+    transactions.executeWithoutResult(status -> {
+      int changed =
+          db.sql(
+                  "UPDATE agent_attention SET status='ACKNOWLEDGED' WHERE project=? AND id=? AND status IN ('OPEN','HELD')")
+              .params(project, id)
+              .update();
+      if (changed == 0) get(project, id);
+      db.sql("DELETE FROM attention_digest_pending WHERE id=?").param(id).update();
+    });
   }
 }

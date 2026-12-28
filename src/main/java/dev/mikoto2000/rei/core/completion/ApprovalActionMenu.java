@@ -20,16 +20,26 @@ public final class ApprovalActionMenu implements AutoCloseable {
    *
    * @param project プロジェクト
    * @param session 会話
+   * @param epoch 選択の世代
    */
-  public record Owner(String project, String session) {}
+  public record Owner(String project, String session, long epoch) {
+    public Owner(String project, String session) {
+      this(project, session, 0);
+    }
+  }
 
   /**
    * 入力候補の提示で受け渡す要求を表す。
    *
-   * @param owner 所有者
+   * @param project プロジェクト
+   * @param session 会話
    * @param id 識別子
    */
-  private record Request(Owner owner, String id) {}
+  private record Request(String project, String session, String id) {
+    boolean belongsTo(Owner owner) {
+      return Objects.equals(project, owner.project()) && Objects.equals(session, owner.session());
+    }
+  }
 
   /** 読み取り元。 */
   private final Supplier<String> readInput;
@@ -50,6 +60,8 @@ public final class ApprovalActionMenu implements AutoCloseable {
 
   /** 選択中。 */
   private Request selected;
+
+  private Owner selectedOwner;
 
   /** 操作。 */
   private int action;
@@ -86,7 +98,7 @@ public final class ApprovalActionMenu implements AutoCloseable {
   /** 入力候補の提示で用いる待機中件数を返す。 */
   public synchronized int pendingCount() {
     Owner current = owner.get();
-    return (int) requests.stream().filter(r -> r.owner.equals(current)).count();
+    return (int) requests.stream().filter(r -> r.belongsTo(current)).count();
   }
 
   /** 入力候補の提示に関する再確認状態を処理する。 */
@@ -151,7 +163,7 @@ public final class ApprovalActionMenu implements AutoCloseable {
         if (replacements.size() >= 256) break;
         try {
           if (UUID.fromString(id).toString().equalsIgnoreCase(id))
-            replacements.add(new Request(captured, id));
+            replacements.add(new Request(captured.project(), captured.session(), id));
         } catch (RuntimeException invalid) {
         }
       }
@@ -216,7 +228,7 @@ public final class ApprovalActionMenu implements AutoCloseable {
     } catch (RuntimeException invalid) {
       return;
     }
-    var request = new Request(new Owner(project, session), id);
+    var request = new Request(project, session, id);
     boolean added;
     synchronized (this) {
       added = requests.size() < 256 && requests.add(request);
@@ -232,7 +244,7 @@ public final class ApprovalActionMenu implements AutoCloseable {
     String buffer = readInput.get();
     if (!buffer.isEmpty() && !Objects.equals(buffer, inserted)) return history(direction);
     Owner current = owner.get();
-    var visible = requests.stream().filter(r -> r.owner.equals(current)).toList();
+    var visible = requests.stream().filter(r -> r.belongsTo(current)).toList();
     if (visible.isEmpty()) {
       if (Objects.equals(buffer, inserted)) clearInput.run();
       selected = null;
@@ -240,7 +252,7 @@ public final class ApprovalActionMenu implements AutoCloseable {
       return history(direction);
     }
     int index = selected == null ? -1 : visible.indexOf(selected);
-    if (index < 0 || !Objects.equals(buffer, inserted)) {
+    if (index < 0 || !current.equals(selectedOwner) || !Objects.equals(buffer, inserted)) {
       selected = visible.getFirst();
       action = 0;
     } else {
@@ -249,6 +261,7 @@ public final class ApprovalActionMenu implements AutoCloseable {
       selected = visible.get(next / LABELS.size());
       action = next % LABELS.size();
     }
+    selectedOwner = current;
     inserted = command(selected.id, action);
     replaceInput.accept(inserted);
     var display = new StringBuilder("承認 [" + selected.id + "]　↑↓: 選択 / Enter: 実行\n");
@@ -270,7 +283,7 @@ public final class ApprovalActionMenu implements AutoCloseable {
   synchronized boolean enter() {
     clearDisplay();
     if (enabled && selected != null && Objects.equals(readInput.get(), inserted)) {
-      if (!selected.owner.equals(owner.get()) || !requests.contains(selected)) {
+      if (!Objects.equals(selectedOwner, owner.get()) || !requests.contains(selected)) {
         clearInput.run();
         selected = null;
         inserted = null;
