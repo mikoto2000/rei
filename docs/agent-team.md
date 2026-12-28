@@ -2,7 +2,7 @@
 
 Agent Team は、登録済みの v1 Agent をまとめて、選択中の Project と Session から同じ依頼を実行するための設定です。Agent は Role、Policy、許可された Profile を結び付けます。Profile の Backend とモデルは実行方法を決めます。Team にはメンバーとリーダーを記載します。
 
-初期版では各 Agent の既定 `rei` Profile を使います。初回切替、設置単位の実行許可、名前付き Local 接続の条件は、単独の手動委譲と共通です。[SubAgent 委譲の前提条件](subagent-delegation-prerequisites.md)
+`/team` は対話 Shell で使います。初期版では各 Agent の既定 `rei` Profile を使います。初回切替、設置単位の実行許可、名前付き Local 接続の条件は、単独の手動委譲と共通です。[SubAgent 委譲の前提条件](subagent-delegation-prerequisites.md)
 
 ## 定義と登録
 

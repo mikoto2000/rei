@@ -59,34 +59,34 @@ public final class TeamCommand {
     this.owner = owners::manualDelegationOwner;
   }
 
-  @Command(description = "登録済み Agent を参照する Team YAML を作成します")
+  @Command(name = "init", description = "登録済み Agent を参照する Team YAML を作成します")
   public int init(
       @Parameters(index = "0", paramLabel = "TEAM") String id,
       @Parameters(index = "1..*", arity = "1..*", paramLabel = "AGENT") List<String> agents) {
     return report(() -> Map.of("file", teams().init(id, agents)));
   }
 
-  @Command(description = "Team YAML と有効な Agent 定義の参照を検証します")
+  @Command(name = "validate", description = "Team YAML と有効な Agent 定義の参照を検証します")
   public int validate() {
     return report(() -> teams().validate());
   }
 
-  @Command(description = "有効な Team の ID を一覧表示します")
+  @Command(name = "list", description = "有効な Team の ID を一覧表示します")
   public int list() {
     return report(() -> teams().list());
   }
 
-  @Command(description = "有効な Team の定義を表示します")
+  @Command(name = "show", description = "有効な Team の定義を表示します")
   public int show(@Parameters(paramLabel = "TEAM") String id) {
     return report(() -> teams().show(id));
   }
 
-  @Command(description = "検証に成功した Team 定義を有効にします")
+  @Command(name = "reload", description = "検証に成功した Team 定義を有効にします")
   public int reload() {
     return report(() -> teams().reload());
   }
 
-  @Command(description = "選択した Team を YAML の順序で実行します")
+  @Command(name = "run", description = "選択した Team を YAML の順序で実行します")
   public int run(
       @Parameters(paramLabel = "TEAM") String id,
       @Option(names = "--task", required = true, paramLabel = "TASK") String task) {
