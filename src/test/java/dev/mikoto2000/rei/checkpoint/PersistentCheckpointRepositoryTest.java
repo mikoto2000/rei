@@ -53,7 +53,7 @@ class PersistentCheckpointRepositoryTest {
   }
 
   @Test
-  void busyCommitRollsBackBeforeResetAndDoesNotPublishTheNewRevision() throws SQLException {
+  void busyCommitRollsBackBeforeResetAndRetriesTheSameRevisionAndKey() throws SQLException {
     var source = new SaveFaultSource();
     var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
     var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
@@ -63,16 +63,104 @@ class PersistentCheckpointRepositoryTest {
       try (var statement = reader.createStatement();
           var rows = statement.executeQuery("SELECT revision FROM checkpoint_heads")) {
         assertTrue(rows.next());
-        source.releaseReaderOnCommitError = reader;
-        assertThrows(RuntimeException.class, () -> repo.save(first, 1, "busy"));
+        source.releaseReaderOnCommitError = rows;
+        assertEquals(2, repo.save(first, 1, "busy").revision());
       }
     }
 
     assertEquals(List.of("commit", "rollback", "reset", "close"), source.writerCalls);
+    assertTrue(repo.recordedEvent("A", "task", "busy"));
+    assertEquals(2, repo.historyUsage().revisions());
+    assertEquals(2, repo.save(first, 1, "busy").revision());
+  }
+
+  @Test
+  void walWriterContentionRetriesOnlyTheUncommittedSave() throws Exception {
+    var source = new SQLiteDataSource();
+    source.setUrl("jdbc:sqlite:" + directory.resolve("wal-checkpoints.db"));
+    try (var blocker = source.getConnection();
+        var lock = blocker.createStatement();
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+      try (var mode = lock.executeQuery("PRAGMA journal_mode=WAL")) {
+        assertTrue(mode.next());
+        assertEquals("wal", mode.getString(1));
+      }
+      var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+      var state = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+      repo.save(state, 0, "first");
+      var busy = new java.util.concurrent.CountDownLatch(1);
+      var log =
+          (ch.qos.logback.classic.Logger)
+              org.slf4j.LoggerFactory.getLogger(PersistentCheckpointRepository.class);
+      var observer =
+          new ch.qos.logback.core.AppenderBase<ch.qos.logback.classic.spi.ILoggingEvent>() {
+            @Override
+            protected void append(ch.qos.logback.classic.spi.ILoggingEvent event) {
+              var message = event.getFormattedMessage();
+              if (message.contains("sqliteCode=5 ") && message.contains("outcome=not_committed"))
+                busy.countDown();
+            }
+          };
+      observer.start();
+      log.addAppender(observer);
+      try {
+        lock.execute("BEGIN IMMEDIATE");
+        var saving = executor.submit(() -> repo.save(state, 1, "retry"));
+        try {
+          assertTrue(busy.await(5, java.util.concurrent.TimeUnit.SECONDS));
+          assertFalse(repo.recordedEvent("A", "task", "retry"));
+        } finally {
+          lock.execute("ROLLBACK");
+        }
+        assertEquals(2, saving.get(5, java.util.concurrent.TimeUnit.SECONDS).revision());
+        assertEquals(2, repo.historyUsage().revisions());
+        assertEquals(2, repo.save(state, 1, "retry").revision());
+      } finally {
+        log.detachAppender(observer);
+        observer.stop();
+      }
+    }
+  }
+
+  @Test
+  void rejectedSaveLogsOnlyDiagnosticFieldsAndReturnsABodyFreeCause() throws SQLException {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var state = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(state, 0, "first");
+    try (var connection = source.getConnection();
+        var statement = connection.createStatement()) {
+      statement.execute(
+          "CREATE TRIGGER reject_revision BEFORE INSERT ON checkpoint_revisions"
+              + " BEGIN SELECT RAISE(ABORT,'synthetic-private-diagnostic'); END");
+    }
+    var log =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(PersistentCheckpointRepository.class);
+    var observer =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    observer.start();
+    log.addAppender(observer);
+    try {
+      var failure =
+          assertThrows(IllegalStateException.class, () -> repo.save(state, 1, "rejected"));
+      assertEquals("Checkpoint persistence rejected", failure.getMessage());
+      assertEquals("SQLite save rejected", failure.getCause().getMessage());
+      org.junit.jupiter.api.Assertions.assertNull(failure.getCause().getCause());
+      org.assertj.core.api.Assertions.assertThat(observer.list)
+          .singleElement()
+          .satisfies(event -> {
+            org.assertj.core.api.Assertions.assertThat(event.getFormattedMessage())
+                .contains("stage=checkpoint.write", "sqliteCode=1811", "attempt=1")
+                .doesNotContain("synthetic-private-diagnostic", "checkpoint_revisions");
+            org.junit.jupiter.api.Assertions.assertNull(event.getThrowableProxy());
+          });
+    } finally {
+      log.detachAppender(observer);
+      observer.stop();
+    }
     assertEquals(1, repo.get("A", "task").revision());
-    assertFalse(repo.recordedEvent("A", "task", "busy"));
-    assertEquals(1, repo.historyUsage().revisions());
-    assertEquals(2, repo.save(first, 1, "retry").revision());
+    assertFalse(repo.recordedEvent("A", "task", "rejected"));
   }
 
   @Test
@@ -97,6 +185,104 @@ class PersistentCheckpointRepositoryTest {
   }
 
   @Test
+  void retryHandlerHonorsAndRestoresTheNativeBusyTimeout() throws SQLException {
+    var source = new SaveFaultSource();
+    try (var connection = source.getConnection();
+        var statement = connection.createStatement();
+        var writer = source.getConnection();
+        var lock = writer.createStatement()) {
+      statement.execute("PRAGMA busy_timeout=173");
+      assertEquals(100, connection.unwrap(org.sqlite.SQLiteConnection.class).getBusyTimeout());
+      lock.execute("BEGIN EXCLUSIVE");
+      var budget = new dev.mikoto2000.rei.persistence.SqliteSaveBudget();
+      budget.beginAttempt();
+      try (var wait = budget.limitLocks(connection, false)) {
+        long start = System.nanoTime();
+        assertThrows(SQLException.class, () -> statement.executeUpdate("CREATE TABLE blocked(a)"));
+        long millis = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        assertTrue(
+            millis >= 100 && millis < 900, "native timeout should limit the wait: " + millis);
+      } finally {
+        lock.execute("ROLLBACK");
+      }
+      try (var timeout = statement.executeQuery("PRAGMA busy_timeout")) {
+        assertTrue(timeout.next());
+        assertEquals(173, timeout.getInt(1));
+        assertEquals(100, connection.unwrap(org.sqlite.SQLiteConnection.class).getBusyTimeout());
+      }
+    }
+  }
+
+  @Test
+  void timedOutCallerCannotCommitTheCheckpointOrItsEventKey() {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    var outer = new TransactionTemplate(new DataSourceTransactionManager(source));
+    outer.setTimeout(1);
+    assertThrows(
+        org.springframework.transaction.TransactionTimedOutException.class,
+        () ->
+            outer.executeWithoutResult(tx -> {
+              assertEquals(2, repo.save(first, 1, "expired").revision());
+              var holder =
+                  (org.springframework.jdbc.datasource.ConnectionHolder)
+                      TransactionSynchronizationManager.getResource(source);
+              try {
+                Thread.sleep(holder.getTimeToLiveInMillis() + 30);
+              } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+              }
+            }));
+    assertEquals(1, repo.get("A", "task").revision());
+    assertFalse(repo.recordedEvent("A", "task", "expired"));
+  }
+
+  @Test
+  void interruptedCallerBeforeOuterCommitRollsBackParticipatingCheckpoint() {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    var outer = new TransactionTemplate(new DataSourceTransactionManager(source));
+    try {
+      assertThrows(
+          java.util.concurrent.CancellationException.class,
+          () ->
+              outer.executeWithoutResult(tx -> {
+                assertEquals(2, repo.save(first, 1, "outer-cancelled").revision());
+                Thread.currentThread().interrupt();
+              }));
+      assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
+
+    assertEquals(1, repo.get("A", "task").revision());
+    assertFalse(repo.recordedEvent("A", "task", "outer-cancelled"));
+  }
+
+  @Test
+  void cancellationAfterWritingButBeforeCommitRollsBackTheRevision() {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+    source.cancelAfterInsertingRevision = true;
+    try {
+      assertThrows(
+          java.util.concurrent.CancellationException.class, () -> repo.save(first, 1, "cancelled"));
+      assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
+    assertEquals(1, repo.get("A", "task").revision());
+    assertFalse(repo.recordedEvent("A", "task", "cancelled"));
+  }
+
+  @Test
   void rollbackFailureDiscardsWriterWithoutResetAndDoesNotReturnACasConflict() {
     var source = new SaveFaultSource();
     var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
@@ -107,9 +293,9 @@ class PersistentCheckpointRepositoryTest {
 
     var failure = assertThrows(CheckpointException.class, () -> repo.save(first, 1, "uncertain"));
     assertEquals(CheckpointException.Code.RECONCILIATION_REQUIRED, failure.code());
-    assertEquals("Commit rejected", failure.getCause().getCause().getMessage());
-    assertEquals(
-        "Rollback response lost", failure.getCause().getSuppressed()[0].getCause().getMessage());
+    assertEquals("SQLite save rejected", failure.getCause().getMessage());
+    assertEquals(0, failure.getCause().getSuppressed().length);
+    org.junit.jupiter.api.Assertions.assertNull(failure.getCause().getCause());
     assertEquals(List.of("commit", "rollback", "close"), source.writerCalls);
     assertFalse(TransactionSynchronizationManager.hasResource(source));
     assertFalse(repo.recordedEvent("A", "task", "uncertain"));
@@ -150,7 +336,8 @@ class PersistentCheckpointRepositoryTest {
           };
       var failure = assertThrows(CheckpointException.class, () -> repo.save(first, 1, "second"));
       assertEquals(CheckpointException.Code.RECONCILIATION_REQUIRED, failure.code());
-      assertTrue(failure.getCause().getSuppressed().length > 0);
+      assertEquals("SQLite save rejected", failure.getCause().getMessage());
+      assertEquals(0, failure.getCause().getSuppressed().length);
       statement.execute("ROLLBACK");
     }
     assertTrue(repo.recordedEvent("A", "task", "second"));
@@ -286,9 +473,10 @@ class PersistentCheckpointRepositoryTest {
     private boolean failBeforeCommit;
     private boolean failRollback;
     private boolean failReset;
+    private boolean cancelAfterInsertingRevision;
     private Runnable afterWriterClose;
     private int connections;
-    private Connection releaseReaderOnCommitError;
+    private java.sql.ResultSet releaseReaderOnCommitError;
     private final List<String> writerCalls = new ArrayList<>();
 
     private SaveFaultSource() {
@@ -303,6 +491,7 @@ class PersistentCheckpointRepositoryTest {
       boolean rejectCommit = failBeforeCommit;
       boolean rejectRollback = failRollback;
       boolean rejectReset = failReset;
+      boolean interruptAfterInsert = cancelAfterInsertingRevision;
       var onClose = afterWriterClose;
       var reader = releaseReaderOnCommitError;
       failAfterCommit = false;
@@ -311,8 +500,13 @@ class PersistentCheckpointRepositoryTest {
       failReset = false;
       afterWriterClose = null;
       releaseReaderOnCommitError = null;
-      if (!loseResponse && !rejectCommit && !rejectRollback && !rejectReset && reader == null)
-        return connection;
+      cancelAfterInsertingRevision = false;
+      if (!loseResponse
+          && !rejectCommit
+          && !rejectRollback
+          && !rejectReset
+          && reader == null
+          && !interruptAfterInsert) return connection;
       return (Connection)
           Proxy.newProxyInstance(
               Connection.class.getClassLoader(),
@@ -332,12 +526,35 @@ class PersistentCheckpointRepositoryTest {
                     && rejectReset) throw new SQLException("Reset rejected");
                 try {
                   Object result = method.invoke(connection, args);
+                  if (interruptAfterInsert
+                      && operation.equals("prepareStatement")
+                      && args[0] instanceof String sql
+                      && sql.startsWith("INSERT INTO checkpoint_event_keys")
+                      && result instanceof java.sql.PreparedStatement statement) {
+                    return Proxy.newProxyInstance(
+                        java.sql.PreparedStatement.class.getClassLoader(),
+                        new Class<?>[] {java.sql.PreparedStatement.class},
+                        (p, m, a) -> {
+                          try {
+                            var value = m.invoke(statement, a);
+                            if (m.getName().equals("executeUpdate"))
+                              Thread.currentThread().interrupt();
+                            return value;
+                          } catch (InvocationTargetException failure) {
+                            throw failure.getCause();
+                          }
+                        });
+                  }
                   if (operation.equals("close") && onClose != null) onClose.run();
                   if (operation.equals("commit") && loseResponse)
                     throw new SQLException("Commit response lost");
                   return result;
                 } catch (InvocationTargetException failure) {
-                  if (operation.equals("commit") && reader != null) reader.rollback();
+                  if (operation.equals("commit") && reader != null) {
+                    var readConnection = reader.getStatement().getConnection();
+                    reader.close();
+                    readConnection.rollback();
+                  }
                   throw failure.getCause();
                 }
               });

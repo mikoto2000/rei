@@ -82,6 +82,92 @@ class CheckpointReferenceSqlTest {
     assertThat(revision).isEqualTo(2);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void callerDeadlineEndsReferenceProtectionWhileSqliteWriterRemainsLocked(boolean retained)
+      throws Exception {
+    var registry = registry();
+    var source = new org.sqlite.SQLiteDataSource();
+    source.setUrl("jdbc:sqlite:" + root.resolve("checkpoints.db"));
+    var repo =
+        new dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository(
+            source, new dev.mikoto2000.rei.checkpoint.CheckpointProperties());
+    repo.setStorageObjectRegistry(registry);
+    repo.save(checkpoint(0, 1), 0, "initial");
+    var pending = checkpoint(1, 1);
+    var entered = new java.util.concurrent.CountDownLatch(1);
+    try (var wal = retained ? registry.database.keepWalOpen() : null;
+        var blocker =
+            java.sql.DriverManager.getConnection("jdbc:sqlite:" + registry.database.storageFile());
+        var lock = blocker.createStatement();
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+      lock.execute("BEGIN IMMEDIATE");
+      try {
+        var result =
+            executor.submit(() -> {
+              var outer =
+                  new org.springframework.transaction.support.TransactionTemplate(
+                      new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+              outer.setTimeout(1);
+              try {
+                outer.executeWithoutResult(tx -> {
+                  entered.countDown();
+                  repo.save(pending, 1, "bounded");
+                });
+                return null;
+              } catch (RuntimeException failure) {
+                return failure;
+              }
+            });
+        assertThat(entered.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(result.get(1900, java.util.concurrent.TimeUnit.MILLISECONDS))
+            .isInstanceOf(org.springframework.transaction.TransactionTimedOutException.class);
+      } finally {
+        lock.execute("ROLLBACK");
+      }
+
+      if (retained) {
+        int timeout =
+            registry.database.transaction(db -> {
+              try (var statement = db.createStatement();
+                  var rows = statement.executeQuery("PRAGMA busy_timeout")) {
+                if (!rows.next()) throw new AssertionError("missing busy timeout");
+                return rows.getInt(1);
+              }
+            });
+        assertThat(timeout).isEqualTo(5000);
+      }
+      assertThat(repo.get(project, "task").revision()).isOne();
+      assertThat(repo.recordedEvent(project, "task", "bounded")).isFalse();
+      assertThat(registry.references("event:" + project + ":e0")).isEmpty();
+    }
+  }
+
+  @Test
+  void preInterruptedCheckpointCreatesNeitherARevisionNorAReference() throws Exception {
+    var registry = registry();
+    var source = new org.sqlite.SQLiteDataSource();
+    source.setUrl("jdbc:sqlite:" + root.resolve("checkpoints.db"));
+    var repo =
+        new dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository(
+            source, new dev.mikoto2000.rei.checkpoint.CheckpointProperties());
+    repo.setStorageObjectRegistry(registry);
+    repo.save(checkpoint(0, 1), 0, "initial");
+    var pending = checkpoint(1, 1);
+
+    Thread.currentThread().interrupt();
+    try {
+      assertThatThrownBy(() -> repo.save(pending, 1, "cancelled"))
+          .isInstanceOf(java.util.concurrent.CancellationException.class);
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+    } finally {
+      Thread.interrupted();
+    }
+    assertThat(repo.get(project, "task").revision()).isOne();
+    assertThat(repo.recordedEvent(project, "task", "cancelled")).isFalse();
+    assertThat(registry.references("event:" + project + ":e0")).isEmpty();
+  }
+
   @Test
   void unavailableLaterReferenceRollsBackEarlierProtection() throws Exception {
     var registry = registry();
