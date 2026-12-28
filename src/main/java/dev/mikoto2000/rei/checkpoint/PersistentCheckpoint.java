@@ -74,7 +74,33 @@ public record PersistentCheckpoint(
     boolean voiceInput,
     dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState progress,
     dev.mikoto2000.rei.context.TaskStateSnapshot taskState,
-    ToolScope toolScope) {
+    ToolScope toolScope,
+    @com.fasterxml.jackson.annotation.JsonInclude(
+            com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Recovery recovery) {
+  /** The accepted resume decision belongs to the Run even when an approval pauses it. */
+  public record Recovery(Route route, String reason, boolean restoreToolVisibility) {
+    public Recovery(Route route, String reason) {
+      this(route, reason, false);
+    }
+
+
+    public Recovery {
+      java.util.Objects.requireNonNull(route);
+      java.util.Objects.requireNonNull(reason);
+    }
+  }
+
+  public enum Route {
+    RESTORED,
+    HANDOFF,
+    HANDOFF_APPROVAL_REQUIRED
+  }
+
+  public boolean usesIsolatedHandoff() {
+    return recovery != null && recovery.route() != Route.RESTORED;
+  }
+
   /** Compatibility constructor for checkpoints without structured task progress. */
   public PersistentCheckpoint(
       int schemaVersion,
@@ -136,6 +162,7 @@ public record PersistentCheckpoint(
         mode,
         voiceInput,
         progress,
+        null,
         null,
         null);
   }
@@ -490,7 +517,8 @@ public record PersistentCheckpoint(
         voiceInput,
         progress,
         taskState,
-        toolScope);
+        toolScope,
+        recovery);
   }
 
   /** 保存された状況を引き継いで、中断した作業を再開する。 */
@@ -526,7 +554,8 @@ public record PersistentCheckpoint(
         voiceInput,
         progress,
         taskState,
-        toolScope);
+        toolScope,
+        null);
   }
 
   /** Persistence-facing pointers without exposing execution progress to the repository. */

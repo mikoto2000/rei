@@ -3,6 +3,7 @@ package dev.mikoto2000.rei.llm.discovery;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
+import dev.mikoto2000.rei.modeloptions.ToolReplayCompatibility;
 import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -120,6 +121,29 @@ public final class ToolDiscovery {
     if (enabled()) stores.getObject().inherit(owner, previous);
   }
 
+  /** Check the source row under its own owner before copying any references to the new Run. */
+  public ToolReplayCompatibility resumeCompatibility(
+      AgentRunContext owner, dev.mikoto2000.rei.modeloptions.AcceptedRunOptions savedConnection) {
+    if (owner.mode() == AgentRunContext.Mode.CONVERSATION)
+      return ToolReplayCompatibility.NO_SAVED_VISIBILITY;
+    var store = stores.getIfAvailable();
+    if (store == null) {
+      if (enabled()) throw new IllegalStateException("Tool discovery resume store is unavailable");
+      return ToolReplayCompatibility.NO_SAVED_VISIBILITY;
+    }
+    return store.loadForResume(owner)
+        .map(saved -> {
+          if (enabled()
+              && savedConnection instanceof dev.mikoto2000.rei.llm.RunLlmConnection connection
+              && ToolDiscoveryEndpoint.forCheckpoint(connection, owner.mode()).matches(saved))
+            return ToolReplayCompatibility.MATCH;
+          return saved.references().isEmpty() && saved.unresolved().isEmpty()
+              ? ToolReplayCompatibility.CONNECTION_MISMATCH
+              : ToolReplayCompatibility.RETAINED_OPERATIONS;
+        })
+        .orElse(ToolReplayCompatibility.NO_SAVED_VISIBILITY);
+  }
+
   public Session start(
       Prompt prompt, RunExecutionContext execution, UnaryOperator<ToolCallback> observe) {
     if (!enabled()
@@ -184,14 +208,24 @@ public final class ToolDiscovery {
       this.search =
           observe.apply(new SearchToolsCallback(catalog, searchMaxResults, this::publish));
       availability.setRetention(this::retainedNames);
-      if (store != null) store.load(owner).ifPresent(this::restore);
+      if (execution.toolVisibilitySource() != null) {
+        if (store == null) throw new IllegalStateException("Tool visibility store is unavailable");
+        var saved = store.loadForResume(owner).orElseGet(() -> {
+          var previous = new AgentRunContext(
+              execution.toolVisibilitySource(), owner.conversationId(), owner.projectRoot(),
+              owner.projectId(), owner.requestSource(), owner.mode());
+          return store.loadForResume(previous).orElseThrow(
+              () -> new IllegalStateException("Saved tool visibility changed before resume"));
+        });
+        restore(saved);
+      } else if (store != null) store.load(owner).ifPresent(this::restore);
       // Validate ledger access before the first resumed HTTP request, not after a side effect.
       if (!availability.names().containsAll(retainedNames()))
         throw new IllegalStateException("Retained tools are missing from restored visibility");
     }
 
     private synchronized void restore(ToolDiscoveryStore.Saved saved) {
-      if (!saved.endpoint().equals(endpointFingerprint)) {
+      if (!endpoint.matches(saved)) {
         var changes = endpoint.changesFrom(saved.endpointDiagnostics());
         log.warn(
             "Saved tool endpoint or mode is incompatible. {}",
@@ -290,8 +324,9 @@ public final class ToolDiscovery {
     public synchronized Prompt project(Prompt prompt) {
       execution.checkActive();
       var options = Objects.requireNonNull(prompt.getOptions(), "Explicit model options required");
-      if (!endpointFingerprint.equals(
-          ToolDiscoveryEndpoint.from(options, owner.mode()).fingerprint()))
+      var requestEndpoint = ToolDiscoveryEndpoint.from(options, owner.mode());
+      if (!endpointFingerprint.equals(requestEndpoint.fingerprint())
+          || !Objects.equals(endpoint.replayBinding(), requestEndpoint.replayBinding()))
         throw new IllegalStateException("Endpoint configuration changed during the Run");
       Set<String> allowed =
           Objects.requireNonNull(
@@ -386,7 +421,8 @@ public final class ToolDiscovery {
               references,
               unresolved,
               requestDefinitions,
-              endpointDiagnostics));
+              endpointDiagnostics,
+              endpoint.replayBinding()));
     }
 
     private String statefulSet(String name) {

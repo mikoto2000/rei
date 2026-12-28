@@ -89,8 +89,20 @@ public final class InferenceExportGuard {
   }
 
   public Decision authorize(AgentRunContext owner, AcceptedRunOptions connection, Prompt prompt) {
+    return authorize(owner, connection, prompt, false);
+  }
+
+  Decision authorize(
+      AgentRunContext owner,
+      AcceptedRunOptions connection,
+      Prompt prompt,
+      boolean requireExplicit) {
     java.util.Objects.requireNonNull(connection, "Accepted inference connection required");
-    if (!connection.named()) return new Decision(prompt, null);
+    if (!connection.named()) {
+      if (requireExplicit)
+        throw new IllegalArgumentException("Inference export requires an identified destination");
+      return new Decision(prompt, null);
+    }
     if (owner == null
         || owner.projectId() == null
         || owner.projectId().isBlank()
@@ -111,7 +123,8 @@ public final class InferenceExportGuard {
       throw new ToolPermissionException("inferenceExport", PermissionDecision.DENY);
     var prepared = InferenceExportRequest.prepare(prompt);
     String canonical = canonical(owner, connection, prepared.fingerprint());
-    if (decision == PermissionDecision.AUTO_APPROVE) return new Decision(prepared.prompt(), null);
+    if (!requireExplicit && decision == PermissionDecision.AUTO_APPROVE)
+      return new Decision(prepared.prompt(), null);
     if (consumeApproval.test(canonical, owner)) return new Decision(prepared.prompt(), null);
     var request = requestApproval.apply(canonical, owner);
     if (!clock.instant().isBefore(request.expiresAt()))

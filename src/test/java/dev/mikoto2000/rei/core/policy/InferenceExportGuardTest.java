@@ -156,6 +156,10 @@ class InferenceExportGuardTest {
     assertThat(result.permitted()).isTrue();
     assertThat(result.prompt()).isNotSameAs(supplied);
     assertThat(approvals.list(owner.projectId())).isEmpty();
+    var pending = guard.authorize(owner, connection, supplied, true);
+    assertThat(pending.permitted()).isFalse();
+    approvals.decide(owner.projectId(), pending.approvalId(), true);
+    assertThat(guard.authorize(owner, connection, supplied, true).permitted()).isTrue();
     if (mode == AgentRunContext.Mode.CONVERSATION) {
       var tools =
           new ToolPermissionGuard(

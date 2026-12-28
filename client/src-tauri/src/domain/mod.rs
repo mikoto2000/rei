@@ -57,6 +57,8 @@ pub enum AppError {
     Busy,
     NotFound,
     Conflict,
+    CheckpointResumeConnectionRequired,
+    CheckpointResumeOperationReviewRequired,
 }
 pub type Result<T> = std::result::Result<T, AppError>;
 

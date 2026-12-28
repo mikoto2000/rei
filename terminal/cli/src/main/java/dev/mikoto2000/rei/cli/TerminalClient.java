@@ -841,6 +841,13 @@ public final class TerminalClient implements AutoCloseable {
     } else out("Resumed project: " + owner + " / session: " + resumedSession);
     run = response.path("runId").asText();
     out("Run: " + run);
+    String route = switch (response.path("recoveryRoute").asText()) {
+      case "RESTORED" -> "保存済みの接続と状態を復元";
+      case "HANDOFF" -> "保存済みの作業を新しい入力で引き継ぎ";
+      case "HANDOFF_APPROVAL_REQUIRED" -> "引き継ぎ入力の送信確認が必要です。/approval list で確認してください。";
+      default -> null;
+    };
+    if (route != null) out(route);
     watch(run);
   }
 

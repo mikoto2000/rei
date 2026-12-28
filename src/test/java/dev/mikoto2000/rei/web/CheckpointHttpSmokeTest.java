@@ -120,6 +120,46 @@ class CheckpointHttpSmokeTest {
       return new dev.mikoto2000.rei.core.working.WorkingSet();
     }
 
+    @Bean
+    dev.mikoto2000.rei.modeloptions.CurrentChatSelection connections() {
+      return new dev.mikoto2000.rei.modeloptions.CurrentChatSelection() {
+        @Override
+        public dev.mikoto2000.rei.llm.RunLlmConnection captureCurrentChat() {
+          return fixtureConnection("fixture-current-model");
+        }
+
+        @Override
+        public dev.mikoto2000.rei.modeloptions.AcceptedRunOptions captureSavedChat(
+            dev.mikoto2000.rei.modeloptions.AcceptedRunOptions saved) {
+          return fixtureConnection("fixture-original-model");
+        }
+      };
+    }
+
+    private static dev.mikoto2000.rei.llm.RunLlmConnection fixtureConnection(String model) {
+      return new dev.mikoto2000.rei.llm.RunLlmConnection(
+          "fixture",
+          true,
+          dev.mikoto2000.rei.llm.LlmProvider.CHATGPT_PLAN,
+          dev.mikoto2000.rei.llm.LlmAuthentication.CHATGPT_OAUTH,
+          "fixture-account",
+          "fixture-registration",
+          new dev.mikoto2000.rei.llm.ResolvedLlmEndpoint(
+              "fixture",
+              1,
+              dev.mikoto2000.rei.llm.LlmApiType.RESPONSES,
+              "https://api.openai.com/v1",
+              "chat-endpoint:fixture",
+              model,
+              new dev.mikoto2000.rei.llm.LlmCapabilities(
+                  dev.mikoto2000.rei.llm.ReasoningReplayMode.ENCRYPTED, null),
+              null,
+              null,
+              java.time.Duration.ofSeconds(20)),
+          java.util.Map.of(),
+          java.util.Map.of());
+    }
+
     /** {@code router} の条件を再現するための補助情報を返す。 */
     @Bean
     ConversationInputRouter router(
@@ -140,6 +180,18 @@ class CheckpointHttpSmokeTest {
                 checkpoints.start(owner, prompt);
                 bus.publish(events.runStarted(owner.runId(), "smoke", null));
                 if (checkpoints.context(owner.runId()).isEmpty()) {
+                  checkpoints.preserveResults(
+                      owner,
+                      java.util.List.of(),
+                      new dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState(
+                          null,
+                          null,
+                          0,
+                          0,
+                          0,
+                          null,
+                          null,
+                          fixtureConnection("fixture-original-model")));
                   bus.publishBoundary(events.toolStarted("write", "writeMultiFile", "artifact"));
                   try {
                     Files.writeString(
@@ -249,9 +301,23 @@ class CheckpointHttpSmokeTest {
           assertEquals("CONFIRMATION_REQUIRED", check.path("decision").asText());
           assertFalse(context.getBean(CompletableFuture.class).isDone());
           String resume = "{\"expectedRevision\":" + checkpoint.path("revision").longValue() + "}";
+          var held =
+              request(
+                  client,
+                  port,
+                  base + "/" + task + "/resume",
+                  resume.replace("{", "{\"current\":true,"),
+                  true);
+          assertEquals(409, held.statusCode());
+          assertEquals(
+              "OPERATION_REVIEW_REQUIRED", json.readTree(held.body()).path("reason").asText(),
+              held::body);
+          assertFalse(context.getBean(CompletableFuture.class).isDone());
           var accepted = request(client, port, base + "/" + task + "/resume", resume, true);
-          assertEquals(202, accepted.statusCode());
-          String resumed = json.readTree(accepted.body()).path("runId").asText();
+          assertEquals(202, accepted.statusCode(), accepted::body);
+          var receipt = json.readTree(accepted.body());
+          assertEquals("RESTORED", receipt.path("recoveryRoute").asText());
+          String resumed = receipt.path("runId").asText();
           assertNotEquals(previousRun, resumed);
           assertEquals(resumed, context.getBean(CompletableFuture.class).get(10, TimeUnit.SECONDS));
           var saved = context.getBean(PersistentCheckpointRepository.class).get(project, task);

@@ -91,6 +91,18 @@ public class ApiExceptionHandler {
       return ResponseEntity.status(status)
           .body(
               new CheckpointCapacityError(error.getMessage(), "CAPACITY", error.capacityDetail()));
+    if (error.code()
+        == dev.mikoto2000.rei.checkpoint.CheckpointException.Code
+            .RESUME_CONNECTION_CONFIRMATION_REQUIRED)
+      return ResponseEntity.status(status)
+          .body(
+              java.util.Map.of(
+                  "message",
+                  error.getMessage(),
+                  "code",
+                  error.code().name(),
+                  "reason",
+                  java.util.Objects.toString(error.recoveryReason(), "DESTINATION_UNAVAILABLE")));
     return ResponseEntity.status(status).body(new Error("Checkpoint: " + error.code()));
   }
 

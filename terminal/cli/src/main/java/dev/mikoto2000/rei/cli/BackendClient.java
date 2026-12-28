@@ -222,6 +222,12 @@ public final class BackendClient implements AutoCloseable {
         if ("Checkpoint: RECONCILIATION_REQUIRED".equals(conflict.path("message").textValue()))
           return new ApiException(
               409, "Backend requires checkpoint reconciliation (HTTP 409)", true);
+        if ("RESUME_CONNECTION_CONFIRMATION_REQUIRED".equals(conflict.path("code").asText()))
+          return new ApiException(409, switch (conflict.path("reason").asText()) {
+            case "OPERATION_REVIEW_REQUIRED" -> "保存済み操作の結果を確認してください。/resume show で照合内容を表示できます。";
+            case "DESTINATION_UNVERIFIED" -> "再開先のアカウントと課金経路を確認できません。確認可能な接続を選んでください。";
+            default -> "再開先の接続、モデル、ログイン状態を確認してください。";
+          });
         String project = conflict.path("projectId").asText(),
             session = conflict.path("sessionId").asText(),
             run = conflict.path("runId").asText();

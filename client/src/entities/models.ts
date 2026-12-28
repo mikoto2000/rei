@@ -70,6 +70,12 @@ export interface Connection {
   error: string | null;
 }
 export interface Run {
+  checkpointRecovery?: {
+    route: "RESTORED" | "HANDOFF" | "HANDOFF_APPROVAL_REQUIRED";
+    reason?: string | null;
+    previousRunId: string;
+    checkpointRevision: number;
+  };
   mode?: RunMode;
   cancelRequested?: boolean;
   timeline?: TimelineEntry[];
@@ -165,6 +171,10 @@ const errors: Record<string, string> = {
   ChatReceiptExpired:
     "送信の受付記録が期限切れです。サーバーの会話履歴で実行結果を確認してください。",
   Conflict: "既存のリソースと競合しています。入力内容を確認してください。",
+  CheckpointResumeConnectionRequired:
+    "再開先の接続を確認できません。接続、モデル、アカウントとログイン状態を確認してください。",
+  CheckpointResumeOperationReviewRequired:
+    "保存済み操作の結果を確認してください。「再開内容を確認」で照合内容を表示できます。",
   InvalidCursor: "ページ情報が無効です。一覧を更新してください。",
   InvalidLimit: "取得件数は1〜100件で指定してください。",
   UnexpectedServerError:

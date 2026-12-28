@@ -14,18 +14,64 @@ import org.springframework.ai.openai.OpenAiChatOptions;
 
 /** Inputs to the existing discovery compatibility check. */
 record ToolDiscoveryEndpoint(
-    String model, Enum<?> mode, boolean openAi, String baseUrl, Duration timeout) {
+    String model,
+    Enum<?> mode,
+    boolean openAi,
+    String baseUrl,
+    Duration timeout,
+    String replayBinding) {
+  ToolDiscoveryEndpoint(
+      String model, Enum<?> mode, boolean openAi, String baseUrl, Duration timeout) {
+    this(model, mode, openAi, baseUrl, timeout, null);
+  }
+
   private static final int DIAGNOSTICS_VERSION = 1;
   private static final Pattern SALT = Pattern.compile("[0-9a-f]{32}");
   private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
 
   static ToolDiscoveryEndpoint from(ChatOptions options, Enum<?> mode) {
     String model = Objects.toString(options.getModel(), "");
-    if (options instanceof OpenAiChatOptions chat) {
-      return new ToolDiscoveryEndpoint(
-          model, mode, true, Objects.toString(chat.getBaseUrl(), ""), chat.getTimeout());
+    String replayBinding = null;
+    boolean openAi = options instanceof OpenAiChatOptions;
+    var chat = openAi ? (OpenAiChatOptions) options : null;
+    String baseUrl = chat == null ? "" : Objects.toString(chat.getBaseUrl(), "");
+    var toolContext = options instanceof org.springframework.ai.model.tool.ToolCallingChatOptions tool
+        ? tool.getToolContext()
+        : null;
+    if (toolContext != null
+        && toolContext.get(dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY)
+            instanceof dev.mikoto2000.rei.llm.RunLlmConnection connection) {
+      if (!model.equals(connection.endpoint().model())
+          || !baseUrl.isBlank() && !Objects.equals(baseUrl, connection.endpoint().baseUrl()))
+        throw new IllegalStateException("Discovery options disagree with accepted Run connection");
+      replayBinding = replayBinding(connection, mode);
     }
-    return new ToolDiscoveryEndpoint(model, mode, false, "", null);
+    return new ToolDiscoveryEndpoint(
+        model, mode, openAi, baseUrl, chat == null ? null : chat.getTimeout(), replayBinding);
+  }
+
+  static ToolDiscoveryEndpoint forCheckpoint(
+      dev.mikoto2000.rei.llm.RunLlmConnection connection, Enum<?> mode) {
+    boolean chat =
+        connection.endpoint().apiType() == dev.mikoto2000.rei.llm.LlmApiType.CHAT_COMPLETIONS;
+    return new ToolDiscoveryEndpoint(
+        connection.endpoint().model(),
+        mode,
+        chat,
+        "",
+        chat ? connection.requestTimeout() : null,
+        replayBinding(connection, mode));
+  }
+
+  private static String replayBinding(
+      dev.mikoto2000.rei.llm.RunLlmConnection connection, Enum<?> mode) {
+    return "v1:" + ToolDiscovery.hash(connection.replayFingerprint() + "|" + mode.name());
+  }
+
+  boolean matches(ToolDiscoveryStore.Saved saved) {
+    return saved.replayBinding() == null
+        ? saved.endpoint().equals(fingerprint())
+        : saved.replayBinding().equals(replayBinding);
   }
 
   String fingerprint() {

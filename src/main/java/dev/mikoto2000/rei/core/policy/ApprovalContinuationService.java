@@ -269,7 +269,9 @@ public class ApprovalContinuationService implements RunContinuation {
     if (execution.hasParentReservation() && !managed.containsKey(owner.runId()))
       throw new IllegalStateException("Managed parent required to preserve shared budget");
     var connection = execution.progressSnapshot().connection();
-    var decision = inferenceGuard.authorize(owner, connection, prompt);
+    var decision =
+        inferenceGuard.authorize(
+            owner, connection, prompt, execution.requiresExplicitResumeExport());
     if (decision.permitted()) return Optional.of(decision.prompt());
     var prepared = InferenceExportRequest.prepare(decision.prompt());
     var input = prepared.input();

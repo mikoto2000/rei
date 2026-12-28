@@ -419,6 +419,15 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
   }
 
   private dev.mikoto2000.rei.llm.discovery.ToolDiscovery.Session toolDiscovery;
+  private String toolVisibilitySource;
+
+  public void setToolVisibilitySource(String run) {
+    toolVisibilitySource = run;
+  }
+
+  public String toolVisibilitySource() {
+    return toolVisibilitySource;
+  }
 
   public dev.mikoto2000.rei.llm.discovery.ToolDiscovery.Session toolDiscovery() {
     return toolDiscovery;
@@ -652,6 +661,27 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
           continuity,
           null,
           current,
+          true);
+    }
+
+    public dev.mikoto2000.rei.modeloptions.AcceptedRunOptions acceptedOptions() {
+      return connection;
+    }
+
+    /** A new destination gets a new protocol and tool work unit while spent budgets carry over. */
+    public ProgressState forResumeHandoff(
+        dev.mikoto2000.rei.modeloptions.AcceptedRunOptions options) {
+      if (!(options instanceof dev.mikoto2000.rei.llm.RunLlmConnection connection))
+        throw new IllegalArgumentException("A captured Run connection is required");
+      return new ProgressState(
+          null,
+          budget,
+          acquisitionOnlyIterations,
+          unknownIterations,
+          unknownReplanNotices,
+          null,
+          null,
+          connection,
           true);
     }
 
@@ -1227,6 +1257,21 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
   }
 
   private boolean rebuildInput;
+  private volatile dev.mikoto2000.rei.modeloptions.ResumeInputPolicy resumeInputPolicy =
+      dev.mikoto2000.rei.modeloptions.ResumeInputPolicy.STANDARD;
+
+  public void setResumeInputPolicy(dev.mikoto2000.rei.modeloptions.ResumeInputPolicy policy) {
+    resumeInputPolicy = java.util.Objects.requireNonNull(policy);
+  }
+
+  public boolean isolatedResumeInput() {
+    return resumeInputPolicy != dev.mikoto2000.rei.modeloptions.ResumeInputPolicy.STANDARD;
+  }
+
+  public boolean requiresExplicitResumeExport() {
+    return resumeInputPolicy
+        == dev.mikoto2000.rei.modeloptions.ResumeInputPolicy.ISOLATED_WITH_EXPORT_APPROVAL;
+  }
 
   public synchronized boolean rebuildsModelInput() {
     return rebuildInput;

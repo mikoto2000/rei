@@ -78,7 +78,7 @@ public class ChatExecutionService implements ChatRunAdmission {
 
   private dev.mikoto2000.rei.llm.ChatConnectionService chatConnections;
   private java.util.function.BiFunction<
-          AgentRunContext.Mode, dev.mikoto2000.rei.llm.RunLlmConnection, ChatClient>
+          RunExecutionContext, dev.mikoto2000.rei.llm.RunLlmConnection, ChatClient>
       clientForConnection;
 
   @Autowired(required = false)
@@ -443,7 +443,12 @@ public class ChatExecutionService implements ChatRunAdmission {
                 ? chatClientProvider.chatClient(LlmFeature.CHAT)
                 : chatClientProvider.parallelChatClient(mode);
     this.clientForConnection =
-        (mode, connection) -> chatConnections.client(chatClientProvider, mode, connection);
+        (execution, connection) ->
+            chatConnections.client(
+                chatClientProvider,
+                execution.runContext().mode(),
+                connection,
+                execution.isolatedResumeInput());
     this.readSelectedModel = () -> currentModelHolder.get();
     this.privateSecretaryModel = expected -> modelProvider.privateSecretaryModel(expected);
     this.optionsForModel =
@@ -698,8 +703,6 @@ public class ChatExecutionService implements ChatRunAdmission {
     var resumed = continuations == null ? null : continuations.restore(context);
     execution.setContinuation(continuations);
     execution.resume(resumed);
-    if (context.mode() != AgentRunContext.Mode.EXCLUSIVE)
-      execution.setConversationSnapshot(completedHistorySnapshot(context));
     execution.setToolPermissionGuard(permissions);
     if (checkpoints != null)
       execution.setToolResultsCheckpoint(
@@ -728,7 +731,13 @@ public class ChatExecutionService implements ChatRunAdmission {
                 ? optionsForModel.apply(readSelectedModel.get(), context)
                 : chatConnections.options(context));
       if (resumed == null) turns.startOrdered(context, promptText, clock.instant());
-      if (checkpoints != null) checkpoints.start(context, promptText);
+      if (checkpoints != null) {
+        checkpoints.start(context, promptText);
+        execution.setToolVisibilitySource(checkpoints.toolVisibilitySource(context));
+        execution.setResumeInputPolicy(checkpoints.resumeInputPolicy(context));
+      }
+      if (context.mode() != AgentRunContext.Mode.EXCLUSIVE && !execution.isolatedResumeInput())
+        execution.setConversationSnapshot(completedHistorySnapshot(context));
       var selected = dev.mikoto2000.rei.toolcontract.ParentCommands.SELECTED;
       var host = selected.isBound() ? selected.get().orElse(null) : parentHost;
       if (host != null
@@ -773,6 +782,7 @@ public class ChatExecutionService implements ChatRunAdmission {
         execution.beginContextRestoration();
       }
       if (workContext != null
+          && !execution.isolatedResumeInput()
           && context.mode() == AgentRunContext.Mode.EXCLUSIVE
           && !structuredCommand) workContext.afterStart(context);
       execution.checkActive();
@@ -876,7 +886,7 @@ public class ChatExecutionService implements ChatRunAdmission {
                 lastGenerationMetrics);
       }
       if (result.status() != ChatRunStatus.TIMED_OUT) execution.checkActive();
-      if (result.status() == ChatRunStatus.OUTPUT_LIMIT) {
+      if (result.status() == ChatRunStatus.OUTPUT_LIMIT && !execution.isolatedResumeInput()) {
         result =
             handleOutputLimit(
                 promptText,
@@ -1100,7 +1110,9 @@ public class ChatExecutionService implements ChatRunAdmission {
 
   private void notifyTerminalServices(
       AgentRunContext context, RunExecutionContext execution, boolean structuredCommand) {
-    if (context.mode() != AgentRunContext.Mode.EXCLUSIVE || structuredCommand) return;
+    if (context.mode() != AgentRunContext.Mode.EXCLUSIVE
+        || structuredCommand
+        || execution.isolatedResumeInput()) return;
     if (!execution.isCancelled() && workContext != null) workContext.afterTerminal(context);
     if (!execution.isCancelled() && autoSleep != null) autoSleep.afterTerminal(context);
   }
@@ -1423,7 +1435,7 @@ public class ChatExecutionService implements ChatRunAdmission {
     var client =
         chatConnections == null
             ? clientForMode.apply(mode)
-            : clientForConnection.apply(mode, chatConnections.require(execution.runContext()));
+            : clientForConnection.apply(execution, chatConnections.require(execution.runContext()));
     ChatClientRequestSpec requestSpec =
         client
             .prompt(new Prompt(messages, options))
@@ -1443,7 +1455,8 @@ public class ChatExecutionService implements ChatRunAdmission {
                     .param(AgentSkillAdvisor.ROUTING_CONTEXT_KEY, skillRoutingContext));
     if (execution.runContext().responseStyle() == ResponseStyle.CONVERSATION)
       requestSpec.advisors(new ConversationStyleAdvisor(ResponseStyle.CONVERSATION));
-    if (mode != AgentRunContext.Mode.EXCLUSIVE && checkpoints != null)
+    if (checkpoints != null
+        && (mode != AgentRunContext.Mode.EXCLUSIVE || execution.isolatedResumeInput()))
       requestSpec.advisors(
           new RunScopedAdvisor(
               new dev.mikoto2000.rei.checkpoint.ResumeContextAdvisor(checkpoints)));

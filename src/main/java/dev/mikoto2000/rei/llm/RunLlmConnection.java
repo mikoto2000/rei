@@ -101,6 +101,47 @@ public record RunLlmConnection(
   }
 
   public String fingerprint() {
+    return fingerprint(true);
+  }
+
+  /** Exact replay settings, excluding only the three timeouts. This is not an approval key. */
+  @Override
+  public String replayFingerprint() {
+    return fingerprint(false);
+  }
+
+  /**
+   * The registered plan binding identifies an account and its subscription resource. A named
+   * API-key profile or the legacy configuration alone cannot identify the account charged.
+   */
+  @Override
+  public boolean hasIdentifiedResumeDestination() {
+    return named
+        && provider == LlmProvider.CHATGPT_PLAN
+        && authentication == LlmAuthentication.CHATGPT_OAUTH
+        && endpoint.apiType() == LlmApiType.RESPONSES
+        && "https://api.openai.com/v1".equals(endpoint.baseUrl())
+        && accountRef != null
+        && !accountRef.isBlank()
+        && accountRegistration != null
+        && !accountRegistration.isBlank();
+  }
+
+  @Override
+  public boolean sameIdentifiedResumeDestination(
+      dev.mikoto2000.rei.modeloptions.AcceptedRunOptions options) {
+    return options instanceof RunLlmConnection other
+        && hasIdentifiedResumeDestination()
+        && other.hasIdentifiedResumeDestination()
+        && profileId.equals(other.profileId)
+        && accountRef.equals(other.accountRef)
+        && accountRegistration.equals(other.accountRegistration)
+        && endpoint.generation() == other.endpoint.generation()
+        && RunTransportSettings.binding(transport)
+            .equals(RunTransportSettings.binding(other.transport));
+  }
+
+  private String fingerprint(boolean includeTimeouts) {
     var values = new java.util.TreeMap<String, Object>();
     values.put("profileId", profileId);
     values.put("named", named);
@@ -122,13 +163,18 @@ public record RunLlmConnection(
         endpoint.capabilities().supportedSettings().stream().map(Enum::name).sorted().toList());
     resolved.put("maxOutputTokens", endpoint.maxOutputTokens());
     resolved.put("temperature", endpoint.temperature());
-    resolved.put("readTimeout", endpoint.readTimeout().toString());
+    if (includeTimeouts) resolved.put("readTimeout", endpoint.readTimeout().toString());
     values.put("endpoint", resolved);
     var effective = new java.util.TreeMap<String, String>();
     capabilities.forEach((name, support) -> effective.put(name.name(), support.name()));
     values.put("capabilities", effective);
     values.put("generation", generation);
-    values.put("transport", transport);
+    var replayTransport = new java.util.TreeMap<>(transport);
+    if (!includeTimeouts) {
+      replayTransport.remove("connect_timeout");
+      replayTransport.remove("request_timeout");
+    }
+    values.put("transport", replayTransport);
     try {
       var json =
           new com.fasterxml.jackson.databind.ObjectMapper()

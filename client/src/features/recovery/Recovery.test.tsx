@@ -25,6 +25,12 @@ it("inspects before explicit resume and attaches the accepted run", async () => 
           serverId: "s",
           projectId: "p",
           sessionId: "session",
+          checkpointRecovery: {
+            route: "HANDOFF_APPROVAL_REQUIRED",
+            reason: "MISSING_CONNECTION_PROOF",
+            previousRunId: "old",
+            checkpointRevision: 3,
+          },
         })
       : Promise.resolve({
           title: "Checkpoint",
@@ -71,6 +77,10 @@ it("inspects before explicit resume and attaches the accepted run", async () => 
     }),
   );
   expect(accepted).toHaveBeenCalled();
+  expect(
+    await screen.findByText(/保存時の接続を確認できませんでした/),
+  ).toBeTruthy();
+  expect(screen.getByText(/送信する前に承認が必要です/)).toBeTruthy();
   await userEvent.click(
     await screen.findByRole("button", { name: "再開した作業を開く" }),
   );

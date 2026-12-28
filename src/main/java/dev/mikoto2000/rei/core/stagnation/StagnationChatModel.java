@@ -247,7 +247,10 @@ public final class StagnationChatModel implements ChatModel {
           actionPrompt.getInstructions().stream()
               .anyMatch(
                   m -> Boolean.TRUE.equals(m.getMetadata().get("rei.reviewRecoveryGuidance")));
-      if (!pendingInference && !ledgerRecovery && hasReviewProtocol(prompt)) {
+      if (!pendingInference
+          && !context.isolatedResumeInput()
+          && !ledgerRecovery
+          && hasReviewProtocol(prompt)) {
         if (prompt.getOptions() instanceof ToolCallingChatOptions reviewOptions
             && java.util.Objects.requireNonNullElse(
                     reviewOptions.getToolCallbacks(), List.<ToolCallback>of())
@@ -547,7 +550,7 @@ public final class StagnationChatModel implements ChatModel {
                     tools.captureOutputLimitHandoff(
                         (sent.get() == null ? invocationPrompt : sent.get()).getInstructions(),
                         generation.getOutput().getText(),
-                        assemblePrompt == null
+                        assemblePrompt == null || context.isolatedResumeInput()
                             ? ""
                             : reviewContinuation.apply(context.runContext()),
                         context.outputLimitHandoff()));

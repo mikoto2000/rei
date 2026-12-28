@@ -194,8 +194,11 @@ export function Recovery({
       if (revision === generation.current) {
         setConfirm(null);
         setError(
-          errorText(failure) +
-            " 再開が受け付けられた可能性がある場合は、更新・状態照合後に既存Runを確認してください。再開の自動再送は行いません。",
+          failure === "CheckpointResumeConnectionRequired" ||
+            failure === "CheckpointResumeOperationReviewRequired"
+            ? errorText(failure)
+            : errorText(failure) +
+                " 再開が受け付けられた可能性がある場合は、更新・状態照合後に既存Runを確認してください。",
         );
       }
     } finally {
@@ -240,7 +243,28 @@ export function Recovery({
       {error && <p role="alert">{error}</p>}
       {accepted?.owner === owner && (
         <p>
-          接続したRun: {accepted.run.runId}。実行一覧から状態を確認できます。
+          接続したRun: {accepted.run.runId}。
+          {accepted.run.checkpointRecovery && (
+            <>
+              元のRun {accepted.run.checkpointRecovery.previousRunId}、 保存版{" "}
+              {accepted.run.checkpointRecovery.checkpointRevision}。
+              {accepted.run.checkpointRecovery.route === "RESTORED"
+                ? "保存済みの接続と状態を復元しました。"
+                : "保存済みの作業を新しい入力で引き継ぎます。"}
+              {accepted.run.checkpointRecovery.reason ===
+                "MISSING_CONNECTION_PROOF" &&
+                "保存時の接続を確認できませんでした。"}
+              {accepted.run.checkpointRecovery.reason ===
+                "INCOMPATIBLE_CONNECTION" &&
+                "保存時と現在の接続設定が異なります。"}
+              {accepted.run.checkpointRecovery.reason ===
+                "INCOMPATIBLE_DISCOVERY" &&
+                "保存したツール探索の互換性を確認できませんでした。"}
+              {accepted.run.checkpointRecovery.route ===
+                "HANDOFF_APPROVAL_REQUIRED" &&
+                "送信する前に承認が必要です。承認画面で入力と接続先を確認してください。"}
+            </>
+          )}
           {onOpenRun && (
             <button onClick={() => onOpenRun(accepted.run)}>
               再開した作業を開く
