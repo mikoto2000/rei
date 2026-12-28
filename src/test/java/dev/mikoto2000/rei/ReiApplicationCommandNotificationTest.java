@@ -99,30 +99,43 @@ class ReiApplicationCommandNotificationTest {
   }
 
   @Test
-  void escapeStopsTheSelectedTeamCommand() throws IOException {
-    var team = mock(dev.mikoto2000.rei.subagent.TeamCommand.class);
-    when(team.cancelActive()).thenReturn(true);
+  void escapeStopsATeamQueuedBeforeTheShellWorkerStarts() throws IOException {
+    var start = new CountDownLatch(1);
+    commandExecutor.submit(() -> start.await(5, TimeUnit.SECONDS));
+    var output = new java.io.StringWriter();
     var command =
         new CommandLine(CommandLine.Model.CommandSpec.create().name("rei"))
-            .addSubcommand("team", team);
+            .addSubcommand("team", new dev.mikoto2000.rei.subagent.TeamCommand())
+            .setOut(new java.io.PrintWriter(output));
     when(escCancellationMonitor.await(Mockito.any(), Mockito.any(), Mockito.any()))
         .thenAnswer(invocation -> {
           invocation.<Runnable>getArgument(2).run();
-          return invocation.<java.util.concurrent.Future<Integer>>getArgument(0).get();
+          start.countDown();
+          int status =
+              invocation
+                  .<java.util.concurrent.Future<Integer>>getArgument(0)
+                  .get(5, TimeUnit.SECONDS);
+          org.junit.jupiter.api.Assertions.assertEquals(
+              dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.CANCEL_REQUESTED.exitCode(),
+              status);
+          return status;
         });
 
-    newApp()
-        .executeInterruptibly(
-            command,
-            terminal,
-            commandExecutor,
-            "team",
-            "run",
-            "fixture",
-            "--task",
-            "Review Fixture.java");
-
-    verify(team).cancelActive();
+    try {
+      newApp()
+          .executeInterruptibly(
+              command,
+              terminal,
+              commandExecutor,
+              "team",
+              "run",
+              "fixture",
+              "--task",
+              "Review Fixture.java");
+    } finally {
+      start.countDown();
+    }
+    org.junit.jupiter.api.Assertions.assertTrue(output.toString().contains("CANCEL_REQUESTED"));
   }
 
   @Test

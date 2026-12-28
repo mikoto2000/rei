@@ -710,20 +710,25 @@ public class ReiApplication {
       return;
     }
     var teamCommand = cmd.getSubcommands().get("team");
-    BooleanSupplier stop =
+    var teamInvocation =
         args.length > 1
                 && "team".equals(args[0])
                 && "run".equals(args[1])
                 && teamCommand != null
-                && teamCommand.getCommand() instanceof dev.mikoto2000.rei.subagent.TeamCommand team
-            ? team::cancelActive
-            : cancelCommand;
+                && teamCommand.getCommand() instanceof dev.mikoto2000.rei.subagent.TeamCommand
+            ? new dev.mikoto2000.rei.subagent.TeamCommand.Invocation()
+            : null;
+    BooleanSupplier stop = teamInvocation == null ? cancelCommand : teamInvocation::cancel;
     Attributes originalAttributes = terminal.enterRawMode();
     try {
       var future =
           commandExecutor.submit(() ->
               ChatResponseNarrator.executeShellCommand(
-                  () -> executeWithOutputPolicy(cmd, args), observe));
+                  () ->
+                      teamInvocation == null
+                          ? executeWithOutputPolicy(cmd, args)
+                          : teamInvocation.execute(() -> executeWithOutputPolicy(cmd, args)),
+                  observe));
       try {
         boolean consoleExit =
             environment != null

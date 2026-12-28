@@ -7,7 +7,8 @@ import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -27,7 +28,25 @@ import tools.jackson.databind.json.JsonMapper;
 public final class TeamCommand {
   @Spec private CommandSpec spec;
 
-  private final AtomicReference<ReadingRun> activeRun = new AtomicReference<>();
+  private static final ScopedValue<CompletableFuture<Boolean>> STOP = ScopedValue.newInstance();
+
+  /** One stop request slot for a Shell dispatch, including its time on the command queue. */
+  public static final class Invocation {
+    private final CompletableFuture<Boolean> stop = new CompletableFuture<>();
+
+    public int execute(IntSupplier command) {
+      try {
+        return ScopedValue.where(STOP, stop).call(command::getAsInt);
+      } finally {
+        stop.complete(false);
+      }
+    }
+
+    public boolean cancel() {
+      return stop.complete(true);
+    }
+  }
+
   private TeamAdministration teams;
   private Supplier<ReadingRun> owner =
       () -> {
@@ -72,27 +91,10 @@ public final class TeamCommand {
       @Parameters(paramLabel = "TEAM") String id,
       @Option(names = "--task", required = true, paramLabel = "TASK") String task) {
     return report(() -> {
-      var selected = owner.get();
-      try {
-        return teams()
-            .run(
-                id,
-                task,
-                selected,
-                event -> {
-                  if (event.member() == null) activeRun.set(selected);
-                  progress(event);
-                });
-      } finally {
-        activeRun.compareAndSet(selected, null);
-      }
+      var stop = STOP.orElse(CompletableFuture.completedFuture(false));
+      if (stop.getNow(false)) throw new DelegationProblem(Code.CANCEL_REQUESTED);
+      return teams().run(id, task, owner.get(), stop, this::progress);
     });
-  }
-
-  /** Stop the invocation running on this Shell's command instance. */
-  public boolean cancelActive() {
-    var owner = activeRun.get();
-    return owner != null && teams().cancel(owner);
   }
 
   private TeamAdministration teams() {

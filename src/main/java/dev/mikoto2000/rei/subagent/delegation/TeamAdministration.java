@@ -21,6 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** A Shell-selected team runs its pinned default profiles sequentially. */
@@ -130,23 +131,26 @@ public final class TeamAdministration {
     return team;
   }
 
-  public boolean cancel(ReadingRun owner) {
-    SubAgentRunner.requireShellDelegationOwner(owner);
-    return cancellation.cancelRegisteredRun(owner.runId());
-  }
-
-  public Result run(String id, String task, ReadingRun owner, Consumer<Progress> progress) {
+  public Result run(
+      String id,
+      String task,
+      ReadingRun owner,
+      CompletableFuture<Boolean> shellStop,
+      Consumer<Progress> progress) {
     SubAgentRunner.requireShellDelegationOwner(owner);
     Pin pin;
     synchronized (agents) {
       pin = new Pin(teams.snapshot(), agents.snapshot(), agents.grantEpoch());
     }
     var team = require(pin.teams(), id);
-    var scope = new Batch(owner, pin);
+    var scope = new Batch(owner, pin, () -> shellStop.getNow(false));
     var planned = new ArrayList<Prepared>();
     var results = new ArrayList<MemberResult>();
     cancellation.prepare((AgentRunContext) owner);
     try {
+      shellStop.thenAccept(requested -> {
+        if (requested) cancellation.cancelRegisteredRun(owner.runId());
+      });
       progress.accept(new Progress(owner.runId(), null, null, "PREFLIGHT"));
       for (var member : team.members()) {
         try {
@@ -159,7 +163,9 @@ public final class TeamAdministration {
                     candidate,
                     null,
                     null,
-                    candidate.equals(member) ? "BLOCKED" : "NOT_RUN",
+                    candidate.equals(member) && code != Code.CANCEL_REQUESTED
+                        ? "BLOCKED"
+                        : "NOT_RUN",
                     candidate.equals(member) ? code.name() : null));
           return result(team, scope, code, results);
         }
@@ -381,11 +387,13 @@ public final class TeamAdministration {
   private final class Batch {
     private final ReadingRun owner;
     private final Pin pin;
+    private final BooleanSupplier shellStopped;
     private final long started = System.nanoTime();
 
-    private Batch(ReadingRun owner, Pin pin) {
+    private Batch(ReadingRun owner, Pin pin, BooleanSupplier shellStopped) {
       this.owner = owner;
       this.pin = pin;
+      this.shellStopped = shellStopped;
     }
 
     private long remaining() {
@@ -394,6 +402,7 @@ public final class TeamAdministration {
 
     private void check(String memberRun) {
       if (Thread.currentThread().isInterrupted()
+          || shellStopped.getAsBoolean()
           || cancellation.isCancellationRequested(owner.runId())
           || memberRun != null && cancellation.isCancellationRequested(memberRun))
         throw new DelegationProblem(Code.CANCEL_REQUESTED);

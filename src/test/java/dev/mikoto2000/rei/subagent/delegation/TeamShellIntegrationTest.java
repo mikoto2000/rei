@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import dev.mikoto2000.rei.EscCancellationMonitor;
 import dev.mikoto2000.rei.application.run.RunRegistry;
 import dev.mikoto2000.rei.application.run.RunService;
 import dev.mikoto2000.rei.application.run.RunStatus;
@@ -34,6 +35,7 @@ import dev.mikoto2000.rei.subagent.SubAgentRunner;
 import dev.mikoto2000.rei.subagent.SubAgentToolPolicy;
 import dev.mikoto2000.rei.subagent.TeamCommand;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem;
+import dev.mikoto2000.rei.ui.shell.CancelCommand;
 import dev.mikoto2000.rei.ui.shell.RootCommand;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -41,6 +43,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -151,7 +154,7 @@ class TeamShellIntegrationTest {
   private final StringWriter out = new StringWriter();
   private final StringWriter err = new StringWriter();
   private CommandLine shell;
-  private TeamCommand teamCommand;
+
   private Path agents;
   private Path teams;
 
@@ -200,6 +203,71 @@ class TeamShellIntegrationTest {
     }
     assertThat(aggregate.path("members").get(0).path("runId").asString())
         .isNotEqualTo(aggregate.path("members").get(1).path("runId").asString());
+  }
+
+  @Test
+  void initRoundTripsValidIdsIncludingYamlScalarsAndWindowsDeviceNames() throws Exception {
+    var ids =
+        new ArrayList<>(
+            List.of(
+                "y",
+                "n",
+                "yes",
+                "no",
+                "true",
+                "false",
+                "on",
+                "off",
+                "null",
+                "abcdefghijklmnopqrstuvwxyz0123456789-",
+                "a" + "z".repeat(62),
+                "con",
+                "prn",
+                "aux",
+                "nul"));
+    for (int digit = 0; digit <= 9; digit++) {
+      ids.add("com" + digit);
+      ids.add("lpt" + digit);
+    }
+    var definition = new StringBuilder(AGENTS);
+    for (String id : ids) {
+      definition.append(
+          """
+            - id: '%s'
+              role: tester
+              policy: reads
+              backend: {default: tests-local}
+          """
+              .formatted(id));
+    }
+    fixture(definition.toString(), Duration.ofSeconds(10), this::success);
+
+    for (String id : ids) {
+      String members = id.equals("on") ? "tests" : id + " on";
+      assertThat(command("/team init " + id + " " + members))
+          .withFailMessage(() -> id + ": " + out)
+          .isZero();
+    }
+    assertThat(command("/team validate")).isZero();
+    assertThat(command("/team reload")).isZero();
+    assertThat(command("/team list")).isZero();
+    assertThat(result().valueStream().map(JsonNode::asString))
+        .containsExactlyElementsOf(ids.stream().sorted().toList());
+    for (String id : ids) {
+      assertThat(command("/team show " + id)).isZero();
+      var team = result();
+      var first = id.equals("on") ? "tests" : id;
+      assertThat(team.path("id").asString()).isEqualTo(id);
+      assertThat(team.path("name").asString()).isEqualTo(id);
+      assertThat(team.path("leader").asString()).isEqualTo(first);
+      assertThat(team.path("members").get(0).path("id").asString()).isEqualTo(first);
+      assertThat(team.path("members").get(0).path("agent").asString()).isEqualTo(first);
+      if (!id.equals("on")) {
+        assertThat(team.path("members").get(1).path("id").asString()).isEqualTo("on");
+        assertThat(team.path("members").get(1).path("agent").asString()).isEqualTo("on");
+      }
+    }
+    assertThat(models).isEmpty();
   }
 
   @Test
@@ -423,8 +491,51 @@ class TeamShellIntegrationTest {
     assertThat(result().path("code").asString()).isEqualTo("CONFLICT");
   }
 
+  @Test
+  void remembersEscapeDuringSessionSelectionWithoutStoppingTheNextInvocation() throws Exception {
+    fixture(AGENTS, Duration.ofSeconds(10), this::success);
+    loadTeam();
+    var selecting = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    when(projects.currentSessionId())
+        .thenAnswer(ignored -> {
+          selecting.countDown();
+          if (!release.await(8, TimeUnit.SECONDS))
+            throw new AssertionError("Selection did not resume");
+          return SESSION;
+        });
+
+    var invocation = new TeamCommand.Invocation();
+    var running = CompletableFuture.supplyAsync(() -> invocation.execute(() -> command(TASK)));
+    try {
+      assertThat(selecting.await(5, TimeUnit.SECONDS)).isTrue();
+      var monitor = new EscCancellationMonitor();
+      assertThat(
+              monitor.await(
+                  running,
+                  ignored -> 27,
+                  () -> {
+                    assertThat(invocation.cancel()).isTrue();
+                    release.countDown();
+                  }))
+          .isEqualTo(DelegationProblem.Code.CANCEL_REQUESTED.exitCode());
+    } finally {
+      release.countDown();
+    }
+    assertThat(models).isEmpty();
+    assertThat(runIds).isEmpty();
+    assertThat(
+            result().path("members").valueStream().map(member -> member.path("state").asString()))
+        .containsExactly("NOT_RUN", "NOT_RUN");
+    assertThat(err.toString()).doesNotContain("STARTING");
+    assertThat(invocation.cancel()).isFalse();
+
+    assertThat(new TeamCommand.Invocation().execute(() -> command(TASK))).isZero();
+    assertThat(models).containsExactly("test-model", "review-model");
+  }
+
   @ParameterizedTest
-  @ValueSource(strings = {"cancel", "esc", "deadline"})
+  @ValueSource(strings = {"cancel", "run-id", "esc", "deadline"})
   void keepsSettledResultsAndDiscardsAnInFlightMember(String stop) throws Exception {
     var subscribed = new CountDownLatch(1);
     var disposed = new CountDownLatch(1);
@@ -442,12 +553,20 @@ class TeamShellIntegrationTest {
     loadTeam();
     Files.writeString(teams.resolve("fixture.yaml"), TEAM + "  - id: later\n    agent: tests\n");
     assertThat(command("/team reload")).isZero();
-    var running = CompletableFuture.supplyAsync(() -> command(TASK));
+    var invocation = new TeamCommand.Invocation();
+    var running = CompletableFuture.supplyAsync(() -> invocation.execute(() -> command(TASK)));
     assertThat(subscribed.await(5, TimeUnit.SECONDS)).isTrue();
     if (stop.equals("cancel")) {
       assertThat(cancellation.cancelProject(PROJECT)).isTrue();
     } else if (stop.equals("esc")) {
-      assertThat(teamCommand.cancelActive()).isTrue();
+      assertThat(invocation.cancel()).isTrue();
+    } else if (stop.equals("run-id")) {
+      String id = err.toString().lines().findFirst().orElseThrow().split(" ")[1];
+      var cancelOutput = new StringWriter();
+      var cancel =
+          new CommandLine(new CancelCommand(cancellation)).setOut(new PrintWriter(cancelOutput));
+      assertThat(cancel.execute(id)).isZero();
+      assertThat(cancellation.isCancellationRequested(id)).isTrue();
     }
     assertThat(running.get(8, TimeUnit.SECONDS)).isEqualTo(5);
     assertThat(disposed.await(5, TimeUnit.SECONDS)).isTrue();
@@ -622,7 +741,7 @@ class TeamShellIntegrationTest {
             cancellation,
             properties,
             timeout);
-    teamCommand = new TeamCommand();
+    var teamCommand = new TeamCommand();
     teamCommand.configure(teamAdmin, owners);
     var rootCommand = new RootCommand();
     shell =

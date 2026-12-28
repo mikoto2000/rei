@@ -16,6 +16,8 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.yaml.snakeyaml.DumperOptions;
+import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.error.MarkedYAMLException;
 
 /** Effective Team definitions are replaced as a unit only after validation. */
@@ -68,24 +70,30 @@ final class TeamConfiguration {
         || agents.stream().distinct().count() != agents.size())
       throw new DelegationProblem(Code.INVALID_ARGUMENTS);
     if (effective.teams().containsKey(team)) throw new DelegationProblem(Code.CONFLICT);
-    var yaml =
-        new StringBuilder()
-            .append("api-version: ")
-            .append(VERSION)
-            .append("\nid: ")
-            .append(team)
-            .append("\nname: \"")
-            .append(team)
-            .append("\"\ndescription: \"Review a software change\"\nleader: ")
-            .append(id(agents.getFirst(), "team.leader"))
-            .append("\nmembers:\n");
+    var members = new ArrayList<Map<String, String>>();
     for (String agent : agents) {
       id(agent, "member.agent");
       if (!snapshot.agents().containsKey(agent)) throw new DelegationProblem(Code.AGENT_UNKNOWN);
-      yaml.append("  - id: ").append(agent).append("\n    agent: ").append(agent).append('\n');
+      var member = new LinkedHashMap<String, String>();
+      member.put("id", agent);
+      member.put("agent", agent);
+      members.add(member);
     }
 
-    String filename = team + ".yaml";
+    var document = new LinkedHashMap<String, Object>();
+    document.put("api-version", VERSION);
+    document.put("id", team);
+    document.put("name", team);
+    document.put("description", "Review a software change");
+    document.put("leader", agents.getFirst());
+    document.put("members", members);
+    var options = new DumperOptions();
+    options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
+    String yaml = new Yaml(options).dump(document);
+
+    // Windows reserves device names even with an extension. A dot cannot occur in a Team ID.
+    String filename =
+        (team.matches("(?:con|prn|aux|nul|com[0-9]|lpt[0-9])") ? "team." : "") + team + ".yaml";
     Path file = directory.resolve(filename);
     var parent = directory.getParent();
     if (parent == null) throw new DelegationProblem(Code.INVALID_CONFIGURATION);
