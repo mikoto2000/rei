@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.llm.discovery;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.durable.DurableTaskStore;
@@ -25,7 +27,18 @@ public class ToolDiscoveryStore {
       String endpoint,
       Map<String, Set<String>> references,
       Set<String> unresolved,
-      Map<String, String> requestDefinitions) {
+      Map<String, String> requestDefinitions,
+      @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode endpointDiagnostics) {
+    public Saved(
+        RunToolAvailability.Saved availability,
+        Map<String, String> definitions,
+        String endpoint,
+        Map<String, Set<String>> references,
+        Set<String> unresolved,
+        Map<String, String> requestDefinitions) {
+      this(availability, definitions, endpoint, references, unresolved, requestDefinitions, null);
+    }
+
     public Saved(
         RunToolAvailability.Saved availability,
         Map<String, String> definitions,
@@ -82,6 +95,18 @@ public class ToolDiscoveryStore {
   public void save(AgentRunContext owner, Saved saved) {
     try {
       String encoded = json.writeValueAsString(saved);
+      // Keep the existing size limit without requiring optional diagnostics to fit.
+      if (encoded.length() > 262144 && saved.endpointDiagnostics() != null) {
+        encoded =
+            json.writeValueAsString(
+                new Saved(
+                    saved.availability(),
+                    saved.definitions(),
+                    saved.endpoint(),
+                    saved.references(),
+                    saved.unresolved(),
+                    saved.requestDefinitions()));
+      }
       if (encoded.length() > 262144)
         throw new IllegalStateException("Tool discovery metadata exceeds limit");
       int updated =

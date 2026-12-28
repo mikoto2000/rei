@@ -192,7 +192,8 @@ class ToolDiscoveryStoreTest {
 
   @Test
   void rejectsChangedEndpointBeforeSendingTheResumedRequest() throws Exception {
-    var store = store(source());
+    var source = source();
+    var store = store(source);
     var b = new DefaultListableBeanFactory();
     b.registerSingleton("store", store);
     var props = new ToolDiscoveryProperties();
@@ -200,18 +201,63 @@ class ToolDiscoveryStoreTest {
     var discovery = new ToolDiscovery(props, b.getBeanProvider(ToolDiscoveryStore.class));
     var execution = ToolDiscoveryLoopTest.execution("resume");
     execution.setRunContext(owner("resume"));
-    var initial = ToolDiscoveryLoopTest.prompt(execution);
+    var prompt = ToolDiscoveryLoopTest.prompt(execution);
+    var initial =
+        new org.springframework.ai.chat.prompt.Prompt(
+            "initial-private-input",
+            ((org.springframework.ai.openai.OpenAiChatOptions) prompt.getOptions())
+                .mutate()
+                .model("initial-private-model")
+                .baseUrl("http://synthetic:initial-private-password@127.0.0.1:1/v1")
+                .apiKey("initial-private-key")
+                .build());
     discovery.start(initial, execution, c -> c).project(initial);
+    String encoded =
+        JdbcClient.create(source)
+            .sql("SELECT metadata FROM tool_discovery_runs WHERE run = ?")
+            .param("resume")
+            .query(String.class)
+            .single();
+    assertThat(encoded)
+        .contains("endpointDiagnostics")
+        .doesNotContain(
+            "initial-private-model",
+            "initial-private-password",
+            "127.0.0.1",
+            "initial-private-input",
+            "initial-private-key");
+
     var changed =
         new org.springframework.ai.chat.prompt.Prompt(
             "continue",
             ((org.springframework.ai.openai.OpenAiChatOptions) initial.getOptions())
                 .mutate()
-                .model("different-model")
+                .baseUrl("http://synthetic:changed-private-password@127.0.0.1:1/v1")
                 .build());
-    assertThatThrownBy(() -> discovery.start(changed, execution, c -> c))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("endpoint");
+    var log =
+        (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ToolDiscovery.class);
+    var messages =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    messages.start();
+    log.addAppender(messages);
+    try {
+      assertThatThrownBy(() -> discovery.start(changed, execution, c -> c))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage(
+              "Saved tool endpoint or mode is incompatible; explicitly review the resume"
+                  + " configuration");
+      assertThat(messages.list)
+          .singleElement()
+          .satisfies(event -> {
+            assertThat(event.getLevel()).isEqualTo(ch.qos.logback.classic.Level.WARN);
+            assertThat(event.getFormattedMessage())
+                .isEqualTo(
+                    "Saved tool endpoint or mode is incompatible. Changed settings: baseUrl");
+          });
+    } finally {
+      log.detachAppender(messages);
+      messages.stop();
+    }
   }
 
   @Test
