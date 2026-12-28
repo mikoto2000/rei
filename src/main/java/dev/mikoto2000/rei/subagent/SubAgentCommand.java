@@ -87,6 +87,25 @@ public class SubAgentCommand implements Callable<Integer> {
     return administration;
   }
 
+  /** Register the team commands alongside existing delegation commands in the Shell. */
+  public static void installTeamCommand(CommandLine root) {
+    root.addSubcommand("team", TeamCommand.class);
+  }
+
+  /** Bind Esc to the queued Team invocation before the command worker starts. */
+  public static java.util.function.IntSupplier prepareTeamDispatch(
+      CommandLine root,
+      String[] args,
+      java.util.function.IntSupplier execute,
+      java.util.function.Consumer<java.util.function.BooleanSupplier> bindStop) {
+    if (args.length < 2 || !"team".equals(args[0]) || !"run".equals(args[1])) return execute;
+    var team = root.getSubcommands().get("team");
+    if (team == null || !(team.getCommand() instanceof TeamCommand)) return execute;
+    var invocation = new TeamCommand.Invocation();
+    bindStop.accept(invocation::cancel);
+    return () -> invocation.execute(execute);
+  }
+
   /** Give the delegation-only commands safe diagnostics even when parsing stops early. */
   public static void installInputDiagnostics(CommandLine command) {
     var previous = command.getParameterExceptionHandler();

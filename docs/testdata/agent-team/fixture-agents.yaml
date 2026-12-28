@@ -1,0 +1,29 @@
+api-version: rei.delegation/v1
+roles:
+  - id: fixture-tester
+    name: Fixture Tester
+    system-prompt: List test cases for the supplied synthetic specification.
+  - id: fixture-reviewer
+    name: Fixture Reviewer
+    system-prompt: Review the supplied synthetic specification for design and clarity.
+profiles:
+  - id: fixture-tests-local
+    type: rei
+    settings: {connection-ref: fixture-local}
+    model: {mode: explicit, id: fixture-test-model}
+  - id: fixture-review-local
+    type: rei
+    settings: {connection-ref: fixture-local}
+    model: {mode: explicit, id: fixture-review-model}
+policies:
+  - id: fixture-read
+    access: {data-mode: local-only}
+agents:
+  - id: fixture-tests
+    role: fixture-tester
+    policy: fixture-read
+    backend: {default: fixture-tests-local}
+  - id: fixture-review
+    role: fixture-reviewer
+    policy: fixture-read
+    backend: {default: fixture-review-local}

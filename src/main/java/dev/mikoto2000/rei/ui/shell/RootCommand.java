@@ -141,6 +141,7 @@ public class RootCommand {
         command.addSubcommand(name, builtin);
       }
     });
+    dev.mikoto2000.rei.subagent.SubAgentCommand.installTeamCommand(command);
     dev.mikoto2000.rei.application.cli.CommandHelp.install(command);
     dev.mikoto2000.rei.subagent.SubAgentCommand.installInputDiagnostics(command);
   }

@@ -715,39 +715,22 @@ public final class DelegationAdministration {
     SubAgentRunner.requireShellDelegationOwner(owner);
     var snapshot = config.snapshot();
     var plan = prepare(snapshot, id, task, profile, model);
-    String policy = snapshot.agents().get(id).policy();
-    if (!runningPolicies.add(policy)) throw new DelegationProblem(Code.POLICY_BUSY);
-    AgentBackend.Run run;
     long started = System.nanoTime();
+    var run =
+        startManual(
+            plan,
+            snapshot,
+            owner,
+            null,
+            (names, call) ->
+                config.requireOperation(
+                    snapshot,
+                    plan.summary(),
+                    names,
+                    call,
+                    Duration.ofNanos(System.nanoTime() - started)));
     try {
-      run =
-          executor
-              .startGuarded(
-                  plan,
-                  owner,
-                  null,
-                  null,
-                  (names, call) ->
-                      config.requireOperation(
-                          snapshot,
-                          plan.summary(),
-                          names,
-                          call,
-                          Duration.ofNanos(System.nanoTime() - started)),
-                  ignored -> {})
-              .toCompletableFuture()
-              .join();
-    } catch (RuntimeException | Error error) {
-      runningPolicies.remove(policy);
-      throw error;
-    }
-    var resultStage =
-        run.result()
-            .whenComplete((ignored, error) -> {
-              runningPolicies.remove(policy);
-            });
-    try {
-      var result = resultStage.toCompletableFuture().get();
+      var result = run.result().toCompletableFuture().get();
       return new Result(
           plan.summary(),
           result.subAgentRunId(),
@@ -765,7 +748,36 @@ public final class DelegationAdministration {
     }
   }
 
-  private DelegationService.Plan prepare(
+  void requirePolicyAvailable(String policy) {
+    if (runningPolicies.contains(policy)) throw new DelegationProblem(Code.POLICY_BUSY);
+  }
+
+  AgentBackend.Run startManual(
+      DelegationService.Plan plan,
+      DelegationDefinitions snapshot,
+      ReadingRun owner,
+      dev.mikoto2000.rei.modeloptions.ModelCallReservation budget,
+      DelegationService.OperationGuard guard) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    if (budget != null && !"rei".equals(plan.summary().backend()))
+      throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
+    String policy = snapshot.agents().get(plan.summary().agent()).policy();
+    if (!runningPolicies.add(policy)) throw new DelegationProblem(Code.POLICY_BUSY);
+    try {
+      var run =
+          executor
+              .startGuarded(plan, owner, null, budget, guard, ignored -> {})
+              .toCompletableFuture()
+              .join();
+      var result = run.result().whenComplete((ignored, error) -> runningPolicies.remove(policy));
+      return new AgentBackend.Run(result, run.cancel(), run.observedModel());
+    } catch (RuntimeException | Error error) {
+      runningPolicies.remove(policy);
+      throw error;
+    }
+  }
+
+  DelegationService.Plan prepare(
       DelegationDefinitions snapshot, String id, String task, String profile, String model) {
     requireAgent(snapshot, id);
     var plan = executor.plan(snapshot, id, task, profile, model);

@@ -32,6 +32,9 @@ class CommandHelpTest {
     var paths = new ArrayList<List<String>>();
     collect(line, List.of(), paths);
     assertTrue(paths.size() >= 190);
+    for (var subcommand : List.of("init", "validate", "list", "show", "reload", "run")) {
+      assertTrue(paths.contains(List.of("team", subcommand)), subcommand);
+    }
     for (var path : paths) {
       var output = new StringWriter();
       line.setOut(new PrintWriter(output));

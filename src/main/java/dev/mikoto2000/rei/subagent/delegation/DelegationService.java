@@ -185,6 +185,10 @@ public final class DelegationService {
   interface OperationGuard {
     void check(List<String> tools, int modelCall);
 
+    default boolean allowModelRetries() {
+      return true;
+    }
+
     default String childId() {
       return null;
     }

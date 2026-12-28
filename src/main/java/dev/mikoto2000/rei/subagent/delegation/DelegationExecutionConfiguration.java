@@ -37,6 +37,24 @@ class DelegationExecutionConfiguration {
   }
 
   @Bean
+  TeamAdministration teamAdministration(
+      SubAgentProperties properties,
+      DelegationConfiguration configuration,
+      DelegationAdministration delegation,
+      LocalAgentBackend backend) {
+    var teams =
+        new TeamAdministration(
+            properties.delegationDirectory().resolveSibling("teams"),
+            configuration,
+            delegation,
+            backend,
+            properties,
+            java.time.Duration.ofMinutes(10));
+    teams.reload();
+    return teams;
+  }
+
+  @Bean
   BackendRegistry delegationBackends(List<AgentBackend<?>> installed) {
     return new BackendRegistry(installed);
   }

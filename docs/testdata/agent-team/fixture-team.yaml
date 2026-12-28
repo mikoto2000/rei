@@ -1,0 +1,10 @@
+api-version: rei.team/v1
+id: fixture
+name: Fixture Review
+description: 合成コードのテストと設計を独立に確認する
+leader: reviewer
+members:
+  - id: tester
+    agent: fixture-tests
+  - id: reviewer
+    agent: fixture-review

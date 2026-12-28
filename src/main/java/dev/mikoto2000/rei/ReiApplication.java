@@ -751,12 +751,15 @@ public class ReiApplication {
       finishCommandNotification(outcome.get(), false);
       return;
     }
+    var stop = new java.util.concurrent.atomic.AtomicReference<>(cancelCommand);
+    var execute =
+        dev.mikoto2000.rei.subagent.SubAgentCommand.prepareTeamDispatch(
+            cmd, args, () -> executeWithOutputPolicy(cmd, args), stop::set);
     Attributes originalAttributes = terminal.enterRawMode();
     try {
       var future =
-          commandExecutor.submit(() ->
-              ChatResponseNarrator.executeShellCommand(
-                  () -> executeWithOutputPolicy(cmd, args), observe));
+          commandExecutor.submit(
+              () -> ChatResponseNarrator.executeShellCommand(execute::getAsInt, observe));
       try {
         boolean consoleExit =
             environment != null
@@ -768,7 +771,7 @@ public class ReiApplication {
                     ? ForegroundConsole.readCommandInput(terminal.reader(), timeoutMillis)
                     : terminal.reader().read(timeoutMillis),
             () -> {
-              boolean accepted = cancelCommand.getAsBoolean();
+              boolean accepted = stop.get().getAsBoolean();
               cmd.getErr()
                   .println(
                       accepted
@@ -777,11 +780,11 @@ public class ReiApplication {
               cmd.getErr().flush();
             });
       } catch (UserInterruptException interrupted) {
-        cancelCommand.getAsBoolean();
+        stop.get().getAsBoolean();
         future.cancel(true);
         throw interrupted;
       } catch (EndOfFileException closed) {
-        cancelCommand.getAsBoolean();
+        stop.get().getAsBoolean();
         future.cancel(true);
         throw closed;
       }

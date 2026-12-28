@@ -75,7 +75,7 @@ final class DelegationConfigLoader {
       if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS))
         return new DelegationDefinitions("empty", roles, profiles, policies, agents);
       DelegationConfigFiles.directory(directory);
-      var paths = files();
+      var paths = files(directory);
       var inputs = new LinkedHashMap<Path, byte[]>();
       for (Path file : paths) {
         String filename = filename(file);
@@ -116,7 +116,7 @@ final class DelegationConfigLoader {
           throw new Diagnostic("INVALID_CONFIGURATION", filename, 1, 1, "document");
         }
       }
-      if (!paths.equals(files())) throw invalid("CONFIG_CHANGED_DURING_READ", "directory");
+      if (!paths.equals(files(directory))) throw invalid("CONFIG_CHANGED_DURING_READ", "directory");
       for (var input : inputs.entrySet()) {
         if (!MessageDigest.isEqual(
             input.getValue(), digest().digest(DelegationConfigFiles.read(input.getKey()))))
@@ -170,13 +170,13 @@ final class DelegationConfigLoader {
     }
   }
 
-  private static String filename(Path path) {
+  static String filename(Path path) {
     var name = path.getFileName();
     if (name == null) throw invalid("UNSAFE_CONFIG_PATH", "file");
     return name.toString();
   }
 
-  private List<Path> files() throws IOException {
+  static List<Path> files(Path directory) throws IOException {
     try (var entries = Files.list(directory)) {
       var result =
           entries.filter(path -> filename(path).endsWith(".yaml")).sorted().limit(257).toList();
@@ -186,6 +186,17 @@ final class DelegationConfigLoader {
   }
 
   private static Fields parse(byte[] bytes) throws IOException {
+    var doc =
+        Fields.of(
+            readYaml(bytes), "document", "api-version", "roles", "profiles", "policies", "agents");
+    if (!VERSION.equals(doc.required("api-version")))
+      throw invalid("UNSUPPORTED_VERSION", "api-version");
+    if (List.of("roles", "profiles", "policies", "agents").stream()
+        .allMatch(name -> doc.items(name).isEmpty())) throw invalid("EMPTY_DOCUMENT", "document");
+    return doc;
+  }
+
+  static Object readYaml(byte[] bytes) throws IOException {
     String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
     var options = new LoaderOptions();
     options.setAllowDuplicateKeys(false);
@@ -195,14 +206,7 @@ final class DelegationConfigLoader {
     var yaml = new Yaml(new SafeConstructor(options));
     var node = yaml.compose(new StringReader(text));
     inspect(node);
-    var doc =
-        Fields.of(
-            yaml.load(text), "document", "api-version", "roles", "profiles", "policies", "agents");
-    if (!VERSION.equals(doc.required("api-version")))
-      throw invalid("UNSUPPORTED_VERSION", "api-version");
-    if (List.of("roles", "profiles", "policies", "agents").stream()
-        .allMatch(name -> doc.items(name).isEmpty())) throw invalid("EMPTY_DOCUMENT", "document");
-    return doc;
+    return yaml.load(text);
   }
 
   private static void inspect(Node node) {
@@ -587,7 +591,7 @@ final class DelegationConfigLoader {
     if (map.putIfAbsent(id, value) != null) throw invalid("DUPLICATE_ID", "id");
   }
 
-  private static MessageDigest digest() {
+  static MessageDigest digest() {
     try {
       return MessageDigest.getInstance("SHA-256");
     } catch (NoSuchAlgorithmException error) {
@@ -595,7 +599,7 @@ final class DelegationConfigLoader {
     }
   }
 
-  private static void update(MessageDigest digest, String label, byte[] bytes) {
+  static void update(MessageDigest digest, String label, byte[] bytes) {
     digest.update(label.getBytes(StandardCharsets.UTF_8));
     digest.update((byte) 0);
     digest.update(ByteBuffer.allocate(4).putInt(bytes.length).array());
@@ -643,7 +647,7 @@ final class DelegationConfigLoader {
     }
   }
 
-  private record Fields(Map<?, ?> values, String name) {
+  record Fields(Map<?, ?> values, String name) {
     static Fields of(Object value, String name, String... allowed) {
       if (!(value instanceof Map<?, ?> mapping) || !Set.of(allowed).containsAll(mapping.keySet()))
         throw invalid("INVALID_FIELDS", name);
