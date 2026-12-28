@@ -7,6 +7,7 @@ import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
@@ -23,6 +24,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.sqlite.SQLiteConnection;
 
@@ -333,11 +335,10 @@ public final class StorageBackup {
             String fingerprint = hash(path);
             long size = Files.size(path);
             if (kind.equals("SQLITE")) {
-              Path wal = Path.of(path + "-wal");
-              requireSafePath(wal);
-              if (Files.exists(wal, LinkOption.NOFOLLOW_LINKS)) {
-                fingerprint += "/" + hash(wal);
-                size = Math.addExact(size, Files.size(wal));
+              FileHash wal = readWal(path);
+              if (wal != null) {
+                fingerprint += "/" + wal.sha256();
+                size = Math.addExact(size, wal.size());
               }
             }
             total.add(relative(root, path), kind, fingerprint, size);
@@ -345,6 +346,39 @@ public final class StorageBackup {
             return FileVisitResult.CONTINUE;
           }
         });
+  }
+
+  /** SQLite の WAL を観測し、不在または安定した空ファイルなら指紋への追加を省く。 空と判定する場合もリンクを追わずに開き、EOF と前後の属性を照合する。 */
+  private static FileHash readWal(Path database) throws IOException {
+    Path wal = database.resolveSibling(fileName(database) + "-wal");
+    Path parent = requireParent(wal.toAbsolutePath());
+    requireSafePath(parent);
+    BasicFileAttributes before;
+    try {
+      before = Files.readAttributes(wal, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    } catch (NoSuchFileException missing) {
+      requireSafePath(parent);
+      if (Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)
+          && Files.isRegularFile(database, LinkOption.NOFOLLOW_LINKS)
+          && Files.notExists(wal, LinkOption.NOFOLLOW_LINKS)) {
+        return null;
+      }
+      throw new IOException("Cannot confirm absence of SQLite WAL: " + wal, missing);
+    }
+    if (!before.isRegularFile()) throw new IOException("Unsupported SQLite WAL: " + wal);
+
+    FileHash observed = hashFile(wal);
+    requireSafePath(parent);
+    var after = Files.readAttributes(wal, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    if (!after.isRegularFile()
+        || before.size() != after.size()
+        || after.size() != observed.size()
+        || !before.lastModifiedTime().equals(after.lastModifiedTime())
+        || !before.creationTime().equals(after.creationTime())
+        || !Objects.equals(before.fileKey(), after.fileKey())) {
+      throw new IOException("SQLite WAL changed while reading: " + wal);
+    }
+    return observed.size() == 0 ? null : observed;
   }
 
   /** データ保存の共通処理において、SQLiteかどうかを判定する。 */
@@ -461,17 +495,28 @@ public final class StorageBackup {
   /** 内容の同一性を照合するためのハッシュ値を求める。 */
   static String hash(Path file) throws IOException {
     requireSafePath(file);
+    return hashFile(file).sha256();
+  }
+
+  /** 同じ読み取りから取得した指紋とバイト数。 */
+  private record FileHash(String sha256, long size) {}
+
+  /** 内容をストリーミングでハッシュ化し、読み取ったバイト数を数える。 */
+  private static FileHash hashFile(Path file) throws IOException {
     var digest = digest();
     byte[] bytes = new byte[65536];
+    long size = 0;
     try (var stream = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-      int n;
-      while ((n = stream.read(bytes)) != -1) {
+      while (true) {
+        int n = stream.read(bytes);
         if (Thread.currentThread().isInterrupted())
           throw new java.io.InterruptedIOException("Storage operation interrupted");
+        if (n == -1) break;
         digest.update(bytes, 0, n);
+        size = Math.addExact(size, n);
       }
     }
-    return HexFormat.of().formatHex(digest.digest());
+    return new FileHash(HexFormat.of().formatHex(digest.digest()), size);
   }
 
   /** データ保存の共通処理で用いる内容の照合値を返す。 */
