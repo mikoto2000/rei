@@ -27,9 +27,11 @@ public enum LlmAuthentication {
     if (value == null) {
       if (!named && provider == LlmProvider.OPENAI_COMPATIBLE) return LEGACY;
       authentication =
-          provider == LlmProvider.CHATGPT_PLAN
-              ? CHATGPT_OAUTH
-              : key == null || key.isBlank() ? UNCONFIGURED : API_KEY;
+          switch (provider) {
+            case CHATGPT_PLAN -> CHATGPT_OAUTH;
+            case OPENAI_API -> API_KEY;
+            case OPENAI_COMPATIBLE -> key == null || key.isBlank() ? UNCONFIGURED : API_KEY;
+          };
     } else {
       authentication =
           switch (value.strip().toLowerCase(java.util.Locale.ROOT).replace('_', '-')) {
@@ -45,8 +47,14 @@ public enum LlmAuthentication {
       throw invalid(field + ".authentication", "must match the configured provider contract");
     if (authentication == NONE && key != null)
       throw invalid(field + ".api-key", "is forbidden when authentication is none");
-    if (authentication == API_KEY && (key == null || key.isBlank()))
+    if (authentication == API_KEY
+        && (key == null || key.isBlank() || key.strip().matches("\\$\\{[^{}]+}"))) {
+      if (named && field.startsWith(MissingChatApiKeyException.ENDPOINT_PREFIX))
+        throw new MissingChatApiKeyException(
+            field.substring(MissingChatApiKeyException.ENDPOINT_PREFIX.length()));
+      if (field.equals(MissingChatApiKeyException.CHAT)) throw new MissingChatApiKeyException(null);
       throw invalid(field + ".api-key", "must be configured for api-key authentication");
+    }
     return authentication;
   }
 

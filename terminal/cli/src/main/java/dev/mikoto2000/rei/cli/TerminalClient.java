@@ -422,9 +422,7 @@ public final class TerminalClient implements AutoCloseable {
     try {
       refresh();
     } catch (Exception error) {
-      out(
-          "Completion metadata unavailable; /project list can retry. 原因: "
-              + dev.mikoto2000.rei.event.FailureMessages.describe(error));
+      out("Completion metadata unavailable; /project list can retry.");
     }
     out("Connected. /help lists commands. Ctrl+C detaches output; /cancel RUN_ID cancels a Run.");
     statusUpdates.scheduleWithFixedDelay(this::refreshRunStatus, 0, 1, TimeUnit.SECONDS);

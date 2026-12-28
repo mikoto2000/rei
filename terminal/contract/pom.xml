@@ -3,6 +3,7 @@
   <dependencies><dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency><dependency><groupId>info.picocli</groupId><artifactId>picocli</artifactId><version>4.7.7</version></dependency></dependencies>
   <build><sourceDirectory>../../src/main/java</sourceDirectory><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><configuration><includes>
     <include>dev/mikoto2000/rei/launcher/BackendEndpoint.java</include><include>dev/mikoto2000/rei/launcher/BackendEndpointStore.java</include><include>dev/mikoto2000/rei/launcher/BackendConnectionProbe.java</include><include>dev/mikoto2000/rei/launcher/BackendOwnership.java</include><include>dev/mikoto2000/rei/core/datasource/ReiDataDirectory.java</include>
+    <include>dev/mikoto2000/rei/launcher/StartupDiagnostic.java</include>
     <include>dev/mikoto2000/rei/core/command/UserInputParser.java</include>
     <include>dev/mikoto2000/rei/event/AgentEventType.java</include>
     <include>dev/mikoto2000/rei/dot/DotCommandRequest.java</include>
