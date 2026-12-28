@@ -56,7 +56,7 @@ public record LauncherOptions(
             backend.addAll(Arrays.asList(args).subList(i + 1, args.length));
             i = args.length;
           }
-          default -> throw new IllegalArgumentException("Unknown launcher option: " + arg);
+          default -> throw new IllegalArgumentException("Unknown launcher option. Check --help.");
         }
     }
     // 起動モードごとに受け付ける操作を制限し、無効な組み合わせで起動しない。

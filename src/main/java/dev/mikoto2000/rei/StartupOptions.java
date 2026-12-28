@@ -55,7 +55,7 @@ public final class StartupOptions {
             ProjectService.resolveExistingDirectory(startupDirectory, options.directory);
       } catch (IllegalArgumentException error) {
         throw new CommandLine.ParameterException(
-            command, "Invalid --project '" + options.directory + "': " + error.getMessage(), error);
+            command, "Invalid --project. Choose an existing, accessible directory.", error);
       }
     }
     return options;

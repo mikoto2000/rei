@@ -121,7 +121,11 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
   }
 
   /** データ保存の共通処理で用いる準備を返す。 */
-  public synchronized Result prepare() throws IOException {
+  public Result prepare() throws IOException {
+    return prepare(true);
+  }
+
+  synchronized Result prepare(boolean reportFailureOnConsole) throws IOException {
     if (closed) throw new IOException("Storage migration lease is closed");
     if (prepared != null) return prepared;
     int version = version();
@@ -179,8 +183,10 @@ public final class StorageMigrationCoordinator implements AutoCloseable {
         | java.security.NoSuchAlgorithmException
         | SQLException
         | RuntimeException error) {
-      System.err.printf(
-          "[storage] 保存データの更新を停止しました（stage=%s）。詳細は起動ログを確認してください。backup=%s%n", stage, backup);
+      if (reportFailureOnConsole) {
+        System.err.printf(
+            "[storage] 保存データの更新を停止しました（stage=%s）。詳細は起動ログを確認してください。backup=%s%n", stage, backup);
+      }
       org.slf4j.LoggerFactory.getLogger(getClass())
           .error(
               "Storage startup stopped: root={}, stage={}, backup={}. Old source data retained; stop other writers and retry. Failure type: {}",
