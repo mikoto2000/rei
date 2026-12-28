@@ -28,6 +28,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -144,7 +145,7 @@ public class AttentionService
   private final BiFunction<String, String, Optional<AgentEvent>> projectEventLookup;
   private final AtomicBoolean releasing = new AtomicBoolean();
   private volatile boolean releaseStopped;
-  private volatile String deliveredDigestId;
+  private final AtomicReference<String> deliveredDigestId = new AtomicReference<>();
 
   /** 待機中。 */
   private final Map<Run, Long> waiting = new LinkedHashMap<>();
@@ -223,14 +224,18 @@ public class AttentionService
 
   /** 注意の管理で利用した資源や登録を解放し、利用を終了する。 */
   @PreDestroy
-  public synchronized void close() {
-    releaseStopped = true;
-    if (subscription != null) {
-      subscription.unsubscribe();
-      subscription = null;
+  public void close() {
+    synchronized (this) {
+      releaseStopped = true;
+      if (subscription != null) {
+        subscription.unsubscribe();
+        subscription = null;
+      }
+      waiting.clear();
+      finished.clear();
     }
-    waiting.clear();
-    finished.clear();
+    // The shutdown event orders admission. Settle an already dispatched digest before teardown.
+    acknowledgeDelivery();
   }
 
   /** 状況を判断する根拠を得るため、注意サービスを観測する。 */
@@ -462,10 +467,12 @@ public class AttentionService
   }
 
   private void acknowledgeDelivery() {
-    String delivered = deliveredDigestId;
+    String delivered = deliveredDigestId.get();
     if (delivered == null) return;
+    // The periodic release and close can both settle the same receipt. The inbox write is
+    // idempotent.
     inbox.markDigestDelivered(delivered);
-    deliveredDigestId = null;
+    deliveredDigestId.compareAndSet(delivered, null);
   }
 
   private void publishDigest(
@@ -494,7 +501,7 @@ public class AttentionService
                   null,
                   new AttentionRequiredPayload(saved.id(), saved.kind(), saved.message()),
                   saved.projectId())),
-          () -> deliveredDigestId = saved.id());
+          () -> deliveredDigestId.set(saved.id()));
       return null;
     });
   }

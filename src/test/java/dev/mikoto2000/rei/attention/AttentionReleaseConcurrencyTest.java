@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import dev.mikoto2000.rei.ApplicationShutdownNotifier;
@@ -439,6 +441,72 @@ class AttentionReleaseConcurrencyTest {
         .containsExactly(saved.id(), intervening.id());
     assertThat(activity.read(project)).hasSize(2);
     assertThat(inbox().heldProjects()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void settlesFailedReceiptWriteBeforeRestart(boolean nextTick) throws Exception {
+    var db = spy(inbox());
+    seedHeld(db);
+    try (var connection = source("attention.db").getConnection();
+        var statement = connection.createStatement()) {
+      statement.executeUpdate(
+          """
+          CREATE TRIGGER transient_receipt_failure BEFORE INSERT ON attention_digest_delivered
+          BEGIN SELECT RAISE(ABORT,'receipt write failed'); END
+          """);
+    }
+
+    var bus = new InMemoryAgentEventBus();
+    var live = new CopyOnWriteArrayList<AgentEvent>();
+    var service = attention(db, bus, bus);
+    doAnswer(
+            invocation -> {
+              assertThat(Thread.holdsLock(service)).isFalse();
+              run(() -> bus.withReplaySnapshot(() -> null)).get(10, TimeUnit.SECONDS);
+              return invocation.callRealMethod();
+            })
+        .when(db)
+        .markDigestDelivered(anyString());
+    String digestId;
+    try (var archive = new ProjectAgentEventSubscriber(bus, store)) {
+      try (var shell = new ShellEventSession(bus, live::add)) {
+        service.start();
+        assertThatThrownBy(service::releaseHeld).hasStackTraceContaining("receipt write failed");
+        digestId = digest(db).id();
+        assertThat(live).extracting(AgentEvent::id).containsExactly(digestId);
+        assertThat(inbox().heldProjects()).containsExactly(project);
+        try (var connection = source("attention.db").getConnection();
+            var statement = connection.createStatement()) {
+          statement.executeUpdate("DROP TRIGGER transient_receipt_failure");
+        }
+        if (nextTick) service.releaseHeld();
+        new ApplicationShutdownNotifier(bus, events, null).begin("shell_exit");
+      } finally {
+        service.close();
+      }
+    }
+
+    assertThat(inbox().heldProjects()).isEmpty();
+    assertThat(live)
+        .extracting(AgentEvent::type)
+        .containsExactly(
+            AgentEventType.ATTENTION_REQUIRED, AgentEventType.APPLICATION_SHUTDOWN_STARTED);
+    var restarted = new InMemoryAgentEventBus();
+    var restartedStore = new SqliteProjectAgentEventStore(root);
+    var restartedService = attention(inbox(), restarted, restarted);
+    try (var archive = new ProjectAgentEventSubscriber(restarted, restartedStore);
+        var shell = new ShellEventSession(restarted, live::add)) {
+      restartedService.releaseHeld();
+    } finally {
+      restartedService.close();
+    }
+    assertThat(live.stream().filter(AttentionReleaseConcurrencyTest::isDigest))
+        .extracting(AgentEvent::id)
+        .containsExactly(digestId);
+    assertThat(restartedStore.readAfter(project, 0, 100))
+        .extracting(AgentEvent::id)
+        .containsExactly(digestId);
   }
 
   private void insertLegacyDigest(String id, long created) throws Exception {
