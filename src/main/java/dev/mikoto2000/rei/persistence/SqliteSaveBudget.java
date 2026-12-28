@@ -99,10 +99,15 @@ public final class SqliteSaveBudget {
     return callerDeadline() != Long.MAX_VALUE;
   }
 
+  /** Remaining caller time for writer acquisition and native SQLite lock waits. */
+  public static long callerRemainingMillis() {
+    checkActive();
+    return Math.max(0, callerDeadline() - System.currentTimeMillis());
+  }
+
   /** Apply the remaining caller time before opening a connection that may acquire SQLite locks. */
   public static int callerBusyTimeoutMillis(int configured) {
-    checkActive();
-    return (int) Math.min(configured, Math.max(0, callerDeadline() - System.currentTimeMillis()));
+    return (int) Math.min(configured, callerRemainingMillis());
   }
 
   /**
