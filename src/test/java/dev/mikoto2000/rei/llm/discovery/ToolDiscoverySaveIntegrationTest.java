@@ -37,8 +37,10 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.transaction.TransactionTimedOutException;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.sqlite.SQLiteConfig;
+import org.sqlite.SQLiteConnection;
 import org.sqlite.SQLiteDataSource;
 import org.sqlite.SQLiteException;
 
@@ -262,26 +264,116 @@ class ToolDiscoverySaveIntegrationTest {
   }
 
   @Test
-  void busyIsNotRetriedInsideAnOuterTransactionAndItsRollbackOwnsSuccess() throws Exception {
-    try (var fixture = new Fixture(75)) {
+  void boundTransactionUsesAndRestoresTheEffectiveTimeoutOnFailureAndSuccess() throws Exception {
+    try (var fixture = new Fixture(5000)) {
       var tx = new TransactionTemplate(new DataSourceTransactionManager(fixture.source));
+      fixture.setEffectiveBusyTimeout(47);
+      assertThat(fixture.busyTimeout()).isEqualTo(47);
+      assertThat(fixture.driverBusyTimeout()).isEqualTo(5000);
       sql(fixture.lock, "BEGIN IMMEDIATE");
+      long start = System.nanoTime();
+
       var failure =
           catchThrowable(() ->
               tx.executeWithoutResult(
                   status -> fixture.store.save(fixture.owner, saved("locked", null))));
+
       assertThat(FailureDiagnostics.classify(failure).code()).isEqualTo("database_busy");
+      assertThat(Duration.ofNanos(System.nanoTime() - start))
+          .isBetween(Duration.ofMillis(35), Duration.ofMillis(750));
       assertThat(fixture.writes).hasSize(1);
-      assertThat(fixture.busyTimeout()).isEqualTo(75);
+      assertThat(fixture.busyTimeout()).isEqualTo(47);
+      assertThat(fixture.driverBusyTimeout()).isEqualTo(5000);
       sql(fixture.lock, "ROLLBACK");
 
       tx.executeWithoutResult(status -> {
         var marker = saved("rolled back", null);
         fixture.store.save(fixture.owner, marker);
         assertThat(fixture.store.load(fixture.owner)).contains(marker);
-        assertThat(fixture.busyTimeout()).isEqualTo(75);
+        assertThat(fixture.busyTimeout()).isEqualTo(47);
         status.setRollbackOnly();
       });
+      assertThat(fixture.count()).isZero();
+      assertThat(fixture.busyTimeout()).isEqualTo(47);
+      assertThat(fixture.driverBusyTimeout()).isEqualTo(5000);
+    }
+  }
+
+  @Test
+  void restoresTheOuterConnectionsEffectiveTimeoutWhenInterrupted() throws Exception {
+    try (var fixture = new Fixture(5000)) {
+      var tx = new TransactionTemplate(new DataSourceTransactionManager(fixture.source));
+      fixture.setEffectiveBusyTimeout(47);
+      sql(fixture.lock, "BEGIN IMMEDIATE");
+      fixture.beforeExecute = () -> Thread.currentThread().interrupt();
+
+      try {
+        assertThatThrownBy(() ->
+                tx.executeWithoutResult(
+                    status -> fixture.store.save(fixture.owner, saved("interrupted", null))))
+            .isInstanceOf(CancellationException.class);
+        assertThat(Thread.currentThread().isInterrupted()).isTrue();
+      } finally {
+        Thread.interrupted();
+      }
+
+      assertThat(fixture.writes).hasSize(1);
+      assertThat(fixture.busyTimeout()).isEqualTo(47);
+      assertThat(fixture.driverBusyTimeout()).isEqualTo(5000);
+      assertThat(fixture.count()).isZero();
+    }
+  }
+
+  @Test
+  void anAlreadyExpiredOuterTransactionSkipsTheUpsertAndIsMarkedForRollback() throws Exception {
+    try (var fixture = new Fixture(5000)) {
+      var tx = new TransactionTemplate(new DataSourceTransactionManager(fixture.source));
+      tx.setTimeout(1);
+      var rollbackOnly = new AtomicBoolean();
+
+      assertThatThrownBy(() ->
+              tx.executeWithoutResult(status -> {
+                fixture.store.save(fixture.owner, saved("before deadline", null));
+                try {
+                  Thread.sleep(Duration.ofMillis(1200));
+                } catch (InterruptedException interrupted) {
+                  Thread.currentThread().interrupt();
+                  throw new AssertionError(interrupted);
+                }
+                try {
+                  fixture.store.save(fixture.owner, saved("after deadline", null));
+                } catch (TransactionTimedOutException expired) {
+                  rollbackOnly.set(status.isRollbackOnly());
+                  throw expired;
+                }
+              }))
+          .isInstanceOf(TransactionTimedOutException.class);
+
+      assertThat(rollbackOnly).isTrue();
+      assertThat(fixture.writes).hasSize(1);
+      assertThat(fixture.count()).isZero();
+      assertThat(fixture.busyTimeout()).isEqualTo(5000);
+    }
+  }
+
+  @Test
+  void theOuterTransactionDeadlineAlsoBoundsTheDriverWait() throws Exception {
+    try (var fixture = new Fixture(5000)) {
+      var tx = new TransactionTemplate(new DataSourceTransactionManager(fixture.source));
+      tx.setTimeout(1);
+      sql(fixture.lock, "BEGIN IMMEDIATE");
+      long start = System.nanoTime();
+
+      var failure =
+          catchThrowable(() ->
+              tx.executeWithoutResult(
+                  status -> fixture.store.save(fixture.owner, saved("locked", null))));
+
+      assertThat(failure).isInstanceOf(TransactionTimedOutException.class);
+      assertThat(Duration.ofNanos(System.nanoTime() - start))
+          .isBetween(Duration.ofMillis(850), Duration.ofSeconds(3));
+      assertThat(fixture.writes).hasSize(1);
+      assertThat(fixture.busyTimeout()).isEqualTo(5000);
       assertThat(fixture.count()).isZero();
     }
   }
@@ -383,6 +475,18 @@ class ToolDiscoverySaveIntegrationTest {
           .sql("SELECT metadata FROM tool_discovery_runs")
           .query(String.class)
           .single();
+    }
+
+    void setEffectiveBusyTimeout(int milliseconds) throws SQLException {
+      try (var connection = source.getConnection()) {
+        sql(connection, "PRAGMA busy_timeout=" + milliseconds);
+      }
+    }
+
+    int driverBusyTimeout() throws SQLException {
+      try (var connection = source.getConnection()) {
+        return connection.unwrap(SQLiteConnection.class).getBusyTimeout();
+      }
     }
 
     int busyTimeout() {
