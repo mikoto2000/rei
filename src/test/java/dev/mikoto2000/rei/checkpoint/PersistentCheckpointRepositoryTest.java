@@ -53,7 +53,7 @@ class PersistentCheckpointRepositoryTest {
   }
 
   @Test
-  void busyCommitRollsBackBeforeResetAndDoesNotPublishTheNewRevision() throws SQLException {
+  void busyCommitRollsBackBeforeResetAndRetriesTheSameRevisionAndKey() throws SQLException {
     var source = new SaveFaultSource();
     var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
     var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
@@ -63,16 +63,15 @@ class PersistentCheckpointRepositoryTest {
       try (var statement = reader.createStatement();
           var rows = statement.executeQuery("SELECT revision FROM checkpoint_heads")) {
         assertTrue(rows.next());
-        source.releaseReaderOnCommitError = reader;
-        assertThrows(RuntimeException.class, () -> repo.save(first, 1, "busy"));
+        source.releaseReaderOnCommitError = rows;
+        assertEquals(2, repo.save(first, 1, "busy").revision());
       }
     }
 
     assertEquals(List.of("commit", "rollback", "reset", "close"), source.writerCalls);
-    assertEquals(1, repo.get("A", "task").revision());
-    assertFalse(repo.recordedEvent("A", "task", "busy"));
-    assertEquals(1, repo.historyUsage().revisions());
-    assertEquals(2, repo.save(first, 1, "retry").revision());
+    assertTrue(repo.recordedEvent("A", "task", "busy"));
+    assertEquals(2, repo.historyUsage().revisions());
+    assertEquals(2, repo.save(first, 1, "busy").revision());
   }
 
   @Test
@@ -288,7 +287,7 @@ class PersistentCheckpointRepositoryTest {
     private boolean failReset;
     private Runnable afterWriterClose;
     private int connections;
-    private Connection releaseReaderOnCommitError;
+    private java.sql.ResultSet releaseReaderOnCommitError;
     private final List<String> writerCalls = new ArrayList<>();
 
     private SaveFaultSource() {
@@ -337,7 +336,11 @@ class PersistentCheckpointRepositoryTest {
                     throw new SQLException("Commit response lost");
                   return result;
                 } catch (InvocationTargetException failure) {
-                  if (operation.equals("commit") && reader != null) reader.rollback();
+                  if (operation.equals("commit") && reader != null) {
+                    var readConnection = reader.getStatement().getConnection();
+                    reader.close();
+                    readConnection.rollback();
+                  }
                   throw failure.getCause();
                 }
               });

@@ -909,6 +909,118 @@ class ModelMessagePayloadStoreTest {
     assertThat(restarted.usage(owner, "run").payloadCount()).isZero();
   }
 
+  @Test
+  void checkpointProtectionRetriesAfterAnActualBusyAndPublishesOnePin() throws Exception {
+    var source = source();
+    var store = new ModelMessagePayloadStore(source);
+    var history = checkpointHistory(store);
+    var enteredRetry = new java.util.concurrent.CountDownLatch(1);
+    var logger =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(ModelMessagePayloadStore.class);
+    var appender =
+        new ch.qos.logback.core.AppenderBase<ch.qos.logback.classic.spi.ILoggingEvent>() {
+          @Override
+          protected void append(ch.qos.logback.classic.spi.ILoggingEvent event) {
+            if (event.getFormattedMessage().contains("stage=checkpoint_payload.begin")
+                && event.getFormattedMessage().contains("sqliteCode=5")) enteredRetry.countDown();
+          }
+        };
+    appender.start();
+    logger.addAppender(appender);
+    try (var connection = source.getConnection();
+        var lock = connection.createStatement();
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+      lock.execute("BEGIN IMMEDIATE");
+      var saving = executor.submit(() -> store.protectCheckpoint(owner, history, "retry"));
+      try {
+        assertThat(enteredRetry.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      } finally {
+        lock.execute("ROLLBACK");
+      }
+      saving.get(5, java.util.concurrent.TimeUnit.SECONDS);
+      try (var rows =
+          lock.executeQuery(
+              "SELECT COUNT(*) FROM model_message_references WHERE kind='CHECKPOINT' AND owner='retry'")) {
+        assertThat(rows.next()).isTrue();
+        assertThat(rows.getInt(1)).isOne();
+      }
+    } finally {
+      logger.detachAppender(appender);
+      appender.stop();
+    }
+  }
+
+  @Test
+  void checkpointProtectionBoundsLockWaitAndLogsOnlyDiagnosticFields() throws Exception {
+    var source = source();
+    var store = new ModelMessagePayloadStore(source);
+    var history = checkpointHistory(store);
+    var logger =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(ModelMessagePayloadStore.class);
+    var appender =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    appender.start();
+    logger.addAppender(appender);
+    try (var connection = source.getConnection();
+        var lock = connection.createStatement()) {
+      lock.execute("BEGIN IMMEDIATE");
+      long before = System.nanoTime();
+      assertThatThrownBy(() -> store.protectCheckpoint(owner, history, "blocked"))
+          .hasMessage("Model message persistence rejected")
+          .hasNoCause();
+      long millis = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before);
+      assertThat(millis).isBetween(3500L, 6800L);
+      assertThat(appender.list)
+          .hasSizeBetween(2, 3)
+          .allSatisfy(event -> {
+            assertThat(event.getFormattedMessage())
+                .contains(
+                    "stage=checkpoint_payload.begin", "sqliteCode=5", "outcome=not_committed");
+            assertThat(event.getThrowableProxy()).isNull();
+          });
+      lock.execute("ROLLBACK");
+      appender.list.clear();
+      lock.execute(
+          "CREATE TRIGGER synthetic_reject BEFORE INSERT ON model_message_references"
+              + " WHEN NEW.kind='CHECKPOINT' BEGIN SELECT RAISE(ABORT,'synthetic-private-value'); END");
+      assertThatThrownBy(() -> store.protectCheckpoint(owner, history, "blocked"))
+          .hasMessage("Model message persistence rejected")
+          .hasNoCause();
+      assertThat(appender.list)
+          .singleElement()
+          .satisfies(event -> {
+            assertThat(event.getFormattedMessage())
+                .contains(
+                    "stage=checkpoint_payload.write",
+                    "sqliteCode=1811",
+                    "attempt=1",
+                    "outcome=not_committed")
+                .doesNotContain("synthetic-private-value");
+            assertThat(event.getThrowableProxy()).isNull();
+          });
+    } finally {
+      logger.detachAppender(appender);
+      appender.stop();
+    }
+  }
+
+  private ModelMessagePayloadStore.History checkpointHistory(ModelMessagePayloadStore store) {
+    var ref =
+        store.saveForContinuation(
+            owner,
+            "lock-run",
+            "one",
+            new org.springframework.ai.chat.messages.UserMessage("fixture"));
+    store.publish(owner, ref, ModelMessagePayloadStore.ReferenceKind.RUN, "lock-run");
+    return new ModelMessagePayloadStore.History(
+        1,
+        "lock-run",
+        new ModelMessagePayloadStore.Origin("owner", "endpoint"),
+        List.of(new ModelMessagePayloadStore.History.Entry("one", ref)));
+  }
+
   SQLiteDataSource source() {
     var config = new org.sqlite.SQLiteConfig();
     config.setBusyTimeout(5000);

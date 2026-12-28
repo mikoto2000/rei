@@ -2,6 +2,9 @@ package dev.mikoto2000.rei.checkpoint;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import dev.mikoto2000.rei.persistence.SqliteSaveBudget;
+import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolCall;
+import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolResult;
 import dev.mikoto2000.rei.toolcontract.ParentOrigin;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -34,6 +37,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** 保存される再開用の記録を保存・検索するための窓口。 */
 @Repository
 public class PersistentCheckpointRepository {
+  private static final org.slf4j.Logger LOG =
+      org.slf4j.LoggerFactory.getLogger(PersistentCheckpointRepository.class);
+
   /** データベースへのアクセス。 */
   private final JdbcClient db;
 
@@ -49,7 +55,7 @@ public class PersistentCheckpointRepository {
 
   /** 対象データ一覧。 */
   private record CheckpointReferences(
-      java.util.function.Consumer<PersistentCheckpoint> protect,
+      java.util.function.BiConsumer<PersistentCheckpoint, Map<ToolCall, ToolResult>> protect,
       java.util.function.Consumer<List<String>> release) {}
 
   private CheckpointReferences checkpointReferences;
@@ -172,6 +178,10 @@ public class PersistentCheckpointRepository {
       return PersistentCheckpointRepository.this.get(project, task);
     }
 
+    ReadSnapshot readSnapshot(String project, String task) {
+      return PersistentCheckpointRepository.this.readSnapshot(project, task);
+    }
+
     Optional<String> startedTask(String project, String event) {
       var tasks =
           db.sql("SELECT task FROM checkpoint_event_keys WHERE project=? AND event=? LIMIT 2")
@@ -204,7 +214,16 @@ public class PersistentCheckpointRepository {
     }
 
     SaveResult save(PersistentCheckpoint state, long expected, String event, String lease) {
-      return PersistentCheckpointRepository.this.saveResult(state, expected, event, lease);
+      return save(state, expected, event, lease, Map.of());
+    }
+
+    SaveResult save(
+        PersistentCheckpoint state,
+        long expected,
+        String event,
+        String lease,
+        Map<ToolCall, ToolResult> results) {
+      return PersistentCheckpointRepository.this.saveResult(state, expected, event, lease, results);
     }
 
     Map<String, Object> fields(PersistentCheckpoint state) {
@@ -280,14 +299,22 @@ public class PersistentCheckpointRepository {
   }
 
   public PersistentCheckpoint get(String project, String task) {
+    return readSnapshot(project, task).state();
+  }
+
+  record ReadSnapshot(PersistentCheckpoint state, List<String> diagnostics) {}
+
+  private ReadSnapshot readSnapshot(String project, String task) {
     CheckpointException invalid = null;
+    var diagnostics = new ArrayList<String>();
     try (var rows = rows(project, task)) {
       var iterator = rows.iterator();
       while (iterator.hasNext()) {
         var row = iterator.next();
         try {
-          return decode(row, project, task);
+          return new ReadSnapshot(decode(row, project, task), List.copyOf(diagnostics));
         } catch (CheckpointException e) {
+          diagnostics.add(e.getMessage());
           invalid = e;
         }
       }
@@ -618,7 +645,7 @@ public class PersistentCheckpointRepository {
   }
 
   public PersistentCheckpoint save(PersistentCheckpoint state, long expected, String event) {
-    return saveResult(state, expected, event, null).state();
+    return saveResult(state, expected, event, null, Map.of()).state();
   }
 
   enum SaveStatus {
@@ -656,7 +683,6 @@ public class PersistentCheckpointRepository {
     final List<HistoricalRow> removed = new ArrayList<>();
     Head before;
     DatabaseFileIdentity database;
-    boolean writing;
     List<CheckpointParentOrigin.AcknowledgedCommand> acknowledgements;
 
     SaveWrite(PersistentCheckpoint next, String encoded, String event) {
@@ -670,43 +696,54 @@ public class PersistentCheckpointRepository {
       value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
       justification = "Preserve the caller's original failure when no save could have committed.")
   private SaveResult saveResult(
-      PersistentCheckpoint state, long expected, String event, String lease) {
+      PersistentCheckpoint state,
+      long expected,
+      String event,
+      String lease,
+      Map<ToolCall, ToolResult> results) {
     var next = state.revision(expected + 1);
     String encoded = encode(next);
     long incomingBytes = encoded.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
     if (incomingBytes > settings.getMaxSnapshotBytes())
       throw CheckpointException.snapshotCapacity(incomingBytes, settings.getMaxSnapshotBytes());
-    protectReferences(next, expected);
+    protectReferences(next, expected, results);
 
-    var write = new SaveWrite(next, encoded, event);
-    var attempt = new CheckpointSaveTransaction.Attempt();
-    SaveResult result = null;
-    try {
-      result =
-          saveManager.execute(
-              attempt,
-              () ->
-                  saveTransaction.execute(tx ->
-                      writeInTransaction(write, attempt, expected, incomingBytes, lease, tx)));
-    } catch (RuntimeException failure) {
-      // A failed rollback can replace the application or commit exception in Spring.
-      if (attempt.failure == null) attempt.failed(failure);
+    var budget = new SqliteSaveBudget();
+    while (true) {
+      budget.beginAttempt();
+      var write = new SaveWrite(next, encoded, event);
+      var attempt = new CheckpointSaveTransaction.Attempt(budget);
+      SaveResult result = null;
+      try {
+        result =
+            saveManager.execute(
+                attempt,
+                () ->
+                    saveTransaction.execute(tx ->
+                        writeInTransaction(write, attempt, expected, incomingBytes, lease, tx)));
+      } catch (RuntimeException failure) {
+        // A failed rollback can replace the application or commit exception in Spring.
+        if (attempt.failure == null) attempt.failed(failure);
+      }
+      if (attempt.failure == null) {
+        if (result.status() == SaveStatus.COMMITTED) releaseReferences(write.removed);
+        return result;
+      }
+      if (attempt.participates) {
+        budget.logFailure(LOG, attempt.failureStage, attempt.failure, "outer_transaction");
+        throw attempt.failure;
+      }
+      boolean absent =
+          !attempt.commitStarted && attempt.closed && (!attempt.began || attempt.rolledBack);
+      if (!absent) {
+        var confirmed = reconcileWrite(write, attempt);
+        if (confirmed != null) return confirmed;
+      }
+      budget.logFailure(LOG, attempt.failureStage, attempt.failure, "not_committed");
+      if (attempt.cleanupFailed || !budget.retry(attempt.failure)) throw attempt.failure;
     }
-    if (attempt.failure != null) {
-      if (attempt.participates
-          || (!write.writing
-              && !attempt.commitStarted
-              && attempt.closed
-              && (!attempt.began || attempt.rolledBack))) throw attempt.failure;
-      return reconcileWrite(write, attempt);
-    }
-    if (result.status() == SaveStatus.COMMITTED) releaseReferences(write.removed);
-    return result;
   }
 
-  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
-      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
-      justification = "Retain and propagate the original failure into Spring's rollback.")
   private SaveResult writeInTransaction(
       SaveWrite write,
       CheckpointSaveTransaction.Attempt attempt,
@@ -716,6 +753,7 @@ public class PersistentCheckpointRepository {
       org.springframework.transaction.TransactionStatus transaction) {
     boolean newTransaction = transaction.isNewTransaction();
     attempt.participates = !newTransaction;
+    attempt.stage = "checkpoint.write";
     try {
       var result = writeRevision(write, expected, incomingBytes, lease, newTransaction);
       if (!newTransaction && !write.removed.isEmpty()) {
@@ -730,13 +768,37 @@ public class PersistentCheckpointRepository {
       return result;
     } catch (RuntimeException failure) {
       attempt.failed(failure);
-      throw failure;
+      // Spring can log a transaction exception if rollback also fails. Retain the original
+      // inside this attempt, and give the transaction manager a body-free error.
+      throw new org.springframework.transaction.TransactionSystemException(
+          "Checkpoint write failed");
     }
   }
 
-  private void protectReferences(PersistentCheckpoint next, long expected) {
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification =
+          "Preserve existing storage protection failures for callers without recovered evidence.")
+  private void protectReferences(
+      PersistentCheckpoint next, long expected, Map<ToolCall, ToolResult> results) {
     // Cross-DB order deliberately favors extra protection if this save fails.
-    if (checkpointReferences != null) checkpointReferences.protect().accept(next);
+    if (checkpointReferences != null) {
+      var budget = new SqliteSaveBudget();
+      budget.beginAttempt();
+      try {
+        checkpointReferences.protect().accept(next, results);
+      } catch (RuntimeException unavailable) {
+        budget.logFailure(LOG, "checkpoint.protection", unavailable, "unknown");
+        if (results.isEmpty()) throw unavailable;
+        throw new CheckpointException(
+            CheckpointException.Code.RECONCILIATION_REQUIRED,
+            "Checkpoint tool evidence could not be protected");
+      }
+    } else if (!results.isEmpty()) {
+      throw new CheckpointException(
+          CheckpointException.Code.RECONCILIATION_REQUIRED,
+          "Checkpoint tool evidence protection is unavailable");
+    }
     if (next.protocolHistory() != null) {
       var history = next.protocolHistory();
       var scope =
@@ -789,7 +851,6 @@ public class PersistentCheckpointRepository {
       throw new CheckpointException(
           CheckpointException.Code.RECONCILIATION_REQUIRED, "Checkpoint lease changed");
     if (own) write.database = databaseFile(db);
-    write.writing = true;
     if (write.before == null)
       db.sql("INSERT INTO checkpoint_heads(project,task,revision) VALUES(?,?,0)")
           .params(project, task)
@@ -870,15 +931,13 @@ public class PersistentCheckpointRepository {
     }
   }
 
-  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
-      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
-      justification = "Preserve the original failure if read-back confirms the write was absent.")
   private SaveResult reconcileWrite(SaveWrite write, CheckpointSaveTransaction.Attempt attempt) {
     SaveResult confirmed = null;
     var removed = new ArrayList<HistoricalRow>();
     boolean absent = false;
     if (attempt.closed && !Thread.currentThread().isInterrupted() && stillExists(write.database)) {
-      try (var connection = source.getConnection()) {
+      try (var connection = attempt.budget.open(source);
+          var lockWait = attempt.budget.limitLocks(connection, true)) {
         connection.setAutoCommit(false);
         var read = JdbcClient.create(new SingleConnectionDataSource(connection, true));
         if (write.database.equals(databaseFile(read))) {
@@ -919,20 +978,21 @@ public class PersistentCheckpointRepository {
           }
         }
       } catch (SQLException | RuntimeException failure) {
+        attempt.budget.logFailure(LOG, "checkpoint.read_back", failure, "unknown");
         attempt.failed(new IllegalStateException("Could not verify checkpoint save", failure));
         confirmed = null;
         absent = false;
       }
     }
     if (!Thread.currentThread().isInterrupted()) {
-      if (absent) throw attempt.failure;
+      if (absent) return null;
       if (confirmed != null) {
-        org.slf4j.LoggerFactory.getLogger(PersistentCheckpointRepository.class)
-            .debug("Checkpoint save confirmed after JDBC failure", attempt.failure);
+        attempt.budget.logFailure(LOG, attempt.failureStage, attempt.failure, "committed");
         releaseReferences(removed);
         return confirmed;
       }
     }
+    attempt.budget.logFailure(LOG, attempt.failureStage, attempt.failure, "unknown");
     var error =
         new CheckpointException(
             CheckpointException.Code.RECONCILIATION_REQUIRED, "Checkpoint save outcome is unknown");

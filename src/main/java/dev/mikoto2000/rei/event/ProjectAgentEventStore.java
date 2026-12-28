@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.jsontype.NamedType;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolCall;
+import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolResult;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
@@ -27,6 +29,12 @@ import java.util.UUID;
  * API.
  */
 public class ProjectAgentEventStore implements AgentEventListener {
+  /** Legacy JSONL cannot establish completeness and integrity for effect recovery. */
+  public Map<ToolCall, ToolResult> toolResults(
+      String project, String session, Set<ToolCall> calls) {
+    return Map.of();
+  }
+
   /**
    * 対象を特定できるよう、イベントを探す。
    *

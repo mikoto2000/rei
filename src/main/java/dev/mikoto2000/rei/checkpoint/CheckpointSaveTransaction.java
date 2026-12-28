@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.checkpoint;
 
+import dev.mikoto2000.rei.persistence.SqliteSaveBudget;
 import java.sql.Connection;
 import java.sql.SQLException;
 import javax.sql.DataSource;
@@ -23,7 +24,12 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
   }
 
   static final class Attempt {
+    final SqliteSaveBudget budget;
+    SqliteSaveBudget.LockWait lockWait;
     RuntimeException failure;
+    String stage = "checkpoint.open";
+    String failureStage;
+    boolean cleanupFailed;
     boolean began;
     boolean commitStarted;
     boolean committed;
@@ -31,9 +37,17 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
     boolean closed;
     boolean participates;
 
+    Attempt(SqliteSaveBudget budget) {
+      this.budget = budget;
+    }
+
     void failed(RuntimeException error) {
-      if (failure == null) failure = error;
-      else if (failure != error) failure.addSuppressed(error);
+      if (failure == null) {
+        failure = error;
+        failureStage = stage;
+      } else if (failure != error) {
+        failure.addSuppressed(error);
+      }
     }
   }
 
@@ -54,7 +68,10 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
     var jdbc = (JdbcTransactionObjectSupport) transaction;
     Connection connection = null;
     try {
-      connection = source.getConnection();
+      var attempt = CURRENT.get();
+      connection = attempt.budget.open(source);
+      attempt.lockWait = attempt.budget.limitLocks(connection, false);
+      attempt.stage = "checkpoint.begin";
       connection.setAutoCommit(false);
       var holder = new SaveConnection(connection);
       holder.setSynchronizedWithTransaction(true);
@@ -72,33 +89,36 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
   }
 
   @Override
-  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
-      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
-      justification = "Record and propagate Spring's original commit failure before rollback.")
   protected void doCommit(DefaultTransactionStatus status) {
     var attempt = CURRENT.get();
+    attempt.stage = "checkpoint.commit";
     attempt.commitStarted = true;
     try {
       super.doCommit(status);
       attempt.committed = true;
     } catch (RuntimeException failure) {
       attempt.failed(failure);
-      throw failure;
+      throw new org.springframework.transaction.TransactionSystemException(
+          "Checkpoint commit failed");
     }
   }
 
   @Override
-  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
-      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
-      justification = "Record and propagate Spring's original rollback failure.")
   protected void doRollback(DefaultTransactionStatus status) {
     var attempt = CURRENT.get();
+    attempt.stage = "checkpoint.rollback";
     try {
       super.doRollback(status);
       attempt.rolledBack = true;
     } catch (RuntimeException failure) {
       attempt.failed(failure);
-      throw failure;
+      attempt.budget.logFailure(
+          org.slf4j.LoggerFactory.getLogger(CheckpointSaveTransaction.class),
+          attempt.stage,
+          failure,
+          "unknown");
+      throw new org.springframework.transaction.TransactionSystemException(
+          "Checkpoint rollback failed");
     }
   }
 
@@ -107,10 +127,12 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
     var holder = ((JdbcTransactionObjectSupport) transaction).getConnectionHolder();
     var attempt = CURRENT.get();
     var connection = holder.getConnection();
+    attempt.stage = "checkpoint.reset";
     try {
       TransactionSynchronizationManager.unbindResource(obtainDataSource());
       if (attempt.committed || attempt.rolledBack) connection.setAutoCommit(true);
     } catch (SQLException | RuntimeException failure) {
+      attempt.cleanupFailed = true;
       attempt.failed(new IllegalStateException("Could not reset checkpoint writer", failure));
     } finally {
       close(connection, attempt);
@@ -119,17 +141,25 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
   }
 
   private static void close(Connection connection, Attempt attempt) {
-    try {
-      connection.close();
-      attempt.closed = true;
+    attempt.stage = "checkpoint.close";
+    try (connection) {
+      if (attempt.lockWait != null) attempt.lockWait.close();
     } catch (SQLException | RuntimeException failure) {
+      attempt.cleanupFailed = true;
       attempt.failed(new IllegalStateException("Could not close checkpoint writer", failure));
+      attempt.budget.logFailure(
+          org.slf4j.LoggerFactory.getLogger(CheckpointSaveTransaction.class),
+          attempt.stage,
+          failure,
+          "unknown");
       try {
         attempt.closed = connection.isClosed();
       } catch (SQLException | RuntimeException check) {
         attempt.failed(
             new IllegalStateException("Could not check checkpoint writer closure", check));
       }
+      return;
     }
+    attempt.closed = true;
   }
 }

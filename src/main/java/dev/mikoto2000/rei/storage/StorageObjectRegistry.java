@@ -353,7 +353,25 @@ public final class StorageObjectRegistry {
 
   /** データ保存の共通処理に関する保護再開用の記録を処理する。 */
   public void protectCheckpoint(dev.mikoto2000.rei.checkpoint.PersistentCheckpoint state) {
+    protectCheckpoint(state, java.util.Map.of());
+  }
+
+  /** Verify recovered tool results while reserving the writer used to pin the new revision. */
+  public void protectCheckpoint(
+      dev.mikoto2000.rei.checkpoint.PersistentCheckpoint state,
+      java.util.Map<
+              dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolCall,
+              dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolResult>
+          results) {
     database.transaction(db -> {
+      if (!results.isEmpty()) {
+        try (var reserve = db.createStatement()) {
+          reserve.executeUpdate("UPDATE agent_events SET sequence=sequence WHERE 0");
+        }
+        if (!dev.mikoto2000.rei.event.SqliteProjectAgentEventStore.matchesToolResults(
+            db, state.projectId(), state.sessionId(), results))
+          throw new IllegalStateException("Checkpoint tool evidence changed");
+      }
       protectCheckpoint(db, root, state);
       return null;
     });
@@ -652,16 +670,11 @@ public final class StorageObjectRegistry {
           query.setString(1, object.scope());
           query.setString(2, object.id().substring(("event:" + object.scope() + ":").length()));
           try (var rows = query.executeQuery()) {
-            if (!rows.next()
-                || rows.getLong(1) != object.size()
-                || object.size()
-                    > dev.mikoto2000.rei.event.SqliteProjectAgentEventStore.MAX_RECORD_BYTES)
-              return false;
-            return HexFormat.of()
-                .formatHex(
-                    MessageDigest.getInstance("SHA-256")
-                        .digest(rows.getString(2).getBytes(StandardCharsets.UTF_8)))
-                .equals(object.sha256());
+            return rows.next()
+                && rows.getLong(1)
+                    <= dev.mikoto2000.rei.event.SqliteProjectAgentEventStore.MAX_RECORD_BYTES
+                && dev.mikoto2000.rei.event.SqliteProjectAgentEventStore.matchesEventBody(
+                    rows.getString(2), rows.getLong(1), object.size(), object.sha256());
           }
         }
       });

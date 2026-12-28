@@ -31,9 +31,7 @@ public class ResumeCommand implements Callable<Integer> {
   private final java.util.function.Function<String, java.util.List<PersistentCheckpoint>>
       listCheckpoints;
 
-  private final java.util.function.BiFunction<String, String, PersistentCheckpoint> findCheckpoint;
-  private final java.util.function.BiFunction<String, String, CheckpointReconciler.Result>
-      inspectCheckpoint;
+  private final java.util.function.BiFunction<String, String, String> inspectCheckpoint;
   private final java.util.function.BiFunction<String, String, PersistentCheckpoint>
       abandonCheckpoint;
 
@@ -152,8 +150,7 @@ public class ResumeCommand implements Callable<Integer> {
       ProjectService projects,
       dev.mikoto2000.rei.core.service.CommandCancellationService cancellation) {
     this.listCheckpoints = project -> service.list(project);
-    this.findCheckpoint = (project, task) -> service.get(project, task);
-    this.inspectCheckpoint = (project, task) -> service.inspect(project, task);
+    this.inspectCheckpoint = (project, task) -> service.inspectionReport(project, task);
     this.abandonCheckpoint = (project, task) -> service.abandon(project, task);
     this.resumeFromShell =
         (project, task, before, observe) ->
@@ -349,10 +346,7 @@ public class ResumeCommand implements Callable<Integer> {
 
     /** 作業の中断と再開の要求を実行し、呼び出し元へ結果を返す。 */
     public Integer call() {
-      return parent.print(() ->
-          parent.findCheckpoint.apply(parent.project(), task)
-              + "\n"
-              + parent.inspectCheckpoint.apply(parent.project(), task));
+      return parent.print(() -> parent.inspectCheckpoint.apply(parent.project(), task));
     }
   }
 

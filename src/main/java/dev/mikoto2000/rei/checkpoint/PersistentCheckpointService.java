@@ -26,6 +26,8 @@ import dev.mikoto2000.rei.event.ToolCompletedPayload;
 import dev.mikoto2000.rei.event.ToolFailedPayload;
 import dev.mikoto2000.rei.event.ToolStartedPayload;
 import dev.mikoto2000.rei.event.UserInterventionPayload;
+import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolCall;
+import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolResult;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -76,6 +78,9 @@ public class PersistentCheckpointService implements AutoCloseable {
   /** 再開時の記録と現在の状態を照合する窓口。 */
   private final BiFunction<PersistentCheckpoint, Boolean, CheckpointReconciler.Result>
       checkCheckpoint;
+
+  private final BiFunction<PersistentCheckpoint, Set<ToolCall>, Map<ToolCall, ToolResult>>
+      findToolResults;
 
   /** 設定。 */
   private final BooleanSupplier checkpointsEnabled;
@@ -293,6 +298,7 @@ public class PersistentCheckpointService implements AutoCloseable {
       ObjectProvider<CheckpointStore> legacy) {
     this.repository = repository == null ? null : repository.lifecycleAccess();
     this.checkCheckpoint = (checkpoint, leased) -> reconciler.check(checkpoint, leased);
+    this.findToolResults = (checkpoint, calls) -> reconciler.toolResults(checkpoint, calls);
     this.checkpointsEnabled = () -> settings.isEnabled();
     this.contextCharacters = () -> settings.getContextCharacters();
     this.bus = bus;
@@ -561,8 +567,14 @@ public class PersistentCheckpointService implements AutoCloseable {
 
   /** 処理を継続できる状態に戻すため、表示内容を復旧する。 */
   private PersistentCheckpoint recoverView(PersistentCheckpoint state) {
+    return recoverView(
+        state,
+        "RUNNING".equals(state.status()) && repository.leased(state.projectId(), state.taskId()));
+  }
+
+  private PersistentCheckpoint recoverView(PersistentCheckpoint state, boolean leased) {
     boolean running = "RUNNING".equals(state.status());
-    if (running && repository.leased(state.projectId(), state.taskId())) return state;
+    if (running && leased) return state;
     var operations = CheckpointOperationRecovery.interrupted(state.operations());
     if (!running && operations.equals(state.operations())) return state;
     var fields = repository.fields(state);
@@ -576,9 +588,44 @@ public class PersistentCheckpointService implements AutoCloseable {
 
   /** 対象の状態や内容を調べ、呼び出し元が確認できる情報として返す。 */
   public CheckpointReconciler.Result inspect(String project, String task) {
-    var state = get(project, task);
-    var result = checkCheckpoint.apply(state, repository.leased(project, task));
-    var diagnostics = repository.diagnostics(project, task);
+    return inspectCheckpoint(project, task).result();
+  }
+
+  /** A displayed checkpoint and its decision are derived from the same persisted revision. */
+  private record Inspection(PersistentCheckpoint checkpoint, CheckpointReconciler.Result result) {}
+
+  /** Render the shared inspection for Shell and HTTP. */
+  public String inspectionReport(String project, String task) {
+    var inspection = inspectCheckpoint(project, task);
+    return inspection.checkpoint() + "\n" + inspection.result();
+  }
+
+  private record Evaluation(Inspection inspection, Map<ToolCall, ToolResult> recovered) {}
+
+  private Inspection inspectCheckpoint(String project, String task) {
+    var evaluation =
+        evaluate(repository.readSnapshot(project, task), repository.leased(project, task));
+    var inspection = evaluation.inspection();
+    publish(
+        inspection.checkpoint(),
+        AgentEventType.CHECKPOINT_RECONCILED,
+        inspection.result().decision());
+    return inspection;
+  }
+
+  private Evaluation evaluate(
+      PersistentCheckpointRepository.ReadSnapshot snapshot, boolean leased) {
+    var raw = snapshot.state();
+    var diagnostics = snapshot.diagnostics();
+    var recovered = new LinkedHashMap<ToolCall, ToolResult>();
+    var candidate =
+        leased
+                || !diagnostics.isEmpty()
+                || Set.of("ABANDONED", "WAITING_APPROVAL").contains(raw.status())
+            ? raw
+            : reconcileTools(raw, recovered);
+    var state = recoverView(candidate, leased);
+    var result = checkCheckpoint.apply(state, leased);
     if (!diagnostics.isEmpty()) {
       var blockers = new ArrayList<>(result.blockers());
       blockers.addAll(diagnostics);
@@ -593,8 +640,98 @@ public class PersistentCheckpointService implements AutoCloseable {
               "Repair damaged/newer schema revision before resume; latest valid snapshot is"
                   + " reference only");
     }
-    publish(state, AgentEventType.CHECKPOINT_RECONCILED, result.decision());
-    return result;
+    return new Evaluation(new Inspection(state, result), Map.copyOf(recovered));
+  }
+
+  private PersistentCheckpoint reconcileTools(
+      PersistentCheckpoint state, Map<ToolCall, ToolResult> recovered) {
+    if (state.sessionId() == null || state.sessionId().isBlank()) return state;
+    var candidates = new LinkedHashMap<Operation, ToolCall>();
+    var quiescent = new HashMap<String, Boolean>();
+    var keys = new HashSet<String>();
+    var repeated = new HashSet<String>();
+    for (var op : state.operations())
+      if (!keys.add(op.operationKey())) repeated.add(op.operationKey());
+    for (var op : state.operations())
+      if ((op.status() == OperationStatus.STARTED || op.status() == OperationStatus.UNKNOWN)
+          && op.runId() != null
+          && !op.runId().isBlank()
+          && op.eventId() != null
+          && !op.eventId().isBlank()
+          && !repeated.contains(op.operationKey())
+          && quiescent.computeIfAbsent(op.runId(), run -> sourceRunClosed(state, run))) {
+        candidates.put(op, new ToolCall(op.runId(), op.toolCallId(), op.toolName(), op.eventId()));
+      }
+    if (candidates.isEmpty()) return state;
+    var results = findToolResults.apply(state, Set.copyOf(candidates.values()));
+    if (results == null || results.isEmpty()) return state;
+    var operations = new ArrayList<Operation>();
+    var evidence = new ArrayList<>(state.evidence());
+    for (var op : state.operations()) {
+      var key = candidates.get(op);
+      var result = key == null ? null : results.get(key);
+      if (result == null || recovered.size() >= 200) {
+        operations.add(op);
+        continue;
+      }
+      var outcome = CheckpointToolOutcome.from(result.terminal());
+      if (contradicts(state.evidence(), outcome.evidence())) {
+        operations.add(op);
+        continue;
+      }
+      operations.add(outcome.operation());
+      // Keep every adopted outcome inside the bounded tail, including matching older evidence.
+      evidence.removeIf(outcome.evidence()::equals);
+      evidence.add(outcome.evidence());
+      recovered.put(key, result);
+    }
+    if (recovered.isEmpty()) return state;
+    var fields = repository.fields(state);
+    fields.put("operations", List.copyOf(operations));
+    fields.put("evidence", retainedEvidence(evidence));
+    return repository.fields(fields);
+  }
+
+  private static boolean contradicts(List<Evidence> saved, Evidence terminal) {
+    return saved.stream()
+        .anyMatch(item ->
+            !terminal.equals(item)
+                && (terminal.eventId().equals(item.eventId())
+                    || (Set.of("TOOL_CONFIRMED", "TOOL_FAILED").contains(item.origin())
+                        && Objects.equals(terminal.runId(), item.runId())
+                        && Objects.equals(terminal.toolCallId(), item.toolCallId()))));
+  }
+
+  private boolean sourceRunClosed(PersistentCheckpoint state, String run) {
+    if (active.containsKey(run) || executing.contains(run)) return false;
+    var inputs = router.getIfAvailable();
+    if (inputs != null && inputs.containsRun(state.projectId(), run)) return false;
+    try {
+      var source = registeredRun(runs.getIfAvailable(), run);
+      // Older registry entries are pruned. The checkpoint lease and the installation's storage
+      // owner still exclude any writer to the source task for a pruned/interrupted Run.
+      return source == null
+          || (source.status().isTerminal()
+              && state.projectId().equals(source.context().projectId())
+              && state.sessionId().equals(source.context().conversationId())
+              && state.projectRoot().equals(source.context().projectRoot().toString()));
+    } catch (RuntimeException unavailable) {
+      CheckpointReconciler.active();
+      return false;
+    }
+  }
+
+  private PersistentCheckpoint saveResumed(
+      PersistentCheckpoint next, Evaluation evaluation, long revision, String event, String lease) {
+    if (!evaluation.recovered().isEmpty()
+        && (!repository.holds(next.projectId(), next.taskId(), revision, lease)
+            || evaluation.recovered().keySet().stream()
+                .map(ToolCall::runId)
+                .distinct()
+                .anyMatch(run -> !sourceRunClosed(next, run)))) throw unresolvedResume();
+    return requireOwned(
+        requireCommitted(repository.save(next, revision, event, lease, evaluation.recovered())),
+        lease);
   }
 
   /** 作業の中断と再開で用いるabandonを返す。 */
@@ -852,17 +989,19 @@ public class PersistentCheckpointService implements AutoCloseable {
     Throwable primary = null;
     try {
       // Re-read after acquiring the cross-process lease; never resume a stale pre-lock revision.
-      var raw = repository.get(project, task);
-      var state = recoverView(raw);
-      if ("WAITING_APPROVAL".equals(state.status()))
+      var snapshot = repository.readSnapshot(project, task);
+      var raw = snapshot.state();
+      if ("WAITING_APPROVAL".equals(raw.status()))
         throw new IllegalStateException(
             "承認待ちは /approval list で内容を確認し、/approval approve <approvalId> --continue で続行してください。");
-      if (state.revision() != requestedRevision)
+      if (raw.revision() != requestedRevision)
         throw new dev.mikoto2000.rei.application.state.OperationConflictException();
       if (pendingResume(raw) || repository.recordedEvent(project, task, "resume:" + run))
         throw unresolvedResume();
       var registry = runs.getIfAvailable();
-      var result = checkCheckpoint.apply(state, false);
+      var evaluation = evaluate(snapshot, false);
+      var state = evaluation.inspection().checkpoint();
+      var result = evaluation.inspection().result();
       if (expectedPrevious != null) {
         if (registry == null)
           throw new IllegalStateException("Dot continuation requires persistent Run tracking");
@@ -879,10 +1018,6 @@ public class PersistentCheckpointService implements AutoCloseable {
               || state.mode() != AgentRunContext.Mode.EXCLUSIVE
               || !result.automaticResumeSafe()))
         throw new IllegalStateException("Dot continuation owner or reconciliation changed");
-      if (!repository.diagnostics(project, task).isEmpty())
-        throw new CheckpointException(
-            CheckpointException.Code.RECONCILIATION_REQUIRED,
-            "Damaged or incompatible latest checkpoint; inspect before resume");
       if ("BLOCKED".equals(result.decision()))
         throw new CheckpointException(
             CheckpointException.Code.RECONCILIATION_REQUIRED, String.join("; ", result.blockers()));
@@ -939,11 +1074,7 @@ public class PersistentCheckpointService implements AutoCloseable {
       if (inputs.admissionStatus(context, OperationConflictException::new).isPresent())
         throw unresolvedResume();
       synchronized (this) {
-        next =
-            requireOwned(
-                requireCommitted(
-                    repository.save(candidate, state.revision(), "resume:" + run, run)),
-                run);
+        next = saveResumed(candidate, evaluation, state.revision(), "resume:" + run, run);
         active.put(run, next);
       }
       var runner = lifecycle.getIfAvailable();
@@ -1096,16 +1227,18 @@ public class PersistentCheckpointService implements AutoCloseable {
       throw new IllegalStateException("Checkpoint task busy");
     boolean prepared = false;
     try {
-      var state = get(owner.projectId(), task);
-      if (state.revision() != expectedRevision
-          || !state.runId().equals(previousRun)
-          || !state.sessionId().equals(owner.conversationId())
-          || !state.projectRoot().equals(owner.projectRoot().toString())
-          || state.mode() != owner.mode())
+      var snapshot = repository.readSnapshot(owner.projectId(), task);
+      var raw = snapshot.state();
+      if (raw.revision() != expectedRevision
+          || !raw.runId().equals(previousRun)
+          || !raw.sessionId().equals(owner.conversationId())
+          || !raw.projectRoot().equals(owner.projectRoot().toString())
+          || raw.mode() != owner.mode())
         throw new IllegalStateException("Owning checkpoint revision changed");
-      var result = checkCheckpoint.apply(state, false);
-      if (!repository.diagnostics(owner.projectId(), task).isEmpty()
-          || !result.automaticResumeSafe())
+      var evaluation = evaluate(snapshot, false);
+      var state = evaluation.inspection().checkpoint();
+      var result = evaluation.inspection().result();
+      if (!result.automaticResumeSafe())
         throw new IllegalStateException(
             "Checkpoint requires reconciliation or individual effect confirmation");
       var next = state.resume(owner.runId());
@@ -1113,13 +1246,11 @@ public class PersistentCheckpointService implements AutoCloseable {
       fields.put("reconciliation", result);
       synchronized (this) {
         next =
-            requireOwned(
-                requireCommitted(
-                    repository.save(
-                        repository.fields(fields),
-                        state.revision(),
-                        "goal-resume:" + owner.runId(),
-                        owner.runId())),
+            saveResumed(
+                repository.fields(fields),
+                evaluation,
+                state.revision(),
+                "goal-resume:" + owner.runId(),
                 owner.runId());
         active.put(owner.runId(), next);
       }
@@ -1192,6 +1323,10 @@ public class PersistentCheckpointService implements AutoCloseable {
   }
 
   /** 通知に応じて状態や表示を更新するため、イベントを受け付ける。 */
+  private static List<Evidence> retainedEvidence(List<Evidence> evidence) {
+    return List.copyOf(evidence.subList(Math.max(0, evidence.size() - 200), evidence.size()));
+  }
+
   private void onEvent(AgentEvent event) {
     if (event.runId() == null || !active.containsKey(event.runId())) return;
     if (event.type() == AgentEventType.AGENT_RUN_CANCELLED && !executing.contains(event.runId())) {
@@ -1243,42 +1378,14 @@ public class PersistentCheckpointService implements AutoCloseable {
                         : OperationStatus.STARTED,
                     event.id(),
                     event.runId()));
-          } else if (event.payload() instanceof ToolCompletedPayload p) {
+          } else if (event.payload() instanceof ToolCompletedPayload
+              || event.payload() instanceof ToolFailedPayload) {
+            var outcome = CheckpointToolOutcome.from(event.terminalToolOutcome());
             operations.removeIf(o ->
-                o.toolCallId().equals(p.toolCallId()) && Objects.equals(o.runId(), event.runId()));
-            operations.add(
-                new Operation(
-                    p.toolCallId(),
-                    p.toolName(),
-                    OperationStatus.SUCCEEDED,
-                    event.id(),
-                    event.runId()));
-            evidence.add(
-                new Evidence(
-                    "TOOL_CONFIRMED",
-                    bounded(p.resultSummary(), 1000),
-                    event.id(),
-                    event.runId(),
-                    p.toolCallId()));
-          } else if (event.payload() instanceof ToolFailedPayload p) {
-            operations.removeIf(o ->
-                o.toolCallId().equals(p.toolCallId()) && Objects.equals(o.runId(), event.runId()));
-            // Failure may have happened after partial side effects; retain it as an explicit failed
-            // result requiring inspection.
-            operations.add(
-                new Operation(
-                    p.toolCallId(),
-                    p.toolName(),
-                    OperationStatus.FAILED,
-                    event.id(),
-                    event.runId()));
-            evidence.add(
-                new Evidence(
-                    "TOOL_FAILED",
-                    bounded(p.error().message(), 1000),
-                    event.id(),
-                    event.runId(),
-                    p.toolCallId()));
+                o.toolCallId().equals(outcome.operation().toolCallId())
+                    && Objects.equals(o.runId(), event.runId()));
+            operations.add(outcome.operation());
+            outcome.addEvidence(evidence);
           } else if (event.payload() instanceof UserInterventionPayload p) {
             currentGuidance.merge(event.runId(), p.text(), (old, text) -> old + "\n" + text);
             var instructions = new ArrayList<>(state.instructions());
@@ -1296,9 +1403,7 @@ public class PersistentCheckpointService implements AutoCloseable {
             fields.put("processes", processes);
           }
           // 扱える量を超える要求を検出し、上限に応じた扱いを選ぶ。
-          if (evidence.size() > 200)
-            evidence = new ArrayList<>(evidence.subList(evidence.size() - 200, evidence.size()));
-          fields.put("evidence", evidence);
+          fields.put("evidence", retainedEvidence(evidence));
           fields.put("operations", CheckpointOperationRetention.retain(operations, evidence));
           var owner = AgentRunScope.current();
           if (event.type() != AgentEventType.TOOL_PLANNED

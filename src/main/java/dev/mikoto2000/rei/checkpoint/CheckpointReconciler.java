@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -48,6 +49,21 @@ public class CheckpointReconciler {
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   void setEventStore(dev.mikoto2000.rei.event.ProjectAgentEventStore store) {
     eventStore = store;
+  }
+
+  Map<
+          dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolCall,
+          dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolResult>
+      toolResults(
+          PersistentCheckpoint state,
+          Set<dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolCall> calls) {
+    if (eventStore == null || calls.isEmpty()) return Map.of();
+    try {
+      return eventStore.toolResults(state.projectId(), state.sessionId(), calls);
+    } catch (RuntimeException unavailable) {
+      active();
+      return Map.of();
+    }
   }
 
   /** 元の結果一覧。 */
@@ -216,11 +232,19 @@ public class CheckpointReconciler {
     if (eventStore != null) {
       var ids = new HashSet<String>();
       saved.evidence().stream().map(Evidence::eventId).filter(Objects::nonNull).forEach(ids::add);
-      eventStore
-          .referenceStatus(saved.projectId(), ids)
-          .forEach((id, status) -> {
-            if (!status.equals("available")) recheck.add("Result reference " + id + ": " + status);
-          });
+      if (!ids.isEmpty()) {
+        try {
+          eventStore
+              .referenceStatus(saved.projectId(), ids)
+              .forEach((id, status) -> {
+                if (!status.equals("available"))
+                  recheck.add("Result reference " + id + ": " + status);
+              });
+        } catch (RuntimeException unavailable) {
+          active();
+          blockers.add("Checkpoint result references are unavailable");
+        }
+      }
     }
     if (!unknown.isEmpty())
       recheck.add(
