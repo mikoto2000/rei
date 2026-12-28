@@ -12,6 +12,7 @@ import dev.mikoto2000.rei.event.DependencyStatusPayload;
 import dev.mikoto2000.rei.event.ExecutionProgressPayload;
 import dev.mikoto2000.rei.event.GoalLifecyclePayload;
 import dev.mikoto2000.rei.event.ToolFailedPayload;
+import dev.mikoto2000.rei.life.LifePolicy;
 import dev.mikoto2000.rei.temporal.MonotonicTimeSource;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -26,9 +27,12 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiPredicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -85,10 +89,10 @@ public class AttentionService
         item.id(), item.reference(), item.status(), item.createdAt());
   }
 
-  private volatile dev.mikoto2000.rei.life.LifePolicy life;
+  private volatile LifePolicy life;
 
   @Autowired(required = false)
-  void setLifeContext(dev.mikoto2000.rei.life.LifePolicy value) {
+  void setLifeContext(LifePolicy value) {
     life = value;
   }
 
@@ -137,6 +141,10 @@ public class AttentionService
   /** 時刻。 */
   private final MonotonicTimeSource time;
 
+  private final BiPredicate<String, String> projectEventExists;
+  private final AtomicBoolean releasing = new AtomicBoolean();
+  private volatile boolean releaseStopped;
+
   /** 待機中。 */
   private final Map<Run, Long> waiting = new LinkedHashMap<>();
 
@@ -176,29 +184,46 @@ public class AttentionService
   }
 
   /** 指定された値や利用先を使って、AttentionServiceを初期化する。 */
-  @Autowired
   public AttentionService(
       AttentionRepository inbox,
       AgentEventBus bus,
       AgentEventPublisher publisher,
       Clock clock,
       MonotonicTimeSource time) {
+    this(inbox, bus, publisher, clock, time, null);
+  }
+
+  @Autowired
+  public AttentionService(
+      AttentionRepository inbox,
+      AgentEventBus bus,
+      AgentEventPublisher publisher,
+      Clock clock,
+      MonotonicTimeSource time,
+      @Qualifier("projectEventExists") @org.jspecify.annotations.Nullable
+          BiPredicate<String, String> projectEventExists) {
     this.inbox = inbox;
     this.bus = bus;
     this.publisher = publisher;
     this.clock = clock;
     this.time = time;
+    this.projectEventExists =
+        projectEventExists == null ? (project, id) -> false : projectEventExists;
   }
 
   /** 要求された処理を開始する。 */
   @PostConstruct
   public synchronized void start() {
-    if (subscription == null) subscription = bus.subscribe(this::observe);
+    if (subscription == null) {
+      releaseStopped = false;
+      subscription = bus.subscribe(this::observe);
+    }
   }
 
   /** 注意の管理で利用した資源や登録を解放し、利用を終了する。 */
   @PreDestroy
   public synchronized void close() {
+    releaseStopped = true;
     if (subscription != null) {
       subscription.unsubscribe();
       subscription = null;
@@ -209,6 +234,11 @@ public class AttentionService
 
   /** 状況を判断する根拠を得るため、注意サービスを観測する。 */
   private synchronized void observe(AgentEvent event) {
+    if (subscription == null) return;
+    if (event.type() == AgentEventType.APPLICATION_SHUTDOWN_STARTED) {
+      releaseStopped = true;
+      return;
+    }
     if (event.projectId() == null || event.sessionId() == null) return;
     if (event.type() == AgentEventType.DEPENDENCY_UPDATED
         || event.type() == AgentEventType.DEPENDENCY_COMPLETED
@@ -395,33 +425,52 @@ public class AttentionService
 
   @org.springframework.scheduling.annotation.Scheduled(
       fixedDelayString = "${rei.attention.life-release-interval-ms:60000}")
-  public synchronized void releaseHeld() {
-    if (life == null || !life.notificationAllowed("NORMAL", "")) return;
-    for (var project : inbox.heldProjects()) {
-      var digest = inbox.releaseHeld(project);
-      if (digest.isPresent()) {
+  public void releaseHeld() {
+    var policy = life;
+    if (releaseStopped || policy == null || !releasing.compareAndSet(false, true)) return;
+    try {
+      if (releaseStopped || !policy.notificationAllowed("NORMAL", "")) return;
+      for (var project : inbox.heldProjects()) {
+        if (releaseStopped) return;
+        var digest = inbox.releaseHeld(project);
+        if (digest.isEmpty()) continue;
         var saved = digest.get();
-        if (!life.notificationAllowed("NORMAL", saved.id())) {
-          inbox.hold(project, saved.id());
-          return;
-        }
-        publisher.publish(
-            new AgentEvent(
-                saved.id(),
-                0,
-                clock.instant(),
-                AgentEventType.ATTENTION_REQUIRED,
-                1,
-                saved.sessionId(),
-                null,
-                saved.runId(),
-                saved.id(),
-                null,
-                new AttentionRequiredPayload(saved.id(), saved.kind(), saved.message()),
-                project));
+        // A previous publish may have committed the event before the release was acknowledged.
+        if (projectEventExists.test(project, saved.id()) || publishDigest(saved, policy))
+          inbox.markDigestPublished(saved.id());
         return;
       }
+    } finally {
+      releasing.set(false);
     }
+  }
+
+  private boolean publishDigest(AttentionRepository.Item saved, LifePolicy policy) {
+    // Serialize admission with the shutdown event while holding no Attention monitor or inbox
+    // transaction.
+    return bus.withReplaySnapshot(() -> {
+      if (releaseStopped) return false;
+      if (!policy.notificationAllowed("NORMAL", saved.id())) {
+        inbox.hold(saved.projectId(), saved.id());
+        return false;
+      }
+      if (releaseStopped) return false;
+      publisher.publishBoundary(
+          new AgentEvent(
+              saved.id(),
+              0,
+              clock.instant(),
+              AgentEventType.ATTENTION_REQUIRED,
+              1,
+              saved.sessionId(),
+              null,
+              saved.runId(),
+              saved.id(),
+              null,
+              new AttentionRequiredPayload(saved.id(), saved.kind(), saved.message()),
+              saved.projectId()));
+      return true;
+    });
   }
 
   /** 状態の変化を利用先へ伝えるため、注意サービスを通知する。 */
