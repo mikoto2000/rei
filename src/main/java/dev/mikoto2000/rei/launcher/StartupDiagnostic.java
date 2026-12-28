@@ -17,7 +17,8 @@ import java.util.EnumSet;
 import java.util.List;
 
 /** Safe startup diagnostics shared by the application and the lightweight launcher. */
-public record StartupDiagnostic(Stage stage, Reason reason, String endpoint) {
+public record StartupDiagnostic(Stage stage, Reason reason, String endpoint)
+    implements java.io.Serializable {
   public static final String ATTEMPT_PROPERTY = "rei.startup.attempt";
 
   public enum Stage {
@@ -155,7 +156,7 @@ public record StartupDiagnostic(Stage stage, Reason reason, String endpoint) {
     if (root != null) {
       try {
         Path directory = Files.createDirectories(root.resolve("logs"));
-        return new Report(this, writeLog(directory, content).getFileName().toString());
+        return new Report(this, directory.relativize(writeLog(directory, content)).toString());
       } catch (IOException | RuntimeException unavailable) {
         // A startup failure can also make the normal logs directory unavailable.
       }
