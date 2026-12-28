@@ -181,6 +181,9 @@ class ToolDiscoveryShellResumeTest {
         malformed.put("timeout", REQUEST);
         fixture.resume("malformed mismatch", withDiagnostics(multiple, malformed), UNAVAILABLE);
         fixture.resume("malformed match", withDiagnostics(baseline, malformed), null);
+        var malformedMode = (ObjectNode) multiple.endpointDiagnostics().deepCopy();
+        malformedMode.put("mode", REQUEST);
+        fixture.resume("unknown mode", withDiagnostics(multiple, malformedMode), UNAVAILABLE);
         var future = (ObjectNode) multiple.endpointDiagnostics().deepCopy();
         future.put("version", 100);
         fixture.resume("future diagnostics", withDiagnostics(multiple, future), UNAVAILABLE);

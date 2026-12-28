@@ -2,7 +2,6 @@ package dev.mikoto2000.rei.llm.discovery;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import dev.mikoto2000.rei.core.chat.AgentRunContext.Mode;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -15,13 +14,12 @@ import org.springframework.ai.openai.OpenAiChatOptions;
 
 /** Inputs to the existing discovery compatibility check. */
 record ToolDiscoveryEndpoint(
-    String model, Mode mode, boolean openAi, String baseUrl, Duration timeout) {
+    String model, Enum<?> mode, boolean openAi, String baseUrl, Duration timeout) {
   private static final int DIAGNOSTICS_VERSION = 1;
   private static final Pattern SALT = Pattern.compile("[0-9a-f]{32}");
   private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
 
-  static ToolDiscoveryEndpoint from(ChatOptions options, Mode mode) {
-    Objects.requireNonNull(options, "Explicit model options required");
+  static ToolDiscoveryEndpoint from(ChatOptions options, Enum<?> mode) {
     String model = Objects.toString(options.getModel(), "");
     if (options instanceof OpenAiChatOptions chat) {
       return new ToolDiscoveryEndpoint(
@@ -74,10 +72,10 @@ record ToolDiscoveryEndpoint(
       return List.of();
     }
 
-    Mode savedMode;
+    Enum<?> savedMode;
     Duration savedTimeout;
     try {
-      savedMode = Mode.valueOf(savedModeName);
+      savedMode = Enum.valueOf(mode.getDeclaringClass(), savedModeName);
       savedTimeout =
           savedTimeoutNode.isNull() ? null : Duration.parse(savedTimeoutNode.textValue());
     } catch (IllegalArgumentException | DateTimeParseException invalid) {

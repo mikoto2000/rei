@@ -289,8 +289,9 @@ public final class ToolDiscovery {
 
     public synchronized Prompt project(Prompt prompt) {
       execution.checkActive();
+      var options = Objects.requireNonNull(prompt.getOptions(), "Explicit model options required");
       if (!endpointFingerprint.equals(
-          ToolDiscoveryEndpoint.from(prompt.getOptions(), owner.mode()).fingerprint()))
+          ToolDiscoveryEndpoint.from(options, owner.mode()).fingerprint()))
         throw new IllegalStateException("Endpoint configuration changed during the Run");
       Set<String> allowed =
           Objects.requireNonNull(
