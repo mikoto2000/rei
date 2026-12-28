@@ -1,6 +1,5 @@
 package dev.mikoto2000.rei.storage;
 
-import dev.mikoto2000.rei.launcher.StartupDiagnostic;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -167,11 +166,7 @@ public class StorageMigrationConfiguration {
         Throwable cause =
             error instanceof StorageInUseException
                 ? error
-                : new StartupDiagnostic.Failure(
-                    new StartupDiagnostic(
-                        StartupDiagnostic.Stage.APPLICATION,
-                        StartupDiagnostic.Reason.STORAGE_INITIALIZATION),
-                    error);
+                : new StorageInitializationException(error);
         throw new BeanInitializationException(
             "Storage migration gate stopped normal startup", cause);
       }

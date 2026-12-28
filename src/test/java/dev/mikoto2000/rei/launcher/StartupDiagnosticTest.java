@@ -3,8 +3,10 @@ package dev.mikoto2000.rei.launcher;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.UUID;
@@ -32,8 +34,8 @@ class StartupDiagnosticTest {
       assertThat(second.read()).isEqualTo(secondReport);
       assertThat(first.read()).isEqualTo(firstReport);
 
-      assertOwnerOnly(first.directory(), true);
-      assertOwnerOnly(first.directory().resolve("failure"), false);
+      assertPrivateAccess(first.directory(), true);
+      assertPrivateAccess(first.directory().resolve("failure"), false);
     }
     try (var next = StartupDiagnostic.Attempt.create(directory)) {
       assertThat(next.read()).isNull();
@@ -74,7 +76,7 @@ class StartupDiagnosticTest {
             "IllegalArgumentException",
             "StartupDiagnosticTest");
     assertThat(text.contains(marker)).isFalse();
-    assertOwnerOnly(log, false);
+    assertPrivateAccess(log, false);
   }
 
   @Test
@@ -89,8 +91,8 @@ class StartupDiagnosticTest {
 
     Path log = report.readableLog(root, temp);
     assertThat(log).isNotNull().startsWith(temp);
-    assertOwnerOnly(log.getParent(), true);
-    assertOwnerOnly(log, false);
+    assertPrivateAccess(log.getParent(), true);
+    assertPrivateAccess(log, false);
     assertThat(Files.readString(log).contains(marker)).isFalse();
     try (var attempt = StartupDiagnostic.Attempt.create(temp)) {
       assertThat(report.publish(attempt.directory())).isTrue();
@@ -100,11 +102,18 @@ class StartupDiagnosticTest {
     assertThat(diagnostic.save(root, null, root.resolve("logs")).readableLog(root, temp)).isNull();
   }
 
-  private static void assertOwnerOnly(Path path, boolean directory) throws Exception {
+  private static void assertPrivateAccess(Path path, boolean directory) throws Exception {
     var acl = Files.getFileAttributeView(path, AclFileAttributeView.class);
     if (acl != null) {
-      var owner = acl.getOwner();
-      assertThat(acl.getAcl()).isNotEmpty().allMatch(entry -> entry.principal().equals(owner));
+      // Elevated Windows processes may create files with the Administrators group as owner.
+      var launchUser =
+          FileSystems.getDefault()
+              .getUserPrincipalLookupService()
+              .lookupPrincipalByName(System.getProperty("user.name"));
+      assertThat(acl.getAcl())
+          .isNotEmpty()
+          .allMatch(
+              entry -> entry.type() == AclEntryType.ALLOW && entry.principal().equals(launchUser));
     } else {
       assertThat(Files.getPosixFilePermissions(path))
           .isEqualTo(PosixFilePermissions.fromString(directory ? "rwx------" : "rw-------"));

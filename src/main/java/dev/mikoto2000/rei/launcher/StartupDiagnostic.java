@@ -113,8 +113,13 @@ public record StartupDiagnostic(Stage stage, Reason reason, String endpoint)
     return "Rei failed while " + stage.description + ". " + issue + reason.guidance;
   }
 
+  /** A failure that can provide a startup diagnosis without exposing its input. */
+  public interface Source {
+    StartupDiagnostic diagnostic();
+  }
+
   /** Carries a structured diagnosis through an initialization boundary. */
-  public static final class Failure extends IOException {
+  public static final class Failure extends IOException implements Source {
     @java.io.Serial private static final long serialVersionUID = 1L;
     private final StartupDiagnostic diagnostic;
 
@@ -123,6 +128,7 @@ public record StartupDiagnostic(Stage stage, Reason reason, String endpoint)
       this.diagnostic = diagnostic;
     }
 
+    @Override
     public StartupDiagnostic diagnostic() {
       return diagnostic;
     }
