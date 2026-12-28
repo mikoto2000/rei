@@ -21,11 +21,15 @@ import dev.mikoto2000.rei.event.AgentEventPublisher;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.AttentionRequiredPayload;
 import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
+import dev.mikoto2000.rei.event.ProfileEventLogStore;
 import dev.mikoto2000.rei.event.ProjectAgentEventSubscriber;
 import dev.mikoto2000.rei.event.SqliteProjectAgentEventStore;
+import dev.mikoto2000.rei.event.StreamingEventPersistence;
 import dev.mikoto2000.rei.event.ToolEventCallbackDecorator;
 import dev.mikoto2000.rei.life.LifePolicy;
+import dev.mikoto2000.rei.storage.ManagedActivityLog;
 import dev.mikoto2000.rei.storage.StorageMigrationCoordinator;
+import dev.mikoto2000.rei.storage.StorageObjectRegistry;
 import dev.mikoto2000.rei.ui.shell.ShellEventSession;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -266,15 +270,23 @@ class AttentionReleaseConcurrencyTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void failedPublishRetriesUsingDurableEventIdentity(boolean committed) {
+  void failureRetriesOnlyUntilLiveDeliveryCompletes(boolean delivered) {
     var db = inbox();
     seedHeld(db);
     var bus = new InMemoryAgentEventBus();
     var live = new CopyOnWriteArrayList<AgentEvent>();
     AgentEventPublisher fail =
-        event -> {
-          if (committed) bus.publishBoundary(event);
-          throw new IllegalStateException("Synthetic failure");
+        new AgentEventPublisher() {
+          @Override
+          public void publish(AgentEvent event) {
+            bus.publish(event);
+          }
+
+          @Override
+          public void publishBoundary(AgentEvent event, Runnable onDelivered) {
+            if (delivered) bus.publishBoundary(event, onDelivered);
+            throw new IllegalStateException("Synthetic failure");
+          }
         };
     var attention = attention(db, bus, fail);
     bus.subscribe(live::add);
@@ -282,7 +294,7 @@ class AttentionReleaseConcurrencyTest {
     try (var archive = new ProjectAgentEventSubscriber(bus, store)) {
       assertThatThrownBy(attention::releaseHeld).hasMessage("Synthetic failure");
       digestId = digest(db).id();
-      assertThat(store.findEvent(project, digestId).isPresent()).isEqualTo(committed);
+      assertThat(store.findEvent(project, digestId).isPresent()).isEqualTo(delivered);
     } finally {
       attention.close();
     }
@@ -301,6 +313,162 @@ class AttentionReleaseConcurrencyTest {
     } finally {
       restarted.close();
     }
+  }
+
+  @Test
+  void recoversLegacyOpenDigestButDoesNotRepeatRecordedDigest() throws Exception {
+    var db = inbox();
+    String issued = UUID.randomUUID().toString();
+    String missing = UUID.randomUUID().toString();
+    insertLegacyDigest(issued, 1);
+    insertLegacyDigest(missing, 2);
+    store.append(digestEvent(issued));
+
+    var bus = new InMemoryAgentEventBus();
+    var live = new CopyOnWriteArrayList<AgentEvent>();
+    var service = attention(db, bus, bus);
+    try (var archive = new ProjectAgentEventSubscriber(bus, store);
+        var shell = new ShellEventSession(bus, live::add)) {
+      service.releaseHeld();
+      service.releaseHeld();
+    } finally {
+      service.close();
+    }
+    assertThat(live).extracting(AgentEvent::id).containsExactly(missing);
+    assertThat(store.readAfter(project, 0, 100))
+        .extracting(AgentEvent::id)
+        .containsExactly(issued, missing);
+    assertThat(inbox().heldProjects()).isEmpty();
+    assertThat(db.get(project, issued).status()).isEqualTo("OPEN");
+    assertThat(db.get(project, missing).status()).isEqualTo("OPEN");
+  }
+
+  @Test
+  void doesNotQueueLegacyDigestAcknowledgedDuringLookup() throws Exception {
+    var db = inbox();
+    String id = UUID.randomUUID().toString();
+    insertLegacyDigest(id, 1);
+
+    var bus = new InMemoryAgentEventBus();
+    var live = new CopyOnWriteArrayList<AgentEvent>();
+    var service =
+        new AttentionService(
+            db,
+            bus,
+            bus,
+            clock,
+            System::nanoTime,
+            (projectId, digestId) -> {
+              db.acknowledge(projectId, digestId);
+              return java.util.Optional.empty();
+            });
+    service.setLifeContext(policy);
+    try (var shell = new ShellEventSession(bus, live::add)) {
+      service.releaseHeld();
+    } finally {
+      service.close();
+    }
+    assertThat(db.get(project, id).status()).isEqualTo("ACKNOWLEDGED");
+    assertThat(live).isEmpty();
+    try (var connection = source("attention.db").getConnection();
+        var statement = connection.createStatement();
+        var result = statement.executeQuery("SELECT id FROM attention_digest_pending")) {
+      assertThat(result.next()).isFalse();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void retriesAfterDurableBoundaryFailureWithNoDuplicateArchive(boolean restart) throws Exception {
+    var db = inbox();
+    seedHeld(db);
+    var bus = new InMemoryAgentEventBus();
+    var live = new CopyOnWriteArrayList<AgentEvent>();
+    var activity = new ManagedActivityLog(new StorageObjectRegistry(root));
+    var profile = new ProfileEventLogStore();
+    profile.setManagedActivityLog(activity);
+    AgentEvent saved;
+    AgentEvent intervening =
+        events.toolStarted("intervening", "grepMultiQuery", "{}").withOwnership(owner);
+    var service = attention(db, bus, bus);
+    try (var streaming = new StreamingEventPersistence(bus, store, profile);
+        var archive = new ProjectAgentEventSubscriber(bus, store);
+        var shell = new ShellEventSession(bus, live::add)) {
+      archive.setStreamingPersistence(streaming);
+      var fault =
+          bus.subscribeBoundary(event -> {
+            if (isDigest(event)) throw new IllegalStateException("Late boundary failure");
+          });
+      try {
+        assertThatThrownBy(service::releaseHeld).hasMessage("Late boundary failure");
+        saved = store.findEvent(project, digest(db).id()).orElseThrow();
+        assertThat(live).isEmpty();
+        assertThat(inbox().heldProjects()).containsExactly(project);
+        assertThat(activity.read(project)).hasSize(1);
+      } finally {
+        fault.unsubscribe();
+      }
+      bus.publishBoundary(intervening);
+      if (!restart) {
+        service.releaseHeld();
+        service.releaseHeld();
+      }
+    } finally {
+      service.close();
+    }
+
+    if (restart) {
+      var restarted = new InMemoryAgentEventBus();
+      var restartedService = attention(inbox(), restarted, restarted);
+      try (var streaming = new StreamingEventPersistence(restarted, store, profile);
+          var archive = new ProjectAgentEventSubscriber(restarted, store);
+          var shell = new ShellEventSession(restarted, live::add)) {
+        archive.setStreamingPersistence(streaming);
+        restartedService.releaseHeld();
+        restartedService.releaseHeld();
+      } finally {
+        restartedService.close();
+      }
+    }
+    assertThat(live).extracting(AgentEvent::id).containsExactly(intervening.id(), saved.id());
+    assertThat(live.getLast().timestamp()).isEqualTo(saved.timestamp());
+    assertThat(live.getLast().payload()).isEqualTo(saved.payload());
+    if (!restart) assertThat(live.getLast().sequence()).isGreaterThan(live.getFirst().sequence());
+    assertThat(store.readAfter(project, 0, 100))
+        .extracting(AgentEvent::id)
+        .containsExactly(saved.id(), intervening.id());
+    assertThat(activity.read(project)).hasSize(2);
+    assertThat(inbox().heldProjects()).isEmpty();
+  }
+
+  private void insertLegacyDigest(String id, long created) throws Exception {
+    try (var connection = source("attention.db").getConnection();
+        var statement =
+            connection.prepareStatement(
+                "INSERT INTO agent_attention VALUES(?,?,'','','LIFE_DIGEST',?,?,'OPEN',?)")) {
+      statement.setString(1, id);
+      statement.setString(2, project);
+      statement.setString(3, id);
+      statement.setString(4, "Legacy digest");
+      statement.setLong(5, created);
+      statement.executeUpdate();
+    }
+  }
+
+  private AgentEvent digestEvent(String id) {
+    return new AgentEvent(
+        id,
+        0,
+        clock.instant(),
+        AgentEventType.ATTENTION_REQUIRED,
+        1,
+        "",
+        null,
+        "",
+        id,
+        null,
+        new AttentionRequiredPayload(id, "LIFE_DIGEST", "Legacy digest"),
+        project);
   }
 
   @Test
@@ -345,13 +513,7 @@ class AttentionReleaseConcurrencyTest {
   private AttentionService attention(
       AttentionRepository db, InMemoryAgentEventBus bus, AgentEventPublisher publisher) {
     var attention =
-        new AttentionService(
-            db,
-            bus,
-            publisher,
-            clock,
-            System::nanoTime,
-            (projectId, id) -> store.findEvent(projectId, id).isPresent());
+        new AttentionService(db, bus, publisher, clock, System::nanoTime, store::findEvent);
     attention.setLifeContext(policy);
     return attention;
   }

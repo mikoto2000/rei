@@ -13,4 +13,13 @@ public interface AgentEventPublisher {
   default void publishBoundary(AgentEvent event) {
     publish(event);
   }
+
+  /**
+   * Report receipt after replay and synchronous listener dispatch, even for queued publications.
+   * The callback runs on the dispatch thread and must return without blocking or throwing.
+   */
+  default void publishBoundary(AgentEvent event, Runnable onDelivered) {
+    publishBoundary(event);
+    onDelivered.run();
+  }
 }

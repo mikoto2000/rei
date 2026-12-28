@@ -28,7 +28,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BiPredicate;
+import java.util.function.BiFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -141,9 +141,10 @@ public class AttentionService
   /** 時刻。 */
   private final MonotonicTimeSource time;
 
-  private final BiPredicate<String, String> projectEventExists;
+  private final BiFunction<String, String, Optional<AgentEvent>> projectEventLookup;
   private final AtomicBoolean releasing = new AtomicBoolean();
   private volatile boolean releaseStopped;
+  private volatile String deliveredDigestId;
 
   /** 待機中。 */
   private final Map<Run, Long> waiting = new LinkedHashMap<>();
@@ -200,15 +201,15 @@ public class AttentionService
       AgentEventPublisher publisher,
       Clock clock,
       MonotonicTimeSource time,
-      @Qualifier("projectEventExists") @org.jspecify.annotations.Nullable
-          BiPredicate<String, String> projectEventExists) {
+      @Qualifier("projectEventLookup") @org.jspecify.annotations.Nullable
+          BiFunction<String, String, Optional<AgentEvent>> projectEventLookup) {
     this.inbox = inbox;
     this.bus = bus;
     this.publisher = publisher;
     this.clock = clock;
     this.time = time;
-    this.projectEventExists =
-        projectEventExists == null ? (project, id) -> false : projectEventExists;
+    this.projectEventLookup =
+        projectEventLookup == null ? (project, id) -> Optional.empty() : projectEventLookup;
   }
 
   /** 要求された処理を開始する。 */
@@ -429,47 +430,72 @@ public class AttentionService
     var policy = life;
     if (releaseStopped || policy == null || !releasing.compareAndSet(false, true)) return;
     try {
+      acknowledgeDelivery();
       if (releaseStopped || !policy.notificationAllowed("NORMAL", "")) return;
+      int legacyChecked = 0;
       for (var project : inbox.heldProjects()) {
-        if (releaseStopped) return;
-        var digest = inbox.releaseHeld(project);
-        if (digest.isEmpty()) continue;
-        var saved = digest.get();
-        // A previous publish may have committed the event before the release was acknowledged.
-        if (projectEventExists.test(project, saved.id()) || publishDigest(saved, policy))
-          inbox.markDigestPublished(saved.id());
-        return;
+        while (!releaseStopped && legacyChecked < 16) {
+          var digest = inbox.releaseHeld(project);
+          if (digest.isEmpty()) break;
+          var saved = digest.get().item();
+          var recorded = projectEventLookup.apply(project, saved.id());
+          if (digest.get().legacy()) {
+            legacyChecked++;
+            // Old releases have no receipt. Their durable record is the available evidence.
+            if (recorded.isPresent()) {
+              inbox.markDigestDelivered(saved.id());
+              continue;
+            }
+            if (!inbox.markDigestPending(saved.id())) continue;
+          }
+          try {
+            publishDigest(saved, recorded, policy);
+          } finally {
+            acknowledgeDelivery();
+          }
+          return;
+        }
       }
     } finally {
       releasing.set(false);
     }
   }
 
-  private boolean publishDigest(AttentionRepository.Item saved, LifePolicy policy) {
+  private void acknowledgeDelivery() {
+    String delivered = deliveredDigestId;
+    if (delivered == null) return;
+    inbox.markDigestDelivered(delivered);
+    deliveredDigestId = null;
+  }
+
+  private void publishDigest(
+      AttentionRepository.Item saved, Optional<AgentEvent> recorded, LifePolicy policy) {
     // Serialize admission with the shutdown event while holding no Attention monitor or inbox
     // transaction.
-    return bus.withReplaySnapshot(() -> {
-      if (releaseStopped) return false;
+    bus.withReplaySnapshot(() -> {
+      if (releaseStopped) return null;
       if (!policy.notificationAllowed("NORMAL", saved.id())) {
         inbox.hold(saved.projectId(), saved.id());
-        return false;
+        return null;
       }
-      if (releaseStopped) return false;
+      if (releaseStopped) return null;
       publisher.publishBoundary(
-          new AgentEvent(
-              saved.id(),
-              0,
-              clock.instant(),
-              AgentEventType.ATTENTION_REQUIRED,
-              1,
-              saved.sessionId(),
-              null,
-              saved.runId(),
-              saved.id(),
-              null,
-              new AttentionRequiredPayload(saved.id(), saved.kind(), saved.message()),
-              saved.projectId()));
-      return true;
+          recorded.orElseGet(() ->
+              new AgentEvent(
+                  saved.id(),
+                  0,
+                  clock.instant(),
+                  AgentEventType.ATTENTION_REQUIRED,
+                  1,
+                  saved.sessionId(),
+                  null,
+                  saved.runId(),
+                  saved.id(),
+                  null,
+                  new AttentionRequiredPayload(saved.id(), saved.kind(), saved.message()),
+                  saved.projectId())),
+          () -> deliveredDigestId = saved.id());
+      return null;
     });
   }
 
