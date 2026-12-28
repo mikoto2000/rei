@@ -58,6 +58,7 @@ import picocli.CommandLine.Command;
       dev.mikoto2000.rei.externalagent.ExternalAgentCommand.class,
       dev.mikoto2000.rei.externalagent.BeginnerReviewCommand.class,
       dev.mikoto2000.rei.subagent.SubAgentCommand.class,
+      dev.mikoto2000.rei.subagent.TeamCommand.class,
       dev.mikoto2000.rei.voice.VoiceCommand.class,
       ChatCommand.class,
       SessionCommand.class,

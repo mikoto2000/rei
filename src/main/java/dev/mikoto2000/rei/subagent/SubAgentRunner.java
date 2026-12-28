@@ -768,8 +768,10 @@ public final class SubAgentRunner {
     CompletableFuture<SubAgentResult> completion = new CompletableFuture<>();
     var denial = new java.util.concurrent.atomic.AtomicReference<DelegationProblem>();
     var repairAttempts = new AtomicInteger();
+    boolean modelRetriesAllowed =
+        admitted == null && (pinned == null || pinned.request().allowModelRetries());
     var modelRetries =
-        new BoundedToolLoop.ModelRetries(admitted == null ? executionLimits.modelRetries() : 0);
+        new BoundedToolLoop.ModelRetries(modelRetriesAllowed ? executionLimits.modelRetries() : 0);
     var toolRetries = new SubAgentReadToolRetries(executionLimits.readRetries());
     List<List<ValidationError>> validationHistory = new CopyOnWriteArrayList<>();
     Consumer<SubAgentResult> complete =

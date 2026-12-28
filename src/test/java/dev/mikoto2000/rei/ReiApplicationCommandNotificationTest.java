@@ -99,6 +99,33 @@ class ReiApplicationCommandNotificationTest {
   }
 
   @Test
+  void escapeStopsTheSelectedTeamCommand() throws IOException {
+    var team = mock(dev.mikoto2000.rei.subagent.TeamCommand.class);
+    when(team.cancelActive()).thenReturn(true);
+    var command =
+        new CommandLine(CommandLine.Model.CommandSpec.create().name("rei"))
+            .addSubcommand("team", team);
+    when(escCancellationMonitor.await(Mockito.any(), Mockito.any(), Mockito.any()))
+        .thenAnswer(invocation -> {
+          invocation.<Runnable>getArgument(2).run();
+          return invocation.<java.util.concurrent.Future<Integer>>getArgument(0).get();
+        });
+
+    newApp()
+        .executeInterruptibly(
+            command,
+            terminal,
+            commandExecutor,
+            "team",
+            "run",
+            "fixture",
+            "--task",
+            "Review Fixture.java");
+
+    verify(team).cancelActive();
+  }
+
+  @Test
   void failedChatSelectsOnlyTheFailureNotificationForItsCommand() throws IOException {
     var execution = mock(dev.mikoto2000.rei.core.chat.ChatExecutionService.class);
     when(execution.execute("fixture"))

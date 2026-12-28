@@ -64,6 +64,10 @@ public final class AuthorizedRequest<P extends AgentBackend.BackendConfig> {
     return checkActive.reserve(reserve);
   }
 
+  public boolean allowModelRetries() {
+    return checkActive.allowModelRetries();
+  }
+
   public String childId() {
     return checkActive.childId();
   }

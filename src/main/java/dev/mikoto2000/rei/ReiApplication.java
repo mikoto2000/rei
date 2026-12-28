@@ -709,6 +709,15 @@ public class ReiApplication {
       finishCommandNotification(outcome.get(), false);
       return;
     }
+    var teamCommand = cmd.getSubcommands().get("team");
+    BooleanSupplier stop =
+        args.length > 1
+                && "team".equals(args[0])
+                && "run".equals(args[1])
+                && teamCommand != null
+                && teamCommand.getCommand() instanceof dev.mikoto2000.rei.subagent.TeamCommand team
+            ? team::cancelActive
+            : cancelCommand;
     Attributes originalAttributes = terminal.enterRawMode();
     try {
       var future =
@@ -726,7 +735,7 @@ public class ReiApplication {
                     ? ForegroundConsole.readCommandInput(terminal.reader(), timeoutMillis)
                     : terminal.reader().read(timeoutMillis),
             () -> {
-              boolean accepted = cancelCommand.getAsBoolean();
+              boolean accepted = stop.getAsBoolean();
               cmd.getErr()
                   .println(
                       accepted
@@ -735,11 +744,11 @@ public class ReiApplication {
               cmd.getErr().flush();
             });
       } catch (UserInterruptException interrupted) {
-        cancelCommand.getAsBoolean();
+        stop.getAsBoolean();
         future.cancel(true);
         throw interrupted;
       } catch (EndOfFileException closed) {
-        cancelCommand.getAsBoolean();
+        stop.getAsBoolean();
         future.cancel(true);
         throw closed;
       }
