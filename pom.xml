@@ -30,7 +30,7 @@
 		<rei.build.final-name>${project.artifactId}-${project.version}</rei.build.final-name>
 		<rei.build.directory>target</rei.build.directory>
 		<java.version>25</java.version>
-		<spring-ai.version>2.1.0</spring-ai.version>
+		<spring-ai.version>2.1.1</spring-ai.version>
 		<picocli.version>4.7.7</picocli.version>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
@@ -124,7 +124,7 @@
 		<dependency>
 			<groupId>org.xerial</groupId>
 			<artifactId>sqlite-jdbc</artifactId>
-			<version>3.54.1.0</version>
+			<version>3.55.0.0</version>
 		</dependency>
 		<dependency>
 			<groupId>org.springframework.ai</groupId>
