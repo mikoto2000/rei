@@ -48,7 +48,7 @@ public enum LlmAuthentication {
     if (authentication == NONE && key != null)
       throw invalid(field + ".api-key", "is forbidden when authentication is none");
     if (authentication == API_KEY
-        && (key == null || key.isBlank() || key.matches("\\$\\{[^{}]+}"))) {
+        && (key == null || key.isBlank() || key.strip().matches("\\$\\{[^{}]+}"))) {
       if (named && field.startsWith(MissingChatApiKeyException.ENDPOINT_PREFIX))
         throw new MissingChatApiKeyException(
             field.substring(MissingChatApiKeyException.ENDPOINT_PREFIX.length()));

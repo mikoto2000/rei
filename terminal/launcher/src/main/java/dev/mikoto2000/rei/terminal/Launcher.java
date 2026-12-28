@@ -183,6 +183,8 @@ public final class Launcher {
       command.add(
           command.size() - 2,
           "-D" + StartupDiagnostic.ATTEMPT_PROPERTY + "=" + attempt.directory());
+      // Both processes resolve a temporary diagnostic reference against the same directory.
+      command.add(command.size() - 2, "-Djava.io.tmpdir=" + attempt.directory().getParent());
       Path log = root.resolve("logs/backend.log");
       command.addAll(
           List.of(

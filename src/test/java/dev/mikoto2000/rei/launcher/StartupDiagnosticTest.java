@@ -65,7 +65,7 @@ class StartupDiagnosticTest {
             StartupDiagnostic.Stage.APPLICATION, StartupDiagnostic.Reason.UNKNOWN);
     var cause = new IllegalStateException(marker, new IllegalArgumentException(marker));
     var report = diagnosis.save(directory, cause);
-    var log = directory.resolve("logs").resolve(report.logName());
+    var log = report.readableLog(directory, null);
     String text = Files.readString(log);
     assertThat(text)
         .contains(
@@ -75,6 +75,29 @@ class StartupDiagnosticTest {
             "StartupDiagnosticTest");
     assertThat(text.contains(marker)).isFalse();
     assertOwnerOnly(log, false);
+  }
+
+  @Test
+  void fallbackIsPrivateReadableAndSurvivesClosingTheMailbox() throws Exception {
+    var root = Files.createDirectory(directory.resolve("data"));
+    var temp = Files.createDirectory(directory.resolve("temp"));
+    Files.createFile(root.resolve("logs"));
+    var marker = UUID.randomUUID().toString();
+    var diagnostic =
+        new StartupDiagnostic(StartupDiagnostic.Stage.DISCOVERY, StartupDiagnostic.Reason.UNKNOWN);
+    var report = diagnostic.save(root, new IllegalArgumentException(marker), temp);
+
+    Path log = report.readableLog(root, temp);
+    assertThat(log).isNotNull().startsWith(temp);
+    assertOwnerOnly(log.getParent(), true);
+    assertOwnerOnly(log, false);
+    assertThat(Files.readString(log).contains(marker)).isFalse();
+    try (var attempt = StartupDiagnostic.Attempt.create(temp)) {
+      assertThat(report.publish(attempt.directory())).isTrue();
+      assertThat(attempt.read()).isEqualTo(report);
+    }
+    assertThat(log).isRegularFile();
+    assertThat(diagnostic.save(root, null, root.resolve("logs")).readableLog(root, temp)).isNull();
   }
 
   private static void assertOwnerOnly(Path path, boolean directory) throws Exception {

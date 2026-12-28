@@ -128,55 +128,123 @@ public record StartupDiagnostic(Stage stage, Reason reason, String endpoint) {
   }
 
   public Report save(Path root, Throwable cause) {
-    try {
-      Path directory =
-          root == null ? Path.of(System.getProperty("java.io.tmpdir")) : root.resolve("logs");
-      Files.createDirectories(directory);
-      Path log =
-          Files.createTempFile(directory, "startup-", ".log", privateAccess(directory, false));
-      var output = new StringBuilder(message()).append('\n');
-      // Exception messages, arguments and input excerpts can contain credentials.
-      var seen =
-          java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
-      for (Throwable error = cause;
-          error != null && seen.size() < 12 && seen.add(error);
-          error = error.getCause()) {
-        output.append(error.getClass().getName()).append('\n');
-        for (var frame : error.getStackTrace())
-          output
-              .append("  at ")
-              .append(frame.getClassName())
-              .append('.')
-              .append(frame.getMethodName())
-              .append(':')
-              .append(frame.getLineNumber())
-              .append('\n');
+    return save(root, cause, temporaryRoot());
+  }
+
+  Report save(Path root, Throwable cause, Path temporaryRoot) {
+    var output = new StringBuilder(message()).append('\n');
+    // Exception messages, arguments and input excerpts can contain credentials.
+    var seen =
+        java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+    for (Throwable error = cause;
+        error != null && seen.size() < 12 && seen.add(error);
+        error = error.getCause()) {
+      output.append(error.getClass().getName()).append('\n');
+      for (var frame : error.getStackTrace()) {
+        output
+            .append("  at ")
+            .append(frame.getClassName())
+            .append('.')
+            .append(frame.getMethodName())
+            .append(':')
+            .append(frame.getLineNumber())
+            .append('\n');
       }
-      Files.writeString(log, output);
-      return new Report(this, log.getFileName().toString());
+    }
+    String content = output.toString();
+    if (root != null) {
+      try {
+        Path directory = Files.createDirectories(root.resolve("logs"));
+        return new Report(this, writeLog(directory, content).getFileName().toString());
+      } catch (IOException | RuntimeException unavailable) {
+        // A startup failure can also make the normal logs directory unavailable.
+      }
+    }
+    if (temporaryRoot != null) {
+      Path directory = null;
+      try {
+        directory =
+            Files.createTempDirectory(
+                temporaryRoot, "rei-startup-log-", privateAccess(temporaryRoot, true));
+        var log = writeLog(directory, content);
+        // Keep the completed report available for inspection after the process exits.
+        return new Report(this, directory.getFileName() + "/" + log.getFileName());
+      } catch (IOException | RuntimeException unavailable) {
+        deleteIncomplete(directory);
+      }
+    }
+    return new Report(this, null);
+  }
+
+  private static Path writeLog(Path directory, String content) throws IOException {
+    Path log = Files.createTempFile(directory, "startup-", ".log", privateAccess(directory, false));
+    try {
+      Files.writeString(
+          log,
+          content,
+          java.nio.file.StandardOpenOption.WRITE,
+          java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+          LinkOption.NOFOLLOW_LINKS);
+      if (!Files.isReadable(log)) throw new IOException("Startup log is unreadable");
+      return log;
     } catch (IOException | RuntimeException unavailable) {
-      return new Report(this, null);
+      deleteIncomplete(log);
+      throw unavailable;
     }
   }
 
-  public record Report(StartupDiagnostic diagnostic, String logName) {
+  private static void deleteIncomplete(Path path) {
+    if (path == null) return;
+    try {
+      Files.deleteIfExists(path);
+    } catch (IOException | RuntimeException unavailable) {
+      // Preserve the original failure when cleanup is unavailable.
+    }
+  }
+
+  private static Path temporaryRoot() {
+    try {
+      String configured = System.getProperty("java.io.tmpdir");
+      return configured == null || configured.isBlank()
+          ? null
+          : Path.of(configured).toAbsolutePath().normalize();
+    } catch (RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  /** The mailbox carries only a generated relative log reference. */
+  public record Report(StartupDiagnostic diagnostic, String logReference) {
     public Report {
-      if (logName != null && !logName.matches("startup-[0-9]+\\.log"))
-        throw new IllegalArgumentException("Invalid startup log name");
+      if (logReference != null
+          && !logReference.matches("(?:rei-startup-log-[0-9]+/)?startup-[0-9]+\\.log"))
+        throw new IllegalArgumentException("Invalid startup log reference");
+    }
+
+    Path readableLog(Path root, Path temporaryRoot) {
+      if (logReference == null) return null;
+      int separator = logReference.indexOf('/');
+      Path candidate;
+      if (separator >= 0) {
+        if (temporaryRoot == null) return null;
+        Path directory = temporaryRoot.resolve(logReference.substring(0, separator));
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return null;
+        candidate = directory.resolve(logReference.substring(separator + 1));
+      } else {
+        if (root == null) return null;
+        candidate = root.resolve("logs").resolve(logReference);
+      }
+      return Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)
+              && Files.isReadable(candidate)
+          ? candidate
+          : null;
     }
 
     public void print(Path root) {
-      Path log = null;
-      if (logName != null) {
-        Path directory =
-            root == null ? Path.of(System.getProperty("java.io.tmpdir")) : root.resolve("logs");
-        Path candidate = directory.resolve(logName);
-        if (Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)
-            && Files.isReadable(candidate)) log = candidate;
-      }
+      Path log = readableLog(root, temporaryRoot());
       String logLocation =
           log == null
-              ? "Could not write or read the startup diagnostic log. Check write access to the Rei logs directory."
+              ? "Could not write or read the startup diagnostic log. Check access to the Rei logs and system temporary directories."
               : "Startup diagnostic log: " + log.toAbsolutePath();
       System.err.println(diagnostic.message() + System.lineSeparator() + logLocation);
     }
@@ -193,7 +261,7 @@ public record StartupDiagnostic(Stage stage, Reason reason, String endpoint) {
                 diagnostic.stage.name(),
                 diagnostic.reason.name(),
                 diagnostic.endpoint == null ? "-" : diagnostic.endpoint,
-                logName == null ? "-" : logName));
+                logReference == null ? "-" : logReference));
         Files.move(pending, attempt.resolve("failure"), StandardCopyOption.ATOMIC_MOVE);
         return true;
       } catch (IOException | RuntimeException unavailable) {

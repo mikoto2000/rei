@@ -91,8 +91,9 @@ class Fixture:
 
     def diagnostics(self, result):
         output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
-        files = [path.read_bytes().decode("utf-8", "replace")
-                 for path in (self.data / "logs").glob("*.log")]
+        paths = list((self.data / "logs").glob("*.log"))
+        paths.extend(self.temp.glob("rei-startup-log-*/*.log"))
+        files = [path.read_bytes().decode("utf-8", "replace") for path in paths]
         return output, "\n".join(files)
 
 
@@ -119,20 +120,24 @@ class StartupDiagnosticsTest(unittest.TestCase):
                 time.sleep(0.2)
         temp.cleanup()
 
-    def assert_failure(self, fixture, result, *expected, log=True, secret=None):
+    def assert_failure(self, fixture, result, *expected, log_root=None, secret=None):
         output, logs = fixture.diagnostics(result)
         # A failed assertion must never dump a credential or unparsed input.
         self.assertNotEqual(result.returncode, 0, "startup returned success")
         self.assertEqual(output.count("Rei failed while"), 1, "expected one diagnostic")
         for text in expected:
             self.assertTrue(text in output, f"missing diagnostic fragment {text!r}")
-        if log:
-            match = re.search(r"Startup diagnostic log: ([^\r\n]+)", output)
-            self.assertIsNotNone(match, "missing startup diagnostic log location")
-            path = Path(match[1])
-            self.assertTrue(path.is_relative_to(fixture.data / "logs"))
-            self.assertTrue(path.is_file(), "reported startup diagnostic log does not exist")
-            self.assertTrue("Rei failed while" in path.read_text(encoding="utf-8"))
+        match = re.search(r"Startup diagnostic log: ([^\r\n]+)", output)
+        self.assertIsNotNone(match, "missing startup diagnostic log location")
+        path = Path(match[1])
+        self.assertTrue(path.is_relative_to(log_root or fixture.data / "logs"))
+        self.assertTrue(path.is_file(), "reported startup diagnostic log does not exist")
+        if log_root == fixture.temp and not WINDOWS:
+            for entry, mode in ((path.parent, 0o700), (path, 0o600)):
+                info = entry.stat()
+                self.assertEqual(info.st_uid, os.geteuid())
+                self.assertEqual(info.st_mode & 0o777, mode)
+        self.assertTrue("Rei failed while" in path.read_text(encoding="utf-8"))
         for value in filter(None, (secret, fixture.client_key)):
             self.assertFalse(value in output, "credential or parser input appeared on the console")
             self.assertFalse(value in logs, "credential or parser input appeared in a log")
@@ -146,6 +151,7 @@ class StartupDiagnosticsTest(unittest.TestCase):
             "env-empty": ("            api-key: ${REI_FIXTURE_MODEL_KEY:}\n", ""),
             "env-spaces": ("            api-key: ${REI_FIXTURE_MODEL_KEY:}\n", "  "),
             "env-no-default": ("            api-key: ${REI_FIXTURE_MODEL_KEY}\n", None),
+            "env-padded-no-default": ('            api-key: "  ${REI_FIXTURE_MODEL_KEY}  "\n', None),
         }
 
         def exercise(legacy, active, name):
@@ -161,7 +167,10 @@ class StartupDiagnosticsTest(unittest.TestCase):
                 + "            base-url: http://127.0.0.1:1/v1\n"
                 + line
             )
-            self.assert_failure(fixture, fixture.run(legacy), KEY_SETTING, "environment variable")
+            self.assert_failure(
+                fixture, fixture.run(legacy), KEY_SETTING, "environment variable",
+                secret="REI_FIXTURE_MODEL_KEY",
+            )
 
         cases = [(legacy, active, name) for legacy in (True, False)
                  for active in ("local", "fixture-key") for name in variants]
@@ -196,13 +205,20 @@ class StartupDiagnosticsTest(unittest.TestCase):
                     self.assert_failure(fixture, fixture.run(legacy), secret=token)
 
     def test_unavailable_diagnostic_log(self):
-        fixture = Fixture(self.work / "unwritable")
-        (fixture.data / "logs").write_text("", encoding="utf-8")
-        fixture.config("invalid: [\n")
         for legacy in (True, False):
-            self.assert_failure(
-                fixture, fixture.run(legacy), "Check write access to the Rei logs directory", log=False,
-            )
+            fixture = Fixture(self.work / f"unwritable-{legacy}")
+            (fixture.data / "logs").write_text("", encoding="utf-8")
+            fixture.config("invalid: [\n")
+            self.assert_failure(fixture, fixture.run(legacy), log_root=fixture.temp)
+
+    def test_storage_ownership_failure_uses_temporary_log(self):
+        fixture = Fixture(self.work / "unsafe-instance-lock")
+        (fixture.data / ".storage" / "instance.lock").mkdir(parents=True)
+        (fixture.data / "logs").write_text("", encoding="utf-8")
+        self.assert_failure(
+            fixture, fixture.run(False), "checking Backend discovery and storage ownership",
+            log_root=fixture.temp,
+        )
 
     def test_storage_contention(self):
         fixture = Fixture(self.work / "storage")
