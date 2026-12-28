@@ -115,8 +115,8 @@ public class ToolEventCallbackDecorator
         String toolCallId = resolveToolCallId(toolContext);
         long startedAtNanos = System.nanoTime();
 
-        eventPublisher.publishBoundary(
-            eventFactory.toolStarted(toolCallId, toolName, summarize(toolInput)));
+        publishBoundary(
+            toolContext, eventFactory.toolStarted(toolCallId, toolName, summarize(toolInput)));
         String result;
         try {
           // Cancellation can arrive while the durable STARTED boundary is being written.
@@ -140,7 +140,8 @@ public class ToolEventCallbackDecorator
                   : null;
           var diagnostic = FailureDiagnostics.safeError(e);
           try {
-            eventPublisher.publishBoundary(
+            publishBoundary(
+                toolContext,
                 eventFactory.toolFailed(
                     toolCallId,
                     toolName,
@@ -178,7 +179,8 @@ public class ToolEventCallbackDecorator
         }
         long duration = Duration.ofNanos(System.nanoTime() - startedAtNanos).toMillis();
         // Storage failure after the side effect must leave STARTED, never falsely record FAILED.
-        eventPublisher.publishBoundary(
+        publishBoundary(
+            toolContext,
             eventFactory.toolCompleted(
                 toolCallId,
                 toolName,
@@ -188,6 +190,17 @@ public class ToolEventCallbackDecorator
                     : summarize(result)));
         return result;
       }
+    }
+  }
+
+  private void publishBoundary(ToolContext context, AgentEvent event) {
+    if (context != null
+        && context.getContext().get(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY)
+            instanceof dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution) {
+      dev.mikoto2000.rei.persistence.SqliteSaveBudget.withCancellation(
+          execution::isCancelled, () -> eventPublisher.publishBoundary(event));
+    } else {
+      eventPublisher.publishBoundary(event);
     }
   }
 

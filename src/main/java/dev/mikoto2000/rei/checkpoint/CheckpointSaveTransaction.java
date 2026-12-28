@@ -9,7 +9,9 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.JdbcTransactionObjectSupport;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Transaction manager for checkpoint saves on the non-pooled shared SQLite data source. */
@@ -17,6 +19,100 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
   @java.io.Serial private static final long serialVersionUID = 1L;
 
   private static final ScopedValue<Attempt> CURRENT = ScopedValue.newInstance();
+  private static final org.slf4j.Logger LOG =
+      org.slf4j.LoggerFactory.getLogger(CheckpointSaveTransaction.class);
+
+  static boolean guardedStatements() {
+    if (!CURRENT.isBound()) return false;
+    SqliteSaveBudget.checkActive();
+    // Spring rounds JDBC query timeouts to seconds; that resets Xerial's native busy handler.
+    return true;
+  }
+
+  static ConnectionHolder caller(DataSource source) {
+    return TransactionSynchronizationManager.getResource(source) instanceof ConnectionHolder holder
+            && TransactionSynchronizationManager.isActualTransactionActive()
+        ? holder
+        : null;
+  }
+
+  static long deadline(ConnectionHolder holder) {
+    var limit = holder.getDeadline();
+    return limit == null ? Long.MAX_VALUE : limit.getTime();
+  }
+
+  static void checkCaller(ConnectionHolder holder) {
+    if (holder.hasTimeout()) holder.getTimeToLiveInMillis();
+  }
+
+  static void guardCallerCommit(ConnectionHolder holder) {
+    if (TransactionSynchronizationManager.getSynchronizations().stream()
+        .noneMatch(sync -> sync instanceof CallerCommit guarded && guarded.holder == holder))
+      TransactionSynchronizationManager.registerSynchronization(new CallerCommit(holder));
+  }
+
+  private static final class CallerCommit implements TransactionSynchronization {
+    private final ConnectionHolder holder;
+    private SqliteSaveBudget.LockWait locks;
+
+    CallerCommit(ConnectionHolder holder) {
+      this.holder = holder;
+    }
+
+    @Override
+    public void beforeCommit(boolean readOnly) {
+      SqliteSaveBudget.checkActive();
+      checkCaller(holder);
+      if (!holder.hasTimeout()) return;
+      try {
+        locks = SqliteSaveBudget.limitOuterCommit(holder.getConnection(), deadline(holder));
+        SqliteSaveBudget.checkActive();
+        checkCaller(holder);
+      } catch (SQLException failure) {
+        var budget = new SqliteSaveBudget();
+        budget.logFailure(LOG, "checkpoint.outer_commit_prepare", failure, "not_committed");
+        throw new TransactionSystemException("Could not prepare the checkpoint transaction commit");
+      }
+    }
+
+    @Override
+    public void beforeCompletion() {
+      if (SqliteSaveBudget.isCancelled()
+          || (holder.hasTimeout() && deadline(holder) <= System.currentTimeMillis())) {
+        holder.setRollbackOnly();
+        discardPendingWrite();
+      }
+    }
+
+    @Override
+    public void afterCompletion(int status) {
+      try (var restore = locks) {
+        // Spring treats a transaction exception from beforeCommit as an unknown outcome
+        // by default. Roll back before its cleanup can reset auto-commit and commit the write.
+        if (status == STATUS_UNKNOWN) discardPendingWrite();
+      } catch (SQLException | RuntimeException failure) {
+        logOuterFailure("checkpoint.outer_commit_cleanup", failure);
+      }
+    }
+
+    private void discardPendingWrite() {
+      var connection = holder.getConnection();
+      try {
+        connection.rollback();
+      } catch (SQLException | RuntimeException failure) {
+        logOuterFailure("checkpoint.outer_rollback", failure);
+        try {
+          connection.close();
+        } catch (SQLException | RuntimeException cleanup) {
+          logOuterFailure("checkpoint.outer_commit_cleanup", cleanup);
+        }
+      }
+    }
+
+    private static void logOuterFailure(String stage, Throwable failure) {
+      new SqliteSaveBudget().logFailure(LOG, stage, failure, "unknown");
+    }
+  }
 
   CheckpointSaveTransaction(DataSource source) {
     super(source);
@@ -72,6 +168,7 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
       connection = attempt.budget.open(source);
       attempt.lockWait = attempt.budget.limitLocks(connection, false);
       attempt.stage = "checkpoint.begin";
+      SqliteSaveBudget.checkActive();
       connection.setAutoCommit(false);
       var holder = new SaveConnection(connection);
       holder.setSynchronizedWithTransaction(true);
@@ -84,7 +181,7 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
       attempt.failed(error);
       if (connection != null) close(connection, attempt);
       else attempt.closed = true;
-      throw error;
+      throw new CannotCreateTransactionException("Could not start checkpoint save");
     }
   }
 
@@ -92,8 +189,9 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
   protected void doCommit(DefaultTransactionStatus status) {
     var attempt = CURRENT.get();
     attempt.stage = "checkpoint.commit";
-    attempt.commitStarted = true;
     try {
+      SqliteSaveBudget.checkActive();
+      attempt.commitStarted = true;
       super.doCommit(status);
       attempt.committed = true;
     } catch (RuntimeException failure) {

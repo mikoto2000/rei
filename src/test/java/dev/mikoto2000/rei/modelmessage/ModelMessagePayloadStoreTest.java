@@ -1006,6 +1006,29 @@ class ModelMessagePayloadStoreTest {
     }
   }
 
+  @Test
+  void interruptedCheckpointProtectionPublishesNoPin() throws Exception {
+    var source = source();
+    var store = new ModelMessagePayloadStore(source);
+    var history = checkpointHistory(store);
+    Thread.currentThread().interrupt();
+    try {
+      assertThatThrownBy(() -> store.protectCheckpoint(owner, history, "cancelled"))
+          .isInstanceOf(java.util.concurrent.CancellationException.class);
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+    } finally {
+      Thread.interrupted();
+    }
+    try (var db = source.getConnection();
+        var query = db.createStatement();
+        var rows =
+            query.executeQuery(
+                "SELECT COUNT(*) FROM model_message_references WHERE kind='CHECKPOINT'")) {
+      assertThat(rows.next()).isTrue();
+      assertThat(rows.getInt(1)).isZero();
+    }
+  }
+
   private ModelMessagePayloadStore.History checkpointHistory(ModelMessagePayloadStore store) {
     var ref =
         store.saveForContinuation(

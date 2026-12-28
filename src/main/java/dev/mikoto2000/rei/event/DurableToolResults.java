@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.event;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolCall;
 import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolResult;
@@ -20,7 +21,12 @@ final class DurableToolResults {
   private static final int ROW_LIMIT = 4096;
   private static final int RUN_LIMIT = 16;
   private static final long BYTE_LIMIT = 16L * 1024 * 1024;
-  private static final ObjectMapper JSON = EventJsonCodec.mapper();
+  // Run ownership may survive in only one source when a row is damaged. Bound the
+  // discovery scan separately from the already bounded set of matching events.
+  private static final int PROJECT_ROW_LIMIT = 32768;
+  private static final long PROJECT_BYTE_LIMIT = 64L * 1024 * 1024;
+  private static final ObjectMapper JSON =
+      EventJsonCodec.mapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
 
   private DurableToolResults() {}
 
@@ -40,8 +46,7 @@ final class DurableToolResults {
 
     void accept(Registered registered, String name) {
       var event = registered.event();
-      if (!call.toolName().equals(name)
-          || (event.correlationId() != null && !event.correlationId().equals(call.callId()))) {
+      if (!call.toolName().equals(name)) {
         conflict = true;
       } else if (event.type() == AgentEventType.TOOL_STARTED) {
         if (start != null || !call.startedId().equals(event.id())) conflict = true;
@@ -86,26 +91,54 @@ final class DurableToolResults {
                o.created,o.origin_verified,o.status
         FROM agent_events e
         LEFT JOIN stored_objects o ON o.id='event:'||e.project_id||':'||e.id
-        WHERE e.project_id=? AND e.run_id IN (SELECT value FROM json_each(?))
-        ORDER BY e.run_id,e.sequence LIMIT ?
+        WHERE e.project_id=?
+        UNION ALL
+        SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,
+               NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+        FROM stored_objects orphan
+        WHERE ((orphan.scope=? AND orphan.kind='EVENT') OR (orphan.id>=? AND orphan.id<?))
+          AND NOT EXISTS (
+            SELECT 1 FROM agent_events e WHERE e.project_id=? AND e.id=substr(orphan.id,?)
+          )
+        LIMIT ?
         """;
     try (var query = db.prepareStatement(sql)) {
       query.setString(1, scope);
-      query.setString(2, JSON.writeValueAsString(runs));
-      query.setInt(3, ROW_LIMIT + 1);
+      query.setString(2, scope);
+      String prefix = "event:" + scope;
+      query.setString(3, prefix + ":");
+      query.setString(4, prefix + ";");
+      query.setString(5, scope);
+      query.setInt(6, prefix.length() + 2);
+      query.setInt(7, PROJECT_ROW_LIMIT + 1);
       try (var rows = query.executeQuery()) {
-        int count = 0;
-        long remaining = BYTE_LIMIT;
+        int scanned = 0;
+        int matched = 0;
+        long remainingProjectBytes = PROJECT_BYTE_LIMIT;
+        long remainingRunBytes = BYTE_LIMIT;
+        var runIds = Set.copyOf(runs);
         while (rows.next()) {
           long size = rows.getLong(9);
+          // An orphan in the project's ledger has no body to establish its original Run.
           if (Thread.currentThread().isInterrupted()
-              || ++count > ROW_LIMIT
-              || size > remaining
+              || ++scanned > PROJECT_ROW_LIMIT
+              || size > remainingProjectBytes
               || size <= 0
               || size > SqliteProjectAgentEventStore.MAX_RECORD_BYTES) return Map.of();
-          remaining -= size;
-          Registered event = readRow(rows, project, scope, session, conversation, size);
-          if (event == null || !accept(matches, event)) return Map.of();
+          remainingProjectBytes -= size;
+          String record = rows.getString(10);
+          var envelope = JSON.readTree(record);
+          if (!envelope.isObject()) return Map.of();
+          if (!runIds.contains(Objects.toString(rows.getString(3), ""))
+              && !runIds.contains(Objects.toString(rows.getString(14), ""))
+              && !runIds.contains(envelope.path("runId").asText())) continue;
+          if (++matched > ROW_LIMIT || size > remainingRunBytes) return Map.of();
+          remainingRunBytes -= size;
+          // Decode original numerics directly to preserve the stored timestamp's nanoseconds.
+          var event = JSON.readValue(record, AgentEvent.class);
+          Registered registered =
+              readRow(rows, project, scope, session, conversation, size, record, event);
+          if (registered == null || !accept(matches, registered)) return Map.of();
         }
       }
     }
@@ -118,14 +151,21 @@ final class DurableToolResults {
   }
 
   private static Registered readRow(
-      ResultSet row, String project, String scope, String session, String conversation, long size)
-      throws SQLException, IOException, NoSuchAlgorithmException {
-    String record = row.getString(10);
+      ResultSet row,
+      String project,
+      String scope,
+      String session,
+      String conversation,
+      long size,
+      String record,
+      AgentEvent event)
+      throws SQLException, NoSuchAlgorithmException {
     if (!session.equals(row.getString(4))
         || !conversation.equals(row.getString(8))
         || !"EVENT".equals(row.getString(11))
         || !scope.equals(row.getString(12))
         || !conversation.equals(row.getString(13))
+        || row.getString(3) == null
         || !row.getString(3).equals(row.getString(14))
         || !("sqlite/agent_events/" + scope + "/" + row.getLong(2)).equals(row.getString(15))
         || !row.getBoolean(19)
@@ -134,7 +174,6 @@ final class DurableToolResults {
             record, size, row.getLong(16), row.getString(17))) {
       return null;
     }
-    AgentEvent event = JSON.readValue(record, AgentEvent.class);
     return event.version() == 1
             && project.equals(event.projectId())
             && session.equals(event.sessionId())
@@ -177,7 +216,9 @@ final class DurableToolResults {
   private static boolean accept(
       Map<Invocation, Match> matches, Registered registered, String id, String name) {
     if (id == null || id.isBlank() || name == null || name.isBlank()) return false;
-    var match = matches.get(new Invocation(registered.event().runId(), id));
+    var event = registered.event();
+    if (event.correlationId() != null && !event.correlationId().equals(id)) return false;
+    var match = matches.get(new Invocation(event.runId(), id));
     if (match != null) match.accept(registered, name);
     return true;
   }

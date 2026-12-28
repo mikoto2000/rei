@@ -363,18 +363,23 @@ public final class StorageObjectRegistry {
               dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolCall,
               dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolResult>
           results) {
-    database.transaction(db -> {
-      if (!results.isEmpty()) {
-        try (var reserve = db.createStatement()) {
-          reserve.executeUpdate("UPDATE agent_events SET sequence=sequence WHERE 0");
-        }
-        if (!dev.mikoto2000.rei.event.SqliteProjectAgentEventStore.matchesToolResults(
-            db, state.projectId(), state.sessionId(), results))
-          throw new IllegalStateException("Checkpoint tool evidence changed");
-      }
-      protectCheckpoint(db, root, state);
-      return null;
-    });
+    dev.mikoto2000.rei.persistence.SqliteSaveBudget.checkActive();
+    database.transactionGuarded(
+        db -> {
+          dev.mikoto2000.rei.persistence.SqliteSaveBudget.checkActive();
+          if (!results.isEmpty()) {
+            try (var reserve = db.createStatement()) {
+              reserve.executeUpdate("UPDATE agent_events SET sequence=sequence WHERE 0");
+            }
+            if (!dev.mikoto2000.rei.event.SqliteProjectAgentEventStore.matchesToolResults(
+                db, state.projectId(), state.sessionId(), results))
+              throw new IllegalStateException("Checkpoint tool evidence changed");
+          }
+          dev.mikoto2000.rei.persistence.SqliteSaveBudget.checkActive();
+          protectCheckpoint(db, root, state);
+          return null;
+        },
+        dev.mikoto2000.rei.persistence.SqliteSaveBudget::checkActive);
   }
 
   /**

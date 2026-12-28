@@ -1315,6 +1315,9 @@ public final class ModelMessagePayloadStore {
             attempt.stage,
             failure,
             attempt.committed ? "committed" : absent ? "not_committed" : "unknown");
+        if (failure instanceof java.util.concurrent.CancellationException cancelled)
+          throw cancelled;
+        SqliteSaveBudget.checkActive();
         if (!absent || !budget.retry(failure)) throw rejected();
       }
     }
@@ -1329,12 +1332,20 @@ public final class ModelMessagePayloadStore {
       db = budget.open(source);
       lockWait = budget.limitLocks(db, false);
       attempt.stage = "checkpoint_payload.begin";
+      SqliteSaveBudget.checkActive();
       execute(db, "PRAGMA foreign_keys=ON");
       execute(db, "BEGIN IMMEDIATE");
       attempt.begun = true;
       attempt.stage = "checkpoint_payload.references";
-      var result = work.apply(db, () -> attempt.stage = "checkpoint_payload.write");
+      var result =
+          work.apply(
+              db,
+              () -> {
+                attempt.stage = "checkpoint_payload.write";
+                SqliteSaveBudget.checkActive();
+              });
       attempt.stage = "checkpoint_payload.commit";
+      SqliteSaveBudget.checkActive();
       execute(db, "COMMIT");
       attempt.committed = true;
       return result;

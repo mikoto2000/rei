@@ -20,11 +20,40 @@ public final class SqliteSaveBudget {
   private static final long LOCK_SLICE = TimeUnit.SECONDS.toNanos(2);
   private static final long POLL = TimeUnit.MILLISECONDS.toNanos(10);
 
+  private static final ScopedValue<CallerDeadline> CALLER_DEADLINE = ScopedValue.newInstance();
+  private static final ScopedValue<java.util.function.BooleanSupplier> CANCELLATION =
+      ScopedValue.newInstance();
+
+  public static void withCancellation(java.util.function.BooleanSupplier cancelled, Runnable work) {
+    var previous = CANCELLATION.orElse(() -> false);
+    ScopedValue.where(CANCELLATION, () -> previous.getAsBoolean() || cancelled.getAsBoolean())
+        .run(work);
+  }
+
+  public static boolean isCancelled() {
+    return Thread.currentThread().isInterrupted()
+        || (CANCELLATION.isBound() && CANCELLATION.get().getAsBoolean());
+  }
+
+  private record CallerDeadline(long millis, Runnable check) {}
+
+  public static <T> T withCallerDeadline(
+      long millis, Runnable check, java.util.function.Supplier<T> work) {
+    return ScopedValue.where(CALLER_DEADLINE, new CallerDeadline(millis, check)).call(work::get);
+  }
+
   private final long started = System.nanoTime();
   private long attemptDeadline;
   private int attempts;
 
+  public static void checkActive() {
+    if (isCancelled())
+      throw new java.util.concurrent.CancellationException("SQLite save cancelled");
+    if (CALLER_DEADLINE.isBound()) CALLER_DEADLINE.get().check().run();
+  }
+
   public void beginAttempt() {
+    checkActive();
     ++attempts;
     long now = System.nanoTime();
     attemptDeadline = now + Math.max(0, Math.min(LOCK_SLICE, TOTAL - (now - started)));
@@ -36,10 +65,27 @@ public final class SqliteSaveBudget {
       var properties = new java.util.Properties();
       properties.putAll(sqlite.getConfig().toProperties());
       var config = new SQLiteConfig(properties);
-      config.setBusyTimeout(0);
+      int configured = config.getBusyTimeout();
+      int remaining =
+          (int)
+              TimeUnit.NANOSECONDS.toMillis(
+                  Math.max(0, remainingWait(started + TOTAL, callerDeadline())));
+
+      config.setBusyTimeout(Math.min(configured, remaining));
       var connectionSource = new SQLiteDataSource(config);
       connectionSource.setUrl(sqlite.getUrl());
-      return connectionSource.getConnection();
+      var connection = connectionSource.getConnection();
+      try {
+        connection.unwrap(SQLiteConnection.class).getDatabase().busy_timeout(configured);
+        return connection;
+      } catch (SQLException | RuntimeException failure) {
+        try {
+          connection.close();
+        } catch (SQLException close) {
+          failure.addSuppressed(close);
+        }
+        throw failure;
+      }
     }
     return source.getConnection();
   }
@@ -51,33 +97,73 @@ public final class SqliteSaveBudget {
   }
 
   public LockWait limitLocks(Connection connection, boolean readBack) throws SQLException {
+    return limit(connection, readBack ? started + TOTAL : attemptDeadline, callerDeadline());
+  }
+
+  private static long callerDeadline() {
+    return CALLER_DEADLINE.isBound() ? CALLER_DEADLINE.get().millis() : Long.MAX_VALUE;
+  }
+
+  public static LockWait limitOuterCommit(Connection connection, long outerDeadlineMillis)
+      throws SQLException {
+    return limit(connection, System.nanoTime() + TOTAL, outerDeadlineMillis);
+  }
+
+  private static LockWait limit(Connection connection, long deadline, long outerDeadlineMillis)
+      throws SQLException {
+    checkActive();
     SQLiteConnection sqlite =
         connection instanceof SQLiteConnection nativeConnection
             ? nativeConnection
             : connection.unwrap(SQLiteConnection.class);
-    int previousTimeout = sqlite.getBusyTimeout();
-    long deadline = readBack ? started + TOTAL : attemptDeadline;
+    int previousTimeout;
+    try (var statement = connection.createStatement();
+        var row = statement.executeQuery("PRAGMA busy_timeout")) {
+      if (!row.next()) throw new SQLException("SQLite busy timeout unavailable");
+      previousTimeout = row.getInt(1);
+    }
+    long now = System.nanoTime();
+    long lockDeadline =
+        now + Math.max(0, Math.min(deadline - now, TimeUnit.MILLISECONDS.toNanos(previousTimeout)));
     BusyHandler.setHandler(
         sqlite,
         new BusyHandler() {
           @Override
           protected int callback(int entered) {
-            long remaining = deadline - System.nanoTime();
-            if (remaining <= 0 || Thread.currentThread().isInterrupted()) return 0;
-            return pause(Math.min(remaining, POLL)) && deadline - System.nanoTime() > 0 ? 1 : 0;
+            long remaining = remainingWait(lockDeadline, outerDeadlineMillis);
+            if (remaining <= 0 || isCancelled()) return 0;
+            return pause(Math.min(remaining, POLL))
+                    && !isCancelled()
+                    && remainingWait(lockDeadline, outerDeadlineMillis) > 0
+                ? 1
+                : 0;
           }
         });
-    return () -> sqlite.setBusyTimeout(previousTimeout);
+    return () -> sqlite.getDatabase().busy_timeout(previousTimeout);
+  }
+
+  private static long remainingWait(long deadline, long outerDeadlineMillis) {
+    return Math.min(
+        deadline - System.nanoTime(),
+        TimeUnit.MILLISECONDS.toNanos(outerDeadlineMillis - System.currentTimeMillis()));
+  }
+
+  /** Preserve SQLite failure classification without carrying JDBC text or suppressed failures. */
+  public static SQLException safeCause(Throwable failure) {
+    return switch (sqlCause(failure)) {
+      case org.sqlite.SQLiteException sqlite ->
+          new org.sqlite.SQLiteException("SQLite save rejected", sqlite.getResultCode());
+      case SQLException sql -> new SQLException("SQLite save rejected", null, sql.getErrorCode());
+      case null -> null;
+    };
   }
 
   public boolean retry(Throwable failure) {
     var cause = sqlCause(failure);
-    if (cause == null
-        || (code(cause) & 0xff) != 5
-        || attempts >= MAX_ATTEMPTS
-        || Thread.currentThread().isInterrupted()) return false;
+    if (cause == null || (code(cause) & 0xff) != 5 || attempts >= MAX_ATTEMPTS || isCancelled())
+      return false;
     long delay = TimeUnit.MILLISECONDS.toNanos(25L * attempts);
-    return delay < TOTAL - elapsed() && pause(delay) && elapsed() < TOTAL;
+    return delay < TOTAL - elapsed() && pause(delay) && !isCancelled() && elapsed() < TOTAL;
   }
 
   public void logFailure(Logger log, String stage, Throwable failure, String outcome) {

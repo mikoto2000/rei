@@ -459,6 +459,148 @@ class CheckpointEventResumeTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"run-index", "project-index", "body-owner", "ledger-key", "correlation"})
+  void aConflictingSecondTerminalCannotDisappearFromReconciliation(String defect) throws Exception {
+    var started = store.append(start());
+    store.append(completion(original, "same-call", "runCommand"));
+    saveUnresolved(started.id());
+    if (defect.equals("correlation")) {
+      var alternate = completion(original, "other-call", "runCommand");
+      store.append(
+          new AgentEvent(
+              alternate.id(),
+              alternate.sequence(),
+              alternate.timestamp(),
+              alternate.type(),
+              alternate.version(),
+              alternate.sessionId(),
+              alternate.turnId(),
+              alternate.runId(),
+              "same-call",
+              alternate.parentEventId(),
+              alternate.payload(),
+              alternate.projectId()));
+    } else {
+      var duplicate = store.append(completion(original, "same-call", "runCommand"));
+      if (defect.equals("project-index") || defect.equals("ledger-key")) {
+        storageSql(
+            "UPDATE agent_events SET project_id='other-project' WHERE id='" + duplicate.id() + "'");
+        if (defect.equals("ledger-key"))
+          storageSql(
+              "UPDATE stored_objects SET scope='other-project',run_id='other-run' WHERE id LIKE '%:"
+                  + duplicate.id()
+                  + "'");
+      } else {
+        storageSql("UPDATE agent_events SET run_id='other-run' WHERE id='" + duplicate.id() + "'");
+        if (defect.equals("body-owner"))
+          storageSql(
+              "UPDATE stored_objects SET run_id='other-run' WHERE id LIKE '%:"
+                  + duplicate.id()
+                  + "'");
+      }
+    }
+    try (var service = service();
+        var scope = projects.newClient().open()) {
+      assertThat(shell(service, "/resume show task", 0)).contains("decision=CONFIRMATION_REQUIRED");
+      shell(service, "/resume task", 0);
+      assertThat(repo.get(original.projectId(), "task").operations().getFirst().status())
+          .isEqualTo(OperationStatus.UNKNOWN);
+      work.removeFirst().run();
+      assertThat(nextEffects).hasValue(0);
+    }
+  }
+
+  @Test
+  void normalEventListenerDoesNotLogCheckpointSqlOrTheDatabaseMessage() throws Exception {
+    try (var service = service()) {
+      service.start(original, "fixture");
+      checkpointSql(
+          "CREATE TRIGGER reject_event BEFORE INSERT ON checkpoint_revisions WHEN NEW.revision=2"
+              + " BEGIN SELECT RAISE(ABORT,'synthetic-private-event-value'); END");
+      var logger =
+          (ch.qos.logback.classic.Logger)
+              org.slf4j.LoggerFactory.getLogger(InMemoryAgentEventBus.class);
+      var appender =
+          new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+      appender.start();
+      logger.addAppender(appender);
+      try {
+        bus.publish(
+            events
+                .intervention(original.runId(), "guidance", "synthetic prompt", false)
+                .withOwnership(original));
+        assertThat(appender.list)
+            .singleElement()
+            .satisfies(log -> {
+              assertThat(log.getFormattedMessage())
+                  .contains("USER_INTERVENTION_RECEIVED")
+                  .doesNotContain(
+                      "synthetic-private-event-value", "checkpoint_revisions", "synthetic prompt");
+              var exception = log.getThrowableProxy();
+              assertThat(exception.getMessage()).isEqualTo("Checkpoint persistence rejected");
+              assertThat(exception.getCause().getMessage()).isEqualTo("SQLite save rejected");
+              assertThat(exception.getCause().getCause()).isNull();
+              assertThat(exception.getSuppressed()).isEmpty();
+            });
+        assertThat(repo.get(original.projectId(), service.activeParentTask(original)).revision())
+            .isOne();
+      } finally {
+        logger.detachAppender(appender);
+        appender.stop();
+      }
+    }
+  }
+
+  @Test
+  void preInterruptedCheckpointCreatesNeitherAnEventKeyNorAReferencePin() {
+    var started = store.append(start());
+    saveUnresolved(started.id());
+    String id = "event:" + original.projectId() + ":" + started.id();
+    var pins = registry.references(id);
+    var saved = repo.get(original.projectId(), "task");
+    Thread.currentThread().interrupt();
+    try {
+      assertThatThrownBy(() -> repo.save(saved, saved.revision(), "interrupted"))
+          .isInstanceOf(java.util.concurrent.CancellationException.class);
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+    } finally {
+      Thread.interrupted();
+    }
+    assertThat(repo.recordedEvent(original.projectId(), "task", "interrupted")).isFalse();
+    assertThat(registry.references(id)).isEqualTo(pins);
+  }
+
+  @Test
+  void cancelledToolContextCannotWriteAnOperationOrInvokeItsDelegate() {
+    var calls = new AtomicInteger();
+    var execution =
+        new dev.mikoto2000.rei.core.stagnation.RunExecutionContext(
+            original.runId(),
+            new dev.mikoto2000.rei.llm.OutputLimitRunBudget(1, 5),
+            new dev.mikoto2000.rei.core.stagnation.ProgressEvaluator(projectRoot),
+            events,
+            new InMemoryAgentEventBus());
+    execution.cancel();
+    try (var service = service();
+        var scope = AgentRunScope.open(original)) {
+      service.start(original, "fixture");
+      var task = service.activeParentTask(original);
+      var context =
+          new ToolContext(
+              Map.of(
+                  "toolCallId",
+                  "cancelled",
+                  dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY,
+                  execution));
+      assertThatThrownBy(() -> call("runCommand", calls, context))
+          .isInstanceOf(java.util.concurrent.CancellationException.class);
+      assertThat(calls).hasValue(0);
+      assertThat(repo.get(original.projectId(), task).revision()).isOne();
+      assertThat(repo.get(original.projectId(), task).operations()).isEmpty();
+    }
+  }
+
   private PersistentCheckpointService service() {
     bus = new InMemoryAgentEventBus();
     bus.subscribePersistence(store);
@@ -546,6 +688,10 @@ class CheckpointEventResumeTest {
   }
 
   private void call(String tool, String call, AtomicInteger calls) {
+    call(tool, calls, new ToolContext(Map.of("toolCallId", call)));
+  }
+
+  private void call(String tool, AtomicInteger calls, ToolContext context) {
     var delegate =
         new ToolCallback() {
           @Override
@@ -563,8 +709,7 @@ class CheckpointEventResumeTest {
             return "fixture tool result";
           }
         };
-    new ToolEventCallbackDecorator(delegate, events, bus)
-        .call("{}", new ToolContext(Map.of("toolCallId", call)));
+    new ToolEventCallbackDecorator(delegate, events, bus).call("{}", context);
   }
 
   @CommandLine.Command
