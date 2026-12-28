@@ -3,6 +3,7 @@ package dev.mikoto2000.rei.storage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import dev.mikoto2000.rei.persistence.SqliteSaveBudget;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.security.NoSuchAlgorithmException;
@@ -20,6 +21,8 @@ import java.util.function.Supplier;
 public final class StorageDatabase {
   /** ページを小さくしても自動checkpointの目安は従来の約4 MiBを維持する。 */
   static final int WAL_TARGET_BYTES = 4096 * 1000;
+
+  private static final int BUSY_TIMEOUT_MILLIS = 5000;
 
   /** 保存や受け渡しに用いるデータ形式の変換。 */
   public static final ObjectMapper JSON =
@@ -238,14 +241,29 @@ public final class StorageDatabase {
 
   /** 必要な対象を利用できるよう、保存データベースの利用を開始する。 */
   private Connection open(boolean readOnly) throws java.io.IOException, SQLException {
+    return open(readOnly, false);
+  }
+
+  private Connection open(boolean readOnly, boolean callerDeadline)
+      throws IOException, SQLException {
     StorageBackup.requireSafePath(file);
-    Connection connection =
-        DriverManager.getConnection(
-            "jdbc:sqlite:" + file.toUri().toASCIIString() + (readOnly ? "?mode=ro" : "?mode=rw"));
+    String url =
+        "jdbc:sqlite:" + file.toUri().toASCIIString() + (readOnly ? "?mode=ro" : "?mode=rw");
+    Connection connection;
+    if (callerDeadline) {
+      var properties = new java.util.Properties();
+      properties.setProperty(
+          "busy_timeout",
+          Integer.toString(SqliteSaveBudget.callerBusyTimeoutMillis(BUSY_TIMEOUT_MILLIS)));
+      connection = DriverManager.getConnection(url, properties);
+    } else {
+      connection = DriverManager.getConnection(url);
+    }
     boolean configured = false;
     try {
-      try (var query = connection.createStatement()) {
-        query.execute("PRAGMA busy_timeout=5000");
+      try (var wait = callerDeadline ? SqliteSaveBudget.limitCallerLocks(connection) : null;
+          var query = connection.createStatement()) {
+        if (!callerDeadline) query.execute("PRAGMA busy_timeout=" + BUSY_TIMEOUT_MILLIS);
         if (!readOnly) {
           query.execute("PRAGMA synchronous=FULL");
           int pageSize;
@@ -391,19 +409,38 @@ public final class StorageDatabase {
   }
 
   <T> T transactionGuarded(Work<T> work, Runnable beforeCommit) {
+    return transactionGuarded(work, beforeCommit, false);
+  }
+
+  <T> T transactionWithCallerDeadline(Work<T> work, Runnable beforeCommit) {
+    return transactionGuarded(work, beforeCommit, SqliteSaveBudget.hasCallerDeadline());
+  }
+
+  private <T> T transactionGuarded(Work<T> work, Runnable beforeCommit, boolean callerDeadline) {
     synchronized (state) {
       if (state.transaction)
         throw new IllegalStateException("Nested storage transactions are not supported");
       state.transaction = true;
       try {
+        if (callerDeadline) SqliteSaveBudget.checkActive();
         StorageBackup.requireSafePath(file);
-        boolean retained = state.keepOpen;
+        // An opening timeout is connection-local. Never park a cold, deadline-limited connection
+        // in the shared writer slot; when already warm, restore its handler on exit.
+        boolean retained = state.keepOpen && (!callerDeadline || state.retained != null);
         if (retained && state.retained == null) state.retained = open(false);
-        var connection = retained ? state.retained : open(false);
+        var connection = retained ? state.retained : open(false, callerDeadline);
         var owned = retained ? null : connection;
-        try (owned) {
+        try (owned;
+            var wait = callerDeadline ? SqliteSaveBudget.limitCallerLocks(connection) : null) {
           try {
             connection.setAutoCommit(false);
+            if (callerDeadline) {
+              // SQLite skips the busy handler when a read transaction cannot upgrade to writer.
+              // Reserve the writer without changing a row before inspecting the schema.
+              try (var reserve = connection.createStatement()) {
+                reserve.executeUpdate("UPDATE stored_objects SET revision=revision WHERE 0");
+              }
+            }
             requireCurrentSchema(connection);
             T result = work.run(connection);
             if (beforeCommit != null) beforeCommit.run();
@@ -427,6 +464,7 @@ public final class StorageDatabase {
           }
         }
       } catch (IOException | NoSuchAlgorithmException | SQLException | InterruptedException error) {
+        if (callerDeadline) SqliteSaveBudget.checkActive();
         throw new IllegalStateException("Cannot persist SQLite storage", error);
       } finally {
         state.transaction = false;

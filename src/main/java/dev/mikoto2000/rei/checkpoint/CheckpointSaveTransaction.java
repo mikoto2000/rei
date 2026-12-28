@@ -3,6 +3,10 @@ package dev.mikoto2000.rei.checkpoint;
 import dev.mikoto2000.rei.persistence.SqliteSaveBudget;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
 import org.springframework.jdbc.datasource.ConnectionHolder;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -46,28 +50,45 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
   }
 
   static void guardCallerCommit(ConnectionHolder holder) {
-    if (TransactionSynchronizationManager.getSynchronizations().stream()
-        .noneMatch(sync -> sync instanceof CallerCommit guarded && guarded.holder == holder))
-      TransactionSynchronizationManager.registerSynchronization(new CallerCommit(holder));
+    var token = SqliteSaveBudget.cancellationToken();
+    for (var sync : TransactionSynchronizationManager.getSynchronizations()) {
+      if (sync instanceof CallerCommit guarded && guarded.holder == holder) {
+        guarded.tokens.add(token);
+        return;
+      }
+    }
+    TransactionSynchronizationManager.registerSynchronization(new CallerCommit(holder, token));
   }
 
   private static final class CallerCommit implements TransactionSynchronization {
     private final ConnectionHolder holder;
+    private final Set<BooleanSupplier> tokens = new HashSet<>();
     private SqliteSaveBudget.LockWait locks;
 
-    CallerCommit(ConnectionHolder holder) {
+    CallerCommit(ConnectionHolder holder, BooleanSupplier token) {
       this.holder = holder;
+      tokens.add(token);
+    }
+
+    private boolean cancelled() {
+      return SqliteSaveBudget.isCancelled()
+          || tokens.stream().anyMatch(BooleanSupplier::getAsBoolean);
+    }
+
+    private void checkActive() {
+      if (cancelled()) throw new CancellationException("Checkpoint save cancelled");
+      checkCaller(holder);
     }
 
     @Override
     public void beforeCommit(boolean readOnly) {
-      SqliteSaveBudget.checkActive();
-      checkCaller(holder);
+      checkActive();
       if (!holder.hasTimeout()) return;
       try {
-        locks = SqliteSaveBudget.limitOuterCommit(holder.getConnection(), deadline(holder));
-        SqliteSaveBudget.checkActive();
-        checkCaller(holder);
+        locks =
+            SqliteSaveBudget.limitOuterCommit(
+                holder.getConnection(), deadline(holder), this::cancelled);
+        checkActive();
       } catch (SQLException failure) {
         var budget = new SqliteSaveBudget();
         budget.logFailure(LOG, "checkpoint.outer_commit_prepare", failure, "not_committed");
@@ -77,8 +98,7 @@ final class CheckpointSaveTransaction extends DataSourceTransactionManager {
 
     @Override
     public void beforeCompletion() {
-      if (SqliteSaveBudget.isCancelled()
-          || (holder.hasTimeout() && deadline(holder) <= System.currentTimeMillis())) {
+      if (cancelled() || (holder.hasTimeout() && deadline(holder) <= System.currentTimeMillis())) {
         holder.setRollbackOnly();
         discardPendingWrite();
       }

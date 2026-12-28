@@ -6,6 +6,7 @@ import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.sqlite.BusyHandler;
@@ -21,18 +22,22 @@ public final class SqliteSaveBudget {
   private static final long POLL = TimeUnit.MILLISECONDS.toNanos(10);
 
   private static final ScopedValue<CallerDeadline> CALLER_DEADLINE = ScopedValue.newInstance();
-  private static final ScopedValue<java.util.function.BooleanSupplier> CANCELLATION =
-      ScopedValue.newInstance();
+  private static final ScopedValue<BooleanSupplier> CANCELLATION = ScopedValue.newInstance();
+  private static final BooleanSupplier NEVER_CANCELLED = () -> false;
 
-  public static void withCancellation(java.util.function.BooleanSupplier cancelled, Runnable work) {
-    var previous = CANCELLATION.orElse(() -> false);
+  public static void withCancellation(BooleanSupplier cancelled, Runnable work) {
+    var previous = cancellationToken();
     ScopedValue.where(CANCELLATION, () -> previous.getAsBoolean() || cancelled.getAsBoolean())
         .run(work);
   }
 
+  /** Capture the live cancellation check for work that finishes outside the current scope. */
+  public static BooleanSupplier cancellationToken() {
+    return CANCELLATION.orElse(NEVER_CANCELLED);
+  }
+
   public static boolean isCancelled() {
-    return Thread.currentThread().isInterrupted()
-        || (CANCELLATION.isBound() && CANCELLATION.get().getAsBoolean());
+    return Thread.currentThread().isInterrupted() || cancellationToken().getAsBoolean();
   }
 
   private record CallerDeadline(long millis, Runnable check) {}
@@ -97,19 +102,43 @@ public final class SqliteSaveBudget {
   }
 
   public LockWait limitLocks(Connection connection, boolean readBack) throws SQLException {
-    return limit(connection, readBack ? started + TOTAL : attemptDeadline, callerDeadline());
+    return limit(
+        connection,
+        readBack ? started + TOTAL : attemptDeadline,
+        callerDeadline(),
+        SqliteSaveBudget::isCancelled);
   }
 
   private static long callerDeadline() {
     return CALLER_DEADLINE.isBound() ? CALLER_DEADLINE.get().millis() : Long.MAX_VALUE;
   }
 
-  public static LockWait limitOuterCommit(Connection connection, long outerDeadlineMillis)
-      throws SQLException {
-    return limit(connection, System.nanoTime() + TOTAL, outerDeadlineMillis);
+  public static boolean hasCallerDeadline() {
+    return callerDeadline() != Long.MAX_VALUE;
   }
 
-  private static LockWait limit(Connection connection, long deadline, long outerDeadlineMillis)
+  /** Apply the remaining caller time before opening a connection that may acquire SQLite locks. */
+  public static int callerBusyTimeoutMillis(int configured) {
+    checkActive();
+    return (int) Math.min(configured, Math.max(0, callerDeadline() - System.currentTimeMillis()));
+  }
+
+  /**
+   * Enforce the caller deadline during SQLite lock waits on a connection owned by another store.
+   */
+  public static LockWait limitCallerLocks(Connection connection) throws SQLException {
+    return limit(
+        connection, System.nanoTime() + TOTAL, callerDeadline(), SqliteSaveBudget::isCancelled);
+  }
+
+  public static LockWait limitOuterCommit(
+      Connection connection, long outerDeadlineMillis, BooleanSupplier cancelled)
+      throws SQLException {
+    return limit(connection, System.nanoTime() + TOTAL, outerDeadlineMillis, cancelled);
+  }
+
+  private static LockWait limit(
+      Connection connection, long deadline, long outerDeadlineMillis, BooleanSupplier cancelled)
       throws SQLException {
     checkActive();
     SQLiteConnection sqlite =
@@ -131,9 +160,9 @@ public final class SqliteSaveBudget {
           @Override
           protected int callback(int entered) {
             long remaining = remainingWait(lockDeadline, outerDeadlineMillis);
-            if (remaining <= 0 || isCancelled()) return 0;
+            if (remaining <= 0 || cancelled.getAsBoolean()) return 0;
             return pause(Math.min(remaining, POLL))
-                    && !isCancelled()
+                    && !cancelled.getAsBoolean()
                     && remainingWait(lockDeadline, outerDeadlineMillis) > 0
                 ? 1
                 : 0;

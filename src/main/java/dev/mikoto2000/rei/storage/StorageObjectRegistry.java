@@ -364,7 +364,7 @@ public final class StorageObjectRegistry {
               dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolResult>
           results) {
     dev.mikoto2000.rei.persistence.SqliteSaveBudget.checkActive();
-    database.transactionGuarded(
+    database.transactionWithCallerDeadline(
         db -> {
           dev.mikoto2000.rei.persistence.SqliteSaveBudget.checkActive();
           if (!results.isEmpty()) {
