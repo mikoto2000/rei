@@ -1530,7 +1530,7 @@ public class RunExecutionContext implements dev.mikoto2000.rei.context.ModelInpu
       throw new IllegalStateException("Inference accepted connection unavailable");
     var connection = (dev.mikoto2000.rei.llm.RunLlmConnection) supplied;
     if (connection == null || !connection.named()) {
-      if (acceptedConnection != null && acceptedConnection.named())
+      if (isolatedResumeInput() || acceptedConnection != null && acceptedConnection.named())
         throw new IllegalStateException("Inference accepted connection mismatch");
       return prompt;
     }

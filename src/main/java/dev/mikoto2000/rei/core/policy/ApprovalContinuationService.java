@@ -92,11 +92,17 @@ public class ApprovalContinuationService implements RunContinuation {
 
   /** 再開用の記録一覧。 */
   private BiConsumer<AgentRunContext, String> checkpointTransition = (owner, status) -> {};
+  private java.util.function.Predicate<AgentRunContext> savedHandoff = owner -> false;
 
   /** ツール利用の権限制御で使用する再開用の記録一覧を設定する。 */
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   public void setCheckpoints(
       dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository checkpoints) {
+    this.savedHandoff = owner -> checkpoints != null
+        && checkpoints.findByRun(owner.projectId(), owner.runId())
+            .filter(state -> state.runId().equals(owner.runId()))
+            .map(dev.mikoto2000.rei.checkpoint.PersistentCheckpoint::usesIsolatedHandoff)
+            .orElse(false);
     this.checkpointTransition =
         (owner, status) -> {
           if (checkpoints != null) updateUnleasedCheckpoint(checkpoints, owner, status);
@@ -193,7 +199,7 @@ public class ApprovalContinuationService implements RunContinuation {
       throw new IllegalArgumentException("Inference inspection ownership mismatch");
     validate(owner);
     dev.mikoto2000.rei.modeloptions.AcceptedRunOptions connection = document.connection();
-    inferenceGuard.verifySavedApproval(id, owner, connection, document.inference());
+    verifyInferenceBinding(entry, request, true);
     var messages = store.get().inferenceMessages(entry);
     return Optional.of(
         new InferenceView(
@@ -208,10 +214,17 @@ public class ApprovalContinuationService implements RunContinuation {
   /** Portable human inspection data, independent of either storage or Web JSON mapper types. */
   public Optional<Map<String, Object>> inferenceData(String project, String id) {
     return inference(project, id)
+        .map(view -> {
+          var entry = store.get().find(id).orElseThrow(HandoffInferenceReview::unavailable);
+          HandoffInferenceReview.verify(view.destination(), store.get().saved(entry).messages(), view.tools());
+          return view;
+        })
         .map(view ->
             Map.<String, Object>of(
                 "approvalId",
                 view.approvalId(),
+                "inspectionVerified",
+                true,
                 "destination",
                 view.destination(),
                 "connectionFingerprint",
@@ -269,12 +282,12 @@ public class ApprovalContinuationService implements RunContinuation {
     if (execution.hasParentReservation() && !managed.containsKey(owner.runId()))
       throw new IllegalStateException("Managed parent required to preserve shared budget");
     var connection = execution.progressSnapshot().connection();
-    var decision =
-        inferenceGuard.authorize(
-            owner, connection, prompt, execution.requiresExplicitResumeExport());
+    boolean handoff = execution.isolatedResumeInput();
+    var decision = inferenceGuard.authorize(
+        owner, connection, prompt, execution.requiresExplicitResumeExport(), handoff);
     if (decision.permitted()) return Optional.of(decision.prompt());
     var prepared = InferenceExportRequest.prepare(decision.prompt());
-    var input = prepared.input();
+    var input = prepared.input(handoff);
     String id = decision.approvalId();
     inferenceGuard.verifySavedApproval(id, owner, connection, input);
     execution.captureModelInput(prepared.prompt());
@@ -362,25 +375,35 @@ public class ApprovalContinuationService implements RunContinuation {
    */
   public ToolApprovalRepository.Request decide(
       String project, String id, boolean approved, boolean continueRun) {
-    return acceptDecision(project, id, approved, continueRun).request();
+    return decide(project, id, approved, continueRun, null);
+  }
+
+  public ToolApprovalRepository.Request decide(
+      String project, String id, boolean approved, boolean continueRun, String reviewedContentFingerprint) {
+    return acceptDecision(project, id, approved, continueRun, reviewedContentFingerprint).request();
   }
 
   private record AcceptedDecision(ToolApprovalRepository.Request request, boolean queued) {}
 
   private AcceptedDecision acceptDecision(
-      String project, String id, boolean approved, boolean continueRun) {
+      String project, String id, boolean approved, boolean continueRun, String reviewedContentFingerprint) {
     if (continueRun && !approved)
       throw new IllegalArgumentException("Only approval can continue a Run");
     String verifiedInferenceDocument = null;
     if (approved) {
       var request = findApproval.apply(project, id);
       var saved = store.get().find(id);
+      if ("inferenceExport".equals(request.tool()) && saved.isEmpty())
+        throw HandoffInferenceReview.unavailable();
       if (saved.isPresent()
           && saved.get().state().equals("WAITING_APPROVAL")
           && store.get().document(saved.get()).inference() != null) {
         // Protected payloads use their own transaction. Verify before the short decision
         // transaction, then compare the exact immutable document again before granting.
         verifyInferenceBinding(saved.get(), request, true);
+        var input = store.get().document(saved.get()).inference();
+        if (input.handoffReview() && !input.contentFingerprint().equals(reviewedContentFingerprint))
+          throw new IllegalArgumentException("送信先と入力を表示し、確認した入力に対して承認してください。");
         verifiedInferenceDocument = saved.get().document();
       }
     }
@@ -534,6 +557,11 @@ public class ApprovalContinuationService implements RunContinuation {
         || !Set.of("PENDING", "APPROVED").contains(request.status()))
       throw new IllegalStateException("Inference is no longer awaiting editable approval");
     verifyInferenceBinding(original, request, true);
+    if (document.inference().handoffReview()) {
+      var messages = new ArrayList<>(store.get().saved(original).messages());
+      messages.addAll(guidance);
+      verifyReview(document, messages);
+    }
     var revised = store.get().inferenceGuidance(original, guidance);
     var replacement =
         inferenceGuard.requestRevisedApproval(owner, revised.connection(), revised.inference());
@@ -651,7 +679,22 @@ public class ApprovalContinuationService implements RunContinuation {
     validate(owner);
     inferenceGuard.verifySavedApproval(
         entry.approvalId(), owner, document.connection(), document.inference());
-    if (verifyContent) store.get().saved(entry);
+    if (!document.inference().handoffReview()
+        && (savedHandoff.test(owner)
+            || "保存済みタスクの引き継ぎ情報を使い、残作業から継続してください。".equals(document.request())))
+      throw HandoffInferenceReview.unavailable();
+    if (verifyContent) {
+      var saved = store.get().saved(entry);
+      if (document.inference().handoffReview()) {
+        inferenceGuard.requireSharingAllowed(owner);
+        verifyReview(document, saved.messages());
+      }
+    }
+  }
+
+  private static void verifyReview(ApprovalContinuationStore.Document document, List<Message> messages) {
+    dev.mikoto2000.rei.modeloptions.AcceptedRunOptions connection = document.connection();
+    HandoffInferenceReview.verify(connection.inferenceDescription(), messages, document.inference().tools());
   }
 
   /** 後続の操作を進められるか判断するため、実行を確認する。 */
@@ -672,9 +715,15 @@ public class ApprovalContinuationService implements RunContinuation {
       java.util.function.BiConsumer<
               java.util.concurrent.CompletionStage<Optional<Boolean>>, Boolean>
           observe) {
+    return decideInShell(project, id, null, observe);
+  }
+
+  public synchronized ToolApprovalRepository.Request decideInShell(
+      String project, String id, String reviewedContentFingerprint,
+      java.util.function.BiConsumer<java.util.concurrent.CompletionStage<Optional<Boolean>>, Boolean> observe) {
     // A rejected decision or a replay has no new Run outcome to announce.
     observe.accept(java.util.concurrent.CompletableFuture.completedStage(Optional.empty()), false);
-    var decision = acceptDecision(project, id, true, true);
+    var decision = acceptDecision(project, id, true, true, reviewedContentFingerprint);
     try {
       var runner = runs.getIfAvailable();
       if (decision.queued() && runner != null) {

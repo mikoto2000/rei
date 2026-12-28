@@ -15,11 +15,7 @@ public interface AcceptedRunOptions {
     return false;
   }
 
-  default boolean sameIdentifiedResumeDestination(AcceptedRunOptions other) {
-    return false;
-  }
-
-  boolean supportsOutputLimit();
+   boolean supportsOutputLimit();
 
   Integer maxOutputTokens();
 

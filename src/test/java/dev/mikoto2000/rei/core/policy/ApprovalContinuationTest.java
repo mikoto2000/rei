@@ -834,6 +834,10 @@ class ApprovalContinuationTest {
   }
 
   String pauseInferenceForInspection() {
+    return pauseInferenceForInspection(false, "PRIVATE USER VIEW FIXTURE");
+  }
+
+  private String pauseInferenceForInspection(boolean handoff, String text) {
     var pin =
         new dev.mikoto2000.rei.llm.RunLlmConnection(
             "local",
@@ -857,6 +861,8 @@ class ApprovalContinuationTest {
             Map.of(),
             Map.of());
     var execution = execution();
+    if (handoff)
+      execution.setResumeInputPolicy(dev.mikoto2000.rei.modeloptions.ResumeInputPolicy.ISOLATED);
     execution.consumeNextLlmCall();
     var payloads = new dev.mikoto2000.rei.modelmessage.ModelMessagePayloadStore(source);
     var exchange = payloads.newExchange(owner);
@@ -889,10 +895,48 @@ class ApprovalContinuationTest {
             List.of(
                 new org.springframework.ai.chat.messages.SystemMessage(
                     "PRIVATE SYSTEM VIEW FIXTURE"),
-                new UserMessage("PRIVATE USER VIEW FIXTURE")),
+                new UserMessage(text)),
             execution.modelOptions());
     assertTrue(service.prepareInference(execution, prompt).isEmpty());
     return approvals.list(owner.projectId()).getFirst().id();
+  }
+
+  @Test
+  void handoffWithCredentialsStopsEvenWhenPolicyWouldAutoApprove() {
+    service.configureInferencePolicy(new ToolPermissionPolicy(
+        new ToolPermissionProperties(false, null, null, null)));
+    var failure = assertThrows(IllegalArgumentException.class,
+        () -> pauseInferenceForInspection(true, "password=synthetic-handoff-only"));
+    assertFalse(failure.getMessage().contains("synthetic-handoff-only"));
+    assertTrue(approvals.list(owner.projectId()).isEmpty());
+    verifyNoInteractions(chat);
+  }
+
+  @Test
+  void handoffApprovalRequiresExactReadableInputAndBlocksUnsafeEdits() {
+    service.configureInferencePolicy(new ToolPermissionPolicy(
+        new ToolPermissionProperties(false, null, null, null)));
+    String id = pauseInferenceForInspection(true, "Synthetic handoff body");
+    var view = service.inferenceData(owner.projectId(), id).orElseThrow();
+    assertTrue(view.get("messages").toString().contains("Synthetic handoff body"));
+    assertTrue(view.get("destination").toString().contains("http://fixture.invalid/v1"));
+    assertThrows(IllegalArgumentException.class, () -> service.decide(owner.projectId(), id, true, true));
+    assertThrows(IllegalArgumentException.class, () -> service.decide(owner.projectId(), id, true, true, "d".repeat(64)));
+    assertThrows(IllegalArgumentException.class, () -> service.acceptGuidance(owner,
+        List.of(new UserMessage("password=synthetic-guidance-only"))));
+    assertEquals("PENDING", approvals.get(owner.projectId(), id).status());
+    assertEquals("WAITING_APPROVAL", service.state(id).orElseThrow());
+    assertEquals("APPROVED", service.decide(owner.projectId(), id, true, false,
+        (String) view.get("contentFingerprint")).status());
+    verifyNoInteractions(chat);
+  }
+
+  @Test
+  void handoffWithUnreviewableOversizedInputDoesNotCreateApproval() {
+    assertThrows(IllegalArgumentException.class,
+        () -> pauseInferenceForInspection(true, "work ".repeat(14000)));
+    assertTrue(approvals.list(owner.projectId()).isEmpty());
+    verifyNoInteractions(chat);
   }
 
   @Test

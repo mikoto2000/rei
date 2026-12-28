@@ -113,6 +113,9 @@ public final class TerminalClient implements AutoCloseable {
 
   /** 承認別名一覧。 */
   private final ApprovalAliases approvalAliases = new ApprovalAliases();
+  private InferenceInspection inferenceInspection;
+
+  private record InferenceInspection(String project, String id, String fingerprint) {}
 
   /** 承認操作の選択肢。 */
   private final ApprovalActionMenu approvalMenu;
@@ -842,7 +845,7 @@ public final class TerminalClient implements AutoCloseable {
     run = response.path("runId").asText();
     out("Run: " + run);
     String route = switch (response.path("recoveryRoute").asText()) {
-      case "RESTORED" -> "保存済みの接続と状態を復元";
+      case "RESTORED", "RESTORE_ACCEPTED" -> "保存済みの接続と状態から再開する要求を受け付けました。";
       case "HANDOFF" -> "保存済みの作業を新しい入力で引き継ぎ";
       case "HANDOFF_APPROVAL_REQUIRED" -> "引き継ぎ入力の送信確認が必要です。/approval list で確認してください。";
       default -> null;
@@ -1468,24 +1471,53 @@ public final class TerminalClient implements AutoCloseable {
     String id = approvalAliases.resolve(project, session, words.get(2));
     String path = base + "/" + BackendClient.segment(id);
     JsonNode row;
-    if (action.equals("show")) row = backend.get(path);
-    else if (Set.of("approve", "deny", "reject").contains(action)) {
-      Map<String, Object> body =
-          continued
-              ? Map.of("approved", true, "continueRun", true)
-              : Map.of("approved", action.equals("approve"));
+    if (action.equals("show")) {
+      inferenceInspection = null;
+      row = backend.get(path);
+    } else if (Set.of("approve", "deny", "reject").contains(action)) {
+      var body = new LinkedHashMap<String, Object>();
+      body.put("approved", action.equals("approve"));
+      if (continued) body.put("continueRun", true);
+      if (action.equals("approve") && inferenceInspection != null
+          && inferenceInspection.project().equals(project) && inferenceInspection.id().equals(id))
+        body.put("reviewedContentFingerprint", inferenceInspection.fingerprint());
       row = backend.post(path + "/decision", body);
     } else throw new IllegalArgumentException("Usage: /approval list|show|approve|deny");
     checkApproval(row);
     if (!row.path("id").asText().equals(id))
       throw new IOException("Approval response identity mismatch");
     printApproval(row, id);
+    if (action.equals("show") && "inferenceExport".equals(row.path("tool").asText()))
+      inspectInference(path, id);
     if (continued) {
       run = row.path("runId").asText();
       session = row.path("sessionId").asText();
       out("続行を受け付けました。保存した呼び出しから再開します。");
       watch(run);
     }
+  }
+
+  private void inspectInference(String path, String id) throws IOException, InterruptedException {
+    var view = backend.get(path + "/inference");
+    var destination = view.path("destination");
+    var messages = view.path("messages");
+    var tools = view.path("tools");
+    String fingerprint = view.path("contentFingerprint").asText();
+    if (!view.path("inspectionVerified").isBoolean() || !view.path("inspectionVerified").asBoolean()
+        || !id.equals(view.path("approvalId").asText()) || !destination.isObject()
+        || java.util.stream.Stream.of("endpoint", "provider", "api", "authentication", "base_url", "model")
+            .anyMatch(key -> !destination.path(key).isTextual() || destination.path(key).asText().isBlank())
+        || !messages.isArray() || messages.isEmpty() || !tools.isArray()
+        || !fingerprint.matches("[0-9a-f]{64}"))
+      throw new IOException("送信先と入力を確認できないため、承認できません。");
+    String rendered = "送信先\n" + destination.toPrettyString()
+        + "\n送信する入力\n" + messages.toPrettyString()
+        + "\nツール定義\n" + tools.toPrettyString();
+    if (rendered.length() > 128 * 1024 || !rendered.equals(safeOutput(rendered)))
+      throw new IOException("送信先と入力を確認できないため、承認できません。");
+    out(rendered);
+    inferenceInspection = new InferenceInspection(project, id, fingerprint);
+    out("内容確認後: /approval approve " + id + " --continue");
   }
 
   /** 後続の操作を進められるか判断するため、承認を確認する。 */
@@ -1508,7 +1540,8 @@ public final class TerminalClient implements AutoCloseable {
             + " ["
             + row.path("status").asText()
             + "]");
-    out(row.path("argumentsPreview").asText());
+    boolean inference = "inferenceExport".equals(row.path("tool").asText());
+    if (!inference) out(row.path("argumentsPreview").asText());
     out(
         "有効期限: "
             + row.path("expiresAt").asText()
@@ -1516,7 +1549,7 @@ public final class TerminalClient implements AutoCloseable {
             + row.path("continuationState").asText("UNAVAILABLE"));
     out("承認ID: " + row.path("id").asText());
     out("詳細: /approval show " + reference + "　拒否: /approval deny " + reference);
-    if (row.path("continuationState").asText().equals("WAITING_APPROVAL"))
+    if (!inference && row.path("continuationState").asText().equals("WAITING_APPROVAL"))
       out("承認して続行: /approval approve " + reference + " --continue");
   }
 

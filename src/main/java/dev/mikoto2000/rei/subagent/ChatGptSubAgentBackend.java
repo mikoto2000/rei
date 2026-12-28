@@ -1,5 +1,7 @@
 package dev.mikoto2000.rei.subagent;
 
+import dev.mikoto2000.rei.toolcontract.ExternalSourceRedactor;
+
 import static dev.mikoto2000.rei.chatgpt.ChatGptException.Code.BUSY;
 import static dev.mikoto2000.rei.chatgpt.ChatGptException.Code.CANCELLED;
 import static dev.mikoto2000.rei.chatgpt.ChatGptException.Code.CONSENT_REQUIRED;

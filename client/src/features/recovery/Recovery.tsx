@@ -248,8 +248,10 @@ export function Recovery({
             <>
               元のRun {accepted.run.checkpointRecovery.previousRunId}、 保存版{" "}
               {accepted.run.checkpointRecovery.checkpointRevision}。
-              {accepted.run.checkpointRecovery.route === "RESTORED"
-                ? "保存済みの接続と状態を復元しました。"
+              {["RESTORED", "RESTORE_ACCEPTED"].includes(
+                accepted.run.checkpointRecovery.route,
+              )
+                ? "保存済みの接続と状態から再開する要求を受け付けました。"
                 : "保存済みの作業を新しい入力で引き継ぎます。"}
               {accepted.run.checkpointRecovery.reason ===
                 "MISSING_CONNECTION_PROOF" &&

@@ -191,7 +191,13 @@ public class ApprovalContinuationStore {
   }
 
   /** An explicit pre-inference wait, separate from pending tool execution. */
-  public record InferenceInput(String contentFingerprint, List<InferenceTool> tools) {
+  public record InferenceInput(String contentFingerprint, List<InferenceTool> tools,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+          com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean handoffReview) {
+    public InferenceInput(String contentFingerprint, List<InferenceTool> tools) {
+      this(contentFingerprint, tools, false);
+    }
+
     public InferenceInput {
       if (contentFingerprint == null || !contentFingerprint.matches("[0-9a-f]{64}"))
         throw new IllegalArgumentException("Invalid inference content binding");
@@ -305,7 +311,7 @@ public class ApprovalContinuationStore {
         new InferenceInput(
             InferenceExportRequest.fingerprint(
                 history.input().preparationFingerprint(), original.inference().tools(), messages),
-            original.inference().tools());
+            original.inference().tools(), original.inference().handoffReview());
     var scope = ModelMessagePayloadStore.Scope.forOwner(original.owner());
     var payloadStore = payloads.obtain();
     for (var pointer : history.protectedEntries()) {

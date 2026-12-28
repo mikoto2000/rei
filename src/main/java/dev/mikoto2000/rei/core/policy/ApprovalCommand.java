@@ -59,14 +59,15 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
             ? null
             : decision ->
                 service.decide(
-                    decision.project(), decision.id(), decision.approved(), decision.continueRun());
+                    decision.project(), decision.id(), decision.approved(), decision.continueRun(),
+                    decision.reviewedContentFingerprint());
     this.continuationState = service == null ? id -> Optional.empty() : service::state;
     this.inferenceView = service == null ? (project, id) -> Optional.empty() : service::inference;
     this.decideShellContinuation =
         service == null
             ? null
             : (decision, outcome) ->
-                service.decideInShell(decision.project(), decision.id(), outcome);
+                service.decideInShell(decision.project(), decision.id(), decision.reviewedContentFingerprint(), outcome);
   }
 
   public void setShellContinuationOutcome(
@@ -77,6 +78,9 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
   /** continue実行。 */
   @Option(names = "--continue", description = "承認した正確な呼び出しから続行します")
   boolean continueRun;
+
+  @Option(names = "--reviewed", description = "/approval show に表示された推論入力の確認値")
+  String reviewedContentFingerprint;
 
   /**
    * ツール利用の権限制御で受け渡す別名を表す。
@@ -229,7 +233,10 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
     var operation = decideContinuation;
     if (continueRequested && operation == null)
       throw new IllegalStateException("Approval continuation unavailable");
-    var target = new DecisionTarget(project, approvalId, approved, continueRequested);
+    if (approved && operation == null && "inferenceExport".equals(findApproval.apply(project, approvalId).tool()))
+      throw new IllegalArgumentException("Inference approval inspection unavailable");
+    var target = new DecisionTarget(project, approvalId, approved, continueRequested,
+        reviewedContentFingerprint);
     if (continueRequested) {
       var observer = shellContinuationOutcome.get();
       if (observer != null) return decideShellContinuation.apply(target, observer);
@@ -273,7 +280,8 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
       CommandOutput writer, ToolApprovalRepository.Request request, boolean numbered) {
     String reference = numbered ? number(request) : request.id();
     writer.println("承認 " + reference + ": " + request.tool() + " [" + request.status() + "]");
-    writer.println(request.argumentsPreview());
+    boolean inference = "inferenceExport".equals(request.tool());
+    if (!inference) writer.println(request.argumentsPreview());
     writer.println(
         "有効期限: "
             + request
@@ -283,7 +291,7 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
     writer.println("承認ID: " + request.id());
     if (continuationState.apply(request.id()).isPresent()) {
       writer.println("続行状態: " + continuationState.apply(request.id()).orElseThrow());
-      if (java.util.Set.of("PENDING", "APPROVED").contains(request.status())
+      if (!inference && java.util.Set.of("PENDING", "APPROVED").contains(request.status())
           && continuationState.apply(request.id()).orElse("").equals("WAITING_APPROVAL"))
         writer.println("承認して続行: /approval approve " + reference + " --continue");
     }
@@ -295,6 +303,8 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
       CommandOutput writer, ApprovalContinuationService.InferenceView view) {
     writer.println("推論送信先: " + new java.util.TreeMap<>(view.destination()));
     writer.println("送信内容の確認値: " + view.contentFingerprint());
+    writer.println("内容確認後: /approval approve " + view.approvalId()
+        + " --continue --reviewed " + view.contentFingerprint());
     for (var message : view.messages()) {
       writer.println("[" + message.get("role") + "]");
       if (message.get("parts") instanceof List<?> parts)
@@ -315,6 +325,11 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
 
   /** 利用者に結果を伝えるため、再開を出力する。 */
   private void printResume(CommandOutput writer, ToolApprovalRepository.Request request) {
+    if ("inferenceExport".equals(request.tool())) {
+      if (request.status().equals("APPROVED"))
+        writer.println("続行するには /approval show " + request.id() + " で送信内容と確認値を表示してください。");
+      return;
+    }
     if (request.tool().startsWith("secretaryAuto:")
         || request.tool().startsWith("secretaryAction:")) {
       writer.println("秘書の準備許可です。/secretary orchestrator-status --project PROJECT で状態を確認してください。");
@@ -381,5 +396,6 @@ public class ApprovalCommand implements java.util.concurrent.Callable<Integer> {
 
   private record ShellSelection(String project, String session, String id) {}
 
-  private record DecisionTarget(String project, String id, boolean approved, boolean continueRun) {}
+  private record DecisionTarget(String project, String id, boolean approved, boolean continueRun,
+      String reviewedContentFingerprint) {}
 }

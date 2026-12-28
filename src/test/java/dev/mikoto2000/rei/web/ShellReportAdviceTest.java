@@ -39,7 +39,7 @@ class ShellReportAdviceTest {
     when(repository.get("project", "approval")).thenReturn(request);
     when(continuations.list("project")).thenReturn(List.of(request));
     when(continuations.state("approval")).thenReturn(java.util.Optional.of("WAITING_APPROVAL"));
-    when(continuations.decide("project", "approval", true, true)).thenReturn(request);
+    when(continuations.decide("project", "approval", true, true, null)).thenReturn(request);
     var controller = new ApprovalController(repository);
     controller.setContinuations(continuations);
     var mvc =
@@ -72,7 +72,7 @@ class ShellReportAdviceTest {
         .andExpect(jsonPath("$.approvalId").value("approval"))
         .andExpect(jsonPath("$.runId").value("run"))
         .andExpect(jsonPath("$.state").value("WAITING_APPROVAL"));
-    verify(continuations, times(1)).decide("project", "approval", true, true);
+    verify(continuations, times(1)).decide("project", "approval", true, true, null);
   }
 
   /** CLI向けの再開応答にも、出力購読と後続入力に必要な識別子を保持する。 */

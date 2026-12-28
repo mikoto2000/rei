@@ -316,7 +316,7 @@ class CheckpointHttpSmokeTest {
           var accepted = request(client, port, base + "/" + task + "/resume", resume, true);
           assertEquals(202, accepted.statusCode(), accepted::body);
           var receipt = json.readTree(accepted.body());
-          assertEquals("RESTORED", receipt.path("recoveryRoute").asText());
+          assertEquals("RESTORE_ACCEPTED", receipt.path("recoveryRoute").asText());
           String resumed = receipt.path("runId").asText();
           assertNotEquals(previousRun, resumed);
           assertEquals(resumed, context.getBean(CompletableFuture.class).get(10, TimeUnit.SECONDS));

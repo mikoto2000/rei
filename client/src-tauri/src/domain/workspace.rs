@@ -221,14 +221,22 @@ pub enum WorkspaceOperation {
     Approvals {
         project_id: String,
     },
+    ApprovalInference {
+        project_id: String,
+        id: String,
+    },
     ApprovalContinue {
         project_id: String,
         id: String,
+        #[serde(default)]
+        reviewed_content_fingerprint: Option<String>,
     },
     ApprovalDecision {
         project_id: String,
         id: String,
         approved: bool,
+        #[serde(default)]
+        reviewed_content_fingerprint: Option<String>,
     },
     WorkContext {
         project_id: String,
@@ -391,6 +399,7 @@ pub struct CheckpointRecovery {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CheckpointRecoveryRoute {
     Restored,
+    RestoreAccepted,
     Handoff,
     HandoffApprovalRequired,
 }

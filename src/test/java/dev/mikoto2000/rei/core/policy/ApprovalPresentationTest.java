@@ -62,7 +62,7 @@ class ApprovalPresentationTest {
     when(continuations.list(project)).thenReturn(java.util.List.of(first, second));
     when(continuations.state(anyString())).thenReturn(Optional.of("WAITING_APPROVAL"));
     when(repository.get(project, "first")).thenReturn(first);
-    when(continuations.decide(project, "first", true, true)).thenReturn(first);
+    when(continuations.decide(project, "first", true, true, null)).thenReturn(first);
     var command = new ApprovalCommand(repository, projects);
     command.setContinuations(continuations);
     var output = new StringWriter();
@@ -75,7 +75,7 @@ class ApprovalPresentationTest {
     assertEquals(0, cli.execute("show", "1"));
     verify(repository).get(project, "first");
     assertEquals(0, cli.execute("approve", "1", "--continue"));
-    verify(continuations).decide(project, "first", true, true);
+    verify(continuations).decide(project, "first", true, true, null);
     verify(repository, never()).decide(anyString(), anyString(), anyBoolean());
     String other = UUID.randomUUID().toString();
     when(projects.currentContext()).thenReturn(new ProjectContext(other, "other", Path.of(".")));
@@ -132,17 +132,10 @@ class ApprovalPresentationTest {
     String project = UUID.randomUUID().toString();
     when(projects.currentContext())
         .thenReturn(new ProjectContext(project, "project", Path.of(".")));
-    when(repository.decide(project, "approval-id", true))
-        .thenReturn(
-            new ToolApprovalRepository.Request(
-                "approval-id",
-                project,
-                "session",
-                "run",
-                "runCommand",
-                "{}",
-                "APPROVED",
-                Instant.now()));
+    var request = new ToolApprovalRepository.Request(
+        "approval-id", project, "session", "run", "runCommand", "{}", "APPROVED", Instant.now());
+    when(repository.get(project, "approval-id")).thenReturn(request);
+    when(repository.decide(project, "approval-id", true)).thenReturn(request);
     var output = new StringWriter();
     var cli = new CommandLine(new ApprovalCommand(repository, projects));
     cli.setOut(new PrintWriter(output));
@@ -183,6 +176,8 @@ class ApprovalPresentationTest {
         .thenReturn(new ProjectContext(project, "project", Path.of(".")));
     var command = new CommandLine(new ApprovalCommand(repository, projects));
     command.setOut(new PrintWriter(new StringWriter()));
+    when(repository.get(project, "request")).thenReturn(new ToolApprovalRepository.Request(
+        "request", project, "session", "run", "runCommand", "{}", "PENDING", Instant.now()));
     assertEquals(0, command.execute("approve", "request"));
     verify(repository).decide(project, "request", true);
     assertEquals(0, command.execute("deny", "other"));
@@ -201,7 +196,21 @@ class ApprovalPresentationTest {
         () -> controller.decide("p", "id", new ApprovalController.Decision(null)));
     // 追加の処理を依頼していないことも確認し、想定外の副作用を防ぐ。
     verifyNoInteractions(repository);
+    when(repository.get("p", "id")).thenReturn(new ToolApprovalRepository.Request(
+        "id", "p", "session", "run", "runCommand", "{}", "PENDING", Instant.now()));
     controller.decide("p", "id", new ApprovalController.Decision(true));
     verify(repository).decide("p", "id", true);
   }
+
+  @Test
+  void inferenceCannotBeApprovedWhenTheInspectionServiceIsUnavailable() {
+    var repository = mock(ToolApprovalRepository.class);
+    var controller = new ApprovalController(repository);
+    when(repository.get("p", "id")).thenReturn(new ToolApprovalRepository.Request(
+        "id", "p", "session", "run", "inferenceExport", "", "PENDING", Instant.now()));
+    assertThrows(IllegalArgumentException.class,
+        () -> controller.decide("p", "id", new ApprovalController.Decision(true)));
+    verify(repository, never()).decide(anyString(), anyString(), anyBoolean());
+  }
+
 }

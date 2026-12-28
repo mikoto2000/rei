@@ -482,6 +482,7 @@ impl HttpReiClient {
             op @ (WorkspaceOperation::Attention { .. }
             | WorkspaceOperation::AttentionAck { .. }
             | WorkspaceOperation::Approvals { .. }
+            | WorkspaceOperation::ApprovalInference { .. }
             | WorkspaceOperation::ApprovalContinue { .. }
             | WorkspaceOperation::ApprovalDecision { .. }) => self.attention_operation(op).await,
             WorkspaceOperation::WorkContext { project_id } => {

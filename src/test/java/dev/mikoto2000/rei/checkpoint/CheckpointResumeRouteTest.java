@@ -1,7 +1,6 @@
 package dev.mikoto2000.rei.checkpoint;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -39,9 +38,7 @@ class CheckpointResumeRouteTest {
       assertEquals(CheckpointResumeRoute.Reason.INCOMPATIBLE_CONNECTION, decision.reason());
       assertSame(current, decision.connection());
     }
-    assertTrue(model.sameIdentifiedResumeDestination(saved));
-    assertFalse(account.sameIdentifiedResumeDestination(saved));
-    assertEquals(CheckpointResumeRoute.Reason.MISSING_CONNECTION_PROOF,
+     assertEquals(CheckpointResumeRoute.Reason.MISSING_CONNECTION_PROOF,
         CheckpointResumeRoute.decide(() -> model, null, true).reason());
   }
 

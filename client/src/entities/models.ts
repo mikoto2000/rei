@@ -71,7 +71,8 @@ export interface Connection {
 }
 export interface Run {
   checkpointRecovery?: {
-    route: "RESTORED" | "HANDOFF" | "HANDOFF_APPROVAL_REQUIRED";
+    route:
+      "RESTORED" | "RESTORE_ACCEPTED" | "HANDOFF" | "HANDOFF_APPROVAL_REQUIRED";
     reason?: string | null;
     previousRunId: string;
     checkpointRevision: number;

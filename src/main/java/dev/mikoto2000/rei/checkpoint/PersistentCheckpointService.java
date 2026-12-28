@@ -994,16 +994,9 @@ public class PersistentCheckpointService implements AutoCloseable {
                                   operation.toolName())))
             throw resumeConfirmation(state, CheckpointResumeRoute.Reason.OPERATION_REVIEW_REQUIRED);
           var selection = decision.connection();
-          boolean explicitExport =
-              !selection.sameIdentifiedResumeDestination(savedConnection)
-                  || state.recovery() != null
-                      && state.recovery().route()
-                          == PersistentCheckpoint.Route.HANDOFF_APPROVAL_REQUIRED;
           recovery =
               new PersistentCheckpoint.Recovery(
-                  explicitExport
-                      ? PersistentCheckpoint.Route.HANDOFF_APPROVAL_REQUIRED
-                      : PersistentCheckpoint.Route.HANDOFF,
+                  PersistentCheckpoint.Route.HANDOFF_APPROVAL_REQUIRED,
                   reason == null ? state.recovery().reason() : reason.name());
           var resumedProgress =
               progress == null
@@ -1037,6 +1030,7 @@ public class PersistentCheckpointService implements AutoCloseable {
       if (inputs.containsRun(project, run) || registeredRun(registry, run) != null)
         throw unresolvedResume();
       var candidate = repository.fields(fields);
+      if (candidate.usesIsolatedHandoff()) checkHandoffText(repository.fields(candidate));
       var context =
           new AgentRunContext(
                   run,
@@ -1144,7 +1138,9 @@ public class PersistentCheckpointService implements AutoCloseable {
         throw e;
       }
       submitted = true;
-      String recoveryRoute = recovery == null ? null : recovery.route().name();
+      String recoveryRoute = recovery == null ? null
+          : recovery.route() == PersistentCheckpoint.Route.RESTORED
+              ? "RESTORE_ACCEPTED" : recovery.route().name();
       publish(next, AgentEventType.CHECKPOINT_RESUMED, result.decision(), recoveryRoute);
       if (recovery != null) logResumeRoute(state, run, recoveryRoute, recovery.reason());
       if (observeFailure != null) {
@@ -1184,6 +1180,18 @@ public class PersistentCheckpointService implements AutoCloseable {
         }
       }
     }
+  }
+
+  // Scan the unabridged values before either the successor or its inference input is saved.
+  private static void checkHandoffText(Object value) {
+    if (value instanceof String text)
+      dev.mikoto2000.rei.toolcontract.HandoffTextSafety.requireSafe(text);
+    else if (value instanceof Map<?, ?> fields)
+      fields.forEach((key, field) -> {
+        checkHandoffText(key);
+        checkHandoffText(field);
+      });
+    else if (value instanceof Iterable<?> list) list.forEach(PersistentCheckpointService::checkHandoffText);
   }
 
   private static CheckpointException resumeConfirmation(

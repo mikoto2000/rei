@@ -1138,7 +1138,7 @@ class PersistentCheckpointServiceTest {
     service.finish(owner, "FAILED");
     var previous = state();
     var result = explicitResume(entry, previous.taskId());
-    assertEquals("RESTORED", result.recoveryRoute());
+    assertEquals("RESTORE_ACCEPTED", result.recoveryRoute());
     var nextOwner = new AgentRunContext(result.runId(), "session", root, "A");
     var restored = service.progress(nextOwner);
     assertFalse(restored.rebuildInput());
@@ -1214,6 +1214,33 @@ class PersistentCheckpointServiceTest {
     assertTrue(service.context(resumed.runId()).contains("original request"));
     assertTrue(service.context(resumed.runId()).contains("recordedCompletionClaims"));
     assertTrue(service.protocolReferences(successor).isEmpty());
+  }
+
+  @Test
+  void handoffWithinTheSameRegisteredAccountReportsTheRequiredReview() {
+    var previous = CheckpointResumeRouteTest.connection("previous", "account", 25, Map.of());
+    var current = CheckpointResumeRouteTest.connection("current", "account", 25, Map.of());
+    var connections = factory.getBean(dev.mikoto2000.rei.llm.ChatConnectionService.class);
+    org.mockito.Mockito.when(connections.captureCurrentChat()).thenReturn(current);
+    service.preserveResults(owner, List.of(), new RunExecutionContext.ProgressState(
+        null, null, 0, 0, 0, null, null, previous));
+    service.finish(owner, "FAILED");
+    var receipt = service.resumeForShell("A", state().taskId(), ignored -> {});
+    assertEquals("HANDOFF_APPROVAL_REQUIRED", receipt.recoveryRoute());
+    assertEquals("INCOMPATIBLE_CONNECTION", receipt.recoveryReason());
+  }
+
+  @Test
+  void handoffRejectsCredentialsBeyondTheDisplayBudgetBeforeSavingSuccessor() {
+    var source = new AgentRunContext("credential-fixture", "other-session", root, "A");
+    service.start(source, "work ".repeat(4000) + "\npassword=synthetic-only-at-the-end");
+    service.finish(source, "FAILED");
+    var prior = service.checkpointsForRun("A", source.runId()).getFirst();
+    var failure = assertThrows(IllegalArgumentException.class,
+        () -> service.resumeForShell("A", prior.taskId(), ignored -> {}));
+    assertFalse(failure.getMessage().contains("synthetic-only-at-the-end"));
+    assertEquals(prior.revision(), service.get("A", prior.taskId()).revision());
+    assertTrue(queue.isEmpty());
   }
 
   private PersistentCheckpointService.ResumeResult explicitResume(String entry, String task)

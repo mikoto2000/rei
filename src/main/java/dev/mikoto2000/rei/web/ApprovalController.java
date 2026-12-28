@@ -48,7 +48,8 @@ public class ApprovalController {
             ? null
             : decision ->
                 continuations.decide(
-                    decision.project(), decision.id(), decision.approved(), decision.continueRun());
+                    decision.project(), decision.id(), decision.approved(), decision.continueRun(),
+                    decision.reviewedContentFingerprint());
     this.continuationState = continuations == null ? id -> Optional.empty() : continuations::state;
     this.inferenceView =
         continuations == null ? (project, id) -> Optional.empty() : continuations::inferenceData;
@@ -95,7 +96,9 @@ public class ApprovalController {
         request.sessionId(),
         request.runId(),
         request.tool(),
-        request.argumentsPreview(),
+        "inferenceExport".equals(request.tool())
+            ? "送信先と入力は承認内容の詳細で確認してください。"
+            : request.argumentsPreview(),
         request.status(),
         request.expiresAt(),
         continuationState.apply(request.id()).orElse("UNAVAILABLE"));
@@ -134,7 +137,11 @@ public class ApprovalController {
    * @param approved 承認済み
    * @param continueRun continue実行
    */
-  public record Decision(Boolean approved, Boolean continueRun) {
+  public record Decision(Boolean approved, Boolean continueRun, String reviewedContentFingerprint) {
+    public Decision(Boolean approved, Boolean continueRun) {
+      this(approved, continueRun, null);
+    }
+
     /** Web APIによる操作を利用するため、指定を補って共通の初期化へ引き渡す。 */
     public Decision(Boolean approved) {
       this(approved, false);
@@ -153,7 +160,11 @@ public class ApprovalController {
     if (continueRequested && operation == null)
       throw new org.springframework.web.server.ResponseStatusException(
           org.springframework.http.HttpStatus.CONFLICT, "Approval continuation unavailable");
-    var target = new DecisionTarget(projectId, id, decision.approved(), continueRequested);
+    if (Boolean.TRUE.equals(decision.approved()) && operation == null
+        && "inferenceExport".equals(findApproval.apply(projectId, id).tool()))
+      throw new IllegalArgumentException("Inference approval inspection unavailable");
+    var target = new DecisionTarget(projectId, id, decision.approved(), continueRequested,
+        decision.reviewedContentFingerprint());
     return view(operation == null ? decideApproval.apply(target) : operation.apply(target));
   }
 
@@ -171,5 +182,6 @@ public class ApprovalController {
         continuationState.apply(id).orElse("UNAVAILABLE"));
   }
 
-  private record DecisionTarget(String project, String id, boolean approved, boolean continueRun) {}
+  private record DecisionTarget(String project, String id, boolean approved, boolean continueRun,
+      String reviewedContentFingerprint) {}
 }

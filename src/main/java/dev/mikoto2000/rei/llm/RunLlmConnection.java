@@ -127,20 +127,6 @@ public record RunLlmConnection(
         && !accountRegistration.isBlank();
   }
 
-  @Override
-  public boolean sameIdentifiedResumeDestination(
-      dev.mikoto2000.rei.modeloptions.AcceptedRunOptions options) {
-    return options instanceof RunLlmConnection other
-        && hasIdentifiedResumeDestination()
-        && other.hasIdentifiedResumeDestination()
-        && profileId.equals(other.profileId)
-        && accountRef.equals(other.accountRef)
-        && accountRegistration.equals(other.accountRegistration)
-        && endpoint.generation() == other.endpoint.generation()
-        && RunTransportSettings.binding(transport)
-            .equals(RunTransportSettings.binding(other.transport));
-  }
-
   private String fingerprint(boolean includeTimeouts) {
     var values = new java.util.TreeMap<String, Object>();
     values.put("profileId", profileId);

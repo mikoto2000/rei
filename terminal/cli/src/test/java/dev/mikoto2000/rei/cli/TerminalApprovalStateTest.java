@@ -71,6 +71,75 @@ class TerminalApprovalStateTest {
     }
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void inferenceApprovalDisplaysOnlyVerifiedInputAndBindsTheDecision(boolean verified) throws Exception {
+    var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    var json = BackendClient.JSON;
+    var digest = "a".repeat(64);
+    var posted = new java.util.concurrent.atomic.AtomicReference<String>();
+    String approval = """
+        {"id":"request","projectId":"p","sessionId":"s","runId":"r","status":"PENDING",
+         "tool":"inferenceExport","argumentsPreview":"untrusted fixture preview",
+         "continuationState":"WAITING_APPROVAL"}
+        """;
+    String preview = """
+        {"approvalId":"request","inspectionVerified":%s,"contentFingerprint":"%s",
+         "destination":{"endpoint":"fixture","model":"fixture-model","api":"RESPONSES",
+         "base_url":"https://fixture.invalid/v1","authentication":"NONE","provider":"FIXTURE"},
+         "messages":[{"role":"user","parts":[{"type":"text","text":"Synthetic outbound text"}]}],"tools":[]}
+        """.formatted(verified, digest);
+    server.createContext("/", exchange -> {
+      try (exchange) {
+        var path = exchange.getRequestURI().getPath();
+        if ("/api/v1/cli/catalog".equals(path)) {
+          exchange.sendResponseHeaders(404, -1);
+          return;
+        }
+        String body = switch (path) {
+          case "/api/v1/projects/register" -> "{\"id\":\"p\"}";
+          case "/api/v1/projects" -> "[{\"id\":\"p\",\"name\":\"Fixture\"}]";
+          case "/api/v1/sessions" -> "{\"items\":[]}";
+          case "/api/v1/projects/p/approvals/request" -> approval;
+          case "/api/v1/projects/p/approvals/request/inference" -> preview;
+          case "/api/v1/projects/p/approvals/request/decision" -> {
+            posted.set(new String(exchange.getRequestBody().readAllBytes(),
+                java.nio.charset.StandardCharsets.UTF_8));
+            yield approval.replace("PENDING", "APPROVED");
+          }
+          default -> "[]";
+        };
+        var bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.getResponseBody().write(bytes);
+      }
+    });
+    var output = new ByteArrayOutputStream();
+    server.start();
+    try (var terminal = new DumbTerminal(new ByteArrayInputStream(new byte[0]), output);
+        var backend = new BackendClient(
+            URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "fixture-bearer");
+        var client = new TerminalClient(backend, directory, true, terminal)) {
+      client.selectInitialProject(directory);
+      if (verified) {
+        client.command("/approval show request");
+        var shown = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(shown.contains("https://fixture.invalid/v1"));
+        assertTrue(shown.contains("Synthetic outbound text"));
+        assertFalse(shown.contains("untrusted fixture preview"));
+        assertNull(posted.get());
+        client.command("/approval approve request");
+        assertEquals(digest, json.readTree(posted.get()).path("reviewedContentFingerprint").asText());
+      } else {
+        assertThrows(IOException.class, () -> client.command("/approval show request"));
+        assertFalse(output.toString(java.nio.charset.StandardCharsets.UTF_8).contains("Synthetic outbound text"));
+        assertNull(posted.get());
+      }
+    } finally {
+      server.stop(0);
+    }
+  }
+
   /** 検証用に、新たな対象を登録し、後から利用できるようにする。 */
   private static void add(
       com.fasterxml.jackson.databind.node.ArrayNode rows,
