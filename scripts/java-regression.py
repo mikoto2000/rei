@@ -263,7 +263,12 @@ def main():
             stamp(args.lane, Path("target/regression-tests"), Path("target/architecture"), selection)
         elif args.command == "job-attempts":
             ctx = context()
-            attempts = latest_attempts(ctx["run"], ctx["attempt"])
+            # The workflow requires successful Windows jobs before collecting receipts.
+            # Only reruns can use receipts from earlier attempts of the same run.
+            if ctx["attempt"] == 1:
+                attempts = dict.fromkeys(LANES, 1)
+            else:
+                attempts = latest_attempts(ctx["run"], ctx["attempt"])
             stock["write_json"](args.output, {"context": ctx, "lanes": attempts})
             print(f"architecture-{ctx['run']}-{attempts['A']}")
         else:
