@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [A, B, C]
+        shard: [A, B, C, D, E, F, G, H, I]
     steps:
       - name: Preserve repository LF fixtures
         run: git config --global core.autocrlf false
@@ -31,46 +31,17 @@ jobs:
           New-Item -ItemType Directory -Force -Path $testTemp | Out-Null
           "TMP=$testTemp" >> $env:GITHUB_ENV
           "TEMP=$testTemp" >> $env:GITHUB_ENV
-      - name: Select approved Java runner overlap
-        id: runner-overlap
-        shell: pwsh
-        env:
-          REI_JAVA_IN_RUNNER_OVERLAP: ${{ vars.REI_JAVA_IN_RUNNER_OVERLAP }}
-          REI_JAVA_IN_RUNNER_OVERLAP_SHA: ${{ vars.REI_JAVA_IN_RUNNER_OVERLAP_SHA }}
-          REI_JAVA_SHARD: ${{ matrix.shard }}
-        run: |
-          $approvedSha = $env:REI_JAVA_IN_RUNNER_OVERLAP_SHA
-          $enabled = (
-            $env:REI_JAVA_IN_RUNNER_OVERLAP -ceq '1' -and
-            $env:GITHUB_EVENT_NAME -ceq 'push' -and
-            $env:GITHUB_REF -ceq 'refs/heads/main' -and
-            $approvedSha -cmatch '\A[a-f0-9]{40}\z' -and
-            $approvedSha -ceq $env:GITHUB_SHA -and
-            $env:REI_JAVA_SHARD -cin @('A', 'C')
-          )
-          "enabled=$($enabled.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Full regression
-        env:
-          REI_JAVA_OVERLAP_ENABLED: ${{ steps.runner-overlap.outputs.enabled }}
         run: |
-          if ($env:REI_JAVA_OVERLAP_ENABLED -ceq 'true') {
-            python -B scripts/run-java-runner-overlap.py '${{ matrix.shard }}'
-            exit $LASTEXITCODE
+          foreach ($path in @('target/regression-tests', 'target/surefire-reports', 'target/architecture')) {
+            if (Test-Path -LiteralPath $path) { throw "Expected new regression output: $path" }
           }
-          $selection = @(switch ('${{ matrix.shard }}') {
-            'A' {
-              '-Dsurefire.includesFile=.github/ci/java-shard-a.txt'
-              '-Dsurefire.excludes=**/*$*'
-              '-Dsurefire.excludesFile=.github/ci/java-shard-c.txt'
-              '-Darchitecture.report=true'
-            }
-            'B' {
-              '-Dsurefire.excludes=**/*$*'
-              '-Dsurefire.excludesFile=.github/ci/java-shard-a.txt'
-            }
-            'C' { '-Dsurefire.includesFile=.github/ci/java-shard-c.txt' }
-            default { throw 'Unknown Windows regression shard' }
-          })
+          $selection = @(python -B scripts/java-regression.py select '${{ matrix.shard }}')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ('${{ matrix.shard }}' -ceq 'A') {
+            python -B scripts/java-regression.py inventory
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           $PSNativeCommandUseErrorActionPreference = $false
           $testSources = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
           git ls-files -- 'src/test/java/*.java' 2>$null | ForEach-Object { [void]$testSources.Add($_) }
@@ -93,13 +64,17 @@ jobs:
           retention-days: 14
           path: target/architecture/**
       - name: Export testcase evidence
-        if: steps.runner-overlap.outputs.enabled != 'true'
         run: ./.github/ci/export-regression-tests.ps1
+      - name: Record regression evidence
+        run: python -B scripts/java-regression.py stamp '${{ matrix.shard }}'
       - name: Upload testcase evidence
         uses: actions/upload-artifact@v7
         with:
           name: java-regression-${{ matrix.shard }}
-          path: target/regression-tests/*.xml
+          path: |
+            target/regression-tests/TEST-*.xml
+            target/regression-tests/receipt.json
+            target/regression-tests/source-inventory.tsv
           retention-days: 7
           if-no-files-found: error
           overwrite: true
@@ -150,9 +125,17 @@ jobs:
         with:
           pattern: java-regression-*
           path: target/shard-reports
+      - name: Resolve latest successful Windows jobs
+        id: windows-attempts
+        shell: bash
+        run: |
+          architecture="$(python -B scripts/java-regression.py job-attempts target/java-regression-attempts.json)"
+          printf 'architecture=%s\n' "$architecture" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ steps.windows-attempts.outputs.architecture }}
+          path: target/architecture-reports/${{ steps.windows-attempts.outputs.architecture }}
       - name: Verify regression coverage and expected skips
-        shell: pwsh
-        run: >
-          ./scripts/check-test-partition.ps1 -ShardA target/shard-reports/java-regression-A
-          -ShardB target/shard-reports/java-regression-B -ShardList .github/ci/java-shard-a.txt
-          -ShardC target/shard-reports/java-regression-C -ShardCList .github/ci/java-shard-c.txt
+        run: >-
+          python -B scripts/java-regression.py gate target/shard-reports target/architecture-reports
+          --job-attempts target/java-regression-attempts.json
