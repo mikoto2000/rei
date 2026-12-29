@@ -3,13 +3,17 @@ package dev.mikoto2000.rei.storage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import dev.mikoto2000.rei.persistence.SqliteSaveBudget;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
@@ -21,6 +25,8 @@ public final class StorageDatabase {
   /** ページを小さくしても自動checkpointの目安は従来の約4 MiBを維持する。 */
   static final int WAL_TARGET_BYTES = 4096 * 1000;
 
+  private static final int BUSY_TIMEOUT_MILLIS = 5000;
+
   /** 保存や受け渡しに用いるデータ形式の変換。 */
   public static final ObjectMapper JSON =
       new ObjectMapper()
@@ -30,6 +36,8 @@ public final class StorageDatabase {
 
   /** データ保存の共通処理に必要な書き込み先状態を扱う。 */
   private static final class WriterState {
+    final ReentrantLock writerLock = new ReentrantLock();
+
     /** 処理中に再利用するデータベース接続。 */
     Connection retained;
 
@@ -179,12 +187,15 @@ public final class StorageDatabase {
     var shared =
         WRITERS.computeIfAbsent(
             root.toAbsolutePath().normalize().resolve("storage.db"), p -> new WriterState());
-    synchronized (shared) {
+    shared.writerLock.lock();
+    try {
       if (opening) shared.grantOwner = owner;
       else if (shared.grantOwner == owner) {
         shared.grantOwner = null;
         shared.grantPolicies.clear();
       }
+    } finally {
+      shared.writerLock.unlock();
     }
   }
 
@@ -193,12 +204,15 @@ public final class StorageDatabase {
   }
 
   void requireGrantOwner() {
-    synchronized (state) {
+    state.writerLock.lock();
+    try {
       if (state.grantOwner == null || !state.grantOwner.isValid())
         throw new dev.mikoto2000.rei.toolcontract.DelegationProblem(
             dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.OWNERSHIP_UNAVAILABLE);
       var boot = state.parentBoot.get();
       if (boot != null) boot.verify();
+    } finally {
+      state.writerLock.unlock();
     }
   }
 
@@ -224,28 +238,49 @@ public final class StorageDatabase {
 
   /** 同じ保存先への書き込みと関連する処理を一続きに実行する。 */
   public <T> T withWriterLock(Supplier<T> action) {
-    synchronized (state) {
+    state.writerLock.lock();
+    try {
       return action.get();
+    } finally {
+      state.writerLock.unlock();
     }
   }
 
   /** 戻り値のない処理を保存先への書き込みと直列化する。 */
   public void withWriterLock(Runnable action) {
-    synchronized (state) {
+    state.writerLock.lock();
+    try {
       action.run();
+    } finally {
+      state.writerLock.unlock();
     }
   }
 
   /** 必要な対象を利用できるよう、保存データベースの利用を開始する。 */
   private Connection open(boolean readOnly) throws java.io.IOException, SQLException {
+    return open(readOnly, false);
+  }
+
+  private Connection open(boolean readOnly, boolean callerDeadline)
+      throws IOException, SQLException {
     StorageBackup.requireSafePath(file);
-    Connection connection =
-        DriverManager.getConnection(
-            "jdbc:sqlite:" + file.toUri().toASCIIString() + (readOnly ? "?mode=ro" : "?mode=rw"));
+    String url =
+        "jdbc:sqlite:" + file.toUri().toASCIIString() + (readOnly ? "?mode=ro" : "?mode=rw");
+    Connection connection;
+    if (callerDeadline) {
+      var properties = new java.util.Properties();
+      properties.setProperty(
+          "busy_timeout",
+          Integer.toString(SqliteSaveBudget.callerBusyTimeoutMillis(BUSY_TIMEOUT_MILLIS)));
+      connection = DriverManager.getConnection(url, properties);
+    } else {
+      connection = DriverManager.getConnection(url);
+    }
     boolean configured = false;
     try {
-      try (var query = connection.createStatement()) {
-        query.execute("PRAGMA busy_timeout=5000");
+      try (var wait = callerDeadline ? SqliteSaveBudget.limitCallerLocks(connection) : null;
+          var query = connection.createStatement()) {
+        if (!callerDeadline) query.execute("PRAGMA busy_timeout=" + BUSY_TIMEOUT_MILLIS);
         if (!readOnly) {
           query.execute("PRAGMA synchronous=FULL");
           int pageSize;
@@ -279,7 +314,8 @@ public final class StorageDatabase {
    * releasing its process lease.
    */
   WalLease keepWalOpen() throws java.io.IOException, SQLException {
-    synchronized (state) {
+    state.writerLock.lock();
+    try {
       if (state.keepOpen)
         throw new IllegalStateException("Storage writer already has a lifetime owner");
       state.retained = open(false);
@@ -294,7 +330,8 @@ public final class StorageDatabase {
         /** データ保存の共通処理で利用した資源や登録を解放し、利用を終了する。 */
         @Override
         public void close() throws SQLException {
-          synchronized (state) {
+          state.writerLock.lock();
+          try {
             if (closed) return;
             closed = true;
             state.keepOpen = false;
@@ -310,9 +347,13 @@ public final class StorageDatabase {
             } finally {
               if (connection != null) connection.close();
             }
+          } finally {
+            state.writerLock.unlock();
           }
         }
       };
+    } finally {
+      state.writerLock.unlock();
     }
   }
 
@@ -391,46 +432,91 @@ public final class StorageDatabase {
   }
 
   <T> T transactionGuarded(Work<T> work, Runnable beforeCommit) {
-    synchronized (state) {
-      if (state.transaction)
-        throw new IllegalStateException("Nested storage transactions are not supported");
-      state.transaction = true;
-      try {
-        StorageBackup.requireSafePath(file);
-        boolean retained = state.keepOpen;
-        if (retained && state.retained == null) state.retained = open(false);
-        var connection = retained ? state.retained : open(false);
-        var owned = retained ? null : connection;
-        try (owned) {
+    state.writerLock.lock();
+    try {
+      return runTransaction(work, beforeCommit, false);
+    } finally {
+      state.writerLock.unlock();
+    }
+  }
+
+  <T> T transactionWithCallerDeadline(Work<T> work, Runnable beforeCommit) {
+    boolean callerDeadline = SqliteSaveBudget.hasCallerDeadline();
+    try {
+      if (callerDeadline) {
+        // Recheck Spring's deadline after a timed wait so expiration marks the caller
+        // rollback-only.
+        boolean acquired;
+        do {
+          acquired =
+              state.writerLock.tryLock(
+                  SqliteSaveBudget.callerRemainingMillis(), TimeUnit.MILLISECONDS);
+        } while (!acquired);
+      } else {
+        state.writerLock.lockInterruptibly();
+      }
+    } catch (InterruptedException cancelled) {
+      Thread.currentThread().interrupt();
+      throw new CancellationException("SQLite save cancelled");
+    }
+    try {
+      SqliteSaveBudget.checkActive();
+      return runTransaction(work, beforeCommit, callerDeadline);
+    } finally {
+      state.writerLock.unlock();
+    }
+  }
+
+  private <T> T runTransaction(Work<T> work, Runnable beforeCommit, boolean callerDeadline) {
+    if (state.transaction)
+      throw new IllegalStateException("Nested storage transactions are not supported");
+    state.transaction = true;
+    try {
+      StorageBackup.requireSafePath(file);
+      // An opening timeout is connection-local. Never park a cold, deadline-limited connection
+      // in the shared writer slot; when already warm, restore its handler on exit.
+      boolean retained = state.keepOpen && (!callerDeadline || state.retained != null);
+      if (retained && state.retained == null) state.retained = open(false);
+      var connection = retained ? state.retained : open(false, callerDeadline);
+      var owned = retained ? null : connection;
+      try (owned;
+          var wait = callerDeadline ? SqliteSaveBudget.limitCallerLocks(connection) : null) {
+        try {
+          connection.setAutoCommit(false);
+          if (callerDeadline) {
+            // SQLite skips the busy handler when a read transaction cannot upgrade to writer.
+            // Reserve the writer without changing a row before inspecting the schema.
+            try (var reserve = connection.createStatement()) {
+              reserve.executeUpdate("UPDATE stored_objects SET revision=revision WHERE 0");
+            }
+          }
+          requireCurrentSchema(connection);
+          T result = work.run(connection);
+          if (beforeCommit != null) beforeCommit.run();
+          connection.commit();
+          return result;
+        } catch (Exception | Error error) {
           try {
-            connection.setAutoCommit(false);
-            requireCurrentSchema(connection);
-            T result = work.run(connection);
-            if (beforeCommit != null) beforeCommit.run();
-            connection.commit();
-            return result;
-          } catch (Exception | Error error) {
-            try {
-              connection.rollback();
-            } catch (SQLException rollback) {
-              error.addSuppressed(rollback);
-              if (retained) {
-                state.retained = null;
-                try {
-                  connection.close();
-                } catch (SQLException close) {
-                  error.addSuppressed(close);
-                }
+            connection.rollback();
+          } catch (SQLException rollback) {
+            error.addSuppressed(rollback);
+            if (retained) {
+              state.retained = null;
+              try {
+                connection.close();
+              } catch (SQLException close) {
+                error.addSuppressed(close);
               }
             }
-            throw error;
           }
+          throw error;
         }
-      } catch (IOException | NoSuchAlgorithmException | SQLException | InterruptedException error) {
-        throw new IllegalStateException("Cannot persist SQLite storage", error);
-      } finally {
-        state.transaction = false;
       }
+    } catch (IOException | NoSuchAlgorithmException | SQLException | InterruptedException error) {
+      if (callerDeadline) SqliteSaveBudget.checkActive();
+      throw new IllegalStateException("Cannot persist SQLite storage", error);
+    } finally {
+      state.transaction = false;
     }
   }
 
@@ -442,7 +528,7 @@ public final class StorageDatabase {
    * I/O and SQL failures still propagate; interrupted or changed files are never adopted.
    */
   <T> T activityTransaction(Work<T> work) {
-    if (Thread.holdsLock(state))
+    if (state.writerLock.isHeldByCurrentThread())
       throw new IllegalStateException("Activity commit cannot start inside a storage operation");
     var observation = StorageIoObservation.current();
     var commit =
@@ -481,13 +567,16 @@ public final class StorageDatabase {
    * <p>Explicit maintenance statements such as VACUUM require autocommit.
    */
   <T> T maintenance(Work<T> work) {
-    synchronized (state) {
+    state.writerLock.lock();
+    try {
       try (var connection = open(false)) {
         return work.run(connection);
       } catch (IOException | NoSuchAlgorithmException | SQLException | InterruptedException error) {
         throw new IllegalStateException(
             "SQLite maintenance failed; retry in another window", error);
       }
+    } finally {
+      state.writerLock.unlock();
     }
   }
 

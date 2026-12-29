@@ -353,10 +353,14 @@ public final class StorageObjectRegistry {
 
   /** データ保存の共通処理に関する保護再開用の記録を処理する。 */
   public void protectCheckpoint(dev.mikoto2000.rei.checkpoint.PersistentCheckpoint state) {
-    database.transaction(db -> {
-      protectCheckpoint(db, root, state);
-      return null;
-    });
+    dev.mikoto2000.rei.persistence.SqliteSaveBudget.checkActive();
+    database.transactionWithCallerDeadline(
+        db -> {
+          dev.mikoto2000.rei.persistence.SqliteSaveBudget.checkActive();
+          protectCheckpoint(db, root, state);
+          return null;
+        },
+        dev.mikoto2000.rei.persistence.SqliteSaveBudget::checkActive);
   }
 
   /**

@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.modelmessage;
 
+import dev.mikoto2000.rei.persistence.SqliteSaveBudget;
 import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -813,50 +814,55 @@ public final class ModelMessagePayloadStore {
     validate(scope);
     identifier(proofOwner);
     identifier(owner);
-    return transaction(db -> {
-      var roles = new java.util.ArrayList<String>();
-      try (var insert =
-          db.prepareStatement(
-              "INSERT OR IGNORE INTO model_message_references(payload_id,kind,owner) VALUES(?,?,?)")) {
-        for (var entry :
-            kind == ReferenceKind.HISTORY ? history.entries() : history.protectedEntries()) {
-          var message = codec.decode(read(db, scope, entry.reference()));
-          if (scalar(
-                  db,
-                  "SELECT COUNT(*) FROM model_message_references WHERE payload_id=? AND kind=? AND owner=?",
-                  entry.reference().id(),
-                  proofKind.name(),
-                  proofOwner)
-              != 1) throw rejected();
-          if (message instanceof org.springframework.ai.chat.messages.AssistantMessage assistant
-              && !legacyPlainText(assistant)) {
-            if (history
-                .origin()
-                .owner()
-                .equals(message.getMetadata().get("rei.llm.replay-origin-owner")))
-              history.origin().requireMatch(message);
-            else {
-              try (var query =
-                  db.prepareStatement("SELECT run FROM model_message_payloads WHERE id=?")) {
-                bind(query, entry.reference().id());
-                try (var rows = query.executeQuery()) {
-                  if (!rows.next()) throw rejected();
-                  new Origin(
-                          new Exchange(this, scope, rows.getString(1), "checkpoint").ownerKey(),
-                          history.origin().endpoint())
-                      .requireMatch(assistant);
+    ReferenceWork work =
+        (db, writing) -> {
+          var roles = new java.util.ArrayList<String>();
+          try (var insert =
+              db.prepareStatement(
+                  "INSERT OR IGNORE INTO model_message_references(payload_id,kind,owner) VALUES(?,?,?)")) {
+            for (var entry :
+                kind == ReferenceKind.HISTORY ? history.entries() : history.protectedEntries()) {
+              var message = codec.decode(read(db, scope, entry.reference()));
+              if (scalar(
+                      db,
+                      "SELECT COUNT(*) FROM model_message_references WHERE payload_id=? AND kind=? AND owner=?",
+                      entry.reference().id(),
+                      proofKind.name(),
+                      proofOwner)
+                  != 1) throw rejected();
+              if (message instanceof org.springframework.ai.chat.messages.AssistantMessage assistant
+                  && !legacyPlainText(assistant)) {
+                if (history
+                    .origin()
+                    .owner()
+                    .equals(message.getMetadata().get("rei.llm.replay-origin-owner")))
+                  history.origin().requireMatch(message);
+                else {
+                  try (var query =
+                      db.prepareStatement("SELECT run FROM model_message_payloads WHERE id=?")) {
+                    bind(query, entry.reference().id());
+                    try (var rows = query.executeQuery()) {
+                      if (!rows.next()) throw rejected();
+                      new Origin(
+                              new Exchange(this, scope, rows.getString(1), "checkpoint").ownerKey(),
+                              history.origin().endpoint())
+                          .requireMatch(assistant);
+                    }
+                  }
                 }
               }
+              roles.add(message.getMessageType().name().toLowerCase(java.util.Locale.ROOT));
+              bind(insert, entry.reference().id(), kind.name(), owner);
+              insert.addBatch();
             }
+            writing.run();
+            insert.executeBatch();
           }
-          roles.add(message.getMessageType().name().toLowerCase(java.util.Locale.ROOT));
-          bind(insert, entry.reference().id(), kind.name(), owner);
-          insert.addBatch();
-        }
-        insert.executeBatch();
-      }
-      return java.util.List.copyOf(roles);
-    });
+          return java.util.List.copyOf(roles);
+        };
+    return kind == ReferenceKind.CHECKPOINT
+        ? protectCheckpointTransaction(work)
+        : transaction(db -> work.apply(db, () -> {}));
   }
 
   public static String checkpointOwner(String project, String task, long revision) {
@@ -1277,6 +1283,102 @@ public final class ModelMessagePayloadStore {
   @FunctionalInterface
   private interface Work<T> {
     T apply(Connection connection) throws SQLException;
+  }
+
+  @FunctionalInterface
+  private interface ReferenceWork {
+    java.util.List<String> apply(Connection db, Runnable writing) throws SQLException;
+  }
+
+  private static final org.slf4j.Logger LOG =
+      org.slf4j.LoggerFactory.getLogger(ModelMessagePayloadStore.class);
+
+  private static final class ProtectionAttempt {
+    String stage = "checkpoint_payload.open";
+    boolean begun;
+    boolean committed;
+    boolean rolledBack;
+    boolean closed;
+  }
+
+  private java.util.List<String> protectCheckpointTransaction(ReferenceWork work) {
+    var budget = new SqliteSaveBudget();
+    while (true) {
+      budget.beginAttempt();
+      var attempt = new ProtectionAttempt();
+      try {
+        return protectCheckpointAttempt(work, budget, attempt);
+      } catch (SQLException | RuntimeException failure) {
+        boolean absent = attempt.closed && (!attempt.begun || attempt.rolledBack);
+        budget.logFailure(
+            LOG,
+            attempt.stage,
+            failure,
+            attempt.committed ? "committed" : absent ? "not_committed" : "unknown");
+        if (failure instanceof java.util.concurrent.CancellationException cancelled)
+          throw cancelled;
+        SqliteSaveBudget.checkActive();
+        if (!absent || !budget.retry(failure)) throw rejected();
+      }
+    }
+  }
+
+  private java.util.List<String> protectCheckpointAttempt(
+      ReferenceWork work, SqliteSaveBudget budget, ProtectionAttempt attempt) throws SQLException {
+    Connection db = null;
+    SqliteSaveBudget.LockWait lockWait = null;
+    Throwable primary = null;
+    try {
+      db = budget.open(source);
+      lockWait = budget.limitLocks(db, false);
+      attempt.stage = "checkpoint_payload.begin";
+      SqliteSaveBudget.checkActive();
+      execute(db, "PRAGMA foreign_keys=ON");
+      execute(db, "BEGIN IMMEDIATE");
+      attempt.begun = true;
+      attempt.stage = "checkpoint_payload.references";
+      var result =
+          work.apply(
+              db,
+              () -> {
+                attempt.stage = "checkpoint_payload.write";
+                SqliteSaveBudget.checkActive();
+              });
+      attempt.stage = "checkpoint_payload.commit";
+      SqliteSaveBudget.checkActive();
+      execute(db, "COMMIT");
+      attempt.committed = true;
+      return result;
+    } catch (SQLException | RuntimeException | Error failure) {
+      primary = failure;
+      if (attempt.begun) {
+        try {
+          execute(db, "ROLLBACK");
+          attempt.rolledBack = true;
+        } catch (SQLException | RuntimeException rollback) {
+          budget.logFailure(LOG, "checkpoint_payload.rollback", rollback, "unknown");
+          failure.addSuppressed(rollback);
+        }
+      }
+      throw failure;
+    } finally {
+      if (db == null) {
+        attempt.closed = true;
+      } else {
+        try (var connection = db) {
+          if (lockWait != null) lockWait.close();
+        } catch (SQLException | RuntimeException close) {
+          if (primary == null) {
+            attempt.stage = "checkpoint_payload.close";
+            throw close;
+          }
+          budget.logFailure(
+              LOG, "checkpoint_payload.close", close, attempt.committed ? "committed" : "unknown");
+          primary.addSuppressed(close);
+        }
+        if (primary == null || primary.getSuppressed().length == 0) attempt.closed = true;
+      }
+    }
   }
 
   private <T> T transaction(Work<T> work) {
