@@ -121,20 +121,23 @@ jobs:
           ./scripts/test-check-test-partition.ps1
       - name: Test offline Responses live trial planning
         run: python -B -m unittest discover -s scripts -p test_responses_live_preflight.py
+      - name: Test Java regression evidence aggregation offline
+        run: python -B -m unittest discover -s scripts -p test_java_regression.py
       - uses: actions/download-artifact@v8
         with:
           pattern: java-regression-*
           path: target/shard-reports
       - name: Resolve latest successful Windows jobs
         id: windows-attempts
-        shell: bash
-        run: |
-          architecture="$(python -B scripts/java-regression.py job-attempts target/java-regression-attempts.json)"
-          printf 'architecture=%s\n' "$architecture" >> "$GITHUB_OUTPUT"
+        env:
+          ACTIONS_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python -B scripts/java-regression.py job-attempts target/shard-reports target/java-regression-attempts.json
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ steps.windows-attempts.outputs.architecture }}
+          name: ${{ steps.windows-attempts.outputs.download-name }}
+          artifact-ids: ${{ steps.windows-attempts.outputs.artifact-id }}
           path: target/architecture-reports/${{ steps.windows-attempts.outputs.architecture }}
+          digest-mismatch: error
       - name: Verify regression coverage and expected skips
         run: >-
           python -B scripts/java-regression.py gate target/shard-reports target/architecture-reports
