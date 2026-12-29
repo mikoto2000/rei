@@ -70,7 +70,8 @@ class ShellWebHistoryIntegrationTest {
   @TempDir Path directory;
 
   @Test
-  void shellReadBudgetFailureStopsModelRetryUntilAnotherUserSubmission() throws Exception {
+  void shellReadBudgetFailureStopsTheBatchAndModelRetryUntilAnotherUserSubmission()
+      throws Exception {
     Files.writeString(directory.resolve("C.java"), "class C { int value; }");
     Files.writeString(
         directory.resolve("private-source.txt"), "PRIVATE_BODY " + "合成テキスト".repeat(2500));
@@ -102,11 +103,12 @@ class ShellWebHistoryIntegrationTest {
     var provider =
         new ToolEventCallbackProvider(
             DeliveryToolRegistration.provider(new Tools(service)), factory, bus);
-    var read =
+    var registered =
         java.util.Arrays.stream(provider.getToolCallbacks())
-            .filter(tool -> tool.getToolDefinition().name().equals("readMultiFile"))
-            .findFirst()
-            .orElseThrow();
+            .filter(tool ->
+                List.of("readMultiFile", "countFileLines")
+                    .contains(tool.getToolDefinition().name()))
+            .toArray();
     var feedback = new ArrayList<String>();
     var calls = new java.util.concurrent.atomic.AtomicInteger();
     var model =
@@ -145,16 +147,30 @@ class ShellWebHistoryIntegrationTest {
                       + (narrow
                           ? ""
                           : ",{\"path\":\"private-source.txt\",\"startLine\":1,\"endLine\":1}");
-              answer =
-                  AssistantMessage.builder()
-                      .toolCalls(
-                          List.of(
-                              new AssistantMessage.ToolCall(
-                                  callId,
-                                  "function",
-                                  "readMultiFile",
-                                  "{\"files\":[" + files + "]}")))
-                      .build();
+              var batch = new ArrayList<AssistantMessage.ToolCall>();
+              if (invocation == 1) {
+                batch.add(
+                    new AssistantMessage.ToolCall(
+                        "before",
+                        "function",
+                        "readMultiFile",
+                        "{\"files\":[{\"path\":\"C.java\",\"startLine\":1,\"endLine\":1}]}"));
+              }
+              batch.add(
+                  new AssistantMessage.ToolCall(
+                      callId, "function", "readMultiFile", "{\"files\":[" + files + "]}"));
+              if (invocation == 1) {
+                batch.add(
+                    new AssistantMessage.ToolCall(
+                        "batch-repeat",
+                        "function",
+                        "readMultiFile",
+                        "{\"files\":[" + files + "]}"));
+                batch.add(
+                    new AssistantMessage.ToolCall(
+                        "after", "function", "countFileLines", "{\"paths\":[\"C.java\"]}"));
+              }
+              answer = AssistantMessage.builder().toolCalls(batch).build();
             }
             return Flux.just(new ChatResponse(List.of(new Generation(answer))));
           }
@@ -162,7 +178,7 @@ class ShellWebHistoryIntegrationTest {
     var client =
         ChatClient.builder(new StagnationChatModel(model))
             .defaultAdvisors(new RunAwareToolCallingAdvisor())
-            .defaultTools(read)
+            .defaultTools(registered)
             .build();
     var holder = mock(ModelHolderService.class);
     when(holder.get()).thenReturn("test");
@@ -196,9 +212,12 @@ class ShellWebHistoryIntegrationTest {
               events.stream()
                   .filter(event -> event.type() == AgentEventType.TOOL_STARTED)
                   .map(AgentEvent::correlationId))
-          .containsExactly("broad");
-      assertThat(events.stream().filter(event -> event.type() == AgentEventType.TOOL_COMPLETED))
-          .isEmpty();
+          .containsExactly("before", "broad");
+      assertThat(
+              events.stream()
+                  .filter(event -> event.type() == AgentEventType.TOOL_COMPLETED)
+                  .map(AgentEvent::correlationId))
+          .containsExactly("before");
       var failures =
           events.stream().filter(event -> event.type() == AgentEventType.TOOL_FAILED).toList();
       assertThat(failures).hasSize(1);
@@ -226,9 +245,14 @@ class ShellWebHistoryIntegrationTest {
           .doesNotContain("file_result_budget_exceeded");
       assertThat(
               events.stream()
+                  .filter(event -> event.type() == AgentEventType.TOOL_STARTED)
+                  .map(AgentEvent::correlationId))
+          .containsExactly("before", "broad", "narrow");
+      assertThat(
+              events.stream()
                   .filter(event -> event.type() == AgentEventType.TOOL_COMPLETED)
                   .map(event -> ((ToolCompletedPayload) event.payload()).toolCallId()))
-          .containsExactly("narrow");
+          .containsExactly("before", "narrow");
       assertThat(events.stream().filter(event -> event.type() == AgentEventType.AGENT_RUN_FAILED))
           .isEmpty();
       assertThat(turns.read(first.conversationId())).hasSize(2);

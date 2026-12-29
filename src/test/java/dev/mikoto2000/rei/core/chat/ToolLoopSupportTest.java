@@ -3,17 +3,28 @@ package dev.mikoto2000.rei.core.chat;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
 import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolExecutionResult;
@@ -64,6 +75,87 @@ class ToolLoopSupportTest {
                 List.of(ToolResponseMessage.builder().responses(List.of(skill)).build()))
             .build();
     assertThat(ToolLoopSupport.manualReadNotice(resource)).contains("同じスキル内");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void aFileReadFailureClosesUnexecutedCallsAndPreservesTheCompletedPrefix(boolean restorePrefix) {
+    var read = fixtureCallback("readMultiFile");
+    var other = fixtureCallback("countFileLines");
+    String earlyArguments = "{\"files\":[{\"path\":\"before.txt\"}]}";
+    String broadArguments = "{\"files\":[{\"path\":\"large.txt\"}]}";
+    String lateArguments = "{\"files\":[{\"path\":\"after.txt\"}]}";
+    String before = "[{\"content\":[\"verified prefix\"]}]";
+    String failure =
+        FileResultFailure.READ.result(
+            new Diagnostic(Stage.READ_SYMBOL_BATCH, 65_536, 50_000, 8_000, 12_500, 1));
+    when(read.call(org.mockito.ArgumentMatchers.eq(earlyArguments), any(ToolContext.class)))
+        .thenReturn(before);
+    when(read.call(org.mockito.ArgumentMatchers.eq(broadArguments), any(ToolContext.class)))
+        .thenReturn(failure);
+    var calls =
+        List.of(
+            new AssistantMessage.ToolCall("before", "function", "readMultiFile", earlyArguments),
+            new AssistantMessage.ToolCall("broad", "function", "readMultiFile", broadArguments),
+            new AssistantMessage.ToolCall("after", "function", "readMultiFile", lateArguments),
+            new AssistantMessage.ToolCall(
+                "other", "function", "countFileLines", "{\"paths\":[\"after.txt\"]}"));
+    var prompt =
+        new Prompt(
+            "Read the files",
+            OpenAiChatOptions.builder().toolCallbacks(List.of(read, other)).build());
+    var context = mock(RunExecutionContext.class);
+    var prefix =
+        List.of(
+            new ToolResponseMessage.ToolResponse("before", "readMultiFile", before),
+            new ToolResponseMessage.ToolResponse("broad", "readMultiFile", failure));
+    var loop = new ToolLoopSupport();
+    var result =
+        restorePrefix
+            ? loop.executePending(
+                prompt, new RunContinuation.PendingTools("", calls, prefix), context)
+            : loop.executeResumable(
+                prompt,
+                new ChatResponse(
+                    List.of(new Generation(AssistantMessage.builder().toolCalls(calls).build()))),
+                context);
+
+    var toolMessage = (ToolResponseMessage) result.conversationHistory().getLast();
+    assertThat(toolMessage.getResponses())
+        .extracting(ToolResponseMessage.ToolResponse::id)
+        .containsExactly("before", "broad", "after", "other");
+    assertThat(toolMessage.getResponses().subList(0, 2)).isEqualTo(prefix);
+    assertThat(toolMessage.getResponses().subList(2, 4))
+        .allSatisfy(response ->
+            assertThat(response.responseData())
+                .contains(
+                    "\"success\":false",
+                    "\"executed\":false",
+                    "tool_skipped_after_file_budget_failure"));
+    assertThat(ToolLoopSupport.manualReadNotice(result))
+        .contains("推定トークン", "新しいメッセージ")
+        .doesNotContain("verified prefix");
+    verify(read, times(restorePrefix ? 0 : 2)).call(anyString(), any(ToolContext.class));
+    verify(other, never()).call(anyString(), any(ToolContext.class));
+    verify(context, never())
+        .validateToolArguments(
+            org.mockito.ArgumentMatchers.eq("readMultiFile"),
+            org.mockito.ArgumentMatchers.eq(lateArguments),
+            anyString());
+    verify(context, never())
+        .validateToolArguments(
+            org.mockito.ArgumentMatchers.eq("countFileLines"), anyString(), anyString());
+    verify(context, never()).checkApprovalContinuationExecution();
+  }
+
+  private static ToolCallback fixtureCallback(String tool) {
+    var callback = mock(ToolCallback.class);
+    when(callback.getToolDefinition())
+        .thenReturn(
+            ToolDefinition.builder().name(tool).description("fixture").inputSchema("{}").build());
+    when(callback.getToolMetadata())
+        .thenReturn(org.springframework.ai.tool.metadata.ToolMetadata.builder().build());
+    return callback;
   }
 
   @Test

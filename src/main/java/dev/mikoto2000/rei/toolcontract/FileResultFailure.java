@@ -63,9 +63,13 @@ public enum FileResultFailure {
     return "結果が出力上限" + axis + "を超えました。" + guidance;
   }
 
+  public boolean requiresUserInput() {
+    return this == READ || this == SKILL;
+  }
+
   /** Only a complete application-generated read failure ends the turn with a local notice. */
   public String manualReadNotice(String response) {
-    if (this != READ && this != SKILL || response == null || !response.startsWith("{")) return null;
+    if (!requiresUserInput() || response == null || !response.startsWith("{")) return null;
     for (String limit : List.of("bytes", "tokens", "bytes_and_tokens")) {
       if (result(limit).equals(response)) {
         return tool + ": " + displayLimit(limit) + "条件を変更したら、新しいメッセージを送信してください。";
