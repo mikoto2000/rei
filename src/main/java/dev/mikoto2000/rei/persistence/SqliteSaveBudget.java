@@ -13,6 +13,7 @@ import org.sqlite.BusyHandler;
 import org.sqlite.SQLiteConfig;
 import org.sqlite.SQLiteConnection;
 import org.sqlite.SQLiteDataSource;
+import org.sqlite.SQLiteErrorCode;
 
 /** Monotonic lock-wait and retry budget for an independent SQLite save. */
 public final class SqliteSaveBudget {
@@ -117,10 +118,15 @@ public final class SqliteSaveBudget {
     return callerDeadline() != Long.MAX_VALUE;
   }
 
+  /** Remaining caller time for writer acquisition and native SQLite lock waits. */
+  public static long callerRemainingMillis() {
+    checkActive();
+    return Math.max(0, callerDeadline() - System.currentTimeMillis());
+  }
+
   /** Apply the remaining caller time before opening a connection that may acquire SQLite locks. */
   public static int callerBusyTimeoutMillis(int configured) {
-    checkActive();
-    return (int) Math.min(configured, Math.max(0, callerDeadline() - System.currentTimeMillis()));
+    return (int) Math.min(configured, callerRemainingMillis());
   }
 
   /**
@@ -188,11 +194,22 @@ public final class SqliteSaveBudget {
   }
 
   public boolean retry(Throwable failure) {
-    var cause = sqlCause(failure);
-    if (cause == null || (code(cause) & 0xff) != 5 || attempts >= MAX_ATTEMPTS || isCancelled())
+    if (attempts >= MAX_ATTEMPTS || isCancelled() || !isTransientBusy(sqlCause(failure)))
       return false;
     long delay = TimeUnit.MILLISECONDS.toNanos(25L * attempts);
-    return delay < TOTAL - elapsed() && pause(delay) && !isCancelled() && elapsed() < TOTAL;
+    long deadline = started + TOTAL;
+    return delay < remainingWait(deadline, callerDeadline())
+        && pause(delay)
+        && !isCancelled()
+        && remainingWait(deadline, callerDeadline()) > 0;
+  }
+
+  private static boolean isTransientBusy(SQLException failure) {
+    if (failure == null) return false;
+    return switch (SQLiteErrorCode.getErrorCode(code(failure))) {
+      case SQLITE_BUSY, SQLITE_BUSY_RECOVERY, SQLITE_BUSY_TIMEOUT -> true;
+      default -> false;
+    };
   }
 
   public void logFailure(Logger log, String stage, Throwable failure, String outcome) {

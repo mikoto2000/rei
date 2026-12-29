@@ -45,6 +45,17 @@ public class ProjectAgentEventStore implements AgentEventListener {
     return recent(project, 1000).stream().filter(e -> e.id().equals(id)).findFirst();
   }
 
+  /** Keep a recorded digest's audit event when a later boundary listener requires a retry. */
+  boolean hasRecordedDigest(AgentEvent event) {
+    return event.type() == AgentEventType.ATTENTION_REQUIRED
+        && event.projectId() != null
+        && event.payload() instanceof AttentionRequiredPayload payload
+        && "LIFE_DIGEST".equals(payload.kind())
+        && event.id().equals(payload.attentionId())
+        && event.id().equals(event.correlationId())
+        && findEvent(event.projectId(), event.id()).isPresent();
+  }
+
   /** 処理状況と問題の調査に使うログの出力先。 */
   private static final org.slf4j.Logger log =
       org.slf4j.LoggerFactory.getLogger(ProjectAgentEventStore.class);

@@ -16,7 +16,10 @@ public final class StreamingEventPersistence implements AutoCloseable {
       AgentEventBus bus, ProjectAgentEventStore events, ProfileEventLogStore profile) {
     if (events instanceof SqliteProjectAgentEventStore sqlite) {
       this.canPersist = event -> profile.hasManagedLog() && event.projectId() != null;
-      this.persistEvent = event -> profile.persistStreamingEvent(sqlite, event);
+      this.persistEvent =
+          event -> {
+            if (!sqlite.hasRecordedDigest(event)) profile.persistStreamingEvent(sqlite, event);
+          };
     } else {
       this.canPersist = event -> false;
       this.persistEvent = event -> {};

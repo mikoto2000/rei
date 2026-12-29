@@ -413,10 +413,11 @@ public class ReiApplication {
         new dev.mikoto2000.rei.core.completion.ApprovalActionMenu(
             reader,
             () -> {
-              var scope = client.open();
-              try (scope) {
+              try (var selection = client.open()) {
                 return new dev.mikoto2000.rei.core.completion.ApprovalActionMenu.Owner(
-                    projects.currentContext().id(), projects.currentSessionId());
+                    selection.selectionProject().id(),
+                    selection.selectionSessionId(),
+                    selection.selectionEpoch());
               }
             });
     eventOutput.setApprovalMenu(approvalMenu);

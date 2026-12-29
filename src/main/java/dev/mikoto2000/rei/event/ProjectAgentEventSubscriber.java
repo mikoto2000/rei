@@ -23,7 +23,7 @@ public class ProjectAgentEventSubscriber implements AutoCloseable {
     boundary =
         bus.subscribeBoundary(event -> {
           if (event.projectId() != null && (streaming == null || !streaming.handles(event))) {
-            store.append(event);
+            if (!store.hasRecordedDigest(event)) store.append(event);
             synchronized (persisted) {
               persisted.add(event.id());
               if (persisted.size() > 1024) persisted.remove(persisted.iterator().next());
