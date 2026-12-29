@@ -145,10 +145,13 @@ public interface TokenEstimator {
 
   /** モデルへ渡す文脈の管理で用いる慎重な確認を必要とするを返す。 */
   static TokenEstimator conservative() {
-    return value -> {
-      if (value == null || value.isEmpty()) return 0;
-      long units = value.codePoints().mapToLong(c -> c < 128 ? 1 : 8).sum();
-      return (int) Math.min(Integer.MAX_VALUE, (units + 3) / 4);
-    };
+    return value -> (int) Math.min(Integer.MAX_VALUE, (conservativeUnits(value) + 3) / 4);
+  }
+
+  /**
+   * Unrounded conservative weight, so separately serialized rows can be compared before rounding.
+   */
+  static long conservativeUnits(String value) {
+    return value == null ? 0 : value.codePoints().mapToLong(c -> c < 128 ? 1 : 8).sum();
   }
 }

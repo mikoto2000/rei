@@ -1,5 +1,10 @@
 package dev.mikoto2000.rei.tooldelivery;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 
@@ -9,13 +14,23 @@ public final class FileReadContext implements AutoCloseable {
   public record Grant(int tokens)
       implements dev.mikoto2000.rei.tooldelivery.ToolResultMetadata.FileReadBudgetValue {}
 
-  public record Decision(String mode, int tokens) {}
+  /** Read-only limit measurements used by the delivery diagnostics. */
+  public interface BudgetLimit {
+    Enum<?> axis();
+
+    int limit();
+
+    int measured();
+  }
+
+  public record Decision(String mode, int tokens, BudgetLimit constrainedBy) {}
 
   private static final ThreadLocal<FileReadContext> CURRENT = new ThreadLocal<>();
   private final FileReadContext previous;
   private final Prompt prompt;
   private final int calls;
   private final String assistant;
+  private final Map<String, List<Grant>> resultGrants = new HashMap<>();
   private Grant grant;
   private Decision decision;
 
@@ -65,6 +80,32 @@ public final class FileReadContext implements AutoCloseable {
     return CURRENT.get() == null ? null : CURRENT.get().grant;
   }
 
+  /** Captures the grant at the callback boundary before a sibling read can replace it. */
+  public static String captureGrant(Supplier<String> call) {
+    var current = CURRENT.get();
+    if (current == null) return call.get();
+    var previous = current.grant;
+    current.grant = null;
+    try {
+      String result = call.get();
+      current.resultGrants.computeIfAbsent(result, ignored -> new ArrayList<>()).add(current.grant);
+      return result;
+    } finally {
+      current.grant = previous;
+    }
+  }
+
+  /** Matches callbacks and responses in order when their serialized results are identical. */
+  public static Grant claimGrant(String result) {
+    var current = CURRENT.get();
+    if (current == null) return null;
+    var matching = current.resultGrants.get(result);
+    if (matching == null) return null;
+    var grant = matching.removeFirst();
+    if (matching.isEmpty()) current.resultGrants.remove(result);
+    return grant;
+  }
+
   public static boolean active() {
     return CURRENT.get() != null;
   }
@@ -74,7 +115,14 @@ public final class FileReadContext implements AutoCloseable {
   }
 
   public static void selected(String mode, int tokens) {
-    if (CURRENT.get() != null) CURRENT.get().decision = new Decision(mode, tokens);
+    var current = CURRENT.get();
+    if (current != null) current.decision = new Decision(mode, tokens, null);
+  }
+
+  public static void constrainedBy(BudgetLimit limit) {
+    var current = CURRENT.get();
+    if (current != null && current.decision != null && limit != null)
+      current.decision = new Decision(current.decision.mode(), current.decision.tokens(), limit);
   }
 
   public static int bulkBudget(
