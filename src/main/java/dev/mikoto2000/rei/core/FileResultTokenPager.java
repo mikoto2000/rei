@@ -111,7 +111,7 @@ final class FileResultTokenPager {
     var hard = find(required, new Budget(Integer.MAX_VALUE, symbols));
     if (hard.rows() == null) {
       FileReadContext.constrainedBy(hard.limit());
-      throw new FileResultBudgetExceededException(hard.limit(), required.size());
+      throw new FileResultBudgetExceededException(hard.limit());
     }
     FileReadContext.constrainedBy(page.limit());
     throw new ToolReadRejectedException(

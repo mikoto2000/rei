@@ -4,9 +4,7 @@ import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.CredentialRedactor;
 import dev.mikoto2000.rei.event.ExecutionProgressPayload;
-import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
-import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
-import dev.mikoto2000.rei.toolcontract.FileResultFailure;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetMessage;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -134,21 +132,20 @@ public final class WebApiEventMapper {
       if (fields(event.type()).contains(name) && name.equals("error") && value != null) {
         // Internal exception messages may contain arbitrary credentials, paths or stack traces.
         if (value instanceof Map<?, ?> error
-            && FileResultBudgetExceededException.CODE.equals(error.get("code"))) {
-          var publicError = new LinkedHashMap<String, String>();
-          publicError.put("type", FileResultBudgetExceededException.CODE);
-          publicError.put("message", FileResultBudgetExceededException.LEGACY_RUN_MESSAGE);
-          if (event.type() == AgentEventType.TOOL_FAILED
-              && source.get("toolName") instanceof String toolName) {
-            var failure = FileResultFailure.forTool(toolName);
-            if (failure != null) {
-              var diagnostic =
-                  MAPPER.convertValue(source.get("fileResultBudget"), Diagnostic.class);
-              publicError.put("message", failure.display(diagnostic));
-              if (diagnostic != null) publicError.put("limit", diagnostic.limit());
-            }
-          }
-          payload.put(name, publicError);
+            && dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE.equals(
+                error.get("code"))) {
+          String toolName =
+              event.type() == AgentEventType.TOOL_FAILED
+                      && source.get("toolName") instanceof String tool
+                  ? tool
+                  : null;
+          payload.put(
+              name,
+              Map.of(
+                  "type",
+                  dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE,
+                  "message",
+                  FileResultBudgetMessage.display(toolName)));
         } else if (value instanceof Map<?, ?> error
             && "ContextHardLimit".equals(error.get("errorType")))
           payload.put(

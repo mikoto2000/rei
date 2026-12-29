@@ -1,7 +1,6 @@
 package dev.mikoto2000.rei.core.chat;
 
 import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
-import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import dev.mikoto2000.rei.toolcontract.ToolResultRejectedException;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -106,9 +105,6 @@ public final class ToolLoopSupport {
 
   private static final tools.jackson.databind.json.JsonMapper JSON =
       tools.jackson.databind.json.JsonMapper.builder().build();
-
-  private static final String SKIPPED_AFTER_READ_BUDGET_FAILURE =
-      "{\"success\":false,\"executed\":false,\"error\":\"tool_skipped_after_file_budget_failure\"}";
 
   private final ToolCallingManager manager =
       ToolCallingManager.builder()
@@ -271,9 +267,7 @@ public final class ToolLoopSupport {
               String, dev.mikoto2000.rei.core.contextbudget.ResultDelivery.Kind>();
       for (var response : message.getResponses()) {
         boolean rejected =
-            argumentCorrections.contains(response.id())
-                || declaredRejection(response)
-                || SKIPPED_AFTER_READ_BUDGET_FAILURE.equals(response.responseData());
+            argumentCorrections.contains(response.id()) || declaredRejection(response);
         if (rejected) direct = false;
         calls.put(
             response.id(),
@@ -415,22 +409,6 @@ public final class ToolLoopSupport {
         .contains(result.path("error").asString());
   }
 
-  /** Inspect only this executed batch, including saved responses restored into the batch. */
-  public static String manualReadNotice(ToolExecutionResult result) {
-    var history = result.conversationHistory();
-    if (history.isEmpty() || !(history.getLast() instanceof ToolResponseMessage batch)) return null;
-    for (var response : batch.getResponses()) {
-      var notice = manualReadNotice(response);
-      if (notice != null) return notice;
-    }
-    return null;
-  }
-
-  private static String manualReadNotice(ToolResponseMessage.ToolResponse response) {
-    var failure = FileResultFailure.forTool(response.name());
-    return failure == null ? null : failure.manualReadNotice(response.responseData());
-  }
-
   private static boolean fileBudgetRejected(ToolResponseMessage.ToolResponse response) {
     return java.util.Set.of("readMultiFile", "readPdfPage").contains(response.name())
         && declaredRejection(response)
@@ -465,11 +443,9 @@ public final class ToolLoopSupport {
     if (context.parentCommands() == null
         && !context.hasApprovalContinuation()
         && output.getToolCalls().stream()
-            .noneMatch(call -> {
-              var failure = FileResultFailure.forTool(call.name());
-              return (failure != null && failure.requiresUserInput())
-                  || context.supportsArgumentCorrection(call.name(), schema(prompt, call.name()));
-            })) return execute(prompt, response);
+            .noneMatch(call ->
+                context.supportsArgumentCorrection(call.name(), schema(prompt, call.name()))))
+      return execute(prompt, response);
     if (response.getResults().size() != 1)
       throw new IllegalArgumentException(
           "Approval continuation requires a single selected generation");
@@ -698,19 +674,10 @@ public final class ToolLoopSupport {
               .toList(),
           completed.stream().map(r -> r.responseData()).toList());
     }
-    // Preserve restored results and honor a read failure already present in that prefix.
-    boolean requiresUserInput =
-        completed.stream().anyMatch(response -> manualReadNotice(response) != null);
+    // 承認待ちに入る前に成功した呼び出しは再実行せず、未完了の続きだけを処理する。
     for (int i = completed.size(); i < pending.calls().size(); i++) {
       var call = pending.calls().get(i);
       context.checkActive();
-      if (requiresUserInput) {
-        // Close each outstanding protocol ID without dispatch or approval for the skipped tool.
-        completed.add(
-            new ToolResponseMessage.ToolResponse(
-                call.id(), call.name(), SKIPPED_AFTER_READ_BUDGET_FAILURE));
-        continue;
-      }
       if (replay) context.checkApprovalContinuationExecution();
       try {
         context.validateToolArguments(
@@ -745,9 +712,9 @@ public final class ToolLoopSupport {
                           call.arguments(),
                           new org.springframework.ai.chat.model.ToolContext(values));
           String result = commands == null ? invoke.get() : commands.invoke(i, invoke);
-          var response = new ToolResponseMessage.ToolResponse(call.id(), call.name(), result);
-          completed.add(response);
-          requiresUserInput = manualReadNotice(response) != null;
+          completed.add(
+              new org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse(
+                  call.id(), call.name(), result));
         }
       } catch (RuntimeException error) {
         if (!Thread.currentThread().isInterrupted()

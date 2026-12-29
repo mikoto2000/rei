@@ -13,7 +13,6 @@ import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
 import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.llm.OutputLimitRunBudget;
-import dev.mikoto2000.rei.toolcontract.ToolResponseStatus;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -349,7 +348,10 @@ public final class SlackAgentService implements RunContinuation {
   /** Slackとの連携において、中断に該当するか判定する。 */
   @Override
   public boolean suspend(RunExecutionContext e, List<Message> history) {
-    if (!ToolResponseStatus.hasExecutedToolResult(history, "askExternalAgent")) return false;
+    if (history.isEmpty()
+        || !(history.getLast() instanceof ToolResponseMessage tool)
+        || tool.getResponses().stream().noneMatch(r -> r.name().equals("askExternalAgent")))
+      return false;
     var owner = e.runContext();
     validate.accept(owner);
     var current = findRun.apply(owner.runId());

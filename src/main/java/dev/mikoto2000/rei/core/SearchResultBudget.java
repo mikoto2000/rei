@@ -1,8 +1,5 @@
 package dev.mikoto2000.rei.core;
 
-import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
-import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
-import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
 import java.io.IOException;
 import java.util.List;
 
@@ -15,8 +12,7 @@ final class SearchResultBudget {
   /** 残っている予算に収めるため、検索結果予算を利用可能な量に整える。 */
   static Tools.SearchAndReadResult fit(
       Tools.SearchAndReadResult result, int bytes, int tokens, String charset) throws IOException {
-    return FileResultBudget.fit(
-        result, bytes, tokens, Stage.SEARCH_FILE, value -> smaller(value, charset));
+    return FileResultBudget.fit(result, bytes, tokens, value -> smaller(value, charset));
   }
 
   /** Bound the entire serialized list, including errors, separators and truncation metadata. */
@@ -27,11 +23,11 @@ final class SearchResultBudget {
       java.util.Map<String, String> charsets)
       throws IOException {
     var bounded = new java.util.ArrayList<>(results);
-    Diagnostic rejected;
-    while ((rejected =
-            FileResultBudget.rejection(bounded, bytes, tokens, Stage.SEARCH_BATCH, bounded.size()))
-        != null) {
-      if (bounded.isEmpty()) throw new FileResultBudgetExceededException(rejected);
+    while (!FileResultBudget.fits(bounded, bytes, tokens)) {
+      if (bounded.isEmpty()) {
+        FileResultBudget.require(bounded, bytes, tokens);
+        break;
+      }
       int last = bounded.size() - 1;
       var value = bounded.get(last);
       var reduced = smaller(value, charsets.get(value.path()));
@@ -54,7 +50,7 @@ final class SearchResultBudget {
                 item.omittedMatches()));
       } else {
         // Never report an empty successful search when even one result cannot fit.
-        throw new FileResultBudgetExceededException(rejected);
+        FileResultBudget.require(bounded, bytes, tokens);
       }
     }
     return List.copyOf(bounded);

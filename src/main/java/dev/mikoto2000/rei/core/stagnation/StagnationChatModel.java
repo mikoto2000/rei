@@ -1,7 +1,6 @@
 package dev.mikoto2000.rei.core.stagnation;
 
 import dev.mikoto2000.rei.context.ToolScope;
-import dev.mikoto2000.rei.core.chat.ToolLoopSupport;
 import dev.mikoto2000.rei.llm.OutputLimitDetector;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -14,7 +13,6 @@ import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
-import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.model.MessageAggregator;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.chat.prompt.ChatOptions;
@@ -207,8 +205,9 @@ public final class StagnationChatModel implements ChatModel {
                       })
                   .subscribeOn(Schedulers.boundedElastic())
                   .flatMapMany(result -> {
-                    var terminal = terminalToolResponse(result, context);
-                    if (terminal != null) return Flux.just(terminal);
+                    if (result.returnDirect())
+                      return Flux.just(
+                          new ChatResponse(ToolExecutionResult.buildGenerations(result)));
                     return iteration(
                         new Prompt(
                             withoutResumeWorkReminder(result.conversationHistory()),
@@ -226,18 +225,6 @@ public final class StagnationChatModel implements ChatModel {
         .doOnCancel(() -> {
           if (assemblePrompt != null) finishReview.accept(context.runContext(), true);
         });
-  }
-
-  private ChatResponse terminalToolResponse(
-      ToolExecutionResult result, RunExecutionContext context) {
-    var notice = ToolLoopSupport.manualReadNotice(result);
-    if (notice != null) {
-      context.checkActive();
-      return new ChatResponse(List.of(new Generation(new AssistantMessage(notice))));
-    }
-    return result.returnDirect()
-        ? new ChatResponse(ToolExecutionResult.buildGenerations(result))
-        : null;
   }
 
   /** 実行の停滞への対処で用いる繰り返しを返す。 */
@@ -504,8 +491,9 @@ public final class StagnationChatModel implements ChatModel {
                           })
                       .subscribeOn(Schedulers.boundedElastic())
                       .flatMapMany(toolResult -> {
-                        var terminal = terminalToolResponse(toolResult, context);
-                        if (terminal != null) return Flux.just(terminal);
+                        if (toolResult.returnDirect())
+                          return Flux.just(
+                              new ChatResponse(ToolExecutionResult.buildGenerations(toolResult)));
                         List<Message> messages =
                             new ArrayList<>(
                                 withoutResumeWorkReminder(toolResult.conversationHistory()));

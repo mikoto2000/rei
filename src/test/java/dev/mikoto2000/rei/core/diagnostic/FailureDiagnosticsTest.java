@@ -4,11 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
-import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
-import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -42,24 +37,6 @@ class FailureDiagnosticsTest {
     assertEquals(
         "io_failure",
         FailureDiagnostics.classify(new java.io.IOException("CONTEXT_BUDGET_INSUFFICIENT")).code());
-  }
-
-  @ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-  void aRunDeadlineOverridesAFileResultBudgetFailureInEitherCauseOrder(boolean deadlineFirst) {
-    var budget =
-        new FileResultBudgetExceededException(
-            new Diagnostic(Stage.READ_SYMBOL_BATCH, 65536, 50000, 8000, 12500, 1));
-    var deadline = new TimeoutException("PRIVATE_DEADLINE");
-    Throwable chain = deadlineFirst ? deadline.initCause(budget) : budget.initCause(deadline);
-    var wrapped = new IllegalStateException("PRIVATE_WRAPPER", chain);
-    var error = FailureDiagnostics.safeError(wrapped);
-    assertEquals("timeout", error.code());
-    assertTrue(error.message().contains("タイムアウト"));
-    assertFalse(error.message().contains("PRIVATE"));
-    var cancelled = new CancellationException();
-    cancelled.initCause(wrapped);
-    assertEquals("cancelled", FailureDiagnostics.safeError(cancelled).code());
   }
 
   @Test

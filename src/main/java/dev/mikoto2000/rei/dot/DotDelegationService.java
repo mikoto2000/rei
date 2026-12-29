@@ -4,7 +4,6 @@ import dev.mikoto2000.rei.application.session.SessionRepository;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
 import dev.mikoto2000.rei.core.project.ProjectContext;
 import dev.mikoto2000.rei.core.project.ProjectService;
-import dev.mikoto2000.rei.toolcontract.ToolResponseStatus;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
@@ -353,10 +352,9 @@ public class DotDelegationService {
               permit.inputHash()));
       if (delivery != null) host.boundary("openBind");
       execution.setDotWait(history ->
-          ToolResponseStatus.hasExecutedToolResult(history, "requestDotResearch")
-              && (delivery == null
-                  ? suspend(execution)
-                  : host.publish(owner.projectId(), id, () -> suspend(execution))));
+          delivery == null
+              ? suspend(execution, history)
+              : host.publish(owner.projectId(), id, () -> suspend(execution, history)));
       return repo.get(owner.projectId(), id);
     } catch (RuntimeException | Error failure) {
       repo.abandonAdmission(owner.projectId(), id);
@@ -365,7 +363,14 @@ public class DotDelegationService {
   }
 
   /** 利用者の状態表示において、中断に該当するか判定する。 */
-  private boolean suspend(dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution) {
+  private boolean suspend(
+      dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution,
+      List<org.springframework.ai.chat.messages.Message> history) {
+    if (history.isEmpty()
+        || !(history.getLast()
+            instanceof org.springframework.ai.chat.messages.ToolResponseMessage tool)
+        || tool.getResponses().stream().noneMatch(r -> r.name().equals("requestDotResearch")))
+      return false;
     var owner = execution.runContext();
     var request =
         repo.byRun(owner.projectId(), owner.runId())

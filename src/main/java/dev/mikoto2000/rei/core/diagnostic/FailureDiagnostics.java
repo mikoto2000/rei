@@ -77,12 +77,10 @@ public final class FailureDiagnostics {
         return diagnostic(
             "context_budget_insufficient",
             "資料を追加するためのコンテキスト枠が不足しています。送信する履歴を減らし、失敗した読み取りだけを再試行してください。");
-      if (cause instanceof dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException) {
-        if (causes.stream().anyMatch(FailureDiagnostics::isTimeout)) return timeout();
+      if (cause instanceof dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException)
         return diagnostic(
             dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE,
-            dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.LEGACY_RUN_MESSAGE);
-      }
+            dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.MESSAGE);
       if (cause instanceof dev.mikoto2000.rei.toolcontract.ToolAccessDeniedException denied)
         return diagnostic(denied.code(), denied.diagnosticMessage());
       if (cause instanceof dev.mikoto2000.rei.toolcontract.ExternalReadFailure external)
@@ -128,7 +126,11 @@ public final class FailureDiagnostics {
         return http(response.getStatusCode().value());
     }
     for (var cause : causes) {
-      if (isTimeout(cause)) return timeout();
+      if (cause instanceof java.util.concurrent.TimeoutException
+          || cause instanceof java.net.SocketTimeoutException
+          || cause instanceof java.net.http.HttpTimeoutException
+          || cause instanceof java.sql.SQLTimeoutException)
+        return diagnostic("timeout", "応答待ちがタイムアウトしました。接続先とタイムアウト設定を確認し、実行結果を確認してから再開してください。");
       if (cause instanceof java.net.UnknownHostException)
         return diagnostic("dns_failure", "接続先の名前を解決できませんでした。ホスト名・DNS・ネットワーク設定を確認してください。");
       if (cause instanceof java.net.ConnectException
@@ -177,17 +179,6 @@ public final class FailureDiagnostics {
     if (causes.stream().anyMatch(cause -> cause instanceof IllegalStateException))
       return diagnostic("invalid_state", "処理に必要な状態が整っていません。保存済みの状態と接続先の状態を確認してください。");
     return diagnostic("unknown_failure", "分類できないエラーが発生しました。実行結果とアプリのログを確認してください。");
-  }
-
-  private static boolean isTimeout(Throwable cause) {
-    return cause instanceof java.util.concurrent.TimeoutException
-        || cause instanceof java.net.SocketTimeoutException
-        || cause instanceof java.net.http.HttpTimeoutException
-        || cause instanceof java.sql.SQLTimeoutException;
-  }
-
-  private static Diagnostic timeout() {
-    return diagnostic("timeout", "応答待ちがタイムアウトしました。接続先とタイムアウト設定を確認し、実行結果を確認してから再開してください。");
   }
 
   /** 実行上の問題の診断で用いるHTTP通信を返す。 */
