@@ -121,7 +121,7 @@ Ubuntu では別ジョブが `sh ./build.sh` と両起動スクリプトの `--h
 両方の成功後、`test` ジョブが割り当て、ソース宣言と既知のテスト ID の網羅性、ID の重複、および [想定スキップ](config/test-expected-skips.json) の ID と理由を照合します。
 
 A は Architecture の 3 スイートを実行し、レポート 12 ファイルを生成します。初回はジョブ API を呼ばず、同じ run の `architecture-<run>-1` を名前で取得します。
-再実行時は試行開始時刻と元ジョブの実行記録から各レーンの実行試行を確定します。A の receipt と一致し、元ジョブの実行中に作られた一意の成果物を ID で取得します。集約は ZIP のダイジェストと receipt のファイル指紋を照合します。
+再実行時は試行開始時刻と元ジョブの実行記録から各レーンの実行試行を確定し、履歴上で各ジョブ ID が同じレーンと実行を指すことを確認します。A の receipt と一致し、元ジョブの実行中に作られた一意の成果物を ID で取得します。集約は取得した ZIP の名前とダイジェストを選択時の Actions API の値と比較してから展開し、receipt に記録されたファイル指紋を照合します。
 この選択処理のオフライン回帰は `python -B -m unittest discover -s scripts -p test_java_regression.py` で実行できます。
 
 別の Java 静的解析ワークフローは Checkstyle と SpotBugs を実行し、両方の指摘が 0 件であることを確認します。レポートの欠落・形式不正や SpotBugs の解析エラーも失敗として扱います。[ローカル実行と CI レポート](docs/static-analysis.md)

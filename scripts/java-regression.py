@@ -15,6 +15,7 @@ from typing import NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from zipfile import BadZipFile, ZipFile
 
 
 stock = runpy.run_path(str(Path(__file__).with_name("ci-regression-evidence.py")))
@@ -236,7 +237,7 @@ def attempt_starts(snapshots, run, sha, event):
     return starts
 
 
-def windows_jobs(jobs, run, sha, attempt):
+def windows_jobs(jobs, run, sha, attempt, job_names):
     lanes, ids = set(), set()
     for job in jobs:
         name = job["name"]
@@ -246,6 +247,8 @@ def windows_jobs(jobs, run, sha, attempt):
         require(type(job_id) is int and job_id > 0 and job_id not in ids,
                 f"Invalid or duplicate Actions job ID for {label}")
         ids.add(job_id)
+        require(job_names.setdefault(job_id, name) == name,
+                f"Actions job ID {job_id} refers to different jobs: {label}")
         require(type(job["run_id"]) is int and job["run_id"] == int(run) and job["head_sha"] == sha
                 and type(shown_attempt) is int and 1 <= shown_attempt <= attempt,
                 f"Unexpected Actions job provenance for {label}")
@@ -289,12 +292,18 @@ def update_execution(previous, job, label, attempt, start, end):
 def latest_executions(snapshots, run, sha, event):
     starts = attempt_starts(snapshots, run, sha, event)
     latest = {}
+    job_names, job_attempts = {}, {}
     architecture_steps = None
     for index, (_, jobs) in enumerate(snapshots):
         attempt = index + 1
         end = starts[attempt] if attempt < len(starts) else None
-        for lane, job, label in windows_jobs(jobs, run, sha, attempt):
+        for lane, job, label in windows_jobs(jobs, run, sha, attempt, job_names):
             execution = update_execution(latest.get(lane), job, label, attempt, starts[index], end)
+            # Bind aliases to the attempt that executed the job, even if this row has a newer run_attempt.
+            original_attempt = execution.attempt if execution is not None else attempt
+            job_id = job["id"]
+            require(job_attempts.setdefault(job_id, original_attempt) == original_attempt,
+                    f"Actions job ID {job_id} refers to different executions: {label}")
             latest[lane] = execution
             if lane == "A" and execution is not None and execution.attempt == attempt:
                 architecture_steps = job.get("steps")
@@ -332,7 +341,7 @@ def architecture_artifact(record, name, run, sha, execution):
     created = timestamp(artifact["created_at"], f"artifact {name}")
     require(execution.started <= created <= execution.completed,
             f"Architecture artifact was created outside original lane A job {execution.job_id}: {name}")
-    return artifact_id
+    return {"id": artifact_id, "name": name, "digest": archive_digest}
 
 
 def resolve_download(evidence, ctx, get=actions_get):
@@ -354,20 +363,65 @@ def resolve_download(evidence, ctx, get=actions_get):
             f"Lane A receipt does not match its successful execution for {name}")
 
     if current == 1:
-        return attempts, {"architecture": name, "download-name": name}
+        return attempts, None
 
     query = urlencode({"name": name, "per_page": 100})
     original = executions["A"]
-    artifact_id = architecture_artifact(get(f"{run}/artifacts?{query}"), name, run, sha, original)
-    print(f"Selected {name} (artifact ID {artifact_id}) from original lane A job {original.job_id}, "
+    artifact = architecture_artifact(get(f"{run}/artifacts?{query}"), name, run, sha, original)
+    print(f"Selected {name} (artifact ID {artifact['id']}) from original lane A job {original.job_id}, "
           f"attempt {original.attempt}")
-    return attempts, {"architecture": name, "artifact-id": artifact_id}
+    return attempts, artifact
+
+
+def unpack_architecture(downloads, target, artifact):
+    require(isinstance(artifact, dict) and artifact.get("name") == target.name
+            and type(artifact.get("id")) is int and 0 < artifact["id"] < 2**53
+            and isinstance(artifact.get("digest"), str), "Missing or invalid selected Architecture artifact")
+    artifact_id = str(artifact["id"])
+    # The downloader filters by artifact ID and saves the raw response under its actual filename.
+    require(downloads is not None and downloads.is_dir() and not downloads.is_symlink()
+            and {path.name for path in downloads.iterdir()} == {artifact_id},
+            f"Expected Architecture download for artifact ID {artifact_id}")
+    directory = downloads / artifact_id
+    filename = target.name + ".zip"
+    require(directory.is_dir() and not directory.is_symlink()
+            and {path.name for path in directory.iterdir()} == {filename},
+            f"Expected downloaded Architecture ZIP named {filename} for artifact ID {artifact_id}")
+    archive_path = directory / filename
+    require(archive_path.is_file() and not archive_path.is_symlink(), f"Expected a regular ZIP file: {filename}")
+    with archive_path.open("rb") as stream:
+        actual_digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        require(actual_digest == artifact["digest"], f"Downloaded Architecture ZIP digest differs for {filename}")
+        stream.seek(0)
+        with ZipFile(stream) as archive:
+            names = archive.namelist()
+            require(len(names) == len(ARCHITECTURE_FILES) and set(names) == ARCHITECTURE_FILES,
+                    "Expected only the 12 Architecture files in the selected ZIP")
+            target.mkdir(parents=True, exist_ok=False)
+            for name in names:
+                with archive.open(name) as source, (target / name).open("xb") as output:
+                    shutil.copyfileobj(source, output)
+    print(f"Verified downloaded Architecture ZIP {filename} (artifact ID {artifact_id}, {actual_digest})")
+
+
+def validate_attempts(ctx, attempts):
+    require(set(attempts) == set(LANES) and all(type(n) is int and 1 <= n <= ctx["attempt"] for n in attempts.values()),
+            "Incorrect latest job attempts")
+
+
+def verify_record(evidence, architecture, ctx, record, downloads):
+    require(record["context"] == ctx, "Actions job attempts belong to another run, attempt or checkout")
+    attempts = record["lanes"]
+    if ctx["attempt"] > 1:
+        validate_attempts(ctx, attempts)
+        target = architecture / architecture_name(ctx["run"], attempts["A"])
+        unpack_architecture(downloads, target, record.get("architecture"))
+    return verify(evidence, architecture, ctx, attempts)
 
 
 def verify(evidence, architecture, ctx, attempts):
     _, owners = plan()
-    require(set(attempts) == set(LANES) and all(type(n) is int and 1 <= n <= ctx["attempt"] for n in attempts.values()),
-            "Incorrect latest job attempts")
+    validate_attempts(ctx, attempts)
     require({p.name for p in evidence.iterdir()} == {f"java-regression-{lane}" for lane in LANES},
             "Missing or unexpected Windows lane artifact")
     combined = {}
@@ -417,6 +471,7 @@ def main():
     gate_args.add_argument("artifacts", type=Path)
     gate_args.add_argument("architecture", type=Path)
     gate_args.add_argument("--job-attempts", type=Path, required=True, help="Path to the per-lane Actions attempt record")
+    gate_args.add_argument("--architecture-downloads", type=Path, help="Raw Architecture ZIP downloads on reruns")
     args = parser.parse_args()
     selection = Path("target/java-regression-selection")
     try:
@@ -428,17 +483,20 @@ def main():
             stamp(args.lane, Path("target/regression-tests"), Path("target/architecture"), selection)
         elif args.command == "job-attempts":
             ctx = context()
-            attempts, outputs = resolve_download(args.artifacts, ctx)
-            stock["write_json"](args.output, {"context": ctx, "lanes": attempts})
+            attempts, artifact = resolve_download(args.artifacts, ctx)
+            record = {"context": ctx, "lanes": attempts}
+            outputs = {"architecture": architecture_name(ctx["run"], attempts["A"])}
+            if artifact is not None:
+                record["architecture"] = artifact
+                outputs["artifact-id"] = artifact["id"]
+            stock["write_json"](args.output, record)
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
                 output.writelines(f"{key}={value}\n" for key, value in outputs.items())
         else:
             ctx = context()
-            record = read(args.job_attempts)
-            require(record["context"] == ctx, "Actions job attempts belong to another run, attempt or checkout")
-            attempts = record["lanes"]
-            print(json.dumps(verify(args.artifacts, args.architecture, ctx, attempts)))
-    except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
+            print(json.dumps(verify_record(args.artifacts, args.architecture, ctx, read(args.job_attempts),
+                                           args.architecture_downloads)))
+    except (AttributeError, BadZipFile, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Java regression evidence: {error}\n")
 
 

@@ -132,13 +132,23 @@ jobs:
         env:
           ACTIONS_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python -B scripts/java-regression.py job-attempts target/shard-reports target/java-regression-attempts.json
-      - uses: actions/download-artifact@v8
+      - name: Download first-attempt Architecture reports
+        if: github.run_attempt == '1'
+        uses: actions/download-artifact@v8
         with:
-          name: ${{ steps.windows-attempts.outputs.download-name }}
-          artifact-ids: ${{ steps.windows-attempts.outputs.artifact-id }}
+          name: ${{ steps.windows-attempts.outputs.architecture }}
           path: target/architecture-reports/${{ steps.windows-attempts.outputs.architecture }}
+          digest-mismatch: error
+      - name: Download selected Architecture ZIP
+        if: github.run_attempt != '1'
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.windows-attempts.outputs.artifact-id }}
+          path: target/architecture-downloads/${{ steps.windows-attempts.outputs.artifact-id }}
+          skip-decompress: true
           digest-mismatch: error
       - name: Verify regression coverage and expected skips
         run: >-
           python -B scripts/java-regression.py gate target/shard-reports target/architecture-reports
           --job-attempts target/java-regression-attempts.json
+          --architecture-downloads target/architecture-downloads

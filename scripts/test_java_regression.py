@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
+import hashlib
 import io
 import json
 import os
@@ -14,6 +15,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 import xml.etree.ElementTree as ET
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 
 SCRIPT = Path(__file__).with_name("java-regression.py")
@@ -111,10 +113,10 @@ class DownloadSelectionTest(unittest.TestCase):
             MAIN()
 
     def check_selection(self, history, expected, artifact_attempt):
-        attempts, outputs = AGGREGATION["resolve_download"](self.root, self.ctx, history.get)
+        attempts, artifact = AGGREGATION["resolve_download"](self.root, self.ctx, history.get)
         name = f"architecture-{RUN}-{artifact_attempt}"
         self.assertEqual(attempts, {**dict.fromkeys(LANES, 1), **expected})
-        self.assertEqual(outputs, {"architecture": name, "artifact-id": 1000 + artifact_attempt})
+        self.assertEqual(artifact, {"name": name, "id": 1000 + artifact_attempt, "digest": "sha256:" + "c" * 64})
         self.assertEqual(history.queries[-1], f"{RUN}/artifacts?name={name}&per_page=100")
 
     def test_first_attempt_uses_checkout_receipt_and_no_api(self):
@@ -124,9 +126,8 @@ class DownloadSelectionTest(unittest.TestCase):
             with self.subTest(event=event):
                 self.env.update(GITHUB_EVENT_NAME=event, ACTIONS_HEAD_SHA=sha)
                 api = History()
-                name = f"architecture-{RUN}-1"
                 self.assertEqual(AGGREGATION["resolve_download"](self.root, self.ctx, api.get),
-                                 (dict.fromkeys(LANES, 1), {"architecture": name, "download-name": name}))
+                                 (dict.fromkeys(LANES, 1), None))
                 self.assertEqual(api.queries, [])
 
     def test_non_generator_rerun_handles_inherited_rows(self):
@@ -152,6 +153,36 @@ class DownloadSelectionTest(unittest.TestCase):
             with self.subTest(runs=runs):
                 self.ctx["attempt"] = len(runs)
                 self.check_selection(History(*runs), {"A": 3, "D": 4, "F": 3}, 3)
+
+    def test_same_execution_can_repeat_an_original_or_an_alias_id(self):
+        self.ctx["attempt"] = 3
+        self.write_receipt(1)
+        history = History(LANES, "D", "F")
+        history.job(2, "B")["id"] = history.job(1, "B")["id"]
+        history.job(3, "B")["id"] = history.job(1, "B")["id"]
+        history.job(3, "A")["id"] = history.job(2, "A")["id"]
+        self.check_selection(history, {"D": 2, "F": 3}, 1)
+
+    def test_rejects_a_job_id_reused_for_a_new_execution(self):
+        self.ctx["attempt"] = 3
+        self.write_receipt(3)
+        for previous in (1, 2):
+            with self.subTest(previous=previous):
+                history = History(LANES, "D", "A")
+                history.job(3, "A")["id"] = history.job(previous, "A")["id"]
+                with self.assertRaisesRegex(ValueError, "job ID .* refers to different executions"):
+                    AGGREGATION["resolve_download"](self.root, self.ctx, history.get)
+
+    def test_rejects_a_job_id_reused_by_another_lane_or_unrelated_job(self):
+        self.write_receipt(1)
+        for other_job_name in ("Windows regression (F)", "POSIX regression"):
+            with self.subTest(other_job_name=other_job_name):
+                history = History(LANES, "D")
+                other_job = history.job(1, "F")
+                other_job["name"] = other_job_name
+                history.job(2, "A")["id"] = other_job["id"]
+                with self.assertRaisesRegex(ValueError, "job ID .* refers to different jobs"):
+                    AGGREGATION["resolve_download"](self.root, self.ctx, history.get)
 
     def test_historical_failed_job_without_start_must_be_superseded(self):
         self.write_receipt(1)
@@ -329,8 +360,19 @@ class DownloadSelectionTest(unittest.TestCase):
         history.artifacts[0]["expired"] = False
         self.run_command(history)
         self.assertEqual(json.loads(self.attempt_file.read_text(encoding="utf-8")),
-                         {"context": self.ctx, "lanes": {**dict.fromkeys(LANES, 1), "D": 2}})
+                         {"context": self.ctx, "lanes": {**dict.fromkeys(LANES, 1), "D": 2},
+                          "architecture": {"id": 1001, "name": f"architecture-{RUN}-1", "digest": "sha256:" + "c" * 64}})
         self.assertEqual(output.read_text(encoding="utf-8"), f"architecture=architecture-{RUN}-1\nartifact-id=1001\n")
+
+    def test_first_attempt_command_only_outputs_the_exact_name(self):
+        self.ctx["attempt"] = 1
+        self.write_receipt(1)
+        history = History()
+        self.run_command(history)
+        self.assertEqual(history.queries, [])
+        self.assertEqual(json.loads(self.attempt_file.read_text(encoding="utf-8")),
+                         {"context": self.ctx, "lanes": dict.fromkeys(LANES, 1)})
+        self.assertEqual((self.root / "outputs").read_text(encoding="utf-8"), f"architecture=architecture-{RUN}-1\n")
 
 
 class CoverageGateTest(unittest.TestCase):
@@ -395,6 +437,78 @@ class CoverageGateTest(unittest.TestCase):
 
     def verify(self):
         return AGGREGATION["verify"](self.evidence, self.reports, self.ctx, self.attempts)
+
+    def zip_bytes(self, compression=ZIP_DEFLATED, extra=None):
+        memory = io.BytesIO()
+        with ZipFile(memory, "w", compression=compression) as archive:
+            for path in sorted(self.architecture.iterdir()):
+                archive.writestr(path.name, path.read_bytes())
+            if extra is not None:
+                archive.writestr(extra, b"unexpected")
+        return memory.getvalue()
+
+    def resolve_zip(self, official, *, redirect_to_old_id=False):
+        history = History(LANES, "A", "D")
+        old, selected = history.artifacts
+        selected["digest"] = "sha256:" + hashlib.sha256(official).hexdigest()
+        if redirect_to_old_id:
+            selected["id"] = old["id"]
+        with patch.dict(os.environ, ACTIONS_HEAD_SHA=PR_HEAD, GITHUB_EVENT_NAME="pull_request"), \
+                redirect_stdout(io.StringIO()):
+            attempts, artifact = AGGREGATION["resolve_download"](self.evidence, self.ctx, history.get)
+        return {"context": self.ctx, "lanes": attempts, "architecture": artifact}
+
+    def gate_zip(self, record, downloaded=None, *, downloaded_id=None, downloaded_name=None):
+        downloads = self.root / "downloads"
+        if downloaded is not None:
+            selected = record["architecture"]
+            directory = downloads / str(downloaded_id if downloaded_id is not None else selected["id"])
+            directory.mkdir(parents=True)
+            name = downloaded_name if downloaded_name is not None else selected["name"]
+            (directory / (name + ".zip")).write_bytes(downloaded)
+        self.architecture.rename(self.root / "producer-architecture")
+        with redirect_stdout(io.StringIO()):
+            return AGGREGATION["verify_record"](self.evidence, self.reports, self.ctx, record, downloads)
+
+    def test_gate_accepts_the_selected_raw_zip_and_checks_receipt_contents(self):
+        official = self.zip_bytes()
+        record = self.resolve_zip(official)
+        self.assertEqual(self.gate_zip(record, official), self.verify())
+
+    def test_gate_rejects_a_zip_downloaded_under_the_wrong_id(self):
+        official = self.zip_bytes()
+        record = self.resolve_zip(official)
+        with self.assertRaisesRegex(ValueError, "Expected Architecture download for artifact ID 1002"):
+            self.gate_zip(record, official, downloaded_id=1001)
+        self.assertFalse(self.architecture.exists())
+
+    def test_gate_rejects_misdirected_id_even_if_raw_bytes_match(self):
+        official = self.zip_bytes()
+        record = self.resolve_zip(official, redirect_to_old_id=True)
+        with self.assertRaisesRegex(ValueError, f"Expected downloaded Architecture ZIP named architecture-{RUN}-2"):
+            self.gate_zip(record, official, downloaded_name=f"architecture-{RUN}-1")
+        self.assertFalse(self.architecture.exists())
+
+    def test_gate_rejects_old_zip_with_identical_files_and_expected_filename(self):
+        official = self.zip_bytes()
+        prior = self.zip_bytes(ZIP_STORED)
+        self.assertNotEqual(official, prior)
+        record = self.resolve_zip(official, redirect_to_old_id=True)
+        with self.assertRaisesRegex(ValueError, "Downloaded Architecture ZIP digest differs"):
+            self.gate_zip(record, prior)
+        self.assertFalse(self.architecture.exists())
+
+    def test_gate_requires_raw_zip_on_rerun_even_with_preextracted_reports(self):
+        record = self.resolve_zip(self.zip_bytes())
+        with self.assertRaisesRegex(ValueError, "Expected Architecture download for artifact ID 1002"):
+            AGGREGATION["verify_record"](self.evidence, self.reports, self.ctx, record, None)
+
+    def test_gate_rejects_selected_zip_with_unexpected_members(self):
+        official = self.zip_bytes(extra="nested/unexpected.txt")
+        record = self.resolve_zip(official)
+        with self.assertRaisesRegex(ValueError, "Expected only the 12 Architecture files in the selected ZIP"):
+            self.gate_zip(record, official)
+        self.assertFalse(self.architecture.exists())
 
     def test_gate_accepts_mixed_attempts_and_architecture_from_a(self):
         self.assertEqual({k: v for k, v in self.verify().items() if k != "sha256"},
