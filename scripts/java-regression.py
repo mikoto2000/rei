@@ -1,6 +1,7 @@
 """Build ordinary Java shard selections and verify all current-run evidence."""
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -10,7 +11,11 @@ import runpy
 import shutil
 import subprocess
 import sys
+from typing import NamedTuple
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from zipfile import BadZipFile, ZipFile
 
 
 stock = runpy.run_path(str(Path(__file__).with_name("ci-regression-evidence.py")))
@@ -30,6 +35,18 @@ ARCHITECTURE_FILES = frozenset({
 REPORT_PATTERN = re.compile(r"TEST-[\w.$-]+\.xml", re.ASCII)
 CLASS_SELECTOR = re.compile(r"(?:[\w$]+/)+[\w$]+\.java", re.ASCII)
 METHOD_SELECTOR = re.compile(r"([\w.]+)#([\w$]+)", re.ASCII)
+WORKFLOW_PATH = ".github/workflows/java.yml"
+ARCHITECTURE_STEPS = ("Full regression", "Preserve architecture evidence",
+                      "Record regression evidence", "Upload testcase evidence")
+
+
+class Execution(NamedTuple):
+    attempt: int
+    job_id: int
+    started: datetime
+    completed: datetime
+    status: str
+    conclusion: str
 
 
 def require(condition, message):
@@ -165,46 +182,246 @@ def stamp(lane, evidence, architecture, selection):
     stock["write_json"](evidence / "receipt.json", receipt)
 
 
-def public_jobs(run, attempt):
+def actions_get(path):
     repo = os.environ["GITHUB_REPOSITORY"]
     require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII), "Invalid Actions repository")
-    url = f"https://api.github.com/repos/{repo}/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"
+    url = f"https://api.github.com/repos/{repo}/actions/runs/{path}"
     request = Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "rei-java-regression"})
-    with urlopen(request, timeout=12) as response:
-        record = json.load(response)
-    require(record["total_count"] == len(record["jobs"]), "Incomplete Actions jobs inventory")
-    return record["jobs"]
+    try:
+        with urlopen(request, timeout=12) as response:
+            return json.load(response)
+    except HTTPError as error:
+        raise ValueError(f"Actions API {path}: HTTP {error.code}") from error
+    except (URLError, OSError, ValueError) as error:
+        raise ValueError(f"Actions API {path}: {error}") from error
 
 
-def latest_attempts(run, current, fetch=public_jobs):
-    # A partial rerun may reuse successful jobs from previous attempts in this run.
-    found = {}
-    for attempt in range(current, 0, -1):
-        seen = set()
-        for job in fetch(run, attempt):
-            label = re.fullmatch(r"Windows regression \(([A-I])\)", job["name"])
-            if not label:
-                continue
-            lane = label[1]
-            require(str(job["run_id"]) == run and 1 <= job["run_attempt"] <= attempt,
-                    "Unexpected Windows job provenance")
-            if job["run_attempt"] != attempt:
-                continue
-            require(lane not in seen, f"Duplicate Actions job for lane {lane}")
-            seen.add(lane)
-            if lane not in found:
-                require(job["status"] == "completed" and job["conclusion"] == "success",
-                        f"Most recent job must succeed for lane {lane}")
-                found[lane] = attempt
-        if set(found) == set(LANES):
-            return found
-    raise ValueError("Missing a successful Windows job for one or more lanes")
+def complete_inventory(record, key):
+    rows = record.get(key)
+    total = record.get("total_count")
+    require(isinstance(rows, list) and type(total) is int and total == len(rows),
+            f"Incomplete Actions {key} inventory")
+    return rows
+
+
+def attempt_snapshots(run, current, get):
+    snapshots = []
+    for attempt in range(1, current + 1):
+        path = f"{run}/attempts/{attempt}"
+        record = get(path)
+        jobs = complete_inventory(get(f"{path}/jobs?per_page=100"), "jobs")
+        snapshots.append((record, jobs))
+    return snapshots
+
+
+def timestamp(value, label):
+    require(isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)", value),
+        f"Invalid UTC timestamp for {label}")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError(f"Invalid UTC timestamp for {label}") from error
+
+
+def attempt_starts(snapshots, run, sha, event):
+    starts = []
+    for attempt, (record, _) in enumerate(snapshots, 1):
+        require(type(record["id"]) is int and record["id"] == int(run)
+                and type(record["run_attempt"]) is int and record["run_attempt"] == attempt
+                and record["head_sha"] == sha and record["event"] == event and record["path"] == WORKFLOW_PATH,
+                f"Unexpected Actions metadata for attempt {attempt}")
+        start = timestamp(record["run_started_at"], f"attempt {attempt}")
+        require(not starts or starts[-1] < start, "Actions attempt starts must be strictly increasing")
+        starts.append(start)
+    return starts
+
+
+def windows_jobs(jobs, run, sha, attempt, job_names):
+    lanes, ids = set(), set()
+    for job in jobs:
+        name = job["name"]
+        label = f"{name}, attempt {attempt}"
+        job_id = job["id"]
+        shown_attempt = job["run_attempt"]
+        require(type(job_id) is int and job_id > 0 and job_id not in ids,
+                f"Invalid or duplicate Actions job ID for {label}")
+        ids.add(job_id)
+        require(job_names.setdefault(job_id, name) == name,
+                f"Actions job ID {job_id} refers to different jobs: {label}")
+        require(type(job["run_id"]) is int and job["run_id"] == int(run) and job["head_sha"] == sha
+                and type(shown_attempt) is int and 1 <= shown_attempt <= attempt,
+                f"Unexpected Actions job provenance for {label}")
+        if not name.startswith("Windows regression"):
+            continue
+        match = re.fullmatch(r"Windows regression \(([A-I])\)", name)
+        require(match, f"Unexpected Windows job name for {label}")
+        lane = match[1]
+        require(lane not in lanes, f"Duplicate Actions job for lane {lane}, attempt {attempt}")
+        lanes.add(lane)
+        yield lane, job, label
+
+
+def update_execution(previous, job, label, attempt, start, end):
+    started = None if job["started_at"] is None else timestamp(job["started_at"], f"{label} start")
+    completed = None if job["completed_at"] is None else timestamp(job["completed_at"], f"{label} completion")
+    shown_attempt = job["run_attempt"]
+    status, conclusion = job["status"], job["conclusion"]
+
+    if started is not None and started < start:
+        # GitHub can relabel an inherited row with this attempt and a new job ID.
+        require(previous is not None and shown_attempt >= previous.attempt
+                and (started, completed, status, conclusion)
+                == (previous.started, previous.completed, previous.status, previous.conclusion),
+                f"Inherited job does not match its latest original execution for {label}")
+        return previous
+
+    require(shown_attempt == attempt, f"Execution attempt conflicts with job timestamps for {label}")
+    require(all(time is None or (time >= start and (end is None or time < end))
+                for time in (started, completed)), f"Job timestamps cross an attempt boundary for {label}")
+    require(status == "completed" and isinstance(conclusion, str) and conclusion,
+            f"Windows job is unfinished for {label}")
+    if started is None or completed is None:
+        # An older failed job with incomplete timing can only be superseded by a proven new execution.
+        require(end is not None and conclusion != "success", f"Missing job timestamps for {label}")
+        return None
+    require(started <= completed, f"Job completion precedes its start for {label}")
+    return Execution(attempt, job["id"], started, completed, status, conclusion)
+
+
+def latest_executions(snapshots, run, sha, event):
+    starts = attempt_starts(snapshots, run, sha, event)
+    latest = {}
+    job_names, job_attempts = {}, {}
+    architecture_steps = None
+    for index, (_, jobs) in enumerate(snapshots):
+        attempt = index + 1
+        end = starts[attempt] if attempt < len(starts) else None
+        for lane, job, label in windows_jobs(jobs, run, sha, attempt, job_names):
+            execution = update_execution(latest.get(lane), job, label, attempt, starts[index], end)
+            # Bind aliases to the attempt that executed the job, even if this row has a newer run_attempt.
+            original_attempt = execution.attempt if execution is not None else attempt
+            job_id = job["id"]
+            require(job_attempts.setdefault(job_id, original_attempt) == original_attempt,
+                    f"Actions job ID {job_id} refers to different executions: {label}")
+            latest[lane] = execution
+            if lane == "A" and execution is not None and execution.attempt == attempt:
+                architecture_steps = job.get("steps")
+    for lane in LANES:
+        execution = latest.get(lane)
+        require(execution is not None, f"Missing proven Windows execution for lane {lane}")
+        require(execution.conclusion == "success", f"Most recent Windows execution failed for lane {lane}: "
+                f"attempt {execution.attempt}, {execution.conclusion}")
+    require(isinstance(architecture_steps, list), "Missing steps for the original lane A job")
+    for name in ARCHITECTURE_STEPS:
+        steps = [step for step in architecture_steps if step["name"] == name]
+        require(len(steps) == 1 and steps[0]["status"] == "completed" and steps[0]["conclusion"] == "success",
+                f"Expected one successful '{name}' step in original lane A job {latest['A'].job_id}")
+    return latest
+
+
+def architecture_name(run, attempt):
+    return f"architecture-{run}-{attempt}"
+
+
+def architecture_artifact(record, name, run, sha, execution):
+    artifacts = complete_inventory(record, "artifacts")
+    require(len(artifacts) == 1 and artifacts[0]["name"] == name,
+            f"Expected exactly one Actions artifact named {name}")
+    artifact = artifacts[0]
+    require(artifact["expired"] is False, f"Architecture artifact has expired: {name}")
+    workflow_run = artifact["workflow_run"]
+    artifact_id = artifact["id"]
+    require(type(artifact_id) is int and 0 < artifact_id < 2**53
+            and type(workflow_run["id"]) is int and workflow_run["id"] == int(run)
+            and workflow_run["head_sha"] == sha, f"Unexpected Architecture artifact provenance: {name}")
+    archive_digest = artifact["digest"]
+    require(isinstance(archive_digest, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", archive_digest),
+            f"Missing or invalid Architecture ZIP digest: {name}")
+    created = timestamp(artifact["created_at"], f"artifact {name}")
+    require(execution.started <= created <= execution.completed,
+            f"Architecture artifact was created outside original lane A job {execution.job_id}: {name}")
+    return {"id": artifact_id, "name": name, "digest": archive_digest}
+
+
+def resolve_download(evidence, ctx, get=actions_get):
+    run, current = ctx["run"], ctx["attempt"]
+    # The workflow already requires successful Windows and POSIX jobs. Attempt 1 has no inherited jobs.
+    if current == 1:
+        attempts = dict.fromkeys(LANES, 1)
+    else:
+        sha, event = os.environ["ACTIONS_HEAD_SHA"], os.environ["GITHUB_EVENT_NAME"]
+        require(re.fullmatch(r"[a-f0-9]{40}", sha) and event in {"pull_request", "push"}
+                and (event != "push" or sha == ctx["sha"]), "Invalid Actions REST context")
+        executions = latest_executions(attempt_snapshots(run, current, get), run, sha, event)
+        attempts = {lane: execution.attempt for lane, execution in executions.items()}
+
+    name = architecture_name(run, attempts["A"])
+    receipt = read(evidence / "java-regression-A" / "receipt.json")
+    expected = {**ctx, "lane": "A", "attempt": attempts["A"], "result": "success"}
+    require(type(receipt.get("attempt")) is int and all(receipt.get(k) == v for k, v in expected.items()),
+            f"Lane A receipt does not match its successful execution for {name}")
+
+    if current == 1:
+        return attempts, None
+
+    query = urlencode({"name": name, "per_page": 100})
+    original = executions["A"]
+    artifact = architecture_artifact(get(f"{run}/artifacts?{query}"), name, run, sha, original)
+    print(f"Selected {name} (artifact ID {artifact['id']}) from original lane A job {original.job_id}, "
+          f"attempt {original.attempt}")
+    return attempts, artifact
+
+
+def unpack_architecture(downloads, target, artifact):
+    require(isinstance(artifact, dict) and artifact.get("name") == target.name
+            and type(artifact.get("id")) is int and 0 < artifact["id"] < 2**53
+            and isinstance(artifact.get("digest"), str), "Missing or invalid selected Architecture artifact")
+    artifact_id = str(artifact["id"])
+    # The downloader filters by artifact ID and saves the raw response under its actual filename.
+    require(downloads is not None and downloads.is_dir() and not downloads.is_symlink()
+            and {path.name for path in downloads.iterdir()} == {artifact_id},
+            f"Expected Architecture download for artifact ID {artifact_id}")
+    directory = downloads / artifact_id
+    filename = target.name + ".zip"
+    require(directory.is_dir() and not directory.is_symlink()
+            and {path.name for path in directory.iterdir()} == {filename},
+            f"Expected downloaded Architecture ZIP named {filename} for artifact ID {artifact_id}")
+    archive_path = directory / filename
+    require(archive_path.is_file() and not archive_path.is_symlink(), f"Expected a regular ZIP file: {filename}")
+    with archive_path.open("rb") as stream:
+        actual_digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        require(actual_digest == artifact["digest"], f"Downloaded Architecture ZIP digest differs for {filename}")
+        stream.seek(0)
+        with ZipFile(stream) as archive:
+            names = archive.namelist()
+            require(len(names) == len(ARCHITECTURE_FILES) and set(names) == ARCHITECTURE_FILES,
+                    "Expected only the 12 Architecture files in the selected ZIP")
+            target.mkdir(parents=True, exist_ok=False)
+            for name in names:
+                with archive.open(name) as source, (target / name).open("xb") as output:
+                    shutil.copyfileobj(source, output)
+    print(f"Verified downloaded Architecture ZIP {filename} (artifact ID {artifact_id}, {actual_digest})")
+
+
+def validate_attempts(ctx, attempts):
+    require(set(attempts) == set(LANES) and all(type(n) is int and 1 <= n <= ctx["attempt"] for n in attempts.values()),
+            "Incorrect latest job attempts")
+
+
+def verify_record(evidence, architecture, ctx, record, downloads):
+    require(record["context"] == ctx, "Actions job attempts belong to another run, attempt or checkout")
+    attempts = record["lanes"]
+    if ctx["attempt"] > 1:
+        validate_attempts(ctx, attempts)
+        target = architecture / architecture_name(ctx["run"], attempts["A"])
+        unpack_architecture(downloads, target, record.get("architecture"))
+    return verify(evidence, architecture, ctx, attempts)
 
 
 def verify(evidence, architecture, ctx, attempts):
     _, owners = plan()
-    require(set(attempts) == set(LANES) and all(type(n) is int and 1 <= n <= ctx["attempt"] for n in attempts.values()),
-            "Incorrect latest job attempts")
+    validate_attempts(ctx, attempts)
     require({p.name for p in evidence.iterdir()} == {f"java-regression-{lane}" for lane in LANES},
             "Missing or unexpected Windows lane artifact")
     combined = {}
@@ -216,7 +433,7 @@ def verify(evidence, architecture, ctx, attempts):
         if lane == "A":
             source = path / SOURCE_INVENTORY
             expected["sourcesSHA256"] = digest(source)
-            expected["architecture"] = architecture_hashes(architecture / f"architecture-{ctx['run']}-{attempts[lane]}")
+            expected["architecture"] = architecture_hashes(architecture / architecture_name(ctx["run"], attempts[lane]))
             methods = source_methods(source)
             validate_source_selectors(owners, methods)
             allowed_files.add(SOURCE_INVENTORY)
@@ -247,11 +464,14 @@ def main():
     commands.add_parser("inventory")
     stamp_args = commands.add_parser("stamp")
     stamp_args.add_argument("lane", choices=LANES)
-    commands.add_parser("job-attempts").add_argument("output", type=Path)
+    attempts_args = commands.add_parser("job-attempts")
+    attempts_args.add_argument("artifacts", type=Path)
+    attempts_args.add_argument("output", type=Path)
     gate_args = commands.add_parser("gate")
     gate_args.add_argument("artifacts", type=Path)
     gate_args.add_argument("architecture", type=Path)
     gate_args.add_argument("--job-attempts", type=Path, required=True, help="Path to the per-lane Actions attempt record")
+    gate_args.add_argument("--architecture-downloads", type=Path, help="Raw Architecture ZIP downloads on reruns")
     args = parser.parse_args()
     selection = Path("target/java-regression-selection")
     try:
@@ -263,21 +483,20 @@ def main():
             stamp(args.lane, Path("target/regression-tests"), Path("target/architecture"), selection)
         elif args.command == "job-attempts":
             ctx = context()
-            # The workflow requires successful Windows jobs before collecting receipts.
-            # Only reruns can use receipts from earlier attempts of the same run.
-            if ctx["attempt"] == 1:
-                attempts = dict.fromkeys(LANES, 1)
-            else:
-                attempts = latest_attempts(ctx["run"], ctx["attempt"])
-            stock["write_json"](args.output, {"context": ctx, "lanes": attempts})
-            print(f"architecture-{ctx['run']}-{attempts['A']}")
+            attempts, artifact = resolve_download(args.artifacts, ctx)
+            record = {"context": ctx, "lanes": attempts}
+            outputs = {"architecture": architecture_name(ctx["run"], attempts["A"])}
+            if artifact is not None:
+                record["architecture"] = artifact
+                outputs["artifact-id"] = artifact["id"]
+            stock["write_json"](args.output, record)
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                output.writelines(f"{key}={value}\n" for key, value in outputs.items())
         else:
             ctx = context()
-            record = read(args.job_attempts)
-            require(record["context"] == ctx, "Actions job attempts belong to another run, attempt or checkout")
-            attempts = record["lanes"]
-            print(json.dumps(verify(args.artifacts, args.architecture, ctx, attempts)))
-    except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
+            print(json.dumps(verify_record(args.artifacts, args.architecture, ctx, read(args.job_attempts),
+                                           args.architecture_downloads)))
+    except (AttributeError, BadZipFile, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Java regression evidence: {error}\n")
 
 
