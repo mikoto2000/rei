@@ -277,6 +277,7 @@ class DownloadSelectionTest(unittest.TestCase):
 
     def test_bad_attempt_metadata(self):
         self.write_receipt(1)
+        path = f"{RUN}/attempts/2"
         for field, value, message in (
             ("id", 999, "metadata"), ("run_attempt", 1, "metadata"), ("head_sha", CHECKOUT, "metadata"),
             ("event", "push", "metadata"), ("path", ".github/workflows/other.yml", "metadata"),
@@ -285,9 +286,35 @@ class DownloadSelectionTest(unittest.TestCase):
         ):
             with self.subTest(field=field):
                 history = History(LANES, "D")
-                history.records[f"{RUN}/attempts/2"][field] = value
-                with self.assertRaisesRegex(ValueError, message):
-                    AGGREGATION["resolve_download"](self.root, self.ctx, history.get)
+                history.records[path][field] = value
+                paths = self.serve(history)
+                diagnostic = self.check_command_failure()
+                self.assertIn(f"endpoint=attempt run={RUN} attempt=2 auth=bearer; HTTP 200; invalid-evidence", diagnostic)
+                self.assertIn(message, diagnostic)
+                self.assertEqual(paths, list(history.records)[:3])
+
+    def test_command_rejects_first_attempt_metadata_before_job_get(self):
+        self.write_receipt(1)
+        path = f"{RUN}/attempts/1"
+        for field, value, category in (
+            ("id", 999, "invalid-evidence"),
+            ("head_sha", None, "invalid-response-shape"),
+            ("run_started_at", "2026-02-30T00:00:00Z", "invalid-evidence"),
+            ("path", PRIVATE_URL, "invalid-evidence"),
+        ):
+            with self.subTest(field=field):
+                history = History(LANES, "D")
+                record = history.records[path]
+                if value is None:
+                    del record[field]
+                else:
+                    record[field] = value
+                record["unknown"] = TOKEN
+                paths = self.serve(history)
+                diagnostic = self.check_command_failure()
+                self.assertIn(f"endpoint=attempt run={RUN} attempt=1 auth=bearer; HTTP 200; {category}", diagnostic)
+                self.assertNotIn("'head_sha'", diagnostic)
+                self.assertEqual(paths, [path])
 
     def test_bad_job_rows(self):
         self.write_receipt(1)
@@ -310,10 +337,35 @@ class DownloadSelectionTest(unittest.TestCase):
 
     def test_job_must_finish_before_the_next_attempt_start(self):
         self.write_receipt(1)
-        history = History(LANES, "D")
-        history.job(1, "D")["completed_at"] = time_at(2)
-        with self.assertRaisesRegex(ValueError, "cross an attempt boundary"):
-            AGGREGATION["resolve_download"](self.root, self.ctx, history.get)
+        for started, conclusion in ((time_at(1, 5), "success"), (None, "failure")):
+            with self.subTest(started=started):
+                history = History(LANES, "D")
+                history.job(1, "D").update(started_at=started, conclusion=conclusion, completed_at=time_at(2))
+                paths = self.serve(history)
+                diagnostic = self.check_command_failure()
+                self.assertIn(f"endpoint=jobs run={RUN} attempt=1 auth=bearer; HTTP 200; invalid-evidence", diagnostic)
+                self.assertIn("cross an attempt boundary", diagnostic)
+                self.assertEqual(paths, list(history.records)[:3])
+
+    def test_command_rejects_first_job_list_before_next_attempt_get(self):
+        self.write_receipt(1)
+        for field, value, category in (
+            ("run_id", 999, "invalid-evidence"),
+            ("head_sha", None, "invalid-response-shape"),
+            ("started_at", PRIVATE_URL, "invalid-evidence"),
+        ):
+            with self.subTest(field=field):
+                history = History(LANES, "D")
+                job = history.job(1, "D")
+                if value is None:
+                    del job[field]
+                else:
+                    job[field] = value
+                paths = self.serve(history)
+                diagnostic = self.check_command_failure()
+                self.assertIn(f"endpoint=jobs run={RUN} attempt=1 auth=bearer; HTTP 200; {category}", diagnostic)
+                self.assertNotIn("'head_sha'", diagnostic)
+                self.assertEqual(paths, list(history.records)[:2])
 
     def test_inherited_job_requires_the_latest_original(self):
         self.write_receipt(1)
@@ -525,8 +577,21 @@ class DownloadSelectionTest(unittest.TestCase):
                 record = history.get(path)
                 body = json.dumps({**record, "total_count": record["total_count"] + 1}).encode()
                 paths = self.serve(history, {path: (200, {"Link": f'<{PRIVATE_URL}>; rel="next"'}, body)})
-                self.assertIn(f"Incomplete Actions {key} inventory", self.check_command_failure())
+                diagnostic = self.check_command_failure()
+                self.assertIn(f"endpoint={key} run={RUN} attempt=1 auth=bearer; HTTP 200; incomplete-inventory", diagnostic)
+                self.assertIn(f"Incomplete Actions {key} inventory", diagnostic)
                 self.assertEqual(paths, pages_requested)
+
+    def test_command_rejects_malformed_artifact_row(self):
+        self.write_receipt(1)
+        history = History(LANES, "D")
+        del history.artifacts[0]["workflow_run"]
+        history.artifacts[0]["archive_download_url"] = PRIVATE_URL
+        paths = self.serve(history)
+        diagnostic = self.check_command_failure()
+        self.assertIn(f"endpoint=artifacts run={RUN} attempt=1 auth=bearer; HTTP 200; invalid-response-shape", diagnostic)
+        self.assertNotIn("'workflow_run'", diagnostic)
+        self.assertEqual(paths, [*history.records, f"{RUN}/artifacts?name=architecture-{RUN}-1&per_page=100"])
 
     def test_command_does_not_echo_unrecognized_job_fields(self):
         self.write_receipt(1)
