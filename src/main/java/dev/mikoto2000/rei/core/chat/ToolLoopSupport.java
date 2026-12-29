@@ -3,6 +3,7 @@ package dev.mikoto2000.rei.core.chat;
 import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
 import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import dev.mikoto2000.rei.toolcontract.ToolResultRejectedException;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
@@ -411,6 +412,26 @@ public final class ToolLoopSupport {
             "REVIEW_PAGE_BUDGET_TOO_SMALL",
             "REVIEW_BATCH_BUDGET_TOO_SMALL")
         .contains(result.path("error").asString());
+  }
+
+  /** Waiting may only be attributed to a result from the current batch that ran. */
+  public static boolean hasExecutedToolResult(java.util.List<Message> history, String toolName) {
+    if (history.isEmpty() || !(history.getLast() instanceof ToolResponseMessage batch))
+      return false;
+    return batch.getResponses().stream()
+        .anyMatch(response ->
+            toolName.equals(response.name()) && !explicitlyUnexecuted(response.responseData()));
+  }
+
+  private static boolean explicitlyUnexecuted(String data) {
+    if (data == null || !data.stripLeading().startsWith("{")) return false;
+    try {
+      var executed = JSON.readTree(data).path("executed");
+      return executed.isBoolean() && !executed.asBoolean();
+    } catch (RuntimeException malformed) {
+      // Legacy responses may be plain text and carry no execution flag.
+      return false;
+    }
   }
 
   /** Inspect only this executed batch, including saved responses restored into the batch. */

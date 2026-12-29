@@ -1,7 +1,13 @@
 package dev.mikoto2000.rei.core.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -34,6 +40,10 @@ import dev.mikoto2000.rei.event.ToolCompletedPayload;
 import dev.mikoto2000.rei.event.ToolEventCallbackProvider;
 import dev.mikoto2000.rei.event.ToolFailedPayload;
 import dev.mikoto2000.rei.llm.RunAwareToolCallingAdvisor;
+import dev.mikoto2000.rei.slack.SlackAgentContinuationStore;
+import dev.mikoto2000.rei.slack.SlackAgentProperties;
+import dev.mikoto2000.rei.slack.SlackAgentRepository;
+import dev.mikoto2000.rei.slack.SlackAgentService;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
 import dev.mikoto2000.rei.ui.shell.ShellAgentEventRenderer;
 import dev.mikoto2000.rei.ui.shell.ShellEventOutput;
@@ -58,8 +68,13 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.ai.tool.metadata.ToolMetadata;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import reactor.core.publisher.Flux;
 
@@ -103,11 +118,22 @@ class ShellWebHistoryIntegrationTest {
     var provider =
         new ToolEventCallbackProvider(
             DeliveryToolRegistration.provider(new Tools(service)), factory, bus);
+    var skippedExternal = mock(ToolCallback.class);
+    when(skippedExternal.getToolDefinition())
+        .thenReturn(
+            ToolDefinition.builder()
+                .name("askExternalAgent")
+                .description("Inert fixture")
+                .inputSchema("{}")
+                .build());
+    when(skippedExternal.getToolMetadata()).thenReturn(ToolMetadata.builder().build());
     var registered =
-        java.util.Arrays.stream(provider.getToolCallbacks())
-            .filter(tool ->
-                List.of("readMultiFile", "countFileLines")
-                    .contains(tool.getToolDefinition().name()))
+        java.util.stream.Stream.concat(
+                java.util.Arrays.stream(provider.getToolCallbacks())
+                    .filter(tool ->
+                        List.of("readMultiFile", "countFileLines")
+                            .contains(tool.getToolDefinition().name())),
+                java.util.stream.Stream.of(skippedExternal))
             .toArray();
     var feedback = new ArrayList<String>();
     var calls = new java.util.concurrent.atomic.AtomicInteger();
@@ -169,6 +195,9 @@ class ShellWebHistoryIntegrationTest {
                 batch.add(
                     new AssistantMessage.ToolCall(
                         "after", "function", "countFileLines", "{\"paths\":[\"C.java\"]}"));
+                batch.add(
+                    new AssistantMessage.ToolCall(
+                        "skipped-external", "function", "askExternalAgent", "{}"));
               }
               answer = AssistantMessage.builder().toolCalls(batch).build();
             }
@@ -194,6 +223,22 @@ class ShellWebHistoryIntegrationTest {
         new dev.mikoto2000.rei.core.policy.ToolPermissionGuard(policy, factory, bus));
     var tasks = new ArrayList<Runnable>();
     var router = new ConversationInputRouter(tasks::add, execution::execute);
+    var externalRequests = mock(SlackAgentRepository.class);
+    var waitStore = mock(SlackAgentContinuationStore.class);
+    var waitRegistry = mock(RunRegistry.class);
+    var externalRuns = mock(RunService.class);
+    var continuation =
+        new SlackAgentService(
+            new SlackAgentProperties(),
+            externalRequests,
+            waitStore,
+            waitRegistry,
+            externalRuns,
+            router,
+            clock);
+    var beans = new StaticListableBeanFactory();
+    beans.addBean("fixtureContinuation", continuation);
+    execution.setContinuations(beans.getBeanProvider(RunContinuation.class));
     var shell = new ShellConversationService(service, lifecycle, router::submit);
     try (var scope = service.newClient().open()) {
       var first = shell.submit("C.java と private-source.txt を読んで");
@@ -226,7 +271,7 @@ class ShellWebHistoryIntegrationTest {
       assertThat(failed.fileResultBudget().stage()).isEqualTo(Stage.READ_SYMBOL_BATCH);
       assertThat(failed.fileResultBudget().resultCount()).isEqualTo(2);
       assertThat(shellOutput.toString())
-          .contains("✗ readMultiFile", "推定トークン", "行範囲")
+          .contains("✗ readMultiFile", "推定トークン", "行範囲", "新しいメッセージ")
           .doesNotContain("PRIVATE_BODY");
       var publicEvent = dev.mikoto2000.rei.web.WebApiEventDto.from(failures.getFirst(), false, "");
       assertThat(publicEvent.type()).isEqualTo("tool.failed");
@@ -256,6 +301,11 @@ class ShellWebHistoryIntegrationTest {
       assertThat(events.stream().filter(event -> event.type() == AgentEventType.AGENT_RUN_FAILED))
           .isEmpty();
       assertThat(turns.read(first.conversationId())).hasSize(2);
+      verify(skippedExternal, never()).call(anyString());
+      verify(skippedExternal, never()).call(anyString(), any(ToolContext.class));
+      verifyNoInteractions(externalRequests, waitRegistry, externalRuns);
+      verify(waitStore, never()).save(any(), anyString(), any(), any(), anyBoolean(), any());
+      verify(waitStore, never()).claim(anyString());
     }
   }
 

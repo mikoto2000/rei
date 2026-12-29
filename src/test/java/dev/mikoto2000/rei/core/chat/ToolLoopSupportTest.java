@@ -34,6 +34,26 @@ import org.springframework.ai.tool.definition.ToolDefinition;
 
 /** ツール繰り返し補助の結果と状態の契約を検証するテスト。 */
 class ToolLoopSupportTest {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"askExternalAgent", "requestDotResearch"})
+  void explicitlyUnexecutedResultsCannotStartWaiting(String name) {
+    var skipped =
+        new ToolResponseMessage.ToolResponse(
+            "skipped",
+            name,
+            "{\"success\":false,\"executed\":false,\"error\":\"tool_skipped_after_file_budget_failure\"}");
+    var pending = new ToolResponseMessage.ToolResponse("pending", name, "WAITING");
+    var previous = ToolResponseMessage.builder().responses(List.of(pending)).build();
+    var current = ToolResponseMessage.builder().responses(List.of(skipped)).build();
+    assertThat(
+            ToolLoopSupport.hasExecutedToolResult(
+                List.of(previous, new UserMessage("read"), current), name))
+        .isFalse();
+    var mixed = ToolResponseMessage.builder().responses(List.of(skipped, pending)).build();
+    assertThat(ToolLoopSupport.hasExecutedToolResult(List.of(mixed), name)).isTrue();
+  }
+
   @Test
   void onlyTheCurrentReadBatchCanEndTheTurnWithAFileBudgetNotice() {
     var diagnostic = new Diagnostic(Stage.READ_SYMBOL_BATCH, 65536, 50000, 8000, 12500, 1);
