@@ -20,6 +20,7 @@ import dev.mikoto2000.rei.chatmemory.WindowedConversationMemory;
 import dev.mikoto2000.rei.conversation.ConversationTurnStore;
 import dev.mikoto2000.rei.conversation.FileSessionRepository;
 import dev.mikoto2000.rei.core.Tools;
+import dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration;
 import dev.mikoto2000.rei.core.project.ProjectRegistry;
 import dev.mikoto2000.rei.core.project.ProjectService;
 import dev.mikoto2000.rei.core.service.CommandCancellationService;
@@ -30,7 +31,7 @@ import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
 import dev.mikoto2000.rei.event.ToolCompletedPayload;
-import dev.mikoto2000.rei.event.ToolEventCallbackDecorator;
+import dev.mikoto2000.rei.event.ToolEventCallbackProvider;
 import dev.mikoto2000.rei.event.ToolFailedPayload;
 import dev.mikoto2000.rei.llm.RunAwareToolCallingAdvisor;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
@@ -53,12 +54,12 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
-import org.springframework.ai.tool.method.MethodToolCallbackProvider;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import reactor.core.publisher.Flux;
 
@@ -69,7 +70,7 @@ class ShellWebHistoryIntegrationTest {
   @TempDir Path directory;
 
   @Test
-  void shellReadBudgetFailureAllowsAnotherUserSubmissionInTheSameConversation() throws Exception {
+  void shellReadBudgetFailureStopsModelRetryUntilAnotherUserSubmission() throws Exception {
     Files.writeString(directory.resolve("C.java"), "class C { int value; }");
     Files.writeString(
         directory.resolve("private-source.txt"), "PRIVATE_BODY " + "合成テキスト".repeat(2500));
@@ -98,7 +99,9 @@ class ShellWebHistoryIntegrationTest {
               public void flush() {}
             }));
 
-    var provider = MethodToolCallbackProvider.builder().toolObjects(new Tools(service)).build();
+    var provider =
+        new ToolEventCallbackProvider(
+            DeliveryToolRegistration.provider(new Tools(service)), factory, bus);
     var read =
         java.util.Arrays.stream(provider.getToolCallbacks())
             .filter(tool -> tool.getToolDefinition().name().equals("readMultiFile"))
@@ -118,29 +121,25 @@ class ShellWebHistoryIntegrationTest {
 
           public Flux<ChatResponse> stream(Prompt prompt) {
             int invocation = calls.incrementAndGet();
-            boolean narrow = invocation >= 3;
-            String callId = narrow ? "narrow" : "broad";
+            boolean narrow =
+                prompt.getInstructions().stream()
+                    .filter(UserMessage.class::isInstance)
+                    .anyMatch(message -> message.getText().contains("C.java の value だけ読んで"));
+            var narrowResult =
+                prompt.getInstructions().stream()
+                    .filter(ToolResponseMessage.class::isInstance)
+                    .map(ToolResponseMessage.class::cast)
+                    .flatMap(message -> message.getResponses().stream())
+                    .filter(response -> response.id().equals("narrow"))
+                    .findFirst();
             AssistantMessage answer;
-            if (invocation == 2 || invocation == 4) {
-              var result =
-                  prompt.getInstructions().stream()
-                      .filter(ToolResponseMessage.class::isInstance)
-                      .map(ToolResponseMessage.class::cast)
-                      .flatMap(message -> message.getResponses().stream())
-                      .filter(response -> response.id().equals(callId))
-                      .findFirst()
-                      .orElseThrow(() -> new AssertionError("Missing tool feedback " + callId));
-              feedback.add(result.responseData());
-              answer = new AssistantMessage(narrow ? "value を読み取りました。" : "件数・行範囲を絞って指定してください。");
+            if (narrow && narrowResult.isPresent()) {
+              feedback.add(narrowResult.orElseThrow().responseData());
+              answer = new AssistantMessage("value を読み取りました。");
+            } else if (!narrow && invocation > 2) {
+              answer = new AssistantMessage("絞り込んだ範囲を指定してください。");
             } else {
-              assertThat(invocation).isIn(1, 3);
-              assertThat(prompt.getInstructions().stream().map(message -> message.getText()))
-                  .anySatisfy(text ->
-                      assertThat(text)
-                          .contains(
-                              narrow
-                                  ? "C.java の value だけ読んで"
-                                  : "C.java と private-source.txt を読んで"));
+              String callId = narrow ? "narrow" : invocation == 1 ? "broad" : "model-repeat";
               String files =
                   "{\"path\":\"C.java\",\"symbol\":\"C#value\"}"
                       + (narrow
@@ -163,7 +162,7 @@ class ShellWebHistoryIntegrationTest {
     var client =
         ChatClient.builder(new StagnationChatModel(model))
             .defaultAdvisors(new RunAwareToolCallingAdvisor())
-            .defaultTools(new ToolEventCallbackDecorator(read, factory, bus))
+            .defaultTools(read)
             .build();
     var holder = mock(ModelHolderService.class);
     when(holder.get()).thenReturn("test");
@@ -185,15 +184,19 @@ class ShellWebHistoryIntegrationTest {
       tasks.removeFirst().run();
 
       assertThat(tasks).isEmpty();
-      assertThat(calls).hasValue(2);
-      assertThat(feedback).hasSize(1);
-      var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(feedback.getFirst());
-      assertThat(json.path("error").asText()).isEqualTo("file_result_budget_exceeded");
-      assertThat(json.path("limit").asText()).isEqualTo("tokens");
-      assertThat(feedback.getFirst())
-          .doesNotContain("PRIVATE_BODY", "private-source.txt", "nextRead");
-      assertThat(events.stream().filter(event -> event.type() == AgentEventType.TOOL_STARTED))
-          .hasSize(1);
+      assertThat(calls).hasValue(1);
+      assertThat(feedback).isEmpty();
+      assertThat(turns.read(first.conversationId()))
+          .singleElement()
+          .satisfies(turn ->
+              assertThat(turn.assistantMessage())
+                  .contains("推定トークン", "行範囲", "新しいメッセージ")
+                  .doesNotContain("PRIVATE_BODY", "private-source.txt", "nextRead"));
+      assertThat(
+              events.stream()
+                  .filter(event -> event.type() == AgentEventType.TOOL_STARTED)
+                  .map(AgentEvent::correlationId))
+          .containsExactly("broad");
       assertThat(events.stream().filter(event -> event.type() == AgentEventType.TOOL_COMPLETED))
           .isEmpty();
       var failures =
@@ -216,8 +219,8 @@ class ShellWebHistoryIntegrationTest {
       assertThat(second.conversationId()).isEqualTo(first.conversationId());
       assertThat(second.runId()).isNotEqualTo(first.runId());
       tasks.removeFirst().run();
-      assertThat(calls).hasValue(4);
-      assertThat(feedback).hasSize(2);
+      assertThat(calls).hasValue(3);
+      assertThat(feedback).hasSize(1);
       assertThat(feedback.getLast())
           .contains("C#value")
           .doesNotContain("file_result_budget_exceeded");

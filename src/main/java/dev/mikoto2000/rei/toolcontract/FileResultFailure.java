@@ -1,6 +1,7 @@
 package dev.mikoto2000.rei.toolcontract;
 
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
+import java.util.List;
 
 /** Shared, bounded error text for local read and search tools. */
 public enum FileResultFailure {
@@ -30,6 +31,10 @@ public enum FileResultFailure {
   }
 
   public String result(Diagnostic diagnostic) {
+    return result(diagnostic.limit());
+  }
+
+  private String result(String limit) {
     // All substitutions are fixed application strings.
     return """
     {"success":false,"error":"%s","tool":"%s","limit":"%s","message":"%s","guidance":"%s"}
@@ -38,20 +43,34 @@ public enum FileResultFailure {
         .formatted(
             FileResultBudgetExceededException.CODE,
             tool,
-            diagnostic.limit(),
+            limit,
             FileResultBudgetExceededException.MESSAGE,
             guidance);
   }
 
   public String display(Diagnostic diagnostic) {
-    String limit =
-        diagnostic == null
-            ? ""
-            : switch (diagnostic.limit()) {
-              case "bytes" -> "（バイト）";
-              case "tokens" -> "（推定トークン）";
-              default -> "（バイト・推定トークン）";
-            };
-    return "結果が出力上限" + limit + "を超えました。" + guidance;
+    return displayLimit(diagnostic == null ? null : diagnostic.limit());
+  }
+
+  private String displayLimit(String limit) {
+    String axis =
+        switch (limit) {
+          case "bytes" -> "（バイト）";
+          case "tokens" -> "（推定トークン）";
+          case "bytes_and_tokens" -> "（バイト・推定トークン）";
+          case null, default -> "";
+        };
+    return "結果が出力上限" + axis + "を超えました。" + guidance;
+  }
+
+  /** Only a complete application-generated read failure ends the turn with a local notice. */
+  public String manualReadNotice(String response) {
+    if (this != READ && this != SKILL || response == null || !response.startsWith("{")) return null;
+    for (String limit : List.of("bytes", "tokens", "bytes_and_tokens")) {
+      if (result(limit).equals(response)) {
+        return tool + ": " + displayLimit(limit) + "条件を変更したら、新しいメッセージを送信してください。";
+      }
+    }
+    return null;
   }
 }

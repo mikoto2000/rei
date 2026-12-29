@@ -4,19 +4,68 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
+import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.ToolExecutionResult;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 
 /** ツール繰り返し補助の結果と状態の契約を検証するテスト。 */
 class ToolLoopSupportTest {
+  @Test
+  void onlyTheCurrentReadBatchCanEndTheTurnWithAFileBudgetNotice() {
+    var diagnostic = new Diagnostic(Stage.READ_SYMBOL_BATCH, 65536, 50000, 8000, 12500, 1);
+    var read =
+        new ToolResponseMessage.ToolResponse(
+            "read", "readMultiFile", FileResultFailure.READ.result(diagnostic));
+    var skill =
+        new ToolResponseMessage.ToolResponse(
+            "skill", "readSkillResource", FileResultFailure.SKILL.result(diagnostic));
+    var search =
+        new ToolResponseMessage.ToolResponse(
+            "search", "searchAndRead", FileResultFailure.SEARCH.result(diagnostic));
+    var success =
+        new ToolResponseMessage.ToolResponse(
+            "sibling", "readMultiFile", "[{\"content\":[\"PRIVATE_SIBLING\"]}]");
+    var altered =
+        new ToolResponseMessage.ToolResponse(
+            "altered", "readMultiFile", read.responseData().replace("シンボル", "PRIVATE_GUIDANCE"));
+    var current = ToolResponseMessage.builder().responses(List.of(success, read)).build();
+    var result = ToolExecutionResult.builder().conversationHistory(List.of(current)).build();
+    assertThat(ToolLoopSupport.manualReadNotice(result))
+        .contains("推定トークン", "行範囲", "新しいメッセージ")
+        .doesNotContain("PRIVATE_SIBLING");
+
+    var later =
+        ToolExecutionResult.builder()
+            .conversationHistory(
+                List.of(
+                    current,
+                    new UserMessage("narrow"),
+                    ToolResponseMessage.builder()
+                        .responses(List.of(search, success, altered))
+                        .build()))
+            .build();
+    assertThat(ToolLoopSupport.manualReadNotice(later)).isNull();
+    var resource =
+        ToolExecutionResult.builder()
+            .conversationHistory(
+                List.of(ToolResponseMessage.builder().responses(List.of(skill)).build()))
+            .build();
+    assertThat(ToolLoopSupport.manualReadNotice(resource)).contains("同じスキル内");
+  }
+
   @Test
   void durableParentContinuationCannotFallThroughToLegacyDispatch() {
     var ref =

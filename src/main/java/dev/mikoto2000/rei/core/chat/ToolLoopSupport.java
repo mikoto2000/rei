@@ -1,6 +1,7 @@
 package dev.mikoto2000.rei.core.chat;
 
 import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
+import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import dev.mikoto2000.rei.toolcontract.ToolResultRejectedException;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -405,6 +406,20 @@ public final class ToolLoopSupport {
             "REVIEW_PAGE_BUDGET_TOO_SMALL",
             "REVIEW_BATCH_BUDGET_TOO_SMALL")
         .contains(result.path("error").asString());
+  }
+
+  /** Inspect only this executed batch, including saved responses restored into the batch. */
+  public static String manualReadNotice(ToolExecutionResult result) {
+    var history = result.conversationHistory();
+    if (history.isEmpty() || !(history.getLast() instanceof ToolResponseMessage batch)) return null;
+    for (var response : batch.getResponses()) {
+      var failure = FileResultFailure.forTool(response.name());
+      if (failure != null) {
+        var notice = failure.manualReadNotice(response.responseData());
+        if (notice != null) return notice;
+      }
+    }
+    return null;
   }
 
   private static boolean fileBudgetRejected(ToolResponseMessage.ToolResponse response) {
