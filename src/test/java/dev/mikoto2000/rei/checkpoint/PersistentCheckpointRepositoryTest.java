@@ -11,6 +11,7 @@ import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.ConcurrentModificationException;
 import java.util.List;
@@ -24,6 +25,8 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.sqlite.SQLiteDataSource;
+import org.sqlite.SQLiteErrorCode;
+import org.sqlite.SQLiteException;
 
 /** 保存される再開用の記録保存と検索の窓口の結果と状態の契約を検証するテスト。 */
 @Tag("integration")
@@ -119,6 +122,54 @@ class PersistentCheckpointRepositoryTest {
         log.detachAppender(observer);
         observer.stop();
       }
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void staleWalSnapshotRejectsSaveAfterOneAttempt(boolean outerTransaction) throws SQLException {
+    var source = new SaveFaultSource();
+    try (var writer = source.getConnection();
+        var update = writer.createStatement()) {
+      try (var mode = update.executeQuery("PRAGMA journal_mode=WAL")) {
+        assertTrue(mode.next());
+        assertEquals("wal", mode.getString(1));
+      }
+      update.execute("CREATE TABLE wal_counter(value INTEGER NOT NULL)");
+      update.executeUpdate("INSERT INTO wal_counter VALUES(0)");
+      var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+      var state = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+      repo.save(state, 0, "first");
+
+      source.advanceWalAfterRead = update;
+      int connectionsBeforeAttempt = source.connections;
+      IllegalStateException failure;
+      if (outerTransaction) {
+        var outer = new TransactionTemplate(new DataSourceTransactionManager(source));
+        failure =
+            outer.execute(tx -> {
+              var rejected =
+                  assertThrows(IllegalStateException.class, () -> repo.save(state, 1, "stale"));
+              assertTrue(tx.isRollbackOnly());
+              tx.setRollbackOnly();
+              return rejected;
+            });
+      } else {
+        failure = assertThrows(IllegalStateException.class, () -> repo.save(state, 1, "stale"));
+      }
+
+      var cause =
+          org.junit.jupiter.api.Assertions.assertInstanceOf(
+              SQLiteException.class, failure.getCause());
+      assertEquals(SQLiteErrorCode.SQLITE_BUSY_SNAPSHOT, cause.getResultCode());
+      assertEquals("SQLite save rejected", cause.getMessage());
+      assertEquals(connectionsBeforeAttempt + 1, source.connections);
+      assertEquals(List.of("rollback", "reset", "close"), source.writerCalls);
+      assertEquals(173, source.nativeTimeoutBeforeClose);
+      assertEquals(1, repo.get("A", "task").revision());
+      assertEquals(1, repo.historyUsage().revisions());
+      assertFalse(repo.recordedEvent("A", "task", "stale"));
+      assertEquals(2, repo.save(state, 1, "fresh").revision());
     }
   }
 
@@ -477,6 +528,8 @@ class PersistentCheckpointRepositoryTest {
     private Runnable afterWriterClose;
     private int connections;
     private java.sql.ResultSet releaseReaderOnCommitError;
+    private Statement advanceWalAfterRead;
+    private int nativeTimeoutBeforeClose;
     private final List<String> writerCalls = new ArrayList<>();
 
     private SaveFaultSource() {
@@ -494,19 +547,27 @@ class PersistentCheckpointRepositoryTest {
       boolean interruptAfterInsert = cancelAfterInsertingRevision;
       var onClose = afterWriterClose;
       var reader = releaseReaderOnCommitError;
+      var advanceWal = advanceWalAfterRead;
       failAfterCommit = false;
       failBeforeCommit = false;
       failRollback = false;
       failReset = false;
       afterWriterClose = null;
       releaseReaderOnCommitError = null;
+      advanceWalAfterRead = null;
       cancelAfterInsertingRevision = false;
       if (!loseResponse
           && !rejectCommit
           && !rejectRollback
           && !rejectReset
           && reader == null
+          && advanceWal == null
           && !interruptAfterInsert) return connection;
+      if (advanceWal != null) {
+        try (var settings = connection.createStatement()) {
+          settings.execute("PRAGMA busy_timeout=173");
+        }
+      }
       return (Connection)
           Proxy.newProxyInstance(
               Connection.class.getClassLoader(),
@@ -525,7 +586,25 @@ class PersistentCheckpointRepositoryTest {
                     && Boolean.TRUE.equals(args[0])
                     && rejectReset) throw new SQLException("Reset rejected");
                 try {
+                  if (advanceWal != null && operation.equals("close")) {
+                    try (var settings = connection.createStatement();
+                        var result = settings.executeQuery("PRAGMA busy_timeout")) {
+                      assertTrue(result.next());
+                      nativeTimeoutBeforeClose = result.getInt(1);
+                    }
+                  }
                   Object result = method.invoke(connection, args);
+                  if (advanceWal != null
+                      && operation.equals("setAutoCommit")
+                      && Boolean.FALSE.equals(args[0])) {
+                    try (var snapshot = connection.createStatement();
+                        var rows = snapshot.executeQuery("SELECT value FROM wal_counter")) {
+                      assertTrue(rows.next());
+                      assertEquals(0, rows.getInt(1));
+                      assertEquals(
+                          1, advanceWal.executeUpdate("UPDATE wal_counter SET value=value+1"));
+                    }
+                  }
                   if (interruptAfterInsert
                       && operation.equals("prepareStatement")
                       && args[0] instanceof String sql
