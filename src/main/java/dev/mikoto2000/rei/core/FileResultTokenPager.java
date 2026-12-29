@@ -239,25 +239,32 @@ final class FileResultTokenPager {
       var singleton = List.of(result);
       String json = CONVERTER.convert(singleton, List.class);
       int wireBytes = json.getBytes(StandardCharsets.UTF_8).length;
-      int measured =
-          switch (axis) {
-            case SOURCE_BYTES -> result.returnedBytes();
-            case JSON_BYTES -> Math.max(wireBytes, FileResultBudget.encoded(singleton).length);
-            case CONSERVATIVE_TOKENS ->
+      return switch (axis) {
+        case SOURCE_BYTES -> new Cost(result.returnedBytes(), 0, wireBytes);
+        case JSON_BYTES ->
+            new Cost(Math.max(wireBytes, FileResultBudget.encoded(singleton).length), 0, wireBytes);
+        case CONSERVATIVE_TOKENS ->
+            new Cost(
                 Math.max(
-                    CONSERVATIVE.text(json),
-                    CONSERVATIVE.text(
-                        new String(FileResultBudget.encoded(singleton), StandardCharsets.UTF_8)));
-            case DELIVERY_TOKENS -> estimator.text(json);
-          };
-      return new Cost(measured, wireBytes);
+                    TokenEstimator.conservativeUnits(json),
+                    TokenEstimator.conservativeUnits(
+                        new String(FileResultBudget.encoded(singleton), StandardCharsets.UTF_8))),
+                0,
+                wireBytes);
+        case DELIVERY_TOKENS ->
+            new Cost(estimator.text(json), TokenEstimator.conservativeUnits(json), wireBytes);
+      };
     }
   }
 
-  private record Cost(int measured, int wireBytes) {
+  private record Cost(long measured, long conservativeUnits, int wireBytes) {
     boolean lessThan(Cost other) {
-      // Equal per-file token estimates can round differently when the whole batch is measured.
-      return measured < other.measured || measured == other.measured && wireBytes < other.wireBytes;
+      if (measured != other.measured) return measured < other.measured;
+      // Singleton estimates round separately. Equal estimates and fewer UTF-8 bytes can still
+      // contribute more tokens to a batch, particularly when completing a line adds Unicode.
+      if (conservativeUnits != other.conservativeUnits)
+        return conservativeUnits < other.conservativeUnits;
+      return wireBytes < other.wireBytes;
     }
   }
 

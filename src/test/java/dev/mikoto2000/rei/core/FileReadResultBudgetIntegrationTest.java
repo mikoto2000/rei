@@ -297,6 +297,82 @@ class FileReadResultBudgetIntegrationTest {
     assertThat(resumed.path("version").asText()).isEqualTo(version);
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2, 4})
+  void mixedContinuationFitsWhenUnicodeLineEndAndInLinePrefixRoundToTheSameTokens(int copies)
+      throws Exception {
+    int offset = 999998;
+    Files.writeString(root.resolve("a.txt"), "x".repeat(offset) + "a語\n" + "x".repeat(2200));
+    Files.writeString(root.resolve("C.java"), "class C { void work() {} }");
+    String version =
+        json.readTree(wire(read(conservative, 16000, LINE), 0)).get(0).path("version").asText();
+    var request = new Tools.ReadFileRequest("a.txt", 1, 2, version, offset, null);
+    var cursor = new Tools.ReadFileRequest("a.txt", 1, 2, version, offset + 1, null);
+    var lineEnd = new Tools.ReadFileRequest("a.txt", 2, 2, version, 0, null);
+    var prefix =
+        new Tools.ReadFileResult(
+            "a.txt",
+            1,
+            1,
+            List.of("a"),
+            true,
+            null,
+            version,
+            cursor,
+            2,
+            null,
+            List.of(),
+            List.of(),
+            "RESULT_TOKEN_BUDGET");
+    var complete =
+        new Tools.ReadFileResult(
+            "a.txt",
+            1,
+            1,
+            List.of("a語"),
+            true,
+            null,
+            version,
+            lineEnd,
+            5,
+            null,
+            List.of(),
+            List.of(),
+            "RESULT_TOKEN_BUDGET");
+    var symbol =
+        json.treeToValue(
+            json.readTree(wire(read(conservative, 16000, METHOD), 0)).get(0),
+            Tools.ReadFileResult.class);
+    var converter = new DefaultToolCallResultConverter();
+    String prefixJson = converter.convert(List.of(prefix), List.class);
+    String completeJson = converter.convert(List.of(complete), List.class);
+    assertThat(conservative.text(prefixJson)).isEqualTo(conservative.text(completeJson));
+    assertThat(prefixJson.getBytes(StandardCharsets.UTF_8).length)
+        .isGreaterThan(completeJson.getBytes(StandardCharsets.UTF_8).length);
+
+    for (boolean symbolFirst : List.of(false, true)) {
+      int symbolIndex = symbolFirst ? 0 : copies;
+      var expected = new ArrayList<>(Collections.nCopies(copies, prefix));
+      var longer = new ArrayList<>(Collections.nCopies(copies, complete));
+      var requests = new ArrayList<>(Collections.nCopies(copies, json.writeValueAsString(request)));
+      expected.add(symbolIndex, symbol);
+      longer.add(symbolIndex, symbol);
+      requests.add(symbolIndex, METHOD);
+      String exact = converter.convert(expected, List.class);
+      int limit = conservative.text(exact);
+      assertThat(conservative.text(converter.convert(longer, List.class))).isGreaterThan(limit);
+      String arguments = String.join(",", requests);
+      assertThat(wire(read(conservative, limit, arguments), 0)).isEqualTo(exact);
+      var insufficient = json.readTree(wire(read(conservative, limit - 1, arguments), 0));
+      assertThat(insufficient.path("error").asText()).isEqualTo("CONTEXT_BUDGET_INSUFFICIENT");
+    }
+
+    var continued =
+        json.readTree(wire(read(conservative, 16000, json.writeValueAsString(cursor)), 0)).get(0);
+    assertThat(continued.path("content").get(0).asText()).isEqualTo("語");
+    assertThat(continued.path("version").asText()).isEqualTo(version);
+  }
+
   @Test
   void bulkGrantBelongsToItsOwnResponseEvenWhenASiblingReturnsIdenticalJson() throws Exception {
     Files.writeString(root.resolve("a.txt"), "small");
