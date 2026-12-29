@@ -4,8 +4,8 @@ import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.CredentialRedactor;
 import dev.mikoto2000.rei.event.ExecutionProgressPayload;
-import dev.mikoto2000.rei.event.ToolFailedPayload;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
 import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -138,10 +138,12 @@ public final class WebApiEventMapper {
           var publicError = new LinkedHashMap<String, String>();
           publicError.put("type", FileResultBudgetExceededException.CODE);
           publicError.put("message", FileResultBudgetExceededException.LEGACY_RUN_MESSAGE);
-          if (event.payload() instanceof ToolFailedPayload failed) {
-            var failure = FileResultFailure.forTool(failed.toolName());
+          if (event.type() == AgentEventType.TOOL_FAILED
+              && source.get("toolName") instanceof String toolName) {
+            var failure = FileResultFailure.forTool(toolName);
             if (failure != null) {
-              var diagnostic = failed.fileResultBudget();
+              var diagnostic =
+                  MAPPER.convertValue(source.get("fileResultBudget"), Diagnostic.class);
               publicError.put("message", failure.display(diagnostic));
               if (diagnostic != null) publicError.put("limit", diagnostic.limit());
             }

@@ -2,9 +2,9 @@ package dev.mikoto2000.rei.dot;
 
 import dev.mikoto2000.rei.application.session.SessionRepository;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
-import dev.mikoto2000.rei.core.chat.ToolLoopSupport;
 import dev.mikoto2000.rei.core.project.ProjectContext;
 import dev.mikoto2000.rei.core.project.ProjectService;
+import dev.mikoto2000.rei.toolcontract.ToolResponseStatus;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
@@ -353,7 +353,7 @@ public class DotDelegationService {
               permit.inputHash()));
       if (delivery != null) host.boundary("openBind");
       execution.setDotWait(history ->
-          ToolLoopSupport.hasExecutedToolResult(history, "requestDotResearch")
+          ToolResponseStatus.hasExecutedToolResult(history, "requestDotResearch")
               && (delivery == null
                   ? suspend(execution)
                   : host.publish(owner.projectId(), id, () -> suspend(execution))));

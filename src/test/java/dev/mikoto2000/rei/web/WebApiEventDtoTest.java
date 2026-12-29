@@ -112,6 +112,20 @@ class WebApiEventDtoTest {
     assertThat(tool.payload().toString())
         .contains("file_result_budget_exceeded", "推定トークン", "行範囲", "limit=tokens")
         .doesNotContain("PRIVATE", "secret", "24000", "9000", "READ_SYMBOL_BATCH");
+    var byteLimit =
+        new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic(
+            dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage.FINAL_JSON,
+            1048576,
+            1048577,
+            null,
+            null,
+            2);
+    var byteOnly =
+        WebApiEventDto.from(
+            factory.toolFailed("call", "readMultiFile", error, byteLimit), false, "secret");
+    assertThat(byteOnly.payload().toString())
+        .contains("limit=bytes", "バイト")
+        .doesNotContain("PRIVATE", "1048577", "FINAL_JSON");
     var oldTool =
         WebApiEventDto.from(factory.toolFailed("call", "searchAndRead", error), false, "secret");
     assertThat(oldTool.payload().toString())

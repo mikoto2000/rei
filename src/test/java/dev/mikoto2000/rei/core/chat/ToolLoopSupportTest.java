@@ -15,6 +15,7 @@ import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
 import dev.mikoto2000.rei.toolcontract.FileResultFailure;
+import dev.mikoto2000.rei.toolcontract.ToolResponseStatus;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -47,11 +48,11 @@ class ToolLoopSupportTest {
     var previous = ToolResponseMessage.builder().responses(List.of(pending)).build();
     var current = ToolResponseMessage.builder().responses(List.of(skipped)).build();
     assertThat(
-            ToolLoopSupport.hasExecutedToolResult(
+            ToolResponseStatus.hasExecutedToolResult(
                 List.of(previous, new UserMessage("read"), current), name))
         .isFalse();
     var mixed = ToolResponseMessage.builder().responses(List.of(skipped, pending)).build();
-    assertThat(ToolLoopSupport.hasExecutedToolResult(List.of(mixed), name)).isTrue();
+    assertThat(ToolResponseStatus.hasExecutedToolResult(List.of(mixed), name)).isTrue();
   }
 
   @Test
