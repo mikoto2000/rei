@@ -131,7 +131,7 @@ class FileResultBudgetDiagnosticsTest {
   }
 
   @Test
-  void aRealSymbolBatchCanExceedBothLimitsWithBodyOrMetadataAlone() throws Exception {
+  void mixedReadPagesLargeBodyButDiagnosesAnUnpageableMetadataBatch() throws Exception {
     Files.writeString(root.resolve("C.java"), "class C { int value; }");
     Files.writeString(root.resolve("escaped.txt"), "\"".repeat(50000));
     var symbol =
@@ -140,51 +140,38 @@ class FileResultBudgetDiagnosticsTest {
     var tools = new Tools();
 
     var withBody =
-        assertThrows(
-                FileResultBudgetExceededException.class,
-                () ->
-                    tools.readMultiFile(
-                        List.of(symbol, new Tools.ReadFileRequest("escaped.txt", 1, 1)), root))
-            .diagnostic();
-    assertThat(withBody.stage()).isEqualTo(Stage.READ_SYMBOL_BATCH);
-    assertThat(withBody.limit()).isEqualTo("bytes_and_tokens");
-    assertThat(withBody.resultCount()).isEqualTo(2);
+        tools.readMultiFile(List.of(symbol, new Tools.ReadFileRequest("escaped.txt", 1, 1)), root);
+    assertThat(withBody.getFirst().error()).isNull();
+    var page = withBody.getLast();
+    assertThat(page.truncated()).isTrue();
+    assertThat(page.nextRead().expectedVersion()).isEqualTo(page.version());
+    assertThat(page.nextRead().offset()).isPositive();
 
     var missing = new Tools.ReadFileRequest(("合成".repeat(65) + "/").repeat(6) + "absent.txt", 1, 1);
     var requests = new ArrayList<Tools.ReadFileRequest>();
     requests.add(symbol);
-    for (int i = 1; i < 29; i++) requests.add(missing);
-    var metadata =
+    for (int index = 1; index < 30; index++) requests.add(missing);
+    var failure =
         assertThrows(
-                FileResultBudgetExceededException.class, () -> tools.readMultiFile(requests, root))
-            .diagnostic();
-    assertThat(metadata.stage()).isEqualTo(Stage.READ_SYMBOL_BATCH);
-    assertThat(metadata.limit()).isEqualTo("bytes_and_tokens");
-    assertThat(metadata.resultCount()).isEqualTo(29);
+            FileResultBudgetExceededException.class, () -> tools.readMultiFile(requests, root));
+    var diagnostic = failure.diagnostic();
+    assertThat(diagnostic.stage()).isEqualTo(Stage.READ_PAGE);
+    assertThat(diagnostic.axis()).isEqualTo(failure.exceeded().axis());
+    assertThat(diagnostic.limit()).isEqualTo("bytes");
+    assertThat(diagnostic.maxBytes()).isEqualTo(failure.exceeded().limit());
+    assertThat(diagnostic.bytes()).isEqualTo(failure.exceeded().measured());
+    assertThat(diagnostic.estimatedTokens()).isNull();
+    assertThat(diagnostic.resultCount()).isEqualTo(30);
     assertThat(tools.readMultiFile(List.of(symbol), root).getFirst().error()).isNull();
   }
 
   @Test
-  void mixedReadKeepsSuccessfulSiblingsAndClassifiesAnOversizedSymbolResult() throws Exception {
-    String name = "symbol" + "a".repeat(900);
-    Files.writeString(root.resolve("C.java"), "class C { int " + name + "; }");
-    Files.writeString(root.resolve("small.txt"), "hello");
-    var requests = new ArrayList<Tools.ReadFileRequest>();
-    requests.add(
-        new Tools.ReadFileRequest(
-            "C.java", null, null, null, null, null, "C#" + name, true, false, 0, false, null));
-    for (int i = 0; i < 20; i++) requests.add(new Tools.ReadFileRequest("small.txt", 1, 1));
-    var result = new Tools().readMultiFile(requests, root);
-    var failed = result.getFirst();
-    assertThat(failed.error())
-        .contains("file_result_budget_exceeded", "推定トークン", "行範囲")
-        .doesNotContain(name);
-    assertThat(failed.content()).isEmpty();
-    assertThat(failed.nextRead()).isNull();
-    assertThat(result.subList(1, result.size()))
-        .allSatisfy(item -> {
-          assertThat(item.content()).containsExactly("hello");
-          assertThat(item.error()).isNull();
-        });
+  void tokenOnlyPagerLimitKeepsUnmeasuredBytesAbsent() {
+    var axis = FileResultBudgetExceededException.Axis.CONSERVATIVE_TOKENS;
+    var limit = new FileResultBudgetExceededException.Limit(axis, 8000, 8001);
+    var diagnostic = new FileResultBudgetExceededException(limit, 2).diagnostic();
+    assertThat(diagnostic)
+        .isEqualTo(new Diagnostic(Stage.READ_PAGE, null, null, 8000, 8001, 2, axis));
+    assertThat(diagnostic.limit()).isEqualTo("tokens");
   }
 }

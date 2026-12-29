@@ -302,17 +302,19 @@ public final class ToolLoopSupport {
         metadata.put("rei.reviewBudgetRecovery", true);
       if (message.getResponses().stream().anyMatch(ToolLoopSupport::fileBudgetRejected))
         metadata.put("rei.fileBudgetRecovery", true);
-      var readGrant = dev.mikoto2000.rei.tooldelivery.FileReadContext.grant();
-      if (readGrant != null) {
-        var grants =
-            new java.util.HashMap<String, dev.mikoto2000.rei.tooldelivery.FileReadContext.Grant>();
-        for (var response : message.getResponses())
-          if (response.name().equals("readMultiFile")
-              && calls.get(response.id())
-                  == dev.mikoto2000.rei.core.contextbudget.ResultDelivery.Kind.FILE_CONTENT)
-            grants.put(response.id(), readGrant);
-        if (!grants.isEmpty()) metadata.put("rei.fileReadBudgets", java.util.Map.copyOf(grants));
-      }
+      var grants =
+          new java.util.HashMap<String, dev.mikoto2000.rei.tooldelivery.FileReadContext.Grant>();
+      int savedResponses = savedPrefix == null ? 0 : savedPrefix.getResponses().size();
+      for (var response :
+          message.getResponses().subList(savedResponses, message.getResponses().size()))
+        if (response.name().equals("readMultiFile")
+            && calls.get(response.id())
+                == dev.mikoto2000.rei.core.contextbudget.ResultDelivery.Kind.FILE_CONTENT) {
+          var grant =
+              dev.mikoto2000.rei.tooldelivery.FileReadContext.claimGrant(response.responseData());
+          if (grant != null) grants.put(response.id(), grant);
+        }
+      if (!grants.isEmpty()) metadata.put("rei.fileReadBudgets", java.util.Map.copyOf(grants));
       if (!receipts.isEmpty()) metadata.put("rei.reviewReceipts", java.util.Map.copyOf(receipts));
       if (savedPrefix != null) restorePrefixDelivery(metadata, savedPrefix);
       history.set(

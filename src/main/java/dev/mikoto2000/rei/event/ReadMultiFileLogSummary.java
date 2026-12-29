@@ -37,6 +37,13 @@ final class ReadMultiFileLogSummary {
         if (decision != null) {
           page.put("readMode", decision.mode());
           page.put("tokenBudget", decision.tokens());
+          if (index == 0 && decision.constrainedBy() != null) {
+            var limit = decision.constrainedBy();
+            var constraint = page.putObject("resultBudgetLimit");
+            constraint.put("axis", limit.axis().name());
+            constraint.put("limit", limit.limit());
+            constraint.put("measured", limit.measured());
+          }
         }
         page.set("request", request(requests.get(index)));
         var returned = page.putObject("returned");

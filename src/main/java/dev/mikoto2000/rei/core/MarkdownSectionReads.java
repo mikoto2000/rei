@@ -130,7 +130,8 @@ final class MarkdownSectionReads {
     var next =
         result.nextRead() == null
             ? null
-            : continueRequest(request, result.nextRead(), section.id());
+            : continueRequest(request, result.nextRead(), section.id())
+                .withPurpose(request.purpose());
     return new Tools.ReadFileResult(
         result.path(),
         result.startLine(),

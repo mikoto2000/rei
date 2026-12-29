@@ -135,6 +135,9 @@ class ShellWebHistoryIntegrationTest {
                             .contains(tool.getToolDefinition().name())),
                 java.util.stream.Stream.of(skippedExternal))
             .toArray();
+    String missingPath = ("合成".repeat(65) + "/").repeat(6) + "absent.txt";
+    String missingReads =
+        (",{\"path\":\"" + missingPath + "\",\"startLine\":1,\"endLine\":1}").repeat(28);
     var feedback = new ArrayList<String>();
     var calls = new java.util.concurrent.atomic.AtomicInteger();
     var model =
@@ -172,7 +175,8 @@ class ShellWebHistoryIntegrationTest {
                   "{\"path\":\"C.java\",\"symbol\":\"C#value\"}"
                       + (narrow
                           ? ""
-                          : ",{\"path\":\"private-source.txt\",\"startLine\":1,\"endLine\":1}");
+                          : ",{\"path\":\"private-source.txt\",\"startLine\":1,\"endLine\":1}"
+                              + missingReads);
               var batch = new ArrayList<AssistantMessage.ToolCall>();
               if (invocation == 1) {
                 batch.add(
@@ -251,7 +255,7 @@ class ShellWebHistoryIntegrationTest {
           .singleElement()
           .satisfies(turn ->
               assertThat(turn.assistantMessage())
-                  .contains("推定トークン", "行範囲", "新しいメッセージ")
+                  .contains("バイト", "行範囲", "新しいメッセージ")
                   .doesNotContain("PRIVATE_BODY", "private-source.txt", "nextRead"));
       assertThat(
               events.stream()
@@ -268,16 +272,16 @@ class ShellWebHistoryIntegrationTest {
       assertThat(failures).hasSize(1);
       var failed = (ToolFailedPayload) failures.getFirst().payload();
       assertThat(failed.toolCallId()).isEqualTo("broad");
-      assertThat(failed.fileResultBudget().stage()).isEqualTo(Stage.READ_SYMBOL_BATCH);
-      assertThat(failed.fileResultBudget().resultCount()).isEqualTo(2);
+      assertThat(failed.fileResultBudget().stage()).isEqualTo(Stage.READ_PAGE);
+      assertThat(failed.fileResultBudget().resultCount()).isEqualTo(30);
       assertThat(shellOutput.toString())
-          .contains("✗ readMultiFile", "推定トークン", "行範囲", "新しいメッセージ")
+          .contains("✗ readMultiFile", "バイト", "行範囲", "新しいメッセージ")
           .doesNotContain("PRIVATE_BODY");
       var publicEvent = dev.mikoto2000.rei.web.WebApiEventDto.from(failures.getFirst(), false, "");
       assertThat(publicEvent.type()).isEqualTo("tool.failed");
       assertThat(publicEvent.payload().toString())
-          .contains("broad", "limit=tokens", "行範囲")
-          .doesNotContain("private-source.txt", "PRIVATE_BODY", "READ_SYMBOL_BATCH");
+          .contains("broad", "limit=bytes", "行範囲")
+          .doesNotContain("private-source.txt", "PRIVATE_BODY", "READ_PAGE", "absent.txt");
 
       var second = shell.submit("C.java の value だけ読んで");
       assertThat(second.conversationId()).isEqualTo(first.conversationId());

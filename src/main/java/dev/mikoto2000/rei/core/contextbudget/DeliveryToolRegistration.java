@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.core.contextbudget;
 
+import dev.mikoto2000.rei.tooldelivery.FileReadContext;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -58,7 +59,8 @@ public final class DeliveryToolRegistration {
                     callback,
                     policies.getOrDefault(
                         callback.getToolDefinition().name(), ResultDelivery.Kind.GENERAL),
-                    reviewPages.contains(callback.getToolDefinition().name())))
+                    reviewPages.contains(callback.getToolDefinition().name()),
+                    true))
             .toArray(ToolCallback[]::new);
   }
 
@@ -74,12 +76,20 @@ public final class DeliveryToolRegistration {
     return wrap(
         decorated,
         kind(source),
-        source instanceof Registered registered && registered.reviewPage());
+        source instanceof Registered registered && registered.reviewPage(),
+        false);
   }
 
   /** モデルへ渡す文脈の管理で用いる共通形式への調整を返す。 */
   private static ToolCallback wrap(
-      ToolCallback delegate, ResultDelivery.Kind kind, boolean reviewPage) {
+      ToolCallback delegate,
+      ResultDelivery.Kind kind,
+      boolean reviewPage,
+      boolean captureFileGrant) {
+    boolean fileRead =
+        captureFileGrant
+            && kind == ResultDelivery.Kind.FILE_CONTENT
+            && delegate.getToolDefinition().name().equals("readMultiFile");
     return new Registered() {
       /** モデルへ渡す文脈の管理で用いる配信種類を返す。 */
       public ResultDelivery.Kind deliveryKind() {
@@ -103,12 +113,16 @@ public final class DeliveryToolRegistration {
 
       /** モデルへ渡す文脈の管理の要求を実行し、呼び出し元へ結果を返す。 */
       public String call(String input) {
-        return delegate.call(input);
+        return fileRead
+            ? FileReadContext.captureGrant(() -> delegate.call(input))
+            : delegate.call(input);
       }
 
       /** モデルへ渡す文脈の管理の要求を実行し、呼び出し元へ結果を返す。 */
       public String call(String input, ToolContext context) {
-        return delegate.call(input, context);
+        return fileRead
+            ? FileReadContext.captureGrant(() -> delegate.call(input, context))
+            : delegate.call(input, context);
       }
     };
   }
