@@ -22,7 +22,8 @@ final class FileResultBudget {
   static boolean fits(Object value, int bytes, int tokens) throws IOException {
     byte[] encoded = JSON.writeValueAsBytes(value);
     return encoded.length <= bytes
-        && TOKENS.text(new String(encoded, StandardCharsets.UTF_8)) <= tokens;
+        && (tokens == Integer.MAX_VALUE
+            || TOKENS.text(new String(encoded, StandardCharsets.UTF_8)) <= tokens);
   }
 
   /** 条件を満たさない操作を拒否するため、ファイル結果予算の前提条件を確認する。 */

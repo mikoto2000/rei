@@ -19,6 +19,8 @@
 
 一括取得は、実際にモデルへ送った会話・指示とツールschema・回答予約・安全余白を
 差し引いた入力残量、および `bulk-max-tokens`（既定64,000）の小さい方を上限とします。
+全文取得の対象だけで構成されたバッチで、結果予算が `page-max-tokens` を超える場合に
+一括モードを使います。節やシンボルを含むバッチは通常ページを使います。
 同一応答の複数ツール呼び出しには残量を分配します。残量が少ない場合はページを縮め、
 収まらない本文には連続prefixと版付き `nextRead` を返します。続きにも `FULL` を保持します。
 全文が収まった場合は、モデル送信前に通常の16,000-tokenページへ再分割しません。
@@ -38,10 +40,19 @@
 
 ## ページ予算と継続引数の引き継ぎ（2026-10-31）
 
-ツール返却の既定ページ予算を target 8,000 / max 16,000 tokens に拡大しました。
-`REI_RESULT_PAGE_TARGET` / `REI_RESULT_PAGE_MAX` または
-`rei.tool-result-delivery.page-target-tokens` / `page-max-tokens` で上書きできます。
-1ファイル1,000行、全体5,000行、本文64 KiB、モデル入力全体の上限は維持します。
+`readMultiFile` の通常ページは `page-max-tokens`（既定16,000）と、
+その呼び出しに配分されたモデル入力残量の小さい方を使います。
+`OVERVIEW` を含むバッチはさらに `page-target-tokens`（既定8,000）で制限します。
+入力残量を算出できる場合は、残量0も予算不足として扱います。
+選択した予算が `page-min-tokens`（既定256）未満の場合や、
+必須メタデータと進行できる本文を収められない場合は `CONTEXT_BUDGET_INSUFFICIENT` を返します。
+固定上限のためページが成立しない場合は既存の `file_result_budget_exceeded` を使います。
+
+設定の接頭辞は `rei.tool-result-delivery` です。
+`REI_RESULT_PAGE_TARGET` と `REI_RESULT_PAGE_MAX` でも target と max を設定できます。
+返却する配列全体を、既存の配信用トークン推定器と UTF-8 バイト数で測ります。
+計測にはエスケープ、パス、エラー、候補、版、継続引数を含めます。
+通常ページの本文は1ファイル1,000行、全体5,000行、64 KiBまでです。
 
 共通ツール実行境界は、現在のユーザー要求以降の FILE_CONTENT ツール結果を確認し、
 同じ path/startLine に対応する最新の `nextRead` が一意の場合、要求から欠けた
@@ -261,7 +272,15 @@ TDD: ranking API 未実装の Red、順位・ノイズ・日本語巨大行・wh
 
 同じ SHA-256 の source と AST を結び付ける。optional SQLite metadata profile を v2 に更新し、古い offsets 不在 index は再解析する。Repository Map の本文非公開契約は既存回帰テストで維持する。署名の最大長2048文字、source宣言最大64個など既存解析上限は残る。
 
-巨大宣言は JSON 全体の byte / conservative token 予算（64KiB / 8000、batch共有）と行上限で打ち切る。nextRead をそのまま渡す。symbolOffset は選択した declaration＋指定文脈の開始からの UTF-16 offset で、通常行読みの offset と区別する。version が変われば続きは拒否する。symbol と line ranges / charset の混在も拒否する。
+シンボル付きバッチは、通常行を混在させた場合も同じページ予算を共有します。
+さらに JSON 配列全体に UTF-8 64 KiB と保守推定8,000トークンの固定上限を適用します。
+本文が収まらない場合は各読み取りの先頭から連続した範囲を返します。短い結果の未使用分は他の本文に使います。
+曖昧なシンボルの候補を省略した場合は `truncated` で示します。
+候補ごとの `path`・`version`・`symbolId` を使って選び直せます。
+
+本文の続きは `nextRead` をそのまま渡します。`symbolOffset` は選択した宣言と指定文脈の開始からの UTF-16 位置です。
+新しいページ境界ではサロゲートペアと CRLF を分割しません。版が変わった続きは拒否します。
+同じ要求要素へのシンボルと行範囲・文字コードの同時指定は拒否します。
 
 index 処理は symbol request ごと10秒を上限とし、file 間・解析後に中断 / deadline を確認する。クラス header の raw Unicode escapes は Java の前処理で delimiter が変わるため、signature-only read は明示エラー。本文付き read は可能。未確定 header を宣言全体の signature に置き換えず、Repository Map から本文が漏れない。最終レビューで escaped 外側 delimiter と通常の method brace の混在を Red にして修正した。
 

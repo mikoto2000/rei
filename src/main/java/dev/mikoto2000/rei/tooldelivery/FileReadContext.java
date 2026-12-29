@@ -1,5 +1,10 @@
 package dev.mikoto2000.rei.tooldelivery;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 
@@ -16,6 +21,7 @@ public final class FileReadContext implements AutoCloseable {
   private final Prompt prompt;
   private final int calls;
   private final String assistant;
+  private final Map<String, List<Grant>> resultGrants = new HashMap<>();
   private Grant grant;
   private Decision decision;
 
@@ -63,6 +69,32 @@ public final class FileReadContext implements AutoCloseable {
 
   public static Grant grant() {
     return CURRENT.get() == null ? null : CURRENT.get().grant;
+  }
+
+  /** Captures the grant at the callback boundary before a sibling read can replace it. */
+  public static String captureGrant(Supplier<String> call) {
+    var current = CURRENT.get();
+    if (current == null) return call.get();
+    var previous = current.grant;
+    current.grant = null;
+    try {
+      String result = call.get();
+      current.resultGrants.computeIfAbsent(result, ignored -> new ArrayList<>()).add(current.grant);
+      return result;
+    } finally {
+      current.grant = previous;
+    }
+  }
+
+  /** Matches callbacks and responses in order when their serialized results are identical. */
+  public static Grant claimGrant(String result) {
+    var current = CURRENT.get();
+    if (current == null) return null;
+    var matching = current.resultGrants.get(result);
+    if (matching == null) return null;
+    var grant = matching.removeFirst();
+    if (matching.isEmpty()) current.resultGrants.remove(result);
+    return grant;
   }
 
   public static boolean active() {

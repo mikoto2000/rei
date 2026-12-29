@@ -2969,7 +2969,7 @@ public class Tools {
           """
               + dev.mikoto2000.rei.core.configuration.ToolUsagePolicy.BATCHING)
   List<ReadFileResult> readMultiFile(List<ReadFileRequest> files) throws IOException {
-    return readMultiFile(files, currentWorkingDirectory());
+    return readMultiFile(files, currentWorkingDirectory(), true);
   }
 
   /** スキル保存と検索の窓口。 */
@@ -3026,7 +3026,7 @@ public class Tools {
             "A relative skill resource path is required; symbols are unsupported");
       }
     }
-    return readMultiFile(files, skill.directory());
+    return readMultiFile(files, skill.directory(), true);
   }
 
   /** 対象の規模を判断するため、ファイル行一覧を数える。 */
@@ -3098,6 +3098,13 @@ public class Tools {
   /** 必要な内容を参照できるよう、複数ファイルを読み取る。 */
   List<ReadFileResult> readMultiFile(
       List<ReadFileRequest> files, java.nio.file.Path workingDirectory) throws IOException {
+    return readMultiFile(
+        files, workingDirectory, dev.mikoto2000.rei.core.chat.AgentRunScope.current() != null);
+  }
+
+  private List<ReadFileResult> readMultiFile(
+      List<ReadFileRequest> files, java.nio.file.Path workingDirectory, boolean pageResults)
+      throws IOException {
     var measurement = ReadingMetrics.operation("read", readingStateStore);
     try (measurement) {
       var workingSetBatch = batchWorkingSetChanges.get();
@@ -3124,105 +3131,98 @@ public class Tools {
                                 && request.endLine() == null
                                 && request.offset() == null));
         var limits = fileDeliveryLimits.get();
-        int bulkTokens =
-            whole && readInputLimit != null
+        boolean symbols = files.stream().anyMatch(request -> request.symbol() != null);
+        boolean withContext =
+            readInputLimit != null && dev.mikoto2000.rei.tooldelivery.FileReadContext.active();
+        int configuredTokens = whole && withContext ? limits.bulkTokens() : limits.maxTokens();
+        if (!whole && files.stream().anyMatch(request -> request.purpose() == ReadPurpose.OVERVIEW))
+          configuredTokens = Math.min(configuredTokens, limits.targetTokens());
+        int resultTokens =
+            withContext
                 ? dev.mikoto2000.rei.tooldelivery.FileReadContext.bulkBudget(
-                    limits.bulkTokens(),
+                    configuredTokens,
                     readInputLimit,
                     prompt ->
                         prompt.getInstructions().stream()
                             .mapToLong(deliveryEstimator::message)
                             .sum(),
                     deliveryEstimator::text)
-                : 0;
-        if (whole
-            && readInputLimit != null
-            && dev.mikoto2000.rei.tooldelivery.FileReadContext.active()
-            && bulkTokens < limits.minTokens())
+                : configuredTokens;
+        if (withContext && resultTokens < limits.minTokens())
           throw new dev.mikoto2000.rei.toolcontract.ToolReadRejectedException(
               "CONTEXT_BUDGET_INSUFFICIENT",
               "No room for a file page. The host reserves headroom by reducing the next prompt; retry only this read, using a smaller file batch if needed.");
-        boolean bulk = bulkTokens > limits.maxTokens();
-        int resultTokens = bulkTokens > 0 ? bulkTokens : limits.maxTokens();
-        if (!whole && files.stream().anyMatch(request -> request.purpose() == ReadPurpose.OVERVIEW))
-          resultTokens = Math.min(resultTokens, limits.targetTokens());
+        boolean bulk = whole && withContext && resultTokens > limits.maxTokens();
         int totalLineLimit = bulk ? 100_000 : MAX_READ_TOTAL_LINES;
         dev.mikoto2000.rei.tooldelivery.FileReadContext.selected(
             bulk ? "BULK" : "PAGED", resultTokens);
-        if (whole && bulkTokens > 0)
+        if (whole && withContext)
           files = files.stream().map(request -> request.withPurpose(ReadPurpose.FULL)).toList();
-        if (bulk) {
-          dev.mikoto2000.rei.tooldelivery.FileReadContext.used(resultTokens);
-        }
-        List<ReadFileResult> results = new ArrayList<>();
+        var entries = new ArrayList<FileResultTokenPager.Entry>(files.size());
         FileSnapshots snapshots = newSnapshots();
         TextReadBudget budget = bulk ? TextReadBudget.bulk(512 * 1024) : new TextReadBudget();
         int totalLines = 0;
         for (int index = 0; index < files.size(); index++) {
           ReadFileRequest request = files.get(index);
           if (request.expectedVersion() != null) ReadingMetrics.add("continuations", 1);
-          int remainingRequests = files.size() - index;
-          int byteBudget = budget.remaining() / remainingRequests;
+          // The mixed pager allocates source bytes across the completed selections, including
+          // short and failed requests, without pre-spending the quota on their JSON metadata.
+          int byteBudget =
+              symbols ? TextReadBudget.MAX_BYTES : budget.remaining() / (files.size() - index);
           TextReadBudget fileBudget =
               bulk ? TextReadBudget.bulk(byteBudget) : new TextReadBudget(byteBudget);
           int lineBudget = readLineBudget(files, index, totalLineLimit - totalLines);
           try {
-            ReadFileResult result =
-                MarkdownSectionReads.selected(request)
-                    ? MarkdownSectionReads.read(
-                        this, request, workingDirectory, snapshots, fileBudget, lineBudget)
-                    : request.symbol() != null
-                        ? JavaSymbolReads.read(
-                            request,
-                            workingDirectory,
-                            snapshots,
-                            repositoryMaps,
-                            fileBudget,
-                            lineBudget,
-                            (dev.mikoto2000.rei.core.chat.AgentRunScope.current() == null
-                                        ? 8000
-                                        : limits.targetTokens())
-                                    / files.size()
-                                - 16)
-                        : readSingleFile(
-                            request,
-                            workingDirectory,
-                            snapshots,
-                            fileBudget,
-                            lineBudget,
-                            bulk ? 100_000 : MAX_READ_LINES_PER_FILE);
-            if (request.symbol() != null && result.error() == null)
-              observeRead.accept(workingDirectory.resolve(result.path()));
-            if (readingDelivery != null) result = applyReadingDelivery(request, result);
-            int remaining = totalLineLimit - totalLines;
-            if (result.content().size() > remaining) {
+            FileResultTokenPager.Entry selection = null;
+            ReadFileResult result;
+            if (MarkdownSectionReads.selected(request)) {
               result =
-                  new ReadFileResult(
-                      result.path(),
-                      result.startLine(),
-                      result.endLine(),
-                      result.content().subList(0, Math.max(0, remaining)),
-                      true,
-                      null);
+                  MarkdownSectionReads.read(
+                      this, request, workingDirectory, snapshots, fileBudget, lineBudget);
+            } else if (request.symbol() != null) {
+              selection =
+                  JavaSymbolReads.read(
+                      request, workingDirectory, snapshots, repositoryMaps, fileBudget, lineBudget);
+              result = selection.result();
+              if (result.error() == null)
+                observeRead.accept(workingDirectory.resolve(result.path()));
+            } else {
+              result =
+                  readSingleFile(
+                      request,
+                      workingDirectory,
+                      snapshots,
+                      fileBudget,
+                      lineBudget,
+                      bulk ? 100_000 : MAX_READ_LINES_PER_FILE);
             }
+            if (readingDelivery != null) result = applyReadingDelivery(request, result);
             totalLines += result.content().size();
-            results.add(result);
+            entries.add(
+                selection == null
+                    ? FileResultTokenPager.lines(result, request)
+                    : new FileResultTokenPager.Entry(
+                        result, selection.units(), selection.prefix()));
           } catch (IllegalArgumentException | IOException e) {
             String error =
                 e instanceof FileSnapshots.ExcludedInventoryPathException
                     ? e.getMessage()
                     : ReadingProblem.from(e).code() + ": " + e.getMessage();
-            results.add(new ReadFileResult(request.path(), null, null, List.of(), false, error));
+            entries.add(
+                FileResultTokenPager.Entry.fixed(
+                    new ReadFileResult(request.path(), null, null, List.of(), false, error)));
           } finally {
-            budget.reserve(byteBudget - fileBudget.remaining());
+            if (!symbols) budget.reserve(byteBudget - fileBudget.remaining());
           }
         }
-        if (files.stream().anyMatch(request -> request.symbol() != null))
-          FileResultBudget.require(results, 65536, 8000);
-        return boundedFileResult(
-            dev.mikoto2000.rei.core.chat.AgentRunScope.current() == null
-                ? results
-                : new FileResultTokenPager(deliveryEstimator).page(results, files, resultTokens));
+        var results =
+            boundedFileResult(
+                pageResults || withContext || symbols
+                    ? new FileResultTokenPager(deliveryEstimator)
+                        .page(entries, resultTokens, symbols)
+                    : entries.stream().map(FileResultTokenPager.Entry::result).toList());
+        if (bulk) dev.mikoto2000.rei.tooldelivery.FileReadContext.used(resultTokens);
+        return results;
       }
     }
   }
@@ -3248,7 +3248,7 @@ public class Tools {
   /** 1 ファイルの読み込みを実行する。 */
   private static <T> List<T> boundedFileResult(List<T> result) throws IOException {
     // Final envelope guard also covers escaping, error metadata and paths.
-    if (FILE_RESULT_JSON.writeValueAsBytes(result).length > 1024 * 1024)
+    if (FILE_RESULT_JSON.writeValueAsBytes(result).length > FileResultTokenPager.MAX_JSON_BYTES)
       throw new IOException("Serialized file result exceeds 1MiB; narrow the request");
     ReadingMetrics.generated(result);
     if (result.isEmpty() || !(result.getFirst() instanceof SearchAndReadResult))
