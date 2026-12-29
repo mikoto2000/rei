@@ -2,7 +2,9 @@
 
 import argparse
 from datetime import datetime
+from functools import partial
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -14,7 +16,7 @@ import sys
 from typing import NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import BadZipFile, ZipFile
 
 
@@ -182,18 +184,104 @@ def stamp(lane, evidence, architecture, selection):
     stock["write_json"](evidence / "receipt.json", receipt)
 
 
-def actions_get(path):
-    repo = os.environ["GITHUB_REPOSITORY"]
-    require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII), "Invalid Actions repository")
-    url = f"https://api.github.com/repos/{repo}/actions/runs/{path}"
-    request = Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "rei-java-regression"})
+class RejectActionsRedirects(HTTPRedirectHandler):
+    # Let urllib's default HTTP error handler report the original status without following Location.
+    def http_error_302(self, request, response, code, message, headers):
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def actions_error(context, status, category, headers=None):
+    result = [context, f"HTTP {status}" if status is not None else "HTTP unavailable", category]
+    if headers is not None:
+        for header, label, pattern in (
+            ("X-GitHub-Request-Id", "request-id", r"[0-9a-fA-F]{1,16}(?::[0-9a-fA-F]{1,16}){3,4}"),
+            ("X-RateLimit-Remaining", "rate-remaining", r"0|[1-9][0-9]{0,11}"),
+            ("X-RateLimit-Reset", "rate-reset", r"[1-9][0-9]{0,11}"),
+            ("Retry-After", "retry-after", r"0|[1-9][0-9]{0,11}"),
+        ):
+            value = headers.get(header, "")
+            if re.fullmatch(pattern, value):
+                result.append(f"{label}={value}")
+        if headers.get("X-Accepted-GitHub-Permissions", "").strip() == "actions=read":
+            result.append("required-permissions=actions:read")
+    return ValueError("; ".join(result))
+
+
+def reject_json_constant(_value):
+    raise ValueError("Invalid JSON constant")
+
+
+def actions_http_category(error):
+    status, headers = error.code, error.headers
+    if status in (403, 429):
+        if headers is not None and headers.get("X-RateLimit-Remaining") == "0":
+            return "primary-rate-limit"
+        # Inspect only GitHub's known error messages and emit a fixed category.
+        message = ""
+        try:
+            payload = json.loads(error.read(4096), parse_constant=reject_json_constant)
+            if isinstance(payload, dict) and isinstance(payload.get("message"), str):
+                message = payload["message"].lower()
+        except (HTTPException, OSError, ValueError, RecursionError):
+            pass
+        if message.startswith("you have exceeded a secondary rate limit"):
+            return "secondary-rate-limit"
+        if status == 429:
+            return "too-many-requests"
+        if message.rstrip(".") in {"resource not accessible by integration",
+                                  "resource not accessible by personal access token"}:
+            return "insufficient-permissions"
+        return "forbidden-unknown"
+    if 300 <= status < 400:
+        return "unexpected-redirect"
+    if 500 <= status < 600:
+        return "server-error"
+    return {401: "authentication-failed", 404: "not-found"}.get(status, "unexpected-status")
+
+
+def actions_get(run, path):
+    require(re.fullmatch(r"[1-9][0-9]*", run), "Invalid Actions API run ID")
+    route = re.fullmatch(
+        rf"{run}/(?:attempts/([1-9][0-9]*)(/jobs\?per_page=100)?|"
+        rf"artifacts\?name=architecture-{run}-([1-9][0-9]*)&per_page=100)", path)
+    require(route is not None, "Unexpected Actions API endpoint")
+    attempt, jobs, producer = route.groups()
+    endpoint = "artifacts" if producer else "jobs" if jobs else "attempt"
+    context = f"Actions API endpoint={endpoint} run={run} attempt={attempt or producer}"
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII) and not {".", ".."}.intersection(repo.split("/")),
+            "Invalid Actions repository")
+    token = os.environ.get("ACTIONS_API_TOKEN", "")
+    if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
+        raise actions_error(f"{context} auth=none", None, "missing-or-invalid-token")
+    context += " auth=bearer"
+    request = Request(f"https://api.github.com/repos/{repo}/actions/runs/{path}", method="GET",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "rei-java-regression"})
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
+    status, headers = None, None
     try:
-        with urlopen(request, timeout=12) as response:
-            return json.load(response)
+        with build_opener(RejectActionsRedirects()).open(request, timeout=12) as response:
+            status, headers = response.status, response.headers
+            if status == 200:
+                body = response.read()
     except HTTPError as error:
-        raise ValueError(f"Actions API {path}: HTTP {error.code}") from error
-    except (URLError, OSError, ValueError) as error:
-        raise ValueError(f"Actions API {path}: {error}") from error
+        with error:
+            raise actions_error(context, error.code, actions_http_category(error), error.headers) from None
+    except (HTTPException, OSError, ValueError) as error:
+        reason = error.reason if isinstance(error, URLError) else error
+        category = "timeout" if isinstance(reason, TimeoutError) else "transport-error"
+        raise actions_error(context, status, category, headers) from None
+    if status != 200:
+        raise actions_error(context, status, "unexpected-status", headers)
+    try:
+        record = json.loads(body, parse_constant=reject_json_constant)
+    except (ValueError, RecursionError):
+        raise actions_error(context, status, "invalid-json", headers) from None
+    if not isinstance(record, dict):
+        raise actions_error(context, status, "invalid-json-object", headers)
+    return record
 
 
 def complete_inventory(record, key):
@@ -241,7 +329,8 @@ def windows_jobs(jobs, run, sha, attempt, job_names):
     lanes, ids = set(), set()
     for job in jobs:
         name = job["name"]
-        label = f"{name}, attempt {attempt}"
+        match = re.fullmatch(r"Windows regression \(([A-I])\)", name) if isinstance(name, str) else None
+        label = f"{match[0] if match else 'job'}, attempt {attempt}"
         job_id = job["id"]
         shown_attempt = job["run_attempt"]
         require(type(job_id) is int and job_id > 0 and job_id not in ids,
@@ -254,7 +343,6 @@ def windows_jobs(jobs, run, sha, attempt, job_names):
                 f"Unexpected Actions job provenance for {label}")
         if not name.startswith("Windows regression"):
             continue
-        match = re.fullmatch(r"Windows regression \(([A-I])\)", name)
         require(match, f"Unexpected Windows job name for {label}")
         lane = match[1]
         require(lane not in lanes, f"Duplicate Actions job for lane {lane}, attempt {attempt}")
@@ -310,8 +398,12 @@ def latest_executions(snapshots, run, sha, event):
     for lane in LANES:
         execution = latest.get(lane)
         require(execution is not None, f"Missing proven Windows execution for lane {lane}")
+        conclusion = execution.conclusion if execution.conclusion in {
+            "action_required", "cancelled", "failure", "neutral", "skipped", "stale", "startup_failure",
+            "success", "timed_out",
+        } else "unknown conclusion"
         require(execution.conclusion == "success", f"Most recent Windows execution failed for lane {lane}: "
-                f"attempt {execution.attempt}, {execution.conclusion}")
+                f"attempt {execution.attempt}, {conclusion}")
     require(isinstance(architecture_steps, list), "Missing steps for the original lane A job")
     for name in ARCHITECTURE_STEPS:
         steps = [step for step in architecture_steps if step["name"] == name]
@@ -344,7 +436,7 @@ def architecture_artifact(record, name, run, sha, execution):
     return {"id": artifact_id, "name": name, "digest": archive_digest}
 
 
-def resolve_download(evidence, ctx, get=actions_get):
+def resolve_download(evidence, ctx, get=None):
     run, current = ctx["run"], ctx["attempt"]
     # The workflow already requires successful Windows and POSIX jobs. Attempt 1 has no inherited jobs.
     if current == 1:
@@ -353,6 +445,8 @@ def resolve_download(evidence, ctx, get=actions_get):
         sha, event = os.environ["ACTIONS_HEAD_SHA"], os.environ["GITHUB_EVENT_NAME"]
         require(re.fullmatch(r"[a-f0-9]{40}", sha) and event in {"pull_request", "push"}
                 and (event != "push" or sha == ctx["sha"]), "Invalid Actions REST context")
+        if get is None:
+            get = partial(actions_get, run)
         executions = latest_executions(attempt_snapshots(run, current, get), run, sha, event)
         attempts = {lane: execution.attempt for lane, execution in executions.items()}
 

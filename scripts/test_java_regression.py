@@ -2,7 +2,9 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
+from email.message import Message
 import hashlib
+from http.client import BadStatusLine
 import io
 import json
 import os
@@ -11,9 +13,11 @@ import runpy
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from unittest.mock import patch
+from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import HTTPSHandler
+from urllib.response import addinfourl
 import xml.etree.ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
@@ -23,6 +27,9 @@ AGGREGATION = runpy.run_path(str(SCRIPT))
 MAIN = AGGREGATION["main"]
 LANES = AGGREGATION["LANES"]
 RUN, CHECKOUT, PR_HEAD = "123", "a" * 40, "b" * 40
+API_BASE = "https://api.github.com/repos/owner/repo/actions/runs/"
+TOKEN = "synthetic-actions-token"
+PRIVATE_URL = "https://storage.example.invalid/file?sig=synthetic-private-marker"
 START = datetime(2026, 12, 29, tzinfo=timezone.utc)
 
 
@@ -90,12 +97,18 @@ class History:
 class DownloadSelectionTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.ctx = {"sha": CHECKOUT, "run": RUN, "attempt": 2, "planSHA256": "d" * 64}
+        self.ctx = {"sha": CHECKOUT, "run": RUN, "attempt": 2,
+                    "planSHA256": AGGREGATION["digest"](AGGREGATION["PLAN"])}
+        self.output = self.root / "outputs"
+        self.attempt_file = self.root / "attempts.json"
         self.env = self.enterContext(patch.dict(os.environ, {
             "ACTIONS_HEAD_SHA": PR_HEAD, "GITHUB_EVENT_NAME": "pull_request",
-            "GITHUB_OUTPUT": str(self.root / "outputs"), "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_OUTPUT": str(self.output), "GITHUB_REPOSITORY": "owner/repo", "ACTIONS_API_TOKEN": TOKEN,
         }))
-        self.enterContext(redirect_stdout(io.StringIO()))
+        self.stdout = self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(patch("urllib.request.getproxies", return_value={}))
+        self.https = self.enterContext(patch.object(HTTPSHandler, "https_open", autospec=True,
+                                                  side_effect=AssertionError("Unexpected network request")))
         self.receipt = self.root / "java-regression-A" / "receipt.json"
         self.receipt.parent.mkdir()
 
@@ -103,21 +116,74 @@ class DownloadSelectionTest(unittest.TestCase):
         receipt = {**self.ctx, "lane": "A", "result": "success", "attempt": attempt}
         self.receipt.write_text(json.dumps(receipt), encoding="utf-8")
 
-    def run_command(self, history):
-        self.attempt_file = self.root / "attempts.json"
+    def serve(self, history, overrides=None):
+        overrides = overrides or {}
+        paths = []
+
+        def respond(_handler, request):
+            self.assertEqual(request.get_method(), "GET")
+            self.assertTrue(request.full_url.startswith(API_BASE))
+            self.assertEqual(request.get_header("Authorization"), f"Bearer {TOKEN}")
+            self.assertEqual(request.get_header("Accept"), "application/vnd.github+json")
+            self.assertEqual(request.timeout, 12)
+            path = request.full_url.removeprefix(API_BASE)
+            paths.append(path)
+            if path in overrides:
+                override = overrides[path]
+                if isinstance(override, Exception):
+                    raise override
+                status, fields, body = override
+            else:
+                status, fields, body = 200, {}, json.dumps(history.get(path)).encode()
+            headers = Message()
+            for key, value in fields.items():
+                headers[key] = value
+            response = addinfourl(io.BytesIO(body), headers, request.full_url, status)
+            response.msg = PRIVATE_URL
+            return response
+
+        self.https.side_effect = respond
+        return paths
+
+    def run_command(self, checkout=CHECKOUT):
         argv = [str(SCRIPT), "job-attempts", str(self.root), str(self.attempt_file)]
-        with patch.object(sys, "argv", argv), patch.dict(MAIN.__globals__, {
-            "context": lambda: self.ctx,
-            "resolve_download": lambda evidence, ctx: AGGREGATION["resolve_download"](evidence, ctx, history.get),
-        }):
+        with patch.object(sys, "argv", argv), patch("subprocess.check_output", return_value=checkout + "\n"), \
+                patch.dict(os.environ, GITHUB_SHA=self.ctx["sha"], GITHUB_RUN_ID=self.ctx["run"],
+                           GITHUB_RUN_ATTEMPT=str(self.ctx["attempt"])):
             MAIN()
 
+    def check_command_failure(self, checkout=CHECKOUT):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+            self.run_command(checkout)
+        self.assertEqual(error.exception.code, 1)
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertFalse(self.attempt_file.exists())
+        self.assertFalse(self.output.exists())
+        diagnostic = stderr.getvalue()
+        self.assertEqual(len(diagnostic.splitlines()), 1)
+        for private in (TOKEN, PRIVATE_URL, "synthetic-private-marker", "unknown-header", str(self.output)):
+            self.assertNotIn(private, diagnostic)
+        return diagnostic
+
     def check_selection(self, history, expected, artifact_attempt):
-        attempts, artifact = AGGREGATION["resolve_download"](self.root, self.ctx, history.get)
+        self.attempt_file.unlink(missing_ok=True)
+        self.output.unlink(missing_ok=True)
+        self.stdout.seek(0)
+        self.stdout.truncate()
+        paths = self.serve(history)
+        self.run_command()
         name = f"architecture-{RUN}-{artifact_attempt}"
-        self.assertEqual(attempts, {**dict.fromkeys(LANES, 1), **expected})
-        self.assertEqual(artifact, {"name": name, "id": 1000 + artifact_attempt, "digest": "sha256:" + "c" * 64})
-        self.assertEqual(history.queries[-1], f"{RUN}/artifacts?name={name}&per_page=100")
+        artifact_id = 1000 + artifact_attempt
+        self.assertEqual(json.loads(self.attempt_file.read_text(encoding="utf-8")), {
+            "context": self.ctx, "lanes": {**dict.fromkeys(LANES, 1), **expected},
+            "architecture": {"name": name, "id": artifact_id, "digest": "sha256:" + "c" * 64},
+        })
+        self.assertEqual(self.output.read_text(encoding="utf-8"), f"architecture={name}\nartifact-id={artifact_id}\n")
+        original_job = history.job(artifact_attempt, "A")["id"]
+        self.assertIn(f"original lane A job {original_job}, attempt {artifact_attempt}", self.stdout.getvalue())
+        self.assertEqual(len(paths), 2 * self.ctx["attempt"] + 1)
+        self.assertEqual(paths, [*history.records, f"{RUN}/artifacts?name={name}&per_page=100"])
 
     def test_first_attempt_uses_checkout_receipt_and_no_api(self):
         self.ctx["attempt"] = 1
@@ -134,9 +200,9 @@ class DownloadSelectionTest(unittest.TestCase):
         self.write_receipt(1)
         for inherited in ("relabelled", "original", "omitted"):
             with self.subTest(inherited=inherited):
-                history = History(LANES, "D", inherited=inherited)
-                history.job(1, "D")["conclusion"] = "cancelled"
-                self.check_selection(history, {"D": 2}, 1)
+                history = History(LANES, "G", inherited=inherited)
+                history.job(1, "G")["conclusion"] = "failure"
+                self.check_selection(history, {"G": 2}, 1)
 
     def test_generator_rerun_uses_new_artifact_even_if_old_one_exists(self):
         self.write_receipt(2)
@@ -148,11 +214,15 @@ class DownloadSelectionTest(unittest.TestCase):
         self.check_selection(History(LANES, "D", event="push"), {"D": 2}, 1)
 
     def test_multiple_reruns_then_only_aggregate_rerun(self):
-        self.write_receipt(3)
-        for runs in ((LANES, "D", "AF", "D"), (LANES, "D", "AF", "D", "")):
+        for runs, expected, artifact_attempt in (
+            ((LANES, ""), {}, 1),
+            ((LANES, "D", "AF", "D"), {"A": 3, "D": 4, "F": 3}, 3),
+            ((LANES, "D", "AF", "D", ""), {"A": 3, "D": 4, "F": 3}, 3),
+        ):
             with self.subTest(runs=runs):
                 self.ctx["attempt"] = len(runs)
-                self.check_selection(History(*runs), {"A": 3, "D": 4, "F": 3}, 3)
+                self.write_receipt(artifact_attempt)
+                self.check_selection(History(*runs), expected, artifact_attempt)
 
     def test_same_execution_can_repeat_an_original_or_an_alias_id(self):
         self.ctx["attempt"] = 3
@@ -335,44 +405,168 @@ class DownloadSelectionTest(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 AGGREGATION["architecture_artifact"](record, name, run, PR_HEAD, execution)
 
-    def test_api_http_error_and_timeout_report_endpoint(self):
-        path = f"{RUN}/attempts/1/jobs?per_page=100"
-        for error, message in ((HTTPError("", 403, "Forbidden", None, None), "HTTP 403"),
-                               (HTTPError("", 404, "Not Found", None, None), "HTTP 404"),
-                               (TimeoutError("timed out"), "timed out")):
-            with self.subTest(error=error), patch.dict(MAIN.__globals__, {"urlopen": Mock(side_effect=error)}):
-                with self.assertRaisesRegex(ValueError, f"attempts/1/jobs.*{message}"):
-                    AGGREGATION["actions_get"](path)
+    def test_api_http_error_categories_stop_at_the_first_request(self):
+        self.write_receipt(1)
+        path = f"{RUN}/attempts/1"
+        for status, headers, message, category in (
+            (401, {}, TOKEN, "authentication-failed"),
+            (403, {"X-RateLimit-Remaining": "0"}, PRIVATE_URL, "primary-rate-limit"),
+            (403, {"X-RateLimit-Remaining": "11", "Retry-After": "60"},
+             f"You have exceeded a secondary rate limit. {PRIVATE_URL}", "secondary-rate-limit"),
+            (403, {"X-Accepted-GitHub-Permissions": "actions=read"},
+             "Resource not accessible by integration", "insufficient-permissions"),
+            (403, {"X-Accepted-GitHub-Permissions": "actions=read"}, PRIVATE_URL, "forbidden-unknown"),
+            (404, {}, PRIVATE_URL, "not-found"),
+            (429, {"X-RateLimit-Remaining": "0"}, PRIVATE_URL, "primary-rate-limit"),
+            (429, {}, "You have exceeded a secondary rate limit.", "secondary-rate-limit"),
+            (429, {}, PRIVATE_URL, "too-many-requests"),
+            (503, {}, PRIVATE_URL, "server-error"),
+            (204, {}, PRIVATE_URL, "unexpected-status"),
+        ):
+            with self.subTest(status=status, category=category):
+                paths = self.serve(History(), {path: (status, headers, json.dumps({"message": message}).encode())})
+                diagnostic = self.check_command_failure()
+                self.assertIn(f"endpoint=attempt run={RUN} attempt=1 auth=bearer; HTTP {status}; {category}", diagnostic)
+                self.assertEqual(paths, [path])
+
+    def test_api_logs_only_validated_diagnostic_headers(self):
+        self.write_receipt(1)
+        history = History(LANES, "D")
+        attempt = f"{RUN}/attempts/1"
+        jobs = f"{attempt}/jobs?per_page=100"
+        for valid, fields in (
+            (True, {"X-GitHub-Request-Id": "3F8A:5530:2E600:51A01:69571D00", "X-RateLimit-Remaining": "12",
+                    "X-RateLimit-Reset": "1798588800", "Retry-After": "45",
+                    "X-Accepted-GitHub-Permissions": "actions=read"}),
+            (False, {"X-GitHub-Request-Id": PRIVATE_URL, "X-RateLimit-Remaining": "0\n" + TOKEN,
+                     "X-RateLimit-Reset": "9" * 14, "Retry-After": PRIVATE_URL,
+                     "X-Accepted-GitHub-Permissions": "actions=read," + TOKEN}),
+        ):
+            with self.subTest(valid=valid):
+                fields.update({"Location": PRIVATE_URL, "X-Unknown": "unknown-header"})
+                paths = self.serve(history, {jobs: (403, fields, PRIVATE_URL.encode())})
+                diagnostic = self.check_command_failure()
+                self.assertIn(f"endpoint=jobs run={RUN} attempt=1 auth=bearer; HTTP 403; forbidden-unknown", diagnostic)
+                for allowed in ("request-id=3F8A:5530:2E600:51A01:69571D00", "rate-remaining=12",
+                                "rate-reset=1798588800", "retry-after=45", "required-permissions=actions:read"):
+                    if valid:
+                        self.assertIn(allowed, diagnostic)
+                    else:
+                        self.assertNotIn(allowed.split("=")[0], diagnostic)
+                self.assertEqual(paths, [attempt, jobs])
+
+    def test_api_transport_and_json_failures_stop_at_the_failed_job_list(self):
+        self.write_receipt(1)
+        history = History(LANES, "D")
+        paths_before_failure = list(history.records)
+        jobs = paths_before_failure[-1]
+        for override, classification in (
+            (TimeoutError(PRIVATE_URL), "HTTP unavailable; timeout"),
+            (URLError(TimeoutError(TOKEN)), "HTTP unavailable; timeout"),
+            (URLError(PRIVATE_URL), "HTTP unavailable; transport-error"),
+            (BadStatusLine(PRIVATE_URL), "HTTP unavailable; transport-error"),
+            ((200, {}, b"{" + PRIVATE_URL.encode()), "HTTP 200; invalid-json"),
+            ((200, {}, b"\xff"), "HTTP 200; invalid-json"),
+            ((200, {}, b'{"number": NaN}'), "HTTP 200; invalid-json"),
+            ((200, {}, b"[]"), "HTTP 200; invalid-json-object"),
+        ):
+            with self.subTest(classification=classification):
+                paths = self.serve(history, {jobs: override})
+                diagnostic = self.check_command_failure()
+                self.assertIn(f"endpoint=jobs run={RUN} attempt=2 auth=bearer; {classification}", diagnostic)
+                self.assertEqual(paths, paths_before_failure)
+
+    def test_api_rejects_redirects_without_opening_the_target(self):
+        self.write_receipt(1)
+        history = History(LANES, "D")
+        artifact = f"{RUN}/artifacts?name=architecture-{RUN}-1&per_page=100"
+        for status in (301, 302, 303, 307, 308):
+            for destination in (PRIVATE_URL, f"{API_BASE}{RUN}/attempts/1"):
+                with self.subTest(status=status, destination=destination):
+                    paths = self.serve(history, {artifact: (status, {"Location": destination}, b"")})
+                    diagnostic = self.check_command_failure()
+                    self.assertIn(f"endpoint=artifacts run={RUN} attempt=1 auth=bearer; HTTP {status}; unexpected-redirect",
+                                  diagnostic)
+                    self.assertEqual(paths, [*history.records, artifact])
+
+    def test_api_rejects_missing_or_invalid_token_before_http(self):
+        self.write_receipt(1)
+        for token in (None, "", " ", TOKEN + "\n"):
+            with self.subTest(token=token):
+                if token is None:
+                    self.env.pop("ACTIONS_API_TOKEN")
+                else:
+                    self.env["ACTIONS_API_TOKEN"] = token
+                diagnostic = self.check_command_failure()
+                self.assertIn(f"endpoint=attempt run={RUN} attempt=1 auth=none; HTTP unavailable; missing-or-invalid-token",
+                              diagnostic)
+        self.https.assert_not_called()
+
+    def test_api_rejects_unapproved_routes_before_http(self):
+        for path in (f"999/attempts/1", f"{RUN}/jobs", f"{RUN}/attempts/1/jobs?per_page=99",
+                     f"{RUN}/artifacts?name=architecture-999-1&per_page=100", f"{RUN}/attempts/1/../logs", PRIVATE_URL):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "^Unexpected Actions API endpoint$"):
+                AGGREGATION["actions_get"](RUN, path)
+        self.env["GITHUB_REPOSITORY"] = "owner/repo/../../" + PRIVATE_URL
+        with self.assertRaisesRegex(ValueError, "^Invalid Actions repository$"):
+            AGGREGATION["actions_get"](RUN, f"{RUN}/attempts/1")
+        self.https.assert_not_called()
+
+    def test_command_rejects_incomplete_api_lists(self):
+        self.write_receipt(1)
+        history = History(LANES, "D")
+        attempt = f"{RUN}/attempts/1"
+        jobs = f"{attempt}/jobs?per_page=100"
+        artifact = f"{RUN}/artifacts?name=architecture-{RUN}-1&per_page=100"
+        for key, path, pages_requested in (
+            ("jobs", jobs, [attempt, jobs]), ("artifacts", artifact, [*history.records, artifact]),
+        ):
+            with self.subTest(key=key):
+                record = history.get(path)
+                body = json.dumps({**record, "total_count": record["total_count"] + 1}).encode()
+                paths = self.serve(history, {path: (200, {"Link": f'<{PRIVATE_URL}>; rel="next"'}, body)})
+                self.assertIn(f"Incomplete Actions {key} inventory", self.check_command_failure())
+                self.assertEqual(paths, pages_requested)
+
+    def test_command_does_not_echo_unrecognized_job_fields(self):
+        self.write_receipt(1)
+        for changes, message in (({"name": "Windows regression " + PRIVATE_URL}, "Unexpected Windows job name"),
+                                 ({"conclusion": TOKEN}, "unknown conclusion")):
+            with self.subTest(message=message):
+                history = History(LANES, "D")
+                history.job(2, "D").update(changes)
+                paths = self.serve(history)
+                self.assertIn(message, self.check_command_failure())
+                self.assertEqual(paths, list(history.records))
+
+    def test_command_rejects_checkout_mismatch_before_http(self):
+        self.write_receipt(1)
+        self.assertIn("Checkout differs from the Actions SHA", self.check_command_failure(checkout=PR_HEAD))
+        self.https.assert_not_called()
 
     def test_command_writes_record_and_outputs_only_after_resolution(self):
         self.write_receipt(1)
         history = History(LANES, "D")
         history.artifacts[0]["expired"] = True
-        stderr = io.StringIO()
-        with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
-            self.run_command(history)
-        self.assertEqual(error.exception.code, 1)
-        self.assertIn("Architecture artifact has expired", stderr.getvalue())
-        self.assertFalse(self.attempt_file.exists())
-        output = self.root / "outputs"
-        self.assertFalse(output.exists())
+        self.serve(history)
+        self.assertIn("Architecture artifact has expired", self.check_command_failure())
 
         history.artifacts[0]["expired"] = False
-        self.run_command(history)
+        self.run_command()
         self.assertEqual(json.loads(self.attempt_file.read_text(encoding="utf-8")),
                          {"context": self.ctx, "lanes": {**dict.fromkeys(LANES, 1), "D": 2},
                           "architecture": {"id": 1001, "name": f"architecture-{RUN}-1", "digest": "sha256:" + "c" * 64}})
-        self.assertEqual(output.read_text(encoding="utf-8"), f"architecture=architecture-{RUN}-1\nartifact-id=1001\n")
+        self.assertEqual(self.output.read_text(encoding="utf-8"), f"architecture=architecture-{RUN}-1\nartifact-id=1001\n")
 
     def test_first_attempt_command_only_outputs_the_exact_name(self):
         self.ctx["attempt"] = 1
         self.write_receipt(1)
-        history = History()
-        self.run_command(history)
-        self.assertEqual(history.queries, [])
+        self.env.pop("ACTIONS_API_TOKEN")
+        self.run_command()
+        self.https.assert_not_called()
         self.assertEqual(json.loads(self.attempt_file.read_text(encoding="utf-8")),
                          {"context": self.ctx, "lanes": dict.fromkeys(LANES, 1)})
-        self.assertEqual((self.root / "outputs").read_text(encoding="utf-8"), f"architecture=architecture-{RUN}-1\n")
+        self.assertEqual(self.output.read_text(encoding="utf-8"), f"architecture=architecture-{RUN}-1\n")
 
 
 class CoverageGateTest(unittest.TestCase):
