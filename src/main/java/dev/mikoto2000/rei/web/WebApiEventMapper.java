@@ -4,6 +4,9 @@ import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.CredentialRedactor;
 import dev.mikoto2000.rei.event.ExecutionProgressPayload;
+import dev.mikoto2000.rei.event.ToolFailedPayload;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
+import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -131,15 +134,20 @@ public final class WebApiEventMapper {
       if (fields(event.type()).contains(name) && name.equals("error") && value != null) {
         // Internal exception messages may contain arbitrary credentials, paths or stack traces.
         if (value instanceof Map<?, ?> error
-            && dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE.equals(
-                error.get("code")))
-          payload.put(
-              name,
-              Map.of(
-                  "type", dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE,
-                  "message",
-                      dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.MESSAGE));
-        else if (value instanceof Map<?, ?> error
+            && FileResultBudgetExceededException.CODE.equals(error.get("code"))) {
+          var publicError = new LinkedHashMap<String, String>();
+          publicError.put("type", FileResultBudgetExceededException.CODE);
+          if (event.payload() instanceof ToolFailedPayload failed
+              && FileResultFailure.forTool(failed.toolName())
+                  instanceof FileResultFailure failure) {
+            var diagnostic = failed.fileResultBudget();
+            publicError.put("message", failure.display(diagnostic));
+            if (diagnostic != null) publicError.put("limit", diagnostic.limit());
+          } else {
+            publicError.put("message", FileResultBudgetExceededException.LEGACY_RUN_MESSAGE);
+          }
+          payload.put(name, publicError);
+        } else if (value instanceof Map<?, ?> error
             && "ContextHardLimit".equals(error.get("errorType")))
           payload.put(
               name,

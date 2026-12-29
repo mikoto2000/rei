@@ -16,6 +16,10 @@ import dev.mikoto2000.rei.core.service.SystemShellService;
 import dev.mikoto2000.rei.core.working.WorkingSet;
 import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventPublisher;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
+import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import dev.mikoto2000.rei.tooldelivery.ReadingDelivery;
 import dev.mikoto2000.rei.tooldelivery.ReadingMetrics;
 import dev.mikoto2000.rei.tooldelivery.ReadingProblem;
@@ -2412,6 +2416,7 @@ public class Tools {
 
         // 3. ファイルを選び、ヒット行の前後を読み込む
         List<SearchAndReadResult> fileResults = new ArrayList<>();
+        List<Path> readPaths = new ArrayList<>();
         int totalLines = 0;
         boolean filesTruncated = queryResults.stream().anyMatch(GrepQueryResult::truncated);
         for (var entry : fileMatches.entrySet()) {
@@ -2430,6 +2435,7 @@ public class Tools {
                     snapshots,
                     Math.min(lineShare, Math.max(0, lineLimit - totalLines)),
                     new TextReadBudget(byteShare));
+            readPaths.add(resolveProjectPath(entry.getKey(), workingDirectory));
             var rank = ranking.get(entry.getKey());
             fileResult = fileResult.withRanking(rank.score(), rank.matchedBy());
             fileResult =
@@ -2441,7 +2447,7 @@ public class Tools {
             }
             totalLines += fileResult.totalLines();
             fileResults.add(fileResult);
-          } catch (dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException e) {
+          } catch (FileResultBudgetExceededException e) {
             throw e;
           } catch (IllegalArgumentException | IOException e) {
             fileResults.add(
@@ -2488,11 +2494,14 @@ public class Tools {
                 .filter(item -> item.error() == null)
                 .mapToInt(item -> alreadyPresentPaths.contains(item.path()) ? 1 : 0)
                 .sum();
+        var output =
+            boundedFileResult(
+                Boolean.TRUE.equals(request.compactOutput())
+                    ? fileResults.stream().map(SearchAndReadResult::withCompact).toList()
+                    : fileResults);
+        readPaths.forEach(observeRead);
         completeSearch.complete(hitCount, fileMatches.size(), selectedCount, alreadyPresentCount);
-        return boundedFileResult(
-            Boolean.TRUE.equals(request.compactOutput())
-                ? fileResults.stream().map(SearchAndReadResult::withCompact).toList()
-                : fileResults);
+        return output;
       } finally {
         closeSearchObservation.run();
       }
@@ -2539,8 +2548,6 @@ public class Tools {
     java.nio.file.Path filePath = resolveProjectPath(relativePath, workingDirectory);
     var snapshot = snapshots.get(workingDirectory, filePath);
     List<String> lines = snapshots.lines(snapshot, charset, () -> snapshotLines(snapshot, charset));
-    observeRead.accept(filePath);
-
     // ヒット行から前後コンテキストを計算し、overlapping / adjacent をマージする
     List<int[]> ranges = new ArrayList<>();
     for (SearchMatch match : matches) {
@@ -3026,7 +3033,7 @@ public class Tools {
             "A relative skill resource path is required; symbols are unsupported");
       }
     }
-    return readMultiFile(files, skill.directory());
+    return readMultiFile(files, skill.directory(), FileResultFailure.SKILL);
   }
 
   /** 対象の規模を判断するため、ファイル行一覧を数える。 */
@@ -3098,6 +3105,12 @@ public class Tools {
   /** 必要な内容を参照できるよう、複数ファイルを読み取る。 */
   List<ReadFileResult> readMultiFile(
       List<ReadFileRequest> files, java.nio.file.Path workingDirectory) throws IOException {
+    return readMultiFile(files, workingDirectory, FileResultFailure.READ);
+  }
+
+  private List<ReadFileResult> readMultiFile(
+      List<ReadFileRequest> files, java.nio.file.Path workingDirectory, FileResultFailure failure)
+      throws IOException {
     var measurement = ReadingMetrics.operation("read", readingStateStore);
     try (measurement) {
       var workingSetBatch = batchWorkingSetChanges.get();
@@ -3155,6 +3168,7 @@ public class Tools {
           dev.mikoto2000.rei.tooldelivery.FileReadContext.used(resultTokens);
         }
         List<ReadFileResult> results = new ArrayList<>();
+        List<Path> readPaths = new ArrayList<>();
         FileSnapshots snapshots = newSnapshots();
         TextReadBudget budget = bulk ? TextReadBudget.bulk(512 * 1024) : new TextReadBudget();
         int totalLines = 0;
@@ -3191,8 +3205,12 @@ public class Tools {
                             fileBudget,
                             lineBudget,
                             bulk ? 100_000 : MAX_READ_LINES_PER_FILE);
-            if (request.symbol() != null && result.error() == null)
-              observeRead.accept(workingDirectory.resolve(result.path()));
+            if (result.error() == null) {
+              readPaths.add(
+                  request.symbol() == null
+                      ? resolveProjectPath(result.path(), workingDirectory)
+                      : workingDirectory.resolve(result.path()));
+            }
             if (readingDelivery != null) result = applyReadingDelivery(request, result);
             int remaining = totalLineLimit - totalLines;
             if (result.content().size() > remaining) {
@@ -3207,6 +3225,18 @@ public class Tools {
             }
             totalLines += result.content().size();
             results.add(result);
+          } catch (FileResultBudgetExceededException e) {
+            var diagnostic = e.diagnostic();
+            org.slf4j.LoggerFactory.getLogger(Tools.class)
+                .warn("{} {}", FileResultBudgetExceededException.CODE, diagnostic);
+            results.add(
+                new ReadFileResult(
+                    request.path(),
+                    null,
+                    null,
+                    List.of(),
+                    false,
+                    FileResultBudgetExceededException.CODE + ": " + failure.display(diagnostic)));
           } catch (IllegalArgumentException | IOException e) {
             String error =
                 e instanceof FileSnapshots.ExcludedInventoryPathException
@@ -3218,11 +3248,15 @@ public class Tools {
           }
         }
         if (files.stream().anyMatch(request -> request.symbol() != null))
-          FileResultBudget.require(results, 65536, 8000);
-        return boundedFileResult(
-            dev.mikoto2000.rei.core.chat.AgentRunScope.current() == null
-                ? results
-                : new FileResultTokenPager(deliveryEstimator).page(results, files, resultTokens));
+          FileResultBudget.require(results, 65536, 8000, Stage.READ_SYMBOL_BATCH, results.size());
+        var output =
+            boundedFileResult(
+                dev.mikoto2000.rei.core.chat.AgentRunScope.current() == null
+                    ? results
+                    : new FileResultTokenPager(deliveryEstimator)
+                        .page(results, files, resultTokens));
+        readPaths.forEach(observeRead);
+        return output;
       }
     }
   }
@@ -3246,10 +3280,13 @@ public class Tools {
   }
 
   /** 1 ファイルの読み込みを実行する。 */
-  private static <T> List<T> boundedFileResult(List<T> result) throws IOException {
+  static <T> List<T> boundedFileResult(List<T> result) throws IOException {
     // Final envelope guard also covers escaping, error metadata and paths.
-    if (FILE_RESULT_JSON.writeValueAsBytes(result).length > 1024 * 1024)
-      throw new IOException("Serialized file result exceeds 1MiB; narrow the request");
+    int maxBytes = 1024 * 1024;
+    int bytes = FILE_RESULT_JSON.writeValueAsBytes(result).length;
+    if (bytes > maxBytes)
+      throw new FileResultBudgetExceededException(
+          new Diagnostic(Stage.FINAL_JSON, maxBytes, bytes, null, null, result.size()));
     ReadingMetrics.generated(result);
     if (result.isEmpty() || !(result.getFirst() instanceof SearchAndReadResult))
       ReadingMetrics.wire(result);
@@ -3292,7 +3329,6 @@ public class Tools {
     if (request.expectedVersion() != null && !request.expectedVersion().equals(snapshot.version()))
       throw new IOException("STALE_VERSION: File version mismatch; search/read again");
     List<String> lines = verifiedReadLines(workingDirectory, request, snapshots, snapshot);
-    observeRead.accept(path);
     int fromIndex = startLine == null ? 0 : startLine - 1;
     if (fromIndex >= lines.size()) {
       return new ReadFileResult(

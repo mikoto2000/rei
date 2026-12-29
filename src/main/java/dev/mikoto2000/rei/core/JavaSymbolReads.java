@@ -1,6 +1,8 @@
 package dev.mikoto2000.rei.core;
 
 import dev.mikoto2000.rei.core.chat.RunCancellation;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -108,6 +110,7 @@ final class JavaSymbolReads {
           result,
           Math.max(256, budget.remaining()),
           tokens,
+          Stage.READ_SYMBOL,
           value -> {
             if (value.candidates().isEmpty()) return value;
             return new Tools.ReadFileResult(
@@ -226,9 +229,9 @@ final class JavaSymbolReads {
               symbol,
               List.of(),
               overview);
-      if (FileResultBudget.fits(result, available, tokens)) break;
-      if (stop == start)
-        throw new IOException("Symbol metadata exceeds result budget; narrow request");
+      var rejected = FileResultBudget.rejection(result, available, tokens, Stage.READ_SYMBOL, 1);
+      if (rejected == null) break;
+      if (stop == start) throw new FileResultBudgetExceededException(rejected);
       stop = start + (stop - start) / 2;
       if (stop > start && Character.isLowSurrogate(source.charAt(stop))) stop--;
     }

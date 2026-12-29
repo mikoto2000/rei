@@ -80,7 +80,7 @@ public final class FailureDiagnostics {
       if (cause instanceof dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException)
         return diagnostic(
             dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE,
-            dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.MESSAGE);
+            dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.LEGACY_RUN_MESSAGE);
       if (cause instanceof dev.mikoto2000.rei.toolcontract.ToolAccessDeniedException denied)
         return diagnostic(denied.code(), denied.diagnosticMessage());
       if (cause instanceof dev.mikoto2000.rei.toolcontract.ExternalReadFailure external)

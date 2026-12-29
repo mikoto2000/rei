@@ -1,6 +1,9 @@
 package dev.mikoto2000.rei.core;
 
 import dev.mikoto2000.rei.core.contextbudget.TokenEstimator;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.function.UnaryOperator;
@@ -25,21 +28,34 @@ final class FileResultBudget {
         && TOKENS.text(new String(encoded, StandardCharsets.UTF_8)) <= tokens;
   }
 
-  /** 条件を満たさない操作を拒否するため、ファイル結果予算の前提条件を確認する。 */
-  static void require(Object value, int bytes, int tokens) throws IOException {
-    if (!fits(value, bytes, tokens))
-      throw new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException();
+  /** Return the measurements of a candidate only when an enforced limit is exceeded. */
+  static Diagnostic rejection(Object value, int bytes, int tokens, Stage stage, int resultCount)
+      throws IOException {
+    byte[] encoded = JSON.writeValueAsBytes(value);
+    int estimated = TOKENS.text(new String(encoded, StandardCharsets.UTF_8));
+    return encoded.length > bytes || estimated > tokens
+        ? new Diagnostic(stage, bytes, encoded.length, tokens, estimated, resultCount)
+        : null;
   }
 
-  /** 残っている予算に収めるため、ファイル結果予算を利用可能な量に整える。 */
-  static <T> T fit(T value, int bytes, int tokens, UnaryOperator<T> smaller) throws IOException {
+  static void require(Object value, int bytes, int tokens, Stage stage, int resultCount)
+      throws IOException {
+    var rejected = rejection(value, bytes, tokens, stage, resultCount);
+    if (rejected != null) throw new FileResultBudgetExceededException(rejected);
+  }
+
+  /** Try the existing reductions and keep the last measurement used to reject a candidate. */
+  static <T> T fit(T value, int bytes, int tokens, Stage stage, UnaryOperator<T> smaller)
+      throws IOException {
+    Diagnostic rejected = null;
     for (int attempt = 0; attempt < 128; attempt++) {
-      if (fits(value, bytes, tokens)) return value;
+      rejected = rejection(value, bytes, tokens, stage, 1);
+      if (rejected == null) return value;
       T next = smaller.apply(value);
       if (next.equals(value)) break;
       value = next;
     }
-    throw new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException();
+    throw new FileResultBudgetExceededException(rejected);
   }
 
   /** 共通の実行基盤で用いるhalfを返す。 */

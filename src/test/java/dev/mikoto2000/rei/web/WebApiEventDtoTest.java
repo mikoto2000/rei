@@ -97,14 +97,30 @@ class WebApiEventDtoTest {
     var factory = new AgentEventFactory(Clock.systemUTC());
     var error =
         new ErrorInformation("PRIVATE_CLASS", "PRIVATE_PATH secret", "file_result_budget_exceeded");
-    for (var event :
-        java.util.List.of(
-            factory.toolFailed("call", "searchAndRead", error), factory.runFailed("run", error))) {
-      var dto = WebApiEventDto.from(event, false, "secret");
-      assertThat(dto.payload().toString())
-          .contains("file_result_budget_exceeded", "出力上限", "baseDir", "再試行")
-          .doesNotContain("Operation failed.", "PRIVATE", "secret");
-    }
+    var diagnostic =
+        new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic(
+            dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage
+                .READ_SYMBOL_BATCH,
+            65536,
+            24000,
+            8000,
+            9000,
+            10);
+    var tool =
+        WebApiEventDto.from(
+            factory.toolFailed("call", "readMultiFile", error, diagnostic), false, "secret");
+    assertThat(tool.payload().toString())
+        .contains("file_result_budget_exceeded", "推定トークン", "行範囲", "limit=tokens")
+        .doesNotContain("PRIVATE", "secret", "24000", "9000", "READ_SYMBOL_BATCH");
+    var oldTool =
+        WebApiEventDto.from(factory.toolFailed("call", "searchAndRead", error), false, "secret");
+    assertThat(oldTool.payload().toString())
+        .contains("file_result_budget_exceeded", "出力上限", "contextLines")
+        .doesNotContain("PRIVATE", "secret", "limit=");
+    var oldRun = WebApiEventDto.from(factory.runFailed("run", error), false, "secret");
+    assertThat(oldRun.payload().toString())
+        .contains("file_result_budget_exceeded", "出力上限", "baseDir", "再試行")
+        .doesNotContain("PRIVATE", "secret", "limit=");
   }
 
   /** 既知の実行停止理由だけを固定メッセージに変換し、内部の詳細を公開しない。 */

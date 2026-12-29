@@ -1,6 +1,7 @@
 package dev.mikoto2000.rei.event;
 
 import dev.mikoto2000.rei.modeloptions.LlmModelName;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
 import dev.mikoto2000.rei.topic.IdleTriggerRejectReason;
 import dev.mikoto2000.rei.topic.TopicGenerationStage;
 import dev.mikoto2000.rei.topic.TopicRejectionReason;
@@ -466,11 +467,16 @@ public class AgentEventFactory {
 
   /** 実行状況の通知で用いるツール失敗を返す。 */
   public AgentEvent toolFailed(String toolCallId, String toolName, ErrorInformation error) {
+    return toolFailed(toolCallId, toolName, error, null);
+  }
+
+  public AgentEvent toolFailed(
+      String toolCallId, String toolName, ErrorInformation error, Diagnostic fileResultBudget) {
     return newEvent(
         AgentEventType.TOOL_FAILED,
         null,
         toolCallId,
-        new ToolFailedPayload(toolCallId, toolName, error));
+        new ToolFailedPayload(toolCallId, toolName, error, fileResultBudget));
   }
 
   // ---- Skill selection ----
