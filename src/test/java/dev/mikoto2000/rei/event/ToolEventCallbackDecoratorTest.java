@@ -15,6 +15,9 @@ import com.google.api.client.http.GenericUrl;
 import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.client.testing.http.MockHttpTransport;
 import com.google.api.client.testing.http.MockLowLevelHttpResponse;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Axis;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Limit;
+import dev.mikoto2000.rei.tooldelivery.FileReadContext;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -106,6 +109,29 @@ class ToolEventCallbackDecoratorTest {
     assertEquals("v1", page.path("nextRead").path("expectedVersion").asText());
     assertTrue(pages.get(1).path("returned").path("startLine").isNull());
     assertEquals(0, pages.get(1).path("returned").path("lineCount").asInt());
+  }
+
+  @Test
+  void fileReadDiagnosticsIncludeTheActualResultLimitWithoutTheSource() throws Exception {
+    try (var scope =
+        FileReadContext.open(
+            new org.springframework.ai.chat.prompt.Prompt("Read synthetic fixture"), 1, "")) {
+      FileReadContext.selected("BULK", 400000);
+      FileReadContext.constrainedBy(new Limit(Axis.JSON_BYTES, 1048576, 1048579));
+      String summary =
+          ReadMultiFileLogSummary.summarize(
+              "{\"files\":[{\"path\":\"synthetic.txt\"}]}",
+              "[{\"content\":[\"PRIVATE SOURCE\"],\"truncationReason\":\"RESULT_BYTE_BUDGET\"}]");
+      assertTrue(!summary.contains("PRIVATE SOURCE"));
+      var page =
+          new com.fasterxml.jackson.databind.ObjectMapper()
+              .readTree(summary.substring("[readMultiFile] ".length()))
+              .get(0);
+      var limit = page.path("resultBudgetLimit");
+      assertEquals("JSON_BYTES", limit.path("axis").asText());
+      assertEquals(1048576, limit.path("limit").asInt());
+      assertEquals(1048579, limit.path("measured").asInt());
+    }
   }
 
   @Test

@@ -37,6 +37,9 @@
 `{"files":[{"path":"docs/a.md","startLine":20,"endLine":50,"purpose":"TARGETED"}]}`。
 診断ログの `readMode`（BULK/PAGED）、`tokenBudget`、`truncated` と `nextRead` で
 実際の選択と未取得部分を確認できます。BULKでもtruncatedなら継続が必要です。
+結果予算で本文を縮めた場合、先頭ページの診断 `resultBudgetLimit` に、制限軸
+（本文バイト、JSON バイト、保守推定トークン、配信推定トークン）、上限値と
+収まらなかった候補ページの計測値を記録します。
 
 ## ページ予算と継続引数の引き継ぎ（2026-10-31）
 
@@ -155,7 +158,7 @@
 
 `readMultiFile` / `readPdfPage` のコンテキスト不足は I/O 障害ではなく、本文未配信の読み取り拒否として返す。次の文脈投影では最大8000トークン（入力上限の1/8以下）の空きを確保し、要約または古い完全な会話単位の除外で送信履歴を減らす。要約がタイムアウトして再試行待ちの間も、元の履歴と既存要約を保持したまま投影を縮める。モデルは拒否された読み取りだけを新しいツール呼び出しとして再試行し、成功済みの兄弟呼び出しは再実行しない。既存の修正回数・LLM呼び出し予算は維持し、固定入力などを減らせず空きを確保できない場合は `CONTEXT_HARD_LIMIT` で停止する。
 
-通常の行範囲の `truncationReason` は `SOURCE_BYTE_BUDGET` / `SOURCE_LINE_BUDGET` / `RESULT_TOKEN_BUDGET` を区別する。`truncated: true` と `nextRead` がある場合の空 `content` は、返却予算による継続待ちであり、空ファイルや読み取り失敗ではない。`continuationInstruction` の指示どおり各結果の `nextRead` を改変せず次の `files` 配列にまとめて渡す。空ファイルや範囲外は `truncated: false` で `nextRead` を持たない。Java symbol の選択結果も従来の `symbolOffset` による継続を維持する。
+通常の行範囲の `truncationReason` は `SOURCE_BYTE_BUDGET` / `SOURCE_LINE_BUDGET` / `RESULT_BYTE_BUDGET` / `RESULT_TOKEN_BUDGET` を区別する。`truncated: true` と `nextRead` がある場合の空 `content` は、返却予算による継続待ちであり、空ファイルや読み取り失敗ではない。`continuationInstruction` の指示どおり各結果の `nextRead` を改変せず次の `files` 配列にまとめて渡す。空ファイルや範囲外は `truncated: false` で `nextRead` を持たない。Java symbol の選択結果も従来の `symbolOffset` による継続を維持する。
 
 返却 `version` は SHA-256 hex、`nextRead` は既存 `readMultiFile` にそのまま渡せる入力。`offset` は指定 startLine 内の UTF-16 offset であり、返却値を改変せず使う。`returnedBytes` は返却した source payload と行区切りの UTF-8 byte 数。search の `sections.startLine/endLine` は返却済みの行、`truncated` は source の省略を示す。巨大行の最後の行も部分返却になり得る。
 

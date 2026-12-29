@@ -2,7 +2,10 @@ package dev.mikoto2000.rei.core;
 
 import dev.mikoto2000.rei.core.contextbudget.TokenEstimator;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Axis;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Limit;
 import dev.mikoto2000.rei.toolcontract.ToolReadRejectedException;
+import dev.mikoto2000.rei.tooldelivery.FileReadContext;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -16,6 +19,7 @@ final class FileResultTokenPager {
   static final int MAX_JSON_BYTES = 1024 * 1024;
   private static final int MAX_SYMBOL_JSON_BYTES = 64 * 1024;
   private static final int MAX_SYMBOL_TOKENS = 8000;
+  private static final String RESULT_TOKENS = "RESULT_TOKEN_BUDGET";
   private static final TokenEstimator CONSERVATIVE = TokenEstimator.conservative();
   private static final DefaultToolCallResultConverter CONVERTER =
       new DefaultToolCallResultConverter();
@@ -30,13 +34,29 @@ final class FileResultTokenPager {
   record Entry(
       Tools.ReadFileResult result,
       int units,
-      BiFunction<Tools.ReadFileResult, Integer, Tools.ReadFileResult> prefix) {
+      BiFunction<Tools.ReadFileResult, Integer, Tools.ReadFileResult> prefix,
+      int resumedLineEnd) {
+    Entry(
+        Tools.ReadFileResult result,
+        int units,
+        BiFunction<Tools.ReadFileResult, Integer, Tools.ReadFileResult> prefix) {
+      this(result, units, prefix, 0);
+    }
+
+    Entry withResult(Tools.ReadFileResult value) {
+      return new Entry(value, units, prefix, resumedLineEnd);
+    }
+
     static Entry fixed(Tools.ReadFileResult result) {
       return new Entry(result, 0, null);
     }
 
     Tools.ReadFileResult at(int quota) {
       return quota >= units ? result : prefix.apply(result, quota);
+    }
+
+    Tools.ReadFileResult at(int quota, String reason) {
+      return quota >= units ? result : withReason(at(quota), reason);
     }
 
     Entry withCandidateLimit(int limit) {
@@ -74,8 +94,9 @@ final class FileResultTokenPager {
 
   List<Tools.ReadFileResult> page(List<Entry> entries, int tokens, boolean symbols)
       throws IOException {
-    var page = find(entries, tokens, symbols);
-    if (page != null) return page;
+    var budget = new Budget(tokens, symbols, estimator);
+    var page = find(entries, budget);
+    if (page.rows() != null) return selected(page);
 
     // Candidates are optional. Drop only tails, preserving their order and exact selectors.
     int candidates =
@@ -84,64 +105,163 @@ final class FileResultTokenPager {
     for (int limit = candidates - 1; limit >= 0; limit--) {
       int keep = limit;
       required = entries.stream().map(entry -> entry.withCandidateLimit(keep)).toList();
-      page = find(required, tokens, symbols);
-      if (page != null) return page;
+      page = find(required, budget);
+      if (page.rows() != null) return selected(page);
     }
-    if (find(required, Integer.MAX_VALUE, symbols) == null)
-      throw new FileResultBudgetExceededException();
+    var hard = find(required, new Budget(Integer.MAX_VALUE, symbols, estimator));
+    if (hard.rows() == null) {
+      FileReadContext.constrainedBy(hard.limit());
+      throw new FileResultBudgetExceededException(hard.limit());
+    }
+    FileReadContext.constrainedBy(page.limit());
     throw new ToolReadRejectedException(
         "CONTEXT_BUDGET_INSUFFICIENT",
         "Result metadata and a prefix of every file exceed the token budget; narrow the file"
             + " batch or metadata. The host reserves context headroom for the next read.");
   }
 
-  private List<Tools.ReadFileResult> find(List<Entry> entries, int tokens, boolean symbols)
-      throws IOException {
-    var full = entries.stream().map(Entry::result).toList();
-    if (fits(full, tokens, symbols)) return full;
+  private static List<Tools.ReadFileResult> selected(Page page) {
+    FileReadContext.constrainedBy(page.limit());
+    return page.rows();
+  }
 
-    // Equal prefix quotas, redistributing unused quotas from short files.
+  private record Page(List<Tools.ReadFileResult> rows, Limit limit) {}
+
+  private Page find(List<Entry> entries, Budget budget) throws IOException {
+    var page = find(entries, budget, RESULT_TOKENS);
+    if (page.limit() == null) return page;
+    String reason =
+        switch (page.limit().axis()) {
+          case SOURCE_BYTES -> "SOURCE_BYTE_BUDGET";
+          case JSON_BYTES -> "RESULT_BYTE_BUDGET";
+          case CONSERVATIVE_TOKENS, DELIVERY_TOKENS -> RESULT_TOKENS;
+        };
+    if (reason.equals(RESULT_TOKENS)) return page;
+    if (page.rows() != null) {
+      var labeled = page.rows().stream().map(row -> withReason(row, reason)).toList();
+      if (budget.exceeded(labeled) == null) return new Page(labeled, page.limit());
+    }
+    // The diagnostic label is part of the JSON and must fit the same limits as the source.
+    var labeled = find(entries, budget, reason);
+    return labeled.rows() == null ? labeled : new Page(labeled.rows(), page.limit());
+  }
+
+  private Page find(List<Entry> entries, Budget budget, String reason) throws IOException {
+    var full = entries.stream().map(Entry::result).toList();
+    var fullLimit = budget.exceeded(full);
+    if (fullLimit == null) return new Page(full, null);
+
     int readable = (int) entries.stream().filter(entry -> entry.units() > 0).count();
+    if (readable == 0) return new Page(null, fullLimit);
+
     int low = readable - 1;
-    int high = entries.stream().mapToInt(Entry::units).sum();
-    List<Tools.ReadFileResult> best = null;
+    for (int index = 0; index < entries.size(); index++) {
+      var entry = entries.get(index);
+      // Both completing a result and resetting a resumed line's offset can shrink its envelope.
+      low = fittingBoundary(entries, budget, reason, index, entry.resumedLineEnd(), low);
+      low = fittingBoundary(entries, budget, reason, index, entry.units(), low);
+    }
+    int high = entries.stream().mapToInt(Entry::units).sum() - 1;
     while (low < high) {
       int middle = low + (high - low + 1) / 2;
-      var attempt = prefix(entries, middle);
-      if (fits(attempt, tokens, symbols)) {
-        low = middle;
-        best = attempt;
-      } else high = middle - 1;
+      if (budget.exceeded(prefix(entries, middle, reason)) == null) low = middle;
+      else high = middle - 1;
     }
-    // Completing a source can remove its nextRead, so also probe the completion boundaries.
-    for (var entry : entries) {
-      int boundary = unitsAtShare(entries, entry.units());
-      if (boundary <= low) continue;
-      var attempt = prefix(entries, boundary);
-      if (fits(attempt, tokens, symbols)) {
-        low = boundary;
-        best = attempt;
+    var blocked = budget.exceeded(prefix(entries, low + 1, reason));
+    if (low >= readable) return new Page(prefix(entries, low, reason), blocked);
+
+    // With a tight budget, finishing a short declaration can be cheaper than a symbol cursor,
+    // even when another file must stop immediately after completing a resumed line.
+    var minimal = new ArrayList<Tools.ReadFileResult>(entries.size());
+    for (var entry : entries) minimal.add(minimalPrefix(entry, budget, blocked.axis(), reason));
+    var minimalLimit = budget.exceeded(minimal);
+    return minimalLimit == null
+        ? new Page(List.copyOf(minimal), blocked)
+        : new Page(null, minimalLimit);
+  }
+
+  private int fittingBoundary(
+      List<Entry> entries, Budget budget, String reason, int index, int quota, int low)
+      throws IOException {
+    if (quota == 0) return low;
+    int boundary = unitsAtShare(entries, quota - 1);
+    // Find the first allocation that gives this entry the required quota in its round.
+    for (int earlier = 0; earlier <= index; earlier++)
+      if (entries.get(earlier).units() >= quota) boundary++;
+    if (boundary > low && budget.exceeded(prefix(entries, boundary, reason)) == null)
+      return boundary;
+    return low;
+  }
+
+  private Tools.ReadFileResult minimalPrefix(Entry entry, Budget budget, Axis axis, String reason)
+      throws IOException {
+    if (entry.units() <= 1) return entry.result();
+    var shortest = entry.at(1, reason);
+    var shortestCost = budget.cost(shortest, axis);
+    if (entry.resumedLineEnd() > 1) {
+      var completeLine = entry.at(entry.resumedLineEnd(), reason);
+      var lineCost = budget.cost(completeLine, axis);
+      if (lineCost.lessThan(shortestCost)) {
+        shortest = completeLine;
+        shortestCost = lineCost;
       }
     }
-    return best;
+    return budget.cost(entry.result(), axis).lessThan(shortestCost) ? entry.result() : shortest;
   }
 
-  private boolean fits(List<Tools.ReadFileResult> results, int tokens, boolean symbols)
-      throws IOException {
-    if (symbols
-        && results.stream().mapToInt(Tools.ReadFileResult::returnedBytes).sum()
-            > TextReadBudget.MAX_BYTES) return false;
-    String json = CONVERTER.convert(results, List.class);
-    int byteLimit = symbols ? MAX_SYMBOL_JSON_BYTES : MAX_JSON_BYTES;
-    if (json.getBytes(StandardCharsets.UTF_8).length > byteLimit
-        || symbols && CONSERVATIVE.text(json) > MAX_SYMBOL_TOKENS) return false;
-    // The legacy UTF-8 encoder can escape additional characters. Keep that guard as well.
-    if (!FileResultBudget.fits(results, byteLimit, symbols ? MAX_SYMBOL_TOKENS : Integer.MAX_VALUE))
-      return false;
-    return tokens == Integer.MAX_VALUE || estimator.text(json) <= tokens;
+  private record Budget(int tokens, boolean symbols, TokenEstimator estimator) {
+    Limit exceeded(List<Tools.ReadFileResult> results) throws IOException {
+      if (symbols) {
+        int bytes = results.stream().mapToInt(Tools.ReadFileResult::returnedBytes).sum();
+        if (bytes > TextReadBudget.MAX_BYTES)
+          return new Limit(Axis.SOURCE_BYTES, TextReadBudget.MAX_BYTES, bytes);
+      }
+      String json = CONVERTER.convert(results, List.class);
+      int byteLimit = symbols ? MAX_SYMBOL_JSON_BYTES : MAX_JSON_BYTES;
+      int bytes = json.getBytes(StandardCharsets.UTF_8).length;
+      if (bytes > byteLimit) return new Limit(Axis.JSON_BYTES, byteLimit, bytes);
+      if (symbols) {
+        int conservative = CONSERVATIVE.text(json);
+        if (conservative > MAX_SYMBOL_TOKENS)
+          return new Limit(Axis.CONSERVATIVE_TOKENS, MAX_SYMBOL_TOKENS, conservative);
+      }
+      // The legacy UTF-8 encoder can escape additional characters. Keep that guard as well.
+      var legacy =
+          FileResultBudget.exceeded(
+              results, byteLimit, symbols ? MAX_SYMBOL_TOKENS : Integer.MAX_VALUE);
+      if (legacy != null) return legacy;
+      if (tokens == Integer.MAX_VALUE) return null;
+      int estimated = estimator.text(json);
+      return estimated > tokens ? new Limit(Axis.DELIVERY_TOKENS, tokens, estimated) : null;
+    }
+
+    Cost cost(Tools.ReadFileResult result, Axis axis) throws IOException {
+      var singleton = List.of(result);
+      String json = CONVERTER.convert(singleton, List.class);
+      int wireBytes = json.getBytes(StandardCharsets.UTF_8).length;
+      int measured =
+          switch (axis) {
+            case SOURCE_BYTES -> result.returnedBytes();
+            case JSON_BYTES -> Math.max(wireBytes, FileResultBudget.encoded(singleton).length);
+            case CONSERVATIVE_TOKENS ->
+                Math.max(
+                    CONSERVATIVE.text(json),
+                    CONSERVATIVE.text(
+                        new String(FileResultBudget.encoded(singleton), StandardCharsets.UTF_8)));
+            case DELIVERY_TOKENS -> estimator.text(json);
+          };
+      return new Cost(measured, wireBytes);
+    }
   }
 
-  private List<Tools.ReadFileResult> prefix(List<Entry> entries, int units) {
+  private record Cost(int measured, int wireBytes) {
+    boolean lessThan(Cost other) {
+      // Equal per-file token estimates can round differently when the whole batch is measured.
+      return measured < other.measured || measured == other.measured && wireBytes < other.wireBytes;
+    }
+  }
+
+  private List<Tools.ReadFileResult> prefix(List<Entry> entries, int units, String reason) {
     int low = 0;
     int high = entries.stream().mapToInt(Entry::units).max().orElse(0);
     while (low < high) {
@@ -157,9 +277,29 @@ final class FileResultTokenPager {
         quota++;
         remainder--;
       }
-      output.add(entry.at(quota));
+      output.add(entry.at(quota, reason));
     }
     return List.copyOf(output);
+  }
+
+  private static Tools.ReadFileResult withReason(Tools.ReadFileResult row, String reason) {
+    if (!RESULT_TOKENS.equals(row.truncationReason()) || RESULT_TOKENS.equals(reason)) return row;
+    return new Tools.ReadFileResult(
+        row.path(),
+        row.startLine(),
+        row.endLine(),
+        row.content(),
+        row.truncated(),
+        row.error(),
+        row.version(),
+        row.nextRead(),
+        row.returnedBytes(),
+        row.symbol(),
+        row.candidates(),
+        row.ownerOverview(),
+        reason,
+        row.delivery(),
+        row.selection());
   }
 
   private static int unitsAtShare(List<Entry> entries, int share) {
@@ -170,7 +310,13 @@ final class FileResultTokenPager {
     if (result.error() != null || result.content().isEmpty()) return Entry.fixed(result);
     int units =
         result.content().stream().mapToInt(line -> line.codePointCount(0, line.length()) + 1).sum();
-    return new Entry(result, units, (original, quota) -> linePrefix(original, request, quota));
+    String first = result.content().getFirst();
+    int resumedLineEnd =
+        request.offset() != null && request.offset() > 0 && result.content().size() > 1
+            ? Math.max(1, first.codePointCount(0, first.length()))
+            : 0;
+    return new Entry(
+        result, units, (original, quota) -> linePrefix(original, request, quota), resumedLineEnd);
   }
 
   private static Tools.ReadFileResult linePrefix(
@@ -224,7 +370,7 @@ final class FileResultTokenPager {
         result.symbol(),
         result.candidates(),
         result.ownerOverview(),
-        "RESULT_TOKEN_BUDGET",
+        RESULT_TOKENS,
         result.delivery(),
         result.selection());
   }

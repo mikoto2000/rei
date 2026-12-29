@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.tooldelivery;
 
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Limit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -14,7 +15,7 @@ public final class FileReadContext implements AutoCloseable {
   public record Grant(int tokens)
       implements dev.mikoto2000.rei.tooldelivery.ToolResultMetadata.FileReadBudgetValue {}
 
-  public record Decision(String mode, int tokens) {}
+  public record Decision(String mode, int tokens, Limit constrainedBy) {}
 
   private static final ThreadLocal<FileReadContext> CURRENT = new ThreadLocal<>();
   private final FileReadContext previous;
@@ -106,7 +107,14 @@ public final class FileReadContext implements AutoCloseable {
   }
 
   public static void selected(String mode, int tokens) {
-    if (CURRENT.get() != null) CURRENT.get().decision = new Decision(mode, tokens);
+    var current = CURRENT.get();
+    if (current != null) current.decision = new Decision(mode, tokens, null);
+  }
+
+  public static void constrainedBy(Limit limit) {
+    var current = CURRENT.get();
+    if (current != null && current.decision != null && limit != null)
+      current.decision = new Decision(current.decision.mode(), current.decision.tokens(), limit);
   }
 
   public static int bulkBudget(

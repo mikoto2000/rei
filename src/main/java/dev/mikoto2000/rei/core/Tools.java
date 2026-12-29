@@ -2960,7 +2960,8 @@ public class Tools {
           A batch shares source byte/line and result token budgets fairly across files. A truncated result is a
           contiguous prefix, never head/tail excerpts. Empty content with truncated=true and nextRead is a budget
           continuation, not an empty file or a read failure; pass each returned nextRead unchanged in the next batch.
-          truncationReason identifies SOURCE_BYTE_BUDGET, SOURCE_LINE_BUDGET, or RESULT_TOKEN_BUDGET.
+          truncationReason identifies SOURCE_BYTE_BUDGET, SOURCE_LINE_BUDGET, RESULT_BYTE_BUDGET,
+          or RESULT_TOKEN_BUDGET.
           Use this when target paths are already known. If relevant files must first be located, prefer searchAndRead.
           @param files 読み込むファイルのリスト。各要素は path と任意の startLine / endLine を持つ。
           @return ファイルごとの読み込み結果。path で識別できる。
@@ -3201,8 +3202,7 @@ public class Tools {
             entries.add(
                 selection == null
                     ? FileResultTokenPager.lines(result, request)
-                    : new FileResultTokenPager.Entry(
-                        result, selection.units(), selection.prefix()));
+                    : selection.withResult(result));
           } catch (IllegalArgumentException | IOException e) {
             String error =
                 e instanceof FileSnapshots.ExcludedInventoryPathException

@@ -10,8 +10,37 @@ public final class FileResultBudgetExceededException extends IOException {
   public static final String MESSAGE =
       "検索・読み取り結果が出力上限を超えました。baseDir・includeGlob・検索語で対象を絞り、maxFiles・contextLinesを減らして再試行してください。";
 
+  public enum Axis {
+    SOURCE_BYTES,
+    JSON_BYTES,
+    CONSERVATIVE_TOKENS,
+    DELIVERY_TOKENS
+  }
+
+  /** The first failed limit for a measured candidate page. Contains no source text. */
+  public record Limit(Axis axis, int limit, int measured) implements java.io.Serializable {}
+
+  private final Limit exceeded;
+
   public FileResultBudgetExceededException() {
+    this(null);
+  }
+
+  public FileResultBudgetExceededException(Limit exceeded) {
     super(
-        "File result metadata exceeds byte/token budget; narrow the request or increase its budget");
+        exceeded == null
+            ? "File result metadata exceeds byte/token budget; narrow the request or increase its budget"
+            : "File result exceeds "
+                + exceeded.axis()
+                + " limit "
+                + exceeded.limit()
+                + " (measured "
+                + exceeded.measured()
+                + ")");
+    this.exceeded = exceeded;
+  }
+
+  public Limit exceeded() {
+    return exceeded;
   }
 }

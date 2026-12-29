@@ -12,11 +12,14 @@ import dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration;
 import dev.mikoto2000.rei.core.contextbudget.TokenEstimator;
 import dev.mikoto2000.rei.core.contextbudget.ToolResultDeliveryProperties;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Axis;
 import dev.mikoto2000.rei.tooldelivery.FileReadContext;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +34,7 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.openai.OpenAiChatOptions;
+import org.springframework.ai.tool.execution.DefaultToolCallResultConverter;
 
 class FileReadResultBudgetIntegrationTest {
   private static final String LINE =
@@ -213,26 +217,84 @@ class FileReadResultBudgetIntegrationTest {
     assertThat(invalid.path("error").asText()).contains("cannot be mixed");
     assertThat(invalid.path("problem").isObject()).isTrue();
 
-    String missing = ("長い階層/".repeat(90)) + "Missing.java";
-    var requests =
-        IntStream.range(0, 30)
-            .mapToObj(i ->
-                new Tools.ReadFileRequest(
-                    missing,
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    "C#work()",
-                    null,
-                    null,
-                    null,
-                    null,
-                    null))
-            .toList();
-    assertThatThrownBy(() -> new Tools().readMultiFile(requests, root))
-        .isInstanceOf(FileResultBudgetExceededException.class);
+    for (var axis : List.of(Axis.CONSERVATIVE_TOKENS, Axis.JSON_BYTES)) {
+      // A fixed validation error leaves only the requested path as variable metadata.
+      boolean byteLimit = axis == Axis.JSON_BYTES;
+      String path = "長".repeat(byteLimit ? 950 : 190) + ".java";
+      int limit = byteLimit ? 65536 : 8000;
+      var invalidSelector =
+          new Tools.ReadFileRequest(
+              path, 1, null, null, null, null, "C#work()", null, null, null, null, null);
+      var requests = Collections.nCopies(30, invalidSelector);
+      assertThatThrownBy(() -> new Tools().readMultiFile(requests, root))
+          .isInstanceOfSatisfying(
+              FileResultBudgetExceededException.class,
+              failure -> {
+                assertThat(failure.exceeded().axis()).isEqualTo(axis);
+                assertThat(failure.exceeded().limit()).isEqualTo(limit);
+                assertThat(failure.exceeded().measured()).isGreaterThan(limit);
+              });
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {2, 5, 10, 29, 30})
+  void resumedLineCanFinishAtItsExactBudgetWithOrWithoutAShortSymbol(int copies) throws Exception {
+    int offset = 999998;
+    Files.writeString(root.resolve("a.txt"), "x".repeat(offset) + "abcd\n" + "x".repeat(2200));
+    Files.writeString(root.resolve("C.java"), "class C { void work() {} }");
+    String version =
+        json.readTree(wire(read(conservative, 16000, LINE), 0)).get(0).path("version").asText();
+    var request =
+        new Tools.ReadFileRequest("a.txt", 1, 2, version, offset, "UTF-8")
+            .withPurpose(Tools.ReadPurpose.TARGETED);
+    var cursor =
+        new Tools.ReadFileRequest("a.txt", 2, 2, version, 0, "UTF-8")
+            .withPurpose(Tools.ReadPurpose.TARGETED);
+    var row =
+        new Tools.ReadFileResult(
+            "a.txt",
+            1,
+            1,
+            List.of("abcd"),
+            true,
+            null,
+            version,
+            cursor,
+            5,
+            null,
+            List.of(),
+            List.of(),
+            "RESULT_TOKEN_BUDGET");
+    var symbol =
+        json.treeToValue(
+            json.readTree(wire(read(conservative, 16000, METHOD), 0)).get(0),
+            Tools.ReadFileResult.class);
+    for (boolean mixed : copies == 30 ? List.of(false) : List.of(false, true)) {
+      var expected = new ArrayList<>(Collections.nCopies(copies, row));
+      var requests = new ArrayList<>(Collections.nCopies(copies, json.writeValueAsString(request)));
+      if (mixed) {
+        expected.add(symbol);
+        requests.add(METHOD);
+      }
+      String exact = new DefaultToolCallResultConverter().convert(expected, List.class);
+      int limit = conservative.text(exact);
+      String response = wire(read(conservative, limit, String.join(",", requests)), 0);
+      assertThat(conservative.text(response)).isLessThanOrEqualTo(limit);
+      var pages = json.readTree(response);
+      assertThat(pages.isArray()).as("mixed=%s copies=%s limit=%s", mixed, copies, limit).isTrue();
+      for (int index = 0; index < copies; index++) {
+        assertThat(pages.get(index).path("content").get(0).asText()).isEqualTo("abcd");
+        assertThat(pages.get(index).path("nextRead")).isEqualTo(json.valueToTree(cursor));
+      }
+      if (mixed)
+        assertThat(pages.get(copies).path("symbol").path("symbolId").asText())
+            .isEqualTo("C#work()");
+    }
+    var resumed =
+        json.readTree(wire(read(conservative, 16000, json.writeValueAsString(cursor)), 0)).get(0);
+    assertThat(resumed.path("content").get(0).asText()).isEqualTo("x".repeat(2200));
+    assertThat(resumed.path("version").asText()).isEqualTo(version);
   }
 
   @Test
@@ -259,6 +321,7 @@ class FileReadResultBudgetIntegrationTest {
     assertThat(wire.getBytes(StandardCharsets.UTF_8).length).isBetween(1_048_560, 1_048_576);
     assertThat(conservative.text(wire)).isLessThan(400_000);
     var first = json.readTree(wire).get(0);
+    assertThat(first.path("truncationReason").asText()).isEqualTo("RESULT_BYTE_BUDGET");
     var next = first.path("nextRead");
     assertThat(next.path("expectedVersion").asText()).hasSize(64);
     int offset = next.path("offset").asInt();
