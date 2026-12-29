@@ -94,7 +94,7 @@ final class FileResultTokenPager {
 
   List<Tools.ReadFileResult> page(List<Entry> entries, int tokens, boolean symbols)
       throws IOException {
-    var budget = new Budget(tokens, symbols, estimator);
+    var budget = new Budget(tokens, symbols);
     var page = find(entries, budget);
     if (page.rows() != null) return selected(page);
 
@@ -108,7 +108,7 @@ final class FileResultTokenPager {
       page = find(required, budget);
       if (page.rows() != null) return selected(page);
     }
-    var hard = find(required, new Budget(Integer.MAX_VALUE, symbols, estimator));
+    var hard = find(required, new Budget(Integer.MAX_VALUE, symbols));
     if (hard.rows() == null) {
       FileReadContext.constrainedBy(hard.limit());
       throw new FileResultBudgetExceededException(hard.limit());
@@ -139,7 +139,7 @@ final class FileResultTokenPager {
     if (reason.equals(RESULT_TOKENS)) return page;
     if (page.rows() != null) {
       var labeled = page.rows().stream().map(row -> withReason(row, reason)).toList();
-      if (budget.exceeded(labeled) == null) return new Page(labeled, page.limit());
+      if (exceeded(budget, labeled) == null) return new Page(labeled, page.limit());
     }
     // The diagnostic label is part of the JSON and must fit the same limits as the source.
     var labeled = find(entries, budget, reason);
@@ -148,7 +148,7 @@ final class FileResultTokenPager {
 
   private Page find(List<Entry> entries, Budget budget, String reason) throws IOException {
     var full = entries.stream().map(Entry::result).toList();
-    var fullLimit = budget.exceeded(full);
+    var fullLimit = exceeded(budget, full);
     if (fullLimit == null) return new Page(full, null);
 
     int readable = (int) entries.stream().filter(entry -> entry.units() > 0).count();
@@ -164,17 +164,17 @@ final class FileResultTokenPager {
     int high = entries.stream().mapToInt(Entry::units).sum() - 1;
     while (low < high) {
       int middle = low + (high - low + 1) / 2;
-      if (budget.exceeded(prefix(entries, middle, reason)) == null) low = middle;
+      if (exceeded(budget, prefix(entries, middle, reason)) == null) low = middle;
       else high = middle - 1;
     }
-    var blocked = budget.exceeded(prefix(entries, low + 1, reason));
+    var blocked = exceeded(budget, prefix(entries, low + 1, reason));
     if (low >= readable) return new Page(prefix(entries, low, reason), blocked);
 
     // With a tight budget, finishing a short declaration can be cheaper than a symbol cursor,
     // even when another file must stop immediately after completing a resumed line.
     var minimal = new ArrayList<Tools.ReadFileResult>(entries.size());
-    for (var entry : entries) minimal.add(minimalPrefix(entry, budget, blocked.axis(), reason));
-    var minimalLimit = budget.exceeded(minimal);
+    for (var entry : entries) minimal.add(minimalPrefix(entry, blocked.axis(), reason));
+    var minimalLimit = exceeded(budget, minimal);
     return minimalLimit == null
         ? new Page(List.copyOf(minimal), blocked)
         : new Page(null, minimalLimit);
@@ -188,73 +188,75 @@ final class FileResultTokenPager {
     // Find the first allocation that gives this entry the required quota in its round.
     for (int earlier = 0; earlier <= index; earlier++)
       if (entries.get(earlier).units() >= quota) boundary++;
-    if (boundary > low && budget.exceeded(prefix(entries, boundary, reason)) == null)
+    if (boundary > low && exceeded(budget, prefix(entries, boundary, reason)) == null)
       return boundary;
     return low;
   }
 
-  private Tools.ReadFileResult minimalPrefix(Entry entry, Budget budget, Axis axis, String reason)
+  private Tools.ReadFileResult minimalPrefix(Entry entry, Axis axis, String reason)
       throws IOException {
     if (entry.units() <= 1) return entry.result();
     var shortest = entry.at(1, reason);
-    var shortestCost = budget.cost(shortest, axis);
+    var shortestCost = cost(shortest, axis);
     if (entry.resumedLineEnd() > 1) {
       var completeLine = entry.at(entry.resumedLineEnd(), reason);
-      var lineCost = budget.cost(completeLine, axis);
+      var lineCost = cost(completeLine, axis);
       if (lineCost.lessThan(shortestCost)) {
         shortest = completeLine;
         shortestCost = lineCost;
       }
     }
-    return budget.cost(entry.result(), axis).lessThan(shortestCost) ? entry.result() : shortest;
+    return cost(entry.result(), axis).lessThan(shortestCost) ? entry.result() : shortest;
   }
 
-  private record Budget(int tokens, boolean symbols, TokenEstimator estimator) {
-    Limit exceeded(List<Tools.ReadFileResult> results) throws IOException {
-      if (symbols) {
-        int bytes = results.stream().mapToInt(Tools.ReadFileResult::returnedBytes).sum();
-        if (bytes > TextReadBudget.MAX_BYTES)
-          return new Limit(Axis.SOURCE_BYTES, TextReadBudget.MAX_BYTES, bytes);
-      }
-      String json = CONVERTER.convert(results, List.class);
-      int byteLimit = symbols ? MAX_SYMBOL_JSON_BYTES : MAX_JSON_BYTES;
-      int bytes = json.getBytes(StandardCharsets.UTF_8).length;
-      if (bytes > byteLimit) return new Limit(Axis.JSON_BYTES, byteLimit, bytes);
-      if (symbols) {
-        int conservative = CONSERVATIVE.text(json);
-        if (conservative > MAX_SYMBOL_TOKENS)
-          return new Limit(Axis.CONSERVATIVE_TOKENS, MAX_SYMBOL_TOKENS, conservative);
-      }
-      // The legacy UTF-8 encoder can escape additional characters. Keep that guard as well.
-      var legacy =
-          FileResultBudget.exceeded(
-              results, byteLimit, symbols ? MAX_SYMBOL_TOKENS : Integer.MAX_VALUE);
-      if (legacy != null) return legacy;
-      if (tokens == Integer.MAX_VALUE) return null;
-      int estimated = estimator.text(json);
-      return estimated > tokens ? new Limit(Axis.DELIVERY_TOKENS, tokens, estimated) : null;
-    }
+  private record Budget(int tokens, boolean symbols) {}
 
-    Cost cost(Tools.ReadFileResult result, Axis axis) throws IOException {
-      var singleton = List.of(result);
-      String json = CONVERTER.convert(singleton, List.class);
-      int wireBytes = json.getBytes(StandardCharsets.UTF_8).length;
-      return switch (axis) {
-        case SOURCE_BYTES -> new Cost(result.returnedBytes(), 0, wireBytes);
-        case JSON_BYTES ->
-            new Cost(Math.max(wireBytes, FileResultBudget.encoded(singleton).length), 0, wireBytes);
-        case CONSERVATIVE_TOKENS ->
-            new Cost(
-                Math.max(
-                    TokenEstimator.conservativeUnits(json),
-                    TokenEstimator.conservativeUnits(
-                        new String(FileResultBudget.encoded(singleton), StandardCharsets.UTF_8))),
-                0,
-                wireBytes);
-        case DELIVERY_TOKENS ->
-            new Cost(estimator.text(json), TokenEstimator.conservativeUnits(json), wireBytes);
-      };
+  private Limit exceeded(Budget budget, List<Tools.ReadFileResult> results) throws IOException {
+    if (budget.symbols()) {
+      int bytes = results.stream().mapToInt(Tools.ReadFileResult::returnedBytes).sum();
+      if (bytes > TextReadBudget.MAX_BYTES)
+        return new Limit(Axis.SOURCE_BYTES, TextReadBudget.MAX_BYTES, bytes);
     }
+    String json = CONVERTER.convert(results, List.class);
+    int byteLimit = budget.symbols() ? MAX_SYMBOL_JSON_BYTES : MAX_JSON_BYTES;
+    int bytes = json.getBytes(StandardCharsets.UTF_8).length;
+    if (bytes > byteLimit) return new Limit(Axis.JSON_BYTES, byteLimit, bytes);
+    if (budget.symbols()) {
+      int conservative = CONSERVATIVE.text(json);
+      if (conservative > MAX_SYMBOL_TOKENS)
+        return new Limit(Axis.CONSERVATIVE_TOKENS, MAX_SYMBOL_TOKENS, conservative);
+    }
+    // The legacy UTF-8 encoder can escape additional characters. Keep that guard as well.
+    var legacy =
+        FileResultBudget.exceeded(
+            results, byteLimit, budget.symbols() ? MAX_SYMBOL_TOKENS : Integer.MAX_VALUE);
+    if (legacy != null) return legacy;
+    if (budget.tokens() == Integer.MAX_VALUE) return null;
+    int estimated = estimator.text(json);
+    return estimated > budget.tokens()
+        ? new Limit(Axis.DELIVERY_TOKENS, budget.tokens(), estimated)
+        : null;
+  }
+
+  private Cost cost(Tools.ReadFileResult result, Axis axis) throws IOException {
+    var singleton = List.of(result);
+    String json = CONVERTER.convert(singleton, List.class);
+    int wireBytes = json.getBytes(StandardCharsets.UTF_8).length;
+    return switch (axis) {
+      case SOURCE_BYTES -> new Cost(result.returnedBytes(), 0, wireBytes);
+      case JSON_BYTES ->
+          new Cost(Math.max(wireBytes, FileResultBudget.encoded(singleton).length), 0, wireBytes);
+      case CONSERVATIVE_TOKENS ->
+          new Cost(
+              Math.max(
+                  TokenEstimator.conservativeUnits(json),
+                  TokenEstimator.conservativeUnits(
+                      new String(FileResultBudget.encoded(singleton), StandardCharsets.UTF_8))),
+              0,
+              wireBytes);
+      case DELIVERY_TOKENS ->
+          new Cost(estimator.text(json), TokenEstimator.conservativeUnits(json), wireBytes);
+    };
   }
 
   private record Cost(long measured, long conservativeUnits, int wireBytes) {

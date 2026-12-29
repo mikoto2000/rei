@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.toolcontract;
 
+import dev.mikoto2000.rei.tooldelivery.FileReadContext.BudgetLimit;
 import java.io.IOException;
 
 /** A bounded file result cannot retain its required metadata; the caller may narrow the request. */
@@ -18,7 +19,8 @@ public final class FileResultBudgetExceededException extends IOException {
   }
 
   /** The first failed limit for a measured candidate page. Contains no source text. */
-  public record Limit(Axis axis, int limit, int measured) implements java.io.Serializable {}
+  public record Limit(Axis axis, int limit, int measured)
+      implements BudgetLimit, java.io.Serializable {}
 
   private final Limit exceeded;
 
