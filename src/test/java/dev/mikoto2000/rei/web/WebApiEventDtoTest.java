@@ -121,6 +121,12 @@ class WebApiEventDtoTest {
     assertThat(oldRun.payload().toString())
         .contains("file_result_budget_exceeded", "出力上限", "baseDir", "再試行")
         .doesNotContain("PRIVATE", "secret", "limit=");
+    for (String toolName : java.util.Arrays.asList("unlisted-tool", null)) {
+      var fallback =
+          WebApiEventDto.from(
+              factory.toolFailed("call", toolName, error, diagnostic), false, "secret");
+      assertThat(fallback.payload().get("error")).isEqualTo(oldRun.payload().get("error"));
+    }
   }
 
   /** 既知の実行停止理由だけを固定メッセージに変換し、内部の詳細を公開しない。 */

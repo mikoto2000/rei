@@ -137,14 +137,14 @@ public final class WebApiEventMapper {
             && FileResultBudgetExceededException.CODE.equals(error.get("code"))) {
           var publicError = new LinkedHashMap<String, String>();
           publicError.put("type", FileResultBudgetExceededException.CODE);
-          if (event.payload() instanceof ToolFailedPayload failed
-              && FileResultFailure.forTool(failed.toolName())
-                  instanceof FileResultFailure failure) {
-            var diagnostic = failed.fileResultBudget();
-            publicError.put("message", failure.display(diagnostic));
-            if (diagnostic != null) publicError.put("limit", diagnostic.limit());
-          } else {
-            publicError.put("message", FileResultBudgetExceededException.LEGACY_RUN_MESSAGE);
+          publicError.put("message", FileResultBudgetExceededException.LEGACY_RUN_MESSAGE);
+          if (event.payload() instanceof ToolFailedPayload failed) {
+            var failure = FileResultFailure.forTool(failed.toolName());
+            if (failure != null) {
+              var diagnostic = failed.fileResultBudget();
+              publicError.put("message", failure.display(diagnostic));
+              if (diagnostic != null) publicError.put("limit", diagnostic.limit());
+            }
           }
           payload.put(name, publicError);
         } else if (value instanceof Map<?, ?> error
