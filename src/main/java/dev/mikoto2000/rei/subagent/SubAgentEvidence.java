@@ -53,8 +53,7 @@ final class SubAgentEvidence {
   /**
    * 後から状況を確認できるよう、補助エージェント根拠を記録する。
    *
-   * <p>観測内容の上限は64件のまま維持する。上限に達している場合でも、結果上限の固定案内を停止判定へ届けるため、
-   * 上限超過の固定結果だけは証跡へ数えず、そのまま呼び出し元へ返す。
+   * <p>観測内容の上限は64件のまま維持する。上限に達している場合でも、結果上限の固定案内を停止判定へ届けるため、上限超過の固定結果だけは証跡へ数えず、そのまま呼び出し元へ返す。
    */
   synchronized String capture(String tool, String input, String output) {
     if (input == null) throw new IllegalArgumentException("Evidence capture requires tool input");

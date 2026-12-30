@@ -22,6 +22,31 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 /** イベント配信受付窓口の結果と状態の契約を検証するテスト。 */
 class SseControllerTest {
+  @Test
+  void streamsFileOutputBudgetGuidanceForANewUserRequest() throws Exception {
+    var registry = new RunRegistry(Clock.systemUTC());
+    var run = RunRegistryTest.context("run");
+    registry.register(run);
+    var bus = new InMemoryAgentEventBus();
+    var events = new AgentEventFactory(Clock.systemUTC());
+    try (var bridge = new SseBridge(bus, new RunService(registry), "")) {
+      var mvc = MockMvcBuilders.standaloneSetup(new SseController(bridge)).build();
+      var result =
+          mvc.perform(get("/api/v1/runs/run/events"))
+              .andExpect(request().asyncStarted())
+              .andReturn();
+      var error =
+          new ErrorInformation("PRIVATE_CLASS", "PRIVATE_BODY", "file_result_budget_exceeded");
+      bus.publish(events.toolFailed("call", "grepMultiQuery", error).withOwnership(run));
+      bus.publish(events.runCompleted("run", 1));
+      result.getAsyncResult(5000);
+      mvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+      assertThat(result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8))
+          .contains("event:tool.failed", "file_result_budget_exceeded", "maxMatches", "新しいメッセージ")
+          .doesNotContain("PRIVATE");
+    }
+  }
+
   /** Web APIによる操作で、再送や重複を、受付と実行の規則に従って扱うことを確認する。 */
   @Test
   void lastEventIdResumesAndReplayGapIsRejectedBeforeStreaming() throws Exception {

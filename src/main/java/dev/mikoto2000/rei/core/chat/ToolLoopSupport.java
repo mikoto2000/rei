@@ -163,15 +163,15 @@ public final class ToolLoopSupport {
     var gated =
         callbacks.stream()
             .map(callback ->
-                (org.springframework.ai.tool.ToolCallback)
-                    new BudgetClosedCallback(callback, closed))
+                dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.preservePolicy(
+                    callback, new BudgetClosedCallback(callback, closed)))
             .toList();
     return new Prompt(prompt.getInstructions(), options.mutate().toolCallbacks(gated).build());
   }
 
   /** 上限超過が起きた後は、同じ応答の残りの呼び出しを実行せず未実行の結果だけを返す境界。 */
   private static final class BudgetClosedCallback
-      implements dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.Registered {
+      implements org.springframework.ai.tool.ToolCallback {
     /** 元の呼び出し先。 */
     private final org.springframework.ai.tool.ToolCallback delegate;
 
@@ -184,19 +184,6 @@ public final class ToolLoopSupport {
         java.util.concurrent.atomic.AtomicBoolean closed) {
       this.delegate = delegate;
       this.closed = closed;
-    }
-
-    /** 元の登録と同じ配信の種類を返す。 */
-    public dev.mikoto2000.rei.core.contextbudget.ResultDelivery.Kind deliveryKind() {
-      return dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.kind(delegate);
-    }
-
-    /** 元の登録と同じレビューページの扱いを返す。 */
-    public boolean reviewPage() {
-      return delegate
-              instanceof
-              dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.Registered registered
-          && registered.reviewPage();
     }
 
     /** 元の登録と同じツール定義を返す。 */

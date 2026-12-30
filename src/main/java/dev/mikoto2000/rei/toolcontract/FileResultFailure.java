@@ -15,6 +15,14 @@ public enum FileResultFailure {
   private final String tool;
   private final String guidance;
 
+  private static final String LEGACY_LIMIT = "unknown";
+  private static final String LEGACY_SEARCH_RESULT =
+      """
+      {"success":false,"error":"file_result_budget_exceeded","message":"%s","guidance":"検索結果は取得できていません。同じ条件を繰り返さず、baseDir・includeGlob・検索語を絞り、maxFiles・contextLinesを減らして再試行してください。既知のパスはreadMultiFileで確認できます。"}
+      """
+          .stripTrailing()
+          .formatted(FileResultBudgetExceededException.LEGACY_RUN_MESSAGE);
+
   FileResultFailure(String tool, String guidance) {
     this.tool = tool;
     this.guidance = guidance;
@@ -32,7 +40,15 @@ public enum FileResultFailure {
   }
 
   public String result(Diagnostic diagnostic) {
-    return result(diagnostic.limit());
+    return diagnostic == null ? legacySearchResult() : result(diagnostic.limit());
+  }
+
+  /** 旧検索の詳細計測がない上限エラーには、既存の失敗結果を使う。 */
+  private String legacySearchResult() {
+    return switch (this) {
+      case SEARCH, GREP, PAGE -> LEGACY_SEARCH_RESULT;
+      case READ, SKILL -> null;
+    };
   }
 
   private String result(String limit) {
@@ -82,6 +98,7 @@ public enum FileResultFailure {
   /** 応答が固定形式の上限超過の失敗結果と完全一致する場合だけ、その制限軸を返す。 */
   private String fixedLimit(String response) {
     if (response == null || !response.startsWith("{")) return null;
+    if (response.equals(legacySearchResult())) return LEGACY_LIMIT;
     for (String limit : LIMITS) {
       if (result(limit).equals(response)) return limit;
     }

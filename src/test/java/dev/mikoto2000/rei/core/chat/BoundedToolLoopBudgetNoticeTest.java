@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetNotice;
 import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import java.nio.file.Path;
 import java.util.List;
@@ -93,7 +94,7 @@ class BoundedToolLoopBudgetNoticeTest {
                     () -> {})
                 .block());
     var notice = reactor.core.Exceptions.unwrap(thrown);
-    assertThat(notice).isInstanceOf(BoundedToolLoop.ResultBudgetNotice.class);
+    assertThat(notice).isInstanceOf(FileResultBudgetNotice.class);
     assertThat(notice.getMessage()).contains("maxMatches", "新しいメッセージ");
     assertThat(modelCalls).hasValue(1);
     assertThat(grepCalls).hasValue(1);

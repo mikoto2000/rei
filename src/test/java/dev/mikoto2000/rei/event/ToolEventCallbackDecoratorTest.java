@@ -153,6 +153,36 @@ class ToolEventCallbackDecoratorTest {
     assertTrue(!summary.contains("PRIVATE ERROR"));
   }
 
+  @Test
+  void fileSearchBudgetFailureAllowsNarrowerSearchAndPublishesSafeDiagnostic() {
+    bus.subscribe(received::add);
+    var callback = delegate("searchAndRead", "unused");
+    when(callback.call("broad"))
+        .thenThrow(
+            new IllegalStateException(
+                "PRIVATE_WRAPPER",
+                new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException()));
+    when(callback.call("narrow")).thenReturn("[{\"path\":\"Target.java\"}]");
+    var decorated = new ToolEventCallbackDecorator(callback, factory, bus);
+    String result = decorated.call("broad");
+    var json = new tools.jackson.databind.json.JsonMapper().readTree(result);
+    assertEquals("file_result_budget_exceeded", json.path("error").asString());
+    assertTrue(json.path("guidance").asString().contains("baseDir"));
+    assertTrue(dev.mikoto2000.rei.core.stagnation.ProgressEvaluator.failedResult(result));
+    assertTrue(!result.contains("PRIVATE"));
+    assertTrue(decorated.call("narrow").contains("Target.java"));
+    var failed = (ToolFailedPayload) received.get(1).payload();
+    assertEquals("file_result_budget_exceeded", failed.error().code());
+    assertTrue(failed.error().message().contains("出力上限"));
+    assertEquals(
+        List.of(
+            AgentEventType.TOOL_STARTED,
+            AgentEventType.TOOL_FAILED,
+            AgentEventType.TOOL_STARTED,
+            AgentEventType.TOOL_COMPLETED),
+        received.stream().map(AgentEvent::type).toList());
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
     "readMultiFile,シンボル",

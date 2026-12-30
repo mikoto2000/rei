@@ -4,6 +4,7 @@ import com.openai.errors.OpenAIIoException;
 import com.openai.errors.OpenAIRetryableException;
 import com.openai.errors.OpenAIServiceException;
 import dev.mikoto2000.rei.llm.OutputLimitDetector;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetNotice;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -64,20 +65,6 @@ public final class BoundedToolLoop {
   /** 会話の実行に必要な最大手順一覧上限超過を扱う。 */
   public static final class MaxStepsExceeded extends RuntimeException {
     @java.io.Serial private static final long serialVersionUID = 983093870818370120L;
-  }
-
-  /**
-   * 結果上限の案内でターンを終えたことを表す。
-   *
-   * <p>上限超過の後は、利用者が条件を絞った新しいメッセージを送るまで同じ Run を続けない。固定の案内文だけを保持し、ファイル本文や内部例外を含めない。
-   */
-  public static final class ResultBudgetNotice extends RuntimeException {
-    @java.io.Serial private static final long serialVersionUID = 4471993267354323346L;
-
-    /** 固定の利用者向け案内だけを保持する。 */
-    public ResultBudgetNotice(String notice) {
-      super(notice);
-    }
   }
 
   /** 会話の実行において、一時的なモデル失敗情報かどうかを判定する。 */
@@ -452,7 +439,7 @@ public final class BoundedToolLoop {
                         checkActive.run();
                         // 上限超過の案内が出たら、同じ Run でモデルを呼び直さずターンを終える。
                         var notice = ToolLoopSupport.manualReadNotice(result);
-                        if (notice != null) return Mono.error(new ResultBudgetNotice(notice));
+                        if (notice != null) return Mono.error(new FileResultBudgetNotice(notice));
                         if (result.returnDirect()) {
                           var output =
                               ToolExecutionResult.buildGenerations(result).getFirst().getOutput();

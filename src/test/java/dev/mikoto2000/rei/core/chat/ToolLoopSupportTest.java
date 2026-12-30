@@ -12,10 +12,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
+import dev.mikoto2000.rei.event.AgentEventFactory;
+import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
+import dev.mikoto2000.rei.event.ToolEventCallbackDecorator;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
 import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import dev.mikoto2000.rei.toolcontract.ToolResponseStatus;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -166,6 +171,45 @@ class ToolLoopSupportTest {
     assertThat(ToolLoopSupport.manualReadNotice(result)).contains("maxMatches", "新しいメッセージ");
     verify(grep, times(1)).call(anyString(), any(ToolContext.class));
     verify(other, never()).call(anyString(), any(ToolContext.class));
+  }
+
+  @Test
+  void legacySearchBudgetFailureStopsTheBatchWithManualGuidance() {
+    var search = fixtureCallback("searchAndRead");
+    var sibling = fixtureCallback("countFileLines");
+    when(search.call(anyString(), any(ToolContext.class)))
+        .thenThrow(
+            new IllegalStateException("PRIVATE_WRAPPER", new FileResultBudgetExceededException()));
+    var decorated =
+        new ToolEventCallbackDecorator(
+            search, new AgentEventFactory(Clock.systemUTC()), new InMemoryAgentEventBus());
+    var calls =
+        List.of(
+            new AssistantMessage.ToolCall("search", "function", "searchAndRead", "{}"),
+            new AssistantMessage.ToolCall("sibling", "function", "countFileLines", "{}"));
+    var prompt =
+        new Prompt(
+            "Search the files",
+            OpenAiChatOptions.builder().toolCallbacks(List.of(decorated, sibling)).build());
+    var result =
+        new ToolLoopSupport()
+            .executeResumable(
+                prompt,
+                new ChatResponse(
+                    List.of(new Generation(AssistantMessage.builder().toolCalls(calls).build()))),
+                mock(RunExecutionContext.class));
+
+    var message = (ToolResponseMessage) result.conversationHistory().getLast();
+    assertThat(message.getResponses().getFirst().responseData())
+        .contains("file_result_budget_exceeded", "baseDir")
+        .doesNotContain("PRIVATE_WRAPPER", "\"limit\"");
+    assertThat(message.getResponses().getLast().responseData())
+        .contains("\"executed\":false", "tool_skipped_after_file_budget_failure");
+    assertThat(ToolLoopSupport.manualReadNotice(result))
+        .contains("出力上限", "baseDir", "新しいメッセージ")
+        .doesNotContain("（バイト）", "（推定トークン）", "PRIVATE_WRAPPER");
+    verify(search, times(1)).call(anyString(), any(ToolContext.class));
+    verify(sibling, never()).call(anyString(), any(ToolContext.class));
   }
 
   @Test

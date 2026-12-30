@@ -135,8 +135,15 @@ public class ToolEventCallbackDecorator
           result = caller.get();
         } catch (RuntimeException | Error e) {
           var fileFailure = FileResultFailure.forTool(toolName);
-          Diagnostic fileBudget =
-              fileFailure != null && e instanceof RuntimeException ? fileResultBudget(e) : null;
+          Diagnostic fileBudget = null;
+          String fileBudgetResult = null;
+          if (fileFailure != null && e instanceof RuntimeException) {
+            var exceeded = fileResultBudget(e);
+            if (exceeded != null) {
+              fileBudget = exceeded.diagnostic();
+              fileBudgetResult = fileFailure.result(fileBudget);
+            }
+          }
           String searchFailure =
               e instanceof RuntimeException runtime ? searchFailureResult(toolName, runtime) : null;
           String structuredFailure =
@@ -147,7 +154,7 @@ public class ToolEventCallbackDecorator
                   : null;
           var diagnostic = FailureDiagnostics.safeError(e);
           ErrorInformation reported = diagnostic;
-          if (fileBudget != null) {
+          if (fileBudgetResult != null) {
             reported =
                 new ErrorInformation(
                     FileResultBudgetExceededException.class.getSimpleName(),
@@ -169,11 +176,11 @@ public class ToolEventCallbackDecorator
             }
             throw recording;
           }
-          if (fileBudget != null) {
+          if (fileBudgetResult != null) {
             if (Thread.currentThread().isInterrupted())
               throw new java.util.concurrent.CancellationException();
             if (execution != null) execution.checkActive();
-            return fileFailure.result(fileBudget);
+            return fileBudgetResult;
           }
           if (searchFailure != null) return searchFailure;
           if (structuredFailure != null) return structuredFailure;
@@ -208,10 +215,10 @@ public class ToolEventCallbackDecorator
     }
   }
 
-  private static Diagnostic fileResultBudget(Throwable error) {
+  private static FileResultBudgetExceededException fileResultBudget(Throwable error) {
     if (Thread.currentThread().isInterrupted() || RunExecutionContext.isControlFailure(error))
       return null;
-    Diagnostic diagnostic = null;
+    FileResultBudgetExceededException budgetFailure = null;
     for (int depth = 0; error != null && depth < 16; depth++, error = error.getCause()) {
       if (error instanceof java.util.concurrent.TimeoutException
           || error instanceof java.io.InterruptedIOException
@@ -220,10 +227,9 @@ public class ToolEventCallbackDecorator
           || error instanceof dev.mikoto2000.rei.toolcontract.ToolReadRejectedException
           || error instanceof dev.mikoto2000.rei.toolcontract.ToolAccessDeniedException)
         return null;
-      if (error instanceof FileResultBudgetExceededException exceeded)
-        diagnostic = exceeded.diagnostic();
+      if (error instanceof FileResultBudgetExceededException exceeded) budgetFailure = exceeded;
     }
-    return diagnostic;
+    return budgetFailure;
   }
 
   /** 検索先の障害は失敗結果として返し、独立したローカル作業を続行できるようにする。 */
