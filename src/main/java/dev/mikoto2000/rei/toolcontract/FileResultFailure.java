@@ -70,6 +70,15 @@ public enum FileResultFailure {
     return limit == null ? null : tool + ": " + FileResultBudgetMessage.display(tool, limit);
   }
 
+  /**
+   * 固定形式の上限超過の失敗結果と完全一致する場合だけ true を返す。証跡の包みは調べない。
+   *
+   * <p>証跡収集の上限に達して記録できないときも、停止判定へそのまま届けられるかを判断するために使う。
+   */
+  public boolean isFixedBudgetFailure(String response) {
+    return fixedLimit(response) != null;
+  }
+
   /** 応答が固定形式の上限超過の失敗結果と完全一致する場合だけ、その制限軸を返す。 */
   private String fixedLimit(String response) {
     if (response == null || !response.startsWith("{")) return null;

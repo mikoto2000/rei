@@ -60,6 +60,18 @@
 
 - `SubAgentRunnerTest.evidenceCollectionStillEndsTheChildTurnOnAResultBudgetFailure`（`evidenceTools: [readMultiFile]` の定義で上限超過を返し、後続ツールの実行0件・モデル呼び出し1回・修復0回・固定案内で FAILED 終了になること）
 
+### 再々々レビュー指摘への対応（証跡上限の境界・2026-12-31）
+
+再レビューで「証跡がすでに64件ある場合、実際の上限超過結果を受け取っても、停止判定に届く前に証跡の保存処理が `IllegalStateException` を投げ、子の最終結果が `INTERNAL_ERROR` になって固定案内が失われる」と指摘された分の対応。
+
+- 原因: `SubAgentEvidence.capture` は観測内容が64件に達していると、結果の内容にかかわらず `IllegalStateException` を投げていた。上限超過の固定結果が届いた場合も停止判定（`FileResultFailure.manualReadNotice`）へ届く前に例外となり、`LocalDelegationFailure.describe` の `INTERNAL_ERROR` に化けていた。
+- 対応: `FileResultFailure.isFixedBudgetFailure` を追加し、証跡が上限に達している場合も、固定形式の上限超過結果（証跡の包みは調べない完全一致）だけは証跡へ数えずそのまま返すようにした。観測内容の上限は64件のまま維持し、固定結果以外は従来どおり `IllegalStateException` とする。返された固定結果は `ToolLoopSupport` / `BoundedToolLoop` の停止判定に届き、後続ツール・追加モデル呼び出しへ進まず、利用者に新しい入力を求める固定案内で子の実行を終える。固定案内に本文・パス・資格情報は含まれない。
+
+#### 追加した回帰テスト（証跡上限の境界）
+
+- `SubAgentRunnerTest.evidenceLimitStillPassesTheFixedBudgetFailureToTheStopCheck`（64件の証跡がたまった状態で、固定形式の上限超過結果だけは記録せずそのまま返り、他の結果は従来どおり上限として拒否されること）
+- `SubAgentRunnerTest.fullEvidenceStillEndsTheChildTurnWithTheResultBudgetNotice`（64件の証跡がたまった状態で65件目に上限超過が返っても、`INTERNAL_ERROR` にならず固定案内で FAILED 終了し、モデル呼び出し・ツール実行が65回で止まり、修復0回であること）
+
 ## 実装方針
 
 1. `FileResultBudgetExceededException` に安全な `Diagnostic`（Stage、Limit、計測値、結果件数、Axis）を持たせ、本文や機密情報を例外メッセージへ含めない。
@@ -85,6 +97,9 @@
 | 証跡収集あり経路の対応後の変更ファイル（`FileResultFailure.java`、`SubAgentRunnerTest.java`、`StagnationChatModelTest.java`）の整形 | 成功（`spotless:apply` で整形後、全体 `spotless:check` の残りは差分外 `WindowsShellExecutionTest.java` の既存指摘のみ） |
 | 全体 `spotless:check` | 差分外の `WindowsShellExecutionTest.java` に既存の書式指摘があり失敗（対象外ファイルは変更せず復元） |
 | `git diff --check` | 成功 |
+| 証跡上限の境界対応後の対象テスト（`SubAgentRunnerTest`、`ToolLoopSupportTest`、`BoundedToolLoopBudgetNoticeTest`、`StagnationChatModelTest`、`FileResultBudgetDiagnosticsTest`、`-Pintegration`） | 成功（終了コード 0。Maven の標準出力は UTF-8 として読めないため、ログへ出力して終了コードで確認） |
+| 証跡上限の境界対応後の変更ファイル（`FileResultFailure.java`、`SubAgentEvidence.java`、`SubAgentRunnerTest.java`）の `spotless:check` | 成功（終了コード 0） |
+| 証跡上限の境界対応後の `git diff --check` | 成功（終了コード 0） |
 
 - 合成データでメタデータのみ・本文ありの上限超過、バイト／トークン／両方の制限軸を個別に確認するテストを追加・復元した。
 - ツール間の不整合（読み取り・検索の両方で同じ結果契約）と、キャンセル・期限・権限拒否・無関係な IO 障害を上限超過として隠さないテストを確認した。
@@ -99,3 +114,4 @@
 - 再レビュー対応（補助エージェント経路）のテスト合否は、Maven の標準出力が UTF-8 として読めないため終了コード 0 で確認した。`target/` はプロジェクトの検索対象外のため Surefire XML の件数確認は行っていない。
 - 補助エージェント経路（`BoundedToolLoop` / `SubAgentRunner`）の実モデル・実ツールでの実行確認は未実施で、モックによる回帰テストのみ確認した。
 - main 統合後の CI 確認は未実施（独立した担当への委譲経路がこの実行環境にないため、最終回答でも未検証として明記する）。
+- 証跡上限の境界（証跡64件＋上限超過）はモックによる回帰テストのみで確認し、実モデル・実ツールでは未確認。再レビューも未実施。
