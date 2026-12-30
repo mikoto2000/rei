@@ -234,6 +234,53 @@ const call = (async (
     }
   }
   if (name === "app_snapshot") return structuredClone(data);
+  if (name === "run_diagnostic_list" || name === "run_diagnostic_detail") {
+    if (
+      args?.serverId !== "s" ||
+      args.projectId !== "p" ||
+      args.sessionId !== "session"
+    )
+      throw "InvalidInput";
+    const startedAt = "2026-09-16T00:00:00Z";
+    const observed = {
+      projectId: "p",
+      sessionId: "session",
+      runId: run.runId,
+      status: "WAITING_APPROVAL",
+      startedAt,
+      completedAt: null,
+    };
+    if (name === "run_diagnostic_list")
+      return {
+        projectId: "p",
+        sessionId: "session",
+        runs: [observed],
+        truncated: false,
+      };
+    if (args.runId !== observed.runId) throw "NotFound";
+    return {
+      ...observed,
+      availability: "AVAILABLE",
+      observedAt: "2026-09-16T00:05:00Z",
+      run: observed,
+      stateSource: "LEDGER",
+      failureCode: null,
+      lastProgress: { type: "LLM_RESPONSE_COMPLETED", at: startedAt },
+      phases: [{ type: "LLM_RESPONSE_COMPLETED", at: startedAt }],
+      phasesTruncated: false,
+      startObserved: false,
+      tasks: null,
+      activity: {
+        awaitingLlm: 0,
+        receivingLlm: 0,
+        processingTools: 0,
+        incomplete: true,
+      },
+      timingAvailability: "MISSING",
+      timing: null,
+      wallElapsedMillis: 300_000,
+    };
+  }
   if (name === "artifacts_list") return { items: [artifact], nextCursor: null };
   if (name === "artifact_get") return artifact;
   if (name === "artifact_preview")

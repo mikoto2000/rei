@@ -226,6 +226,29 @@ async fn projects_list(app: App<'_>, server_id: String) -> Result<Vec<ProjectDto
         .collect())
 }
 #[tauri::command]
+async fn run_diagnostic_list(
+    app: App<'_>,
+    server_id: String,
+    project_id: String,
+    session_id: Option<String>,
+) -> Result<RunDiagnosticList> {
+    app.api(&server_id, true)?
+        .run_diagnostic_list(&project_id, session_id.as_deref())
+        .await
+}
+#[tauri::command]
+async fn run_diagnostic_detail(
+    app: App<'_>,
+    server_id: String,
+    project_id: String,
+    session_id: Option<String>,
+    run_id: String,
+) -> Result<RunDiagnosticDetail> {
+    app.api(&server_id, true)?
+        .run_diagnostic_detail(&project_id, session_id.as_deref(), &run_id)
+        .await
+}
+#[tauri::command]
 async fn session_list(
     app: App<'_>,
     server_id: String,
@@ -584,6 +607,8 @@ pub fn run() {
             credential_delete,
             projects_list,
             session_list,
+            run_diagnostic_list,
+            run_diagnostic_detail,
             session_get,
             session_turns,
             session_open,
