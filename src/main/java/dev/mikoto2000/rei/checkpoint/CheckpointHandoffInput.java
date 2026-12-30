@@ -16,15 +16,20 @@ final class CheckpointHandoffInput {
   static String describe(PersistentCheckpoint checkpoint, TaskStateSnapshot task, int budget) {
     var json = new com.fasterxml.jackson.databind.ObjectMapper();
     var verifiedFiles = verifiedProjectFiles(checkpoint);
-    long verifiedReads = checkpoint.operations().stream()
-        .filter(operation -> operation.status() == PersistentCheckpoint.OperationStatus.SUCCEEDED
-            && operation.eventId() != null
-            && CheckpointOperationRecovery.RETRYABLE_READS.contains(operation.toolName()))
-        .filter(operation -> checkpoint.evidence().stream().anyMatch(evidence ->
-            "TOOL_CONFIRMED".equals(evidence.origin()) && operation.eventId().equals(evidence.eventId())
-                && java.util.Objects.equals(operation.runId(), evidence.runId())
-                && operation.toolCallId().equals(evidence.toolCallId())))
-        .count();
+    long verifiedReads =
+        checkpoint.operations().stream()
+            .filter(operation ->
+                operation.status() == PersistentCheckpoint.OperationStatus.SUCCEEDED
+                    && operation.eventId() != null
+                    && CheckpointOperationRecovery.RETRYABLE_READS.contains(operation.toolName()))
+            .filter(operation ->
+                checkpoint.evidence().stream()
+                    .anyMatch(evidence ->
+                        "TOOL_CONFIRMED".equals(evidence.origin())
+                            && operation.eventId().equals(evidence.eventId())
+                            && java.util.Objects.equals(operation.runId(), evidence.runId())
+                            && operation.toolCallId().equals(evidence.toolCallId())))
+            .count();
     var fields = new LinkedHashMap<String, Object>();
     for (int scale = 1; scale <= 32; scale *= 2) {
       int itemLimit = Math.max(1, budget / (40 * scale));

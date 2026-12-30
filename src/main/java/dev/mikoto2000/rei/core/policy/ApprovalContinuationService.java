@@ -92,17 +92,21 @@ public class ApprovalContinuationService implements RunContinuation {
 
   /** 再開用の記録一覧。 */
   private BiConsumer<AgentRunContext, String> checkpointTransition = (owner, status) -> {};
+
   private java.util.function.Predicate<AgentRunContext> savedHandoff = owner -> false;
 
   /** ツール利用の権限制御で使用する再開用の記録一覧を設定する。 */
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   public void setCheckpoints(
       dev.mikoto2000.rei.checkpoint.PersistentCheckpointRepository checkpoints) {
-    this.savedHandoff = owner -> checkpoints != null
-        && checkpoints.findByRun(owner.projectId(), owner.runId())
-            .filter(state -> state.runId().equals(owner.runId()))
-            .map(dev.mikoto2000.rei.checkpoint.PersistentCheckpoint::usesIsolatedHandoff)
-            .orElse(false);
+    this.savedHandoff =
+        owner ->
+            checkpoints != null
+                && checkpoints
+                    .findByRun(owner.projectId(), owner.runId())
+                    .filter(state -> state.runId().equals(owner.runId()))
+                    .map(dev.mikoto2000.rei.checkpoint.PersistentCheckpoint::usesIsolatedHandoff)
+                    .orElse(false);
     this.checkpointTransition =
         (owner, status) -> {
           if (checkpoints != null) updateUnleasedCheckpoint(checkpoints, owner, status);
@@ -216,7 +220,8 @@ public class ApprovalContinuationService implements RunContinuation {
     return inference(project, id)
         .map(view -> {
           var entry = store.get().find(id).orElseThrow(HandoffInferenceReview::unavailable);
-          HandoffInferenceReview.verify(view.destination(), store.get().saved(entry).messages(), view.tools());
+          HandoffInferenceReview.verify(
+              view.destination(), store.get().saved(entry).messages(), view.tools());
           return view;
         })
         .map(view ->
@@ -283,8 +288,9 @@ public class ApprovalContinuationService implements RunContinuation {
       throw new IllegalStateException("Managed parent required to preserve shared budget");
     var connection = execution.progressSnapshot().connection();
     boolean handoff = execution.isolatedResumeInput();
-    var decision = inferenceGuard.authorize(
-        owner, connection, prompt, execution.requiresExplicitResumeExport(), handoff);
+    var decision =
+        inferenceGuard.authorize(
+            owner, connection, prompt, execution.requiresExplicitResumeExport(), handoff);
     if (decision.permitted()) return Optional.of(decision.prompt());
     var prepared = InferenceExportRequest.prepare(decision.prompt());
     var input = prepared.input(handoff);
@@ -379,14 +385,22 @@ public class ApprovalContinuationService implements RunContinuation {
   }
 
   public ToolApprovalRepository.Request decide(
-      String project, String id, boolean approved, boolean continueRun, String reviewedContentFingerprint) {
+      String project,
+      String id,
+      boolean approved,
+      boolean continueRun,
+      String reviewedContentFingerprint) {
     return acceptDecision(project, id, approved, continueRun, reviewedContentFingerprint).request();
   }
 
   private record AcceptedDecision(ToolApprovalRepository.Request request, boolean queued) {}
 
   private AcceptedDecision acceptDecision(
-      String project, String id, boolean approved, boolean continueRun, String reviewedContentFingerprint) {
+      String project,
+      String id,
+      boolean approved,
+      boolean continueRun,
+      String reviewedContentFingerprint) {
     if (continueRun && !approved)
       throw new IllegalArgumentException("Only approval can continue a Run");
     String verifiedInferenceDocument = null;
@@ -692,9 +706,11 @@ public class ApprovalContinuationService implements RunContinuation {
     }
   }
 
-  private static void verifyReview(ApprovalContinuationStore.Document document, List<Message> messages) {
+  private static void verifyReview(
+      ApprovalContinuationStore.Document document, List<Message> messages) {
     dev.mikoto2000.rei.modeloptions.AcceptedRunOptions connection = document.connection();
-    HandoffInferenceReview.verify(connection.inferenceDescription(), messages, document.inference().tools());
+    HandoffInferenceReview.verify(
+        connection.inferenceDescription(), messages, document.inference().tools());
   }
 
   /** 後続の操作を進められるか判断するため、実行を確認する。 */
@@ -719,8 +735,12 @@ public class ApprovalContinuationService implements RunContinuation {
   }
 
   public synchronized ToolApprovalRepository.Request decideInShell(
-      String project, String id, String reviewedContentFingerprint,
-      java.util.function.BiConsumer<java.util.concurrent.CompletionStage<Optional<Boolean>>, Boolean> observe) {
+      String project,
+      String id,
+      String reviewedContentFingerprint,
+      java.util.function.BiConsumer<
+              java.util.concurrent.CompletionStage<Optional<Boolean>>, Boolean>
+          observe) {
     // A rejected decision or a replay has no new Run outcome to announce.
     observe.accept(java.util.concurrent.CompletableFuture.completedStage(Optional.empty()), false);
     var decision = acceptDecision(project, id, true, true, reviewedContentFingerprint);

@@ -15,10 +15,14 @@ final class HandoffInferenceReview {
   private static final Set<String> PARTS = Set.of("text", "tool_call", "tool_result");
 
   static void verify(
-      Map<String, String> destination, List<Message> messages,
+      Map<String, String> destination,
+      List<Message> messages,
       List<ApprovalContinuationStore.InferenceTool> tools) {
-    if (destination == null || !destination.keySet().containsAll(
-            Set.of("endpoint", "provider", "api", "authentication", "base_url", "model"))
+    if (destination == null
+        || !destination
+            .keySet()
+            .containsAll(
+                Set.of("endpoint", "provider", "api", "authentication", "base_url", "model"))
         || messages.isEmpty()) throw unavailable();
     try {
       var body = JSON.createArrayNode();
@@ -32,7 +36,8 @@ final class HandoffInferenceReview {
         var parts = node.path("parts");
         if (!parts.isArray() || parts.isEmpty()) throw unavailable();
         for (var part : parts)
-          if (!PARTS.contains(part.path("type").asText()) || part.has("payload")
+          if (!PARTS.contains(part.path("type").asText())
+              || part.has("payload")
               || !part.path("attributes").isEmpty()) throw unavailable();
         body.add(node);
       }

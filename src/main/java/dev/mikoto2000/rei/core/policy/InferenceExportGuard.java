@@ -84,7 +84,9 @@ public final class InferenceExportGuard {
         || input == null
         || !matchApproval
             .apply(id)
-            .test(canonical(owner, connection, input.contentFingerprint(), input.handoffReview()), owner))
+            .test(
+                canonical(owner, connection, input.contentFingerprint(), input.handoffReview()),
+                owner))
       throw new IllegalArgumentException("Saved inference approval binding mismatch");
   }
 
@@ -101,8 +103,11 @@ public final class InferenceExportGuard {
   }
 
   Decision authorize(
-      AgentRunContext owner, AcceptedRunOptions connection, Prompt prompt,
-      boolean requireExplicit, boolean handoff) {
+      AgentRunContext owner,
+      AcceptedRunOptions connection,
+      Prompt prompt,
+      boolean requireExplicit,
+      boolean handoff) {
     java.util.Objects.requireNonNull(connection, "Accepted inference connection required");
     if (!connection.named()) {
       if (requireExplicit || handoff)
@@ -129,8 +134,10 @@ public final class InferenceExportGuard {
       throw new ToolPermissionException("inferenceExport", PermissionDecision.DENY);
     var prepared = InferenceExportRequest.prepare(prompt);
     if (handoff)
-      HandoffInferenceReview.verify(connection.inferenceDescription(),
-          prepared.prompt().getInstructions(), prepared.input(true).tools());
+      HandoffInferenceReview.verify(
+          connection.inferenceDescription(),
+          prepared.prompt().getInstructions(),
+          prepared.input(true).tools());
     String canonical = canonical(owner, connection, prepared.fingerprint(), handoff);
     if (!requireExplicit && !handoff && decision == PermissionDecision.AUTO_APPROVE)
       return new Decision(prepared.prompt(), null);
@@ -170,7 +177,10 @@ public final class InferenceExportGuard {
   }
 
   private static String canonical(
-      AgentRunContext owner, AcceptedRunOptions connection, String contentFingerprint, boolean handoff) {
+      AgentRunContext owner,
+      AcceptedRunOptions connection,
+      String contentFingerprint,
+      boolean handoff) {
     var destination = new TreeMap<>(connection.inferenceDescription());
     if (!destination.keySet().containsAll(REQUIRED)
         || !DESCRIPTION.containsAll(destination.keySet())

@@ -132,8 +132,16 @@ class ApprovalPresentationTest {
     String project = UUID.randomUUID().toString();
     when(projects.currentContext())
         .thenReturn(new ProjectContext(project, "project", Path.of(".")));
-    var request = new ToolApprovalRepository.Request(
-        "approval-id", project, "session", "run", "runCommand", "{}", "APPROVED", Instant.now());
+    var request =
+        new ToolApprovalRepository.Request(
+            "approval-id",
+            project,
+            "session",
+            "run",
+            "runCommand",
+            "{}",
+            "APPROVED",
+            Instant.now());
     when(repository.get(project, "approval-id")).thenReturn(request);
     when(repository.decide(project, "approval-id", true)).thenReturn(request);
     var output = new StringWriter();
@@ -176,8 +184,17 @@ class ApprovalPresentationTest {
         .thenReturn(new ProjectContext(project, "project", Path.of(".")));
     var command = new CommandLine(new ApprovalCommand(repository, projects));
     command.setOut(new PrintWriter(new StringWriter()));
-    when(repository.get(project, "request")).thenReturn(new ToolApprovalRepository.Request(
-        "request", project, "session", "run", "runCommand", "{}", "PENDING", Instant.now()));
+    when(repository.get(project, "request"))
+        .thenReturn(
+            new ToolApprovalRepository.Request(
+                "request",
+                project,
+                "session",
+                "run",
+                "runCommand",
+                "{}",
+                "PENDING",
+                Instant.now()));
     assertEquals(0, command.execute("approve", "request"));
     verify(repository).decide(project, "request", true);
     assertEquals(0, command.execute("deny", "other"));
@@ -196,8 +213,10 @@ class ApprovalPresentationTest {
         () -> controller.decide("p", "id", new ApprovalController.Decision(null)));
     // 追加の処理を依頼していないことも確認し、想定外の副作用を防ぐ。
     verifyNoInteractions(repository);
-    when(repository.get("p", "id")).thenReturn(new ToolApprovalRepository.Request(
-        "id", "p", "session", "run", "runCommand", "{}", "PENDING", Instant.now()));
+    when(repository.get("p", "id"))
+        .thenReturn(
+            new ToolApprovalRepository.Request(
+                "id", "p", "session", "run", "runCommand", "{}", "PENDING", Instant.now()));
     controller.decide("p", "id", new ApprovalController.Decision(true));
     verify(repository).decide("p", "id", true);
   }
@@ -206,11 +225,13 @@ class ApprovalPresentationTest {
   void inferenceCannotBeApprovedWhenTheInspectionServiceIsUnavailable() {
     var repository = mock(ToolApprovalRepository.class);
     var controller = new ApprovalController(repository);
-    when(repository.get("p", "id")).thenReturn(new ToolApprovalRepository.Request(
-        "id", "p", "session", "run", "inferenceExport", "", "PENDING", Instant.now()));
-    assertThrows(IllegalArgumentException.class,
+    when(repository.get("p", "id"))
+        .thenReturn(
+            new ToolApprovalRepository.Request(
+                "id", "p", "session", "run", "inferenceExport", "", "PENDING", Instant.now()));
+    assertThrows(
+        IllegalArgumentException.class,
         () -> controller.decide("p", "id", new ApprovalController.Decision(true)));
     verify(repository, never()).decide(anyString(), anyString(), anyBoolean());
   }
-
 }

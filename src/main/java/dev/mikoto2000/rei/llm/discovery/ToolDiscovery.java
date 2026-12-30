@@ -3,8 +3,8 @@ package dev.mikoto2000.rei.llm.discovery;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
-import dev.mikoto2000.rei.modeloptions.ToolReplayCompatibility;
 import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
+import dev.mikoto2000.rei.modeloptions.ToolReplayCompatibility;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HashMap;
@@ -131,7 +131,8 @@ public final class ToolDiscovery {
       if (enabled()) throw new IllegalStateException("Tool discovery resume store is unavailable");
       return ToolReplayCompatibility.NO_SAVED_VISIBILITY;
     }
-    return store.loadForResume(owner)
+    return store
+        .loadForResume(owner)
         .map(saved -> {
           if (enabled()
               && savedConnection instanceof dev.mikoto2000.rei.llm.RunLlmConnection connection
@@ -210,13 +211,23 @@ public final class ToolDiscovery {
       availability.setRetention(this::retainedNames);
       if (execution.toolVisibilitySource() != null) {
         if (store == null) throw new IllegalStateException("Tool visibility store is unavailable");
-        var saved = store.loadForResume(owner).orElseGet(() -> {
-          var previous = new AgentRunContext(
-              execution.toolVisibilitySource(), owner.conversationId(), owner.projectRoot(),
-              owner.projectId(), owner.requestSource(), owner.mode());
-          return store.loadForResume(previous).orElseThrow(
-              () -> new IllegalStateException("Saved tool visibility changed before resume"));
-        });
+        var saved =
+            store
+                .loadForResume(owner)
+                .orElseGet(() -> {
+                  var previous =
+                      new AgentRunContext(
+                          execution.toolVisibilitySource(),
+                          owner.conversationId(),
+                          owner.projectRoot(),
+                          owner.projectId(),
+                          owner.requestSource(),
+                          owner.mode());
+                  return store
+                      .loadForResume(previous)
+                      .orElseThrow(() ->
+                          new IllegalStateException("Saved tool visibility changed before resume"));
+                });
         restore(saved);
       } else if (store != null) store.load(owner).ifPresent(this::restore);
       // Validate ledger access before the first resumed HTTP request, not after a side effect.

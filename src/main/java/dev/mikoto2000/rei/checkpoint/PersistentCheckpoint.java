@@ -84,7 +84,6 @@ public record PersistentCheckpoint(
       this(route, reason, false);
     }
 
-
     public Recovery {
       java.util.Objects.requireNonNull(route);
       java.util.Objects.requireNonNull(reason);

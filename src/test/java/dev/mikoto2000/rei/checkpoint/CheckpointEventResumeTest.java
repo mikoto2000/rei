@@ -678,8 +678,7 @@ class CheckpointEventResumeTest {
   }
 
   private static dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState
-      fixtureProgress(
-          dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState base) {
+      fixtureProgress(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState base) {
     return new dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState(
         base == null ? null : base.information(),
         base == null ? null : base.budget(),

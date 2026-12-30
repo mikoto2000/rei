@@ -72,16 +72,23 @@ class CheckpointSubmissionRecoveryTest {
                 assertTrue(registry.transition(context.runId(), RunStatus.COMPLETED, null));
               });
       var beans = beans(registry, router);
-      var connection = CheckpointResumeRouteTest.connection("fixture", "fixture-account", 25, java.util.Map.of());
-      var selection = org.mockito.Mockito.mock(dev.mikoto2000.rei.modeloptions.CurrentChatSelection.class);
+      var connection =
+          CheckpointResumeRouteTest.connection(
+              "fixture", "fixture-account", 25, java.util.Map.of());
+      var selection =
+          org.mockito.Mockito.mock(dev.mikoto2000.rei.modeloptions.CurrentChatSelection.class);
       org.mockito.Mockito.when(selection.captureCurrentChat()).thenReturn(connection);
       org.mockito.Mockito.when(selection.captureSavedChat(connection)).thenReturn(connection);
       beans.addBean("selection", selection);
       try (var service = service(repo, beans, bus)) {
-        service.setChatConnections(beans.getBeanProvider(dev.mikoto2000.rei.modeloptions.CurrentChatSelection.class));
+        service.setChatConnections(
+            beans.getBeanProvider(dev.mikoto2000.rei.modeloptions.CurrentChatSelection.class));
         service.start(owner(), "request");
-        service.preserveResults(owner(), List.of(), new dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState(
-            null, null, 0, 0, 0, null, null, connection));
+        service.preserveResults(
+            owner(),
+            List.of(),
+            new dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState(
+                null, null, 0, 0, 0, null, null, connection));
         service.finish(owner(), "CANCELLED");
         var original = repo.list("project").getFirst();
         var http =

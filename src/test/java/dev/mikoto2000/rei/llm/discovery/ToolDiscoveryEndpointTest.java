@@ -2,12 +2,10 @@ package dev.mikoto2000.rei.llm.discovery;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.mikoto2000.rei.core.chat.AgentRunContext.Mode;
 import java.time.Duration;
-import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /** #802: only compared endpoint settings explain a discovery mismatch. */
@@ -41,8 +39,7 @@ class ToolDiscoveryEndpointTest {
             "mode (saved=READ_ONLY, current=EXCLUSIVE)",
             "timeout (saved=PT19S, current=PT17S)");
     var savedUrl = endpoint(MODEL, Mode.EXCLUSIVE, "http://127.0.0.1:1/v1", 17);
-    assertThat(current.changesFrom(savedUrl.diagnostics()))
-        .containsExactly("baseUrl");
+    assertThat(current.changesFrom(savedUrl.diagnostics())).containsExactly("baseUrl");
   }
 
   @Test
@@ -68,7 +65,13 @@ class ToolDiscoveryEndpointTest {
     var diagnostics = endpoint(MODEL, Mode.EXCLUSIVE, EXPLICIT_URL, 17).diagnostics();
     String encoded = new ObjectMapper().writeValueAsString(diagnostics);
     assertThat(encoded)
-        .doesNotContain(MODEL, EXPLICIT_URL, "synthetic-user", "synthetic-password", "synthetic-token", "127.0.0.1");
+        .doesNotContain(
+            MODEL,
+            EXPLICIT_URL,
+            "synthetic-user",
+            "synthetic-password",
+            "synthetic-token",
+            "127.0.0.1");
   }
 
   private static ToolDiscoveryEndpoint endpoint(

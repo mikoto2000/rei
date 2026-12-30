@@ -38,17 +38,33 @@ class CheckpointResumeRouteTest {
       assertEquals(CheckpointResumeRoute.Reason.INCOMPATIBLE_CONNECTION, decision.reason());
       assertSame(current, decision.connection());
     }
-     assertEquals(CheckpointResumeRoute.Reason.MISSING_CONNECTION_PROOF,
+    assertEquals(
+        CheckpointResumeRoute.Reason.MISSING_CONNECTION_PROOF,
         CheckpointResumeRoute.decide(() -> model, null, true).reason());
   }
 
   static RunLlmConnection connection(
       String model, String registration, int timeout, Map<String, String> transport) {
-    return new RunLlmConnection("plan", true, LlmProvider.CHATGPT_PLAN, LlmAuthentication.CHATGPT_OAUTH,
-        "fixture-account", registration,
-        new ResolvedLlmEndpoint("plan", 1, LlmApiType.RESPONSES, "https://api.openai.com/v1",
-            "chat-endpoint:plan", model, new LlmCapabilities(ReasoningReplayMode.ENCRYPTED, null),
-            null, null, Duration.ofSeconds(timeout)),
-        Map.of(), Map.of(), transport);
+    return new RunLlmConnection(
+        "plan",
+        true,
+        LlmProvider.CHATGPT_PLAN,
+        LlmAuthentication.CHATGPT_OAUTH,
+        "fixture-account",
+        registration,
+        new ResolvedLlmEndpoint(
+            "plan",
+            1,
+            LlmApiType.RESPONSES,
+            "https://api.openai.com/v1",
+            "chat-endpoint:plan",
+            model,
+            new LlmCapabilities(ReasoningReplayMode.ENCRYPTED, null),
+            null,
+            null,
+            Duration.ofSeconds(timeout)),
+        Map.of(),
+        Map.of(),
+        transport);
   }
 }

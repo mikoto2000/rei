@@ -83,7 +83,9 @@ final class InferenceExportRequest {
   ApprovalContinuationStore.InferenceInput input(boolean handoff) {
     var options = java.util.Objects.requireNonNull((ToolCallingChatOptions) prompt.getOptions());
     return new ApprovalContinuationStore.InferenceInput(
-        fingerprint, definitions(java.util.Objects.requireNonNull(options.getToolCallbacks())), handoff);
+        fingerprint,
+        definitions(java.util.Objects.requireNonNull(options.getToolCallbacks())),
+        handoff);
   }
 
   private static java.util.List<ApprovalContinuationStore.InferenceTool> definitions(

@@ -477,9 +477,14 @@ class PersistentCheckpointServiceTest {
   private static RunExecutionContext.ProgressState withVerifiedConnection(
       RunExecutionContext.ProgressState progress) {
     return new RunExecutionContext.ProgressState(
-        progress.information(), progress.budget(), progress.acquisitionOnlyIterations(),
-        progress.unknownIterations(), progress.unknownReplanNotices(), progress.continuity(),
-        progress.protocolHistory(), currentConnection());
+        progress.information(),
+        progress.budget(),
+        progress.acquisitionOnlyIterations(),
+        progress.unknownIterations(),
+        progress.unknownReplanNotices(),
+        progress.continuity(),
+        progress.protocolHistory(),
+        currentConnection());
   }
 
   private static RunLlmConnection currentConnection() {
@@ -947,10 +952,12 @@ class PersistentCheckpointServiceTest {
     assertEquals(5, budget.snapshot().argumentCorrectionBaseline());
     assertEquals(10, budget.remainingArgumentCorrections());
     var continuation = org.mockito.Mockito.mock(dev.mikoto2000.rei.core.chat.RunContinuation.class);
-    org.mockito.Mockito.when(continuation.prepareInference(
-            org.mockito.ArgumentMatchers.same(execution), org.mockito.ArgumentMatchers.any()))
+    org.mockito.Mockito.when(
+            continuation.prepareInference(
+                org.mockito.ArgumentMatchers.same(execution), org.mockito.ArgumentMatchers.any()))
         .thenAnswer(invocation ->
-            java.util.Optional.of(invocation.getArgument(1, org.springframework.ai.chat.prompt.Prompt.class)));
+            java.util.Optional.of(
+                invocation.getArgument(1, org.springframework.ai.chat.prompt.Prompt.class)));
     execution.setContinuation(continuation);
     var calls = new java.util.concurrent.atomic.AtomicInteger();
     var model =
@@ -1010,7 +1017,9 @@ class PersistentCheckpointServiceTest {
             .toolCallbacks(
                 java.util.Arrays.asList(org.springframework.ai.support.ToolCallbacks.from(tools)))
             .toolContext(
-                Map.of(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, execution,
+                Map.of(
+                    dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY,
+                    execution,
                     dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY,
                     currentConnection()))
             .build();
@@ -1209,7 +1218,8 @@ class PersistentCheckpointServiceTest {
     assertEquals("MISSING_CONNECTION_PROOF", resumed.recoveryReason());
     var successor = new AgentRunContext(resumed.runId(), "session", root, "A");
     assertEquals(saved.forResumeHandoff(currentConnection()), service.progress(successor));
-    assertEquals(dev.mikoto2000.rei.modeloptions.ResumeInputPolicy.ISOLATED_WITH_EXPORT_APPROVAL,
+    assertEquals(
+        dev.mikoto2000.rei.modeloptions.ResumeInputPolicy.ISOLATED_WITH_EXPORT_APPROVAL,
         service.resumeInputPolicy(successor));
     assertTrue(service.context(resumed.runId()).contains("original request"));
     assertTrue(service.context(resumed.runId()).contains("recordedCompletionClaims"));
@@ -1222,8 +1232,10 @@ class PersistentCheckpointServiceTest {
     var current = CheckpointResumeRouteTest.connection("current", "account", 25, Map.of());
     var connections = factory.getBean(dev.mikoto2000.rei.llm.ChatConnectionService.class);
     org.mockito.Mockito.when(connections.captureCurrentChat()).thenReturn(current);
-    service.preserveResults(owner, List.of(), new RunExecutionContext.ProgressState(
-        null, null, 0, 0, 0, null, null, previous));
+    service.preserveResults(
+        owner,
+        List.of(),
+        new RunExecutionContext.ProgressState(null, null, 0, 0, 0, null, null, previous));
     service.finish(owner, "FAILED");
     var receipt = service.resumeForShell("A", state().taskId(), ignored -> {});
     assertEquals("HANDOFF_APPROVAL_REQUIRED", receipt.recoveryRoute());
@@ -1236,8 +1248,10 @@ class PersistentCheckpointServiceTest {
     service.start(source, "work ".repeat(4000) + "\npassword=synthetic-only-at-the-end");
     service.finish(source, "FAILED");
     var prior = service.checkpointsForRun("A", source.runId()).getFirst();
-    var failure = assertThrows(IllegalArgumentException.class,
-        () -> service.resumeForShell("A", prior.taskId(), ignored -> {}));
+    var failure =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> service.resumeForShell("A", prior.taskId(), ignored -> {}));
     assertFalse(failure.getMessage().contains("synthetic-only-at-the-end"));
     assertEquals(prior.revision(), service.get("A", prior.taskId()).revision());
     assertTrue(queue.isEmpty());

@@ -43,7 +43,8 @@ final class CheckpointResumeRoute {
     } catch (IllegalArgumentException | IllegalStateException unavailable) {
       return new Selection(null, Reason.DESTINATION_UNAVAILABLE);
     }
-    if (snapshot == null || !snapshot.hasIdentifiedResumeDestination()
+    if (snapshot == null
+        || !snapshot.hasIdentifiedResumeDestination()
         || snapshot.replayFingerprint() == null)
       return new Selection(null, Reason.DESTINATION_UNVERIFIED);
     if (saved == null || saved.replayFingerprint() == null)

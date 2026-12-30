@@ -35,9 +35,10 @@ record ToolDiscoveryEndpoint(
     boolean openAi = options instanceof OpenAiChatOptions;
     var chat = openAi ? (OpenAiChatOptions) options : null;
     String baseUrl = chat == null ? "" : Objects.toString(chat.getBaseUrl(), "");
-    var toolContext = options instanceof org.springframework.ai.model.tool.ToolCallingChatOptions tool
-        ? tool.getToolContext()
-        : null;
+    var toolContext =
+        options instanceof org.springframework.ai.model.tool.ToolCallingChatOptions tool
+            ? tool.getToolContext()
+            : null;
     if (toolContext != null
         && toolContext.get(dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY)
             instanceof dev.mikoto2000.rei.llm.RunLlmConnection connection) {

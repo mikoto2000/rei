@@ -310,7 +310,8 @@ class CheckpointHttpSmokeTest {
                   true);
           assertEquals(409, held.statusCode());
           assertEquals(
-              "OPERATION_REVIEW_REQUIRED", json.readTree(held.body()).path("reason").asText(),
+              "OPERATION_REVIEW_REQUIRED",
+              json.readTree(held.body()).path("reason").asText(),
               held::body);
           assertFalse(context.getBean(CompletableFuture.class).isDone());
           var accepted = request(client, port, base + "/" + task + "/resume", resume, true);

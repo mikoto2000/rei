@@ -48,7 +48,10 @@ public class ApprovalController {
             ? null
             : decision ->
                 continuations.decide(
-                    decision.project(), decision.id(), decision.approved(), decision.continueRun(),
+                    decision.project(),
+                    decision.id(),
+                    decision.approved(),
+                    decision.continueRun(),
                     decision.reviewedContentFingerprint());
     this.continuationState = continuations == null ? id -> Optional.empty() : continuations::state;
     this.inferenceView =
@@ -160,11 +163,17 @@ public class ApprovalController {
     if (continueRequested && operation == null)
       throw new org.springframework.web.server.ResponseStatusException(
           org.springframework.http.HttpStatus.CONFLICT, "Approval continuation unavailable");
-    if (Boolean.TRUE.equals(decision.approved()) && operation == null
+    if (Boolean.TRUE.equals(decision.approved())
+        && operation == null
         && "inferenceExport".equals(findApproval.apply(projectId, id).tool()))
       throw new IllegalArgumentException("Inference approval inspection unavailable");
-    var target = new DecisionTarget(projectId, id, decision.approved(), continueRequested,
-        decision.reviewedContentFingerprint());
+    var target =
+        new DecisionTarget(
+            projectId,
+            id,
+            decision.approved(),
+            continueRequested,
+            decision.reviewedContentFingerprint());
     return view(operation == null ? decideApproval.apply(target) : operation.apply(target));
   }
 
@@ -182,6 +191,10 @@ public class ApprovalController {
         continuationState.apply(id).orElse("UNAVAILABLE"));
   }
 
-  private record DecisionTarget(String project, String id, boolean approved, boolean continueRun,
+  private record DecisionTarget(
+      String project,
+      String id,
+      boolean approved,
+      boolean continueRun,
       String reviewedContentFingerprint) {}
 }

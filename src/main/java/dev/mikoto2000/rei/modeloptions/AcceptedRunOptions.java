@@ -15,7 +15,7 @@ public interface AcceptedRunOptions {
     return false;
   }
 
-   boolean supportsOutputLimit();
+  boolean supportsOutputLimit();
 
   Integer maxOutputTokens();
 

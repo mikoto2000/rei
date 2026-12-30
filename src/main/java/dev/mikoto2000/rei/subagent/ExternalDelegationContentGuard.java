@@ -1,7 +1,6 @@
 package dev.mikoto2000.rei.subagent;
 
 import dev.mikoto2000.rei.toolcontract.ExternalSourceRedactor;
-
 import tools.jackson.databind.JsonNode;
 
 /**

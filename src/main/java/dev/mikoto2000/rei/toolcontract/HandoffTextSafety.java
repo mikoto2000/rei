@@ -15,12 +15,13 @@ public final class HandoffTextSafety {
         || URL_CREDENTIAL.matcher(text).find()
         || ExternalSourceRedactor.hasUnmaskedCredentials(text)
         || !CredentialMask.redact(text).equals(text))
-      throw new IllegalArgumentException(
-          "引き継ぎの入力に機密情報または確認できない内容があります。送信を停止しました。");
+      throw new IllegalArgumentException("引き継ぎの入力に機密情報または確認できない内容があります。送信を停止しました。");
   }
 
   private static boolean hiddenControl(int value) {
-    return value != '\n' && value != '\r' && value != '\t'
+    return value != '\n'
+        && value != '\r'
+        && value != '\t'
         && (Character.isISOControl(value) || Character.getType(value) == Character.FORMAT);
   }
 
