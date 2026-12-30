@@ -66,6 +66,20 @@ public final class BoundedToolLoop {
     @java.io.Serial private static final long serialVersionUID = 983093870818370120L;
   }
 
+  /**
+   * 結果上限の案内でターンを終えたことを表す。
+   *
+   * <p>上限超過の後は、利用者が条件を絞った新しいメッセージを送るまで同じ Run を続けない。固定の案内文だけを保持し、ファイル本文や内部例外を含めない。
+   */
+  public static final class ResultBudgetNotice extends RuntimeException {
+    @java.io.Serial private static final long serialVersionUID = 4471993267354323346L;
+
+    /** 固定の利用者向け案内だけを保持する。 */
+    public ResultBudgetNotice(String notice) {
+      super(notice);
+    }
+  }
+
   /** 会話の実行において、一時的なモデル失敗情報かどうかを判定する。 */
   private static boolean isTransientModelFailure(Throwable error) {
     // Spring AI 2 streams SDK failures through async completion wrappers. Do not
@@ -436,6 +450,9 @@ public final class BoundedToolLoop {
                                   .subscribeOn(Schedulers.boundedElastic());
                       return dispatch.flatMap(result -> {
                         checkActive.run();
+                        // 上限超過の案内が出たら、同じ Run でモデルを呼び直さずターンを終える。
+                        var notice = ToolLoopSupport.manualReadNotice(result);
+                        if (notice != null) return Mono.error(new ResultBudgetNotice(notice));
                         if (result.returnDirect()) {
                           var output =
                               ToolExecutionResult.buildGenerations(result).getFirst().getOutput();

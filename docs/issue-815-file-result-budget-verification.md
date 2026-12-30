@@ -33,6 +33,21 @@
 - `ToolLoopSupportTest.aSearchBudgetFailureClosesUnexecutedCallsAndEndsTheTurn`（検索の上限超過で後続ツールが `executed:false` になり、案内でターン終了すること）
 - `StagnationChatModelTest.budgetNoticeEndsTheTurnWithoutWaitingForAnExternalDependency`（外部応答待ちの継続があっても上限超過の案内では待機・再開せず、案内を返してモデル呼び出しが1回で終わること）
 
+### 再レビュー指摘への対応（補助エージェント経路・2026-12-30）
+
+再レビューで「ローカル補助エージェント（`SubAgentRunner`）が使う `BoundedToolLoop` では、検索結果の上限超過後も同じ Run が継続する」と指摘された分の対応。
+
+- `ToolLoopSupport.execute` で、実行するツール呼び出しを `BudgetClosedCallback` で包み、同一応答内で上限超過の失敗結果が出た以降の後続呼び出しを実行せず `{"success":false,"executed":false,"error":"tool_skipped_after_file_budget_failure"}` として記録するようにした。利用者へ直接案内できない入口でも、同じ応答のツールを続けて実行しない。
+- `BoundedToolLoop.iteration` は `tools.execute` の結果に `manualReadNotice` があれば、次のモデル呼び出しへ進まず `BoundedToolLoop.ResultBudgetNotice`（固定の案内文のみ）でターンを終了する。
+- `SubAgentRunner` は `ResultBudgetNotice` を受け取ったら修復サイクルや追加モデル呼び出しへ進まず、`FAILED` と固定の案内文だけで子の実行を終える。
+- `LocalDelegationFailure` は `ResultBudgetNotice` の固定案内文だけを返し、ファイル本文・パス・認証情報・内部例外を出力に含めない。
+
+#### 追加した回帰テスト（補助エージェント経路）
+
+- `BoundedToolLoopBudgetNoticeTest.aBudgetFailureEndsTheTurnBeforeAnotherModelCallOrSiblingExecution`（上限超過後は同一応答の後続ツールが実行されず、モデル呼び出しが1回で終わること）
+- `ToolLoopSupportTest.aBudgetFailureClosesUnexecutedCallsInTheBoundedEntry`（上限付き入口の `execute` で後続呼び出しが `executed:false` になること）
+- `SubAgentRunnerTest.resultBudgetFailureEndsTheChildTurnWithoutRepairOrSiblingExecution`（上限超過の案内で子のターンが終わり、修復呼び出し・後続ツール実行が0件であること）
+
 ## 実装方針
 
 1. `FileResultBudgetExceededException` に安全な `Diagnostic`（Stage、Limit、計測値、結果件数、Axis）を持たせ、本文や機密情報を例外メッセージへ含めない。
@@ -52,6 +67,8 @@
 | `./mvnw.cmd -q -Pquality verify -DskipTests "-Dspotless.check.skip=true"` | 成功（Checkstyle / SpotBugs 通過） |
 | `./mvnw.cmd -q spotless:check "-DspotlessFiles=src/main/java/dev/mikoto2000/rei/toolcontract/FileResultBudgetMessage.java"` | 成功（変更対象ファイルの Spotless 通過） |
 | 指摘対応後の変更ファイル5件の `spotless:check` | 成功 |
+| 再レビュー対応後の変更ファイル7件（新規 `BoundedToolLoopBudgetNoticeTest` を含む）の `spotless:check` | 成功（`spotless:apply` で整形後） |
+| 再レビュー対応後の対象テスト（`BoundedToolLoopBudgetNoticeTest`、`ToolLoopSupportTest`、`SubAgentRunnerTest`、`StagnationChatModelTest`） | 終了コード 0（整形前後で計3回実行。Maven の標準出力は UTF-8 として読めないため、合否は終了コードで確認） |
 | 全体 `spotless:check` | 差分外の `WindowsShellExecutionTest.java` に既存の書式指摘があり失敗（対象外ファイルは変更せず復元） |
 | `git diff --check` | 成功 |
 
@@ -65,4 +82,6 @@
 - 独立静的レビューで指摘された2件（検索の上限超過で同じ Run が継続する経路、先行ツールの外部応答待ちによる新規入力なしの再開）は修正と回帰テストを追加した。再レビューは未実施。
 - full プロファイル（`./mvnw.cmd test -Pfull`）の全体回帰は実行したが、Surefire のレポートが `DelegationShellIntegrationTest` / `LocalStreamUsageTest` 付近で更新されなくなり、Maven の出力取得も UTF-8 読み取り失敗となって終了コードを確認できなかった。プロセスを停止したため full 回帰の合否は未確認。fast 既定対象（`./mvnw.cmd test`）は指摘対応後も終了コード 0 で成功している。
 - 旧SSE表示の回帰テストの一部（独立レビューで未確認と指摘）は今回の対応では追加確認しておらず、未確認のまま。
+- 再レビュー対応（補助エージェント経路）のテスト合否は、Maven の標準出力が UTF-8 として読めないため終了コード 0 で確認した。`target/` はプロジェクトの検索対象外のため Surefire XML の件数確認は行っていない。
+- 補助エージェント経路（`BoundedToolLoop` / `SubAgentRunner`）の実モデル・実ツールでの実行確認は未実施で、モックによる回帰テストのみ確認した。
 - main 統合後の CI 確認は未実施（独立した担当への委譲経路がこの実行環境にないため、最終回答でも未検証として明記する）。

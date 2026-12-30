@@ -145,7 +145,8 @@ class ToolLoopSupportTest {
                 "other", "function", "countFileLines", "{\"paths\":[\"a.txt\"]}"));
     var prompt =
         new Prompt(
-            "Search the files", OpenAiChatOptions.builder().toolCallbacks(List.of(grep, other)).build());
+            "Search the files",
+            OpenAiChatOptions.builder().toolCallbacks(List.of(grep, other)).build());
     var context = mock(RunExecutionContext.class);
     var result =
         new ToolLoopSupport()
@@ -159,12 +160,50 @@ class ToolLoopSupportTest {
     assertThat(toolMessage.getResponses().getFirst())
         .isEqualTo(new ToolResponseMessage.ToolResponse("broad", "grepMultiQuery", failure));
     assertThat(toolMessage.getResponses().subList(1, 3))
-        .allSatisfy(
-            response ->
-                assertThat(response.responseData())
-                    .contains("\"executed\":false", "tool_skipped_after_file_budget_failure"));
-    assertThat(ToolLoopSupport.manualReadNotice(result))
-        .contains("maxMatches", "新しいメッセージ");
+        .allSatisfy(response ->
+            assertThat(response.responseData())
+                .contains("\"executed\":false", "tool_skipped_after_file_budget_failure"));
+    assertThat(ToolLoopSupport.manualReadNotice(result)).contains("maxMatches", "新しいメッセージ");
+    verify(grep, times(1)).call(anyString(), any(ToolContext.class));
+    verify(other, never()).call(anyString(), any(ToolContext.class));
+  }
+
+  @Test
+  void aBudgetFailureClosesUnexecutedCallsInTheBoundedEntry() {
+    var grep = fixtureCallback("grepMultiQuery");
+    var other = fixtureCallback("countFileLines");
+    String broadArguments = "{\"queries\":[{\"pattern\":\"broad\"}]}";
+    String lateArguments = "{\"queries\":[{\"pattern\":\"late\"}]}";
+    String failure =
+        FileResultFailure.GREP.result(
+            new Diagnostic(Stage.SEARCH_BATCH, 8000, 9000, null, null, 1));
+    when(grep.call(org.mockito.ArgumentMatchers.eq(broadArguments), any(ToolContext.class)))
+        .thenReturn(failure);
+    var calls =
+        List.of(
+            new AssistantMessage.ToolCall("broad", "function", "grepMultiQuery", broadArguments),
+            new AssistantMessage.ToolCall("late", "function", "grepMultiQuery", lateArguments),
+            new AssistantMessage.ToolCall(
+                "other", "function", "countFileLines", "{\"paths\":[\"a.txt\"]}"));
+    var prompt =
+        new Prompt(
+            "Search the files",
+            OpenAiChatOptions.builder().toolCallbacks(List.of(grep, other)).build());
+    var result =
+        new ToolLoopSupport()
+            .execute(
+                prompt,
+                new ChatResponse(
+                    List.of(new Generation(AssistantMessage.builder().toolCalls(calls).build()))));
+
+    var toolMessage = (ToolResponseMessage) result.conversationHistory().getLast();
+    assertThat(toolMessage.getResponses().getFirst())
+        .isEqualTo(new ToolResponseMessage.ToolResponse("broad", "grepMultiQuery", failure));
+    assertThat(toolMessage.getResponses().subList(1, 3))
+        .allSatisfy(response ->
+            assertThat(response.responseData())
+                .contains("\"executed\":false", "tool_skipped_after_file_budget_failure"));
+    assertThat(ToolLoopSupport.manualReadNotice(result)).contains("maxMatches", "新しいメッセージ");
     verify(grep, times(1)).call(anyString(), any(ToolContext.class));
     verify(other, never()).call(anyString(), any(ToolContext.class));
   }

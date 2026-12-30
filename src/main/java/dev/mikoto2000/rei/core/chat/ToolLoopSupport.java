@@ -144,8 +144,84 @@ public final class ToolLoopSupport {
     try (lease) {
       var readBudget = dev.mikoto2000.rei.tooldelivery.FileReadContext.open(prompt, response);
       try (readBudget) {
-        return deliveryMetadata(prompt, manager.executeToolCalls(prompt, response));
+        return deliveryMetadata(
+            prompt, manager.executeToolCalls(closedAfterBudgetFailure(prompt), response));
       }
+    }
+  }
+
+  /**
+   * 上限超過の結果が出た応答では、同じ応答の後続呼び出しを実行せず未実行として記録する。
+   *
+   * <p>利用者へ直接案内できない入口（補助エージェントなど）でも、上限超過の後に同じ応答のツールを続けて実行しないよう、ツール呼び出し境界でバッチを閉じる。
+   */
+  private static Prompt closedAfterBudgetFailure(Prompt prompt) {
+    if (!(prompt.getOptions() instanceof ToolCallingChatOptions options)) return prompt;
+    var callbacks = options.getToolCallbacks();
+    if (callbacks == null || callbacks.isEmpty()) return prompt;
+    var closed = new java.util.concurrent.atomic.AtomicBoolean();
+    var gated =
+        callbacks.stream()
+            .map(callback ->
+                (org.springframework.ai.tool.ToolCallback)
+                    new BudgetClosedCallback(callback, closed))
+            .toList();
+    return new Prompt(prompt.getInstructions(), options.mutate().toolCallbacks(gated).build());
+  }
+
+  /** 上限超過が起きた後は、同じ応答の残りの呼び出しを実行せず未実行の結果だけを返す境界。 */
+  private static final class BudgetClosedCallback
+      implements dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.Registered {
+    /** 元の呼び出し先。 */
+    private final org.springframework.ai.tool.ToolCallback delegate;
+
+    /** 同じ応答で上限超過が起きたかどうか。 */
+    private final java.util.concurrent.atomic.AtomicBoolean closed;
+
+    /** 指定された呼び出し先と判定状態を使って初期化する。 */
+    BudgetClosedCallback(
+        org.springframework.ai.tool.ToolCallback delegate,
+        java.util.concurrent.atomic.AtomicBoolean closed) {
+      this.delegate = delegate;
+      this.closed = closed;
+    }
+
+    /** 元の登録と同じ配信の種類を返す。 */
+    public dev.mikoto2000.rei.core.contextbudget.ResultDelivery.Kind deliveryKind() {
+      return dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.kind(delegate);
+    }
+
+    /** 元の登録と同じレビューページの扱いを返す。 */
+    public boolean reviewPage() {
+      return delegate
+              instanceof
+              dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.Registered registered
+          && registered.reviewPage();
+    }
+
+    /** 元の登録と同じツール定義を返す。 */
+    public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() {
+      return delegate.getToolDefinition();
+    }
+
+    /** 元の登録と同じツール付随情報を返す。 */
+    public org.springframework.ai.tool.metadata.ToolMetadata getToolMetadata() {
+      return delegate.getToolMetadata();
+    }
+
+    /** 実行を求める。 */
+    public String call(String toolInput) {
+      return call(toolInput, null);
+    }
+
+    /** 上限超過の後は実行せず、実行していないことだけを返す。 */
+    public String call(
+        String toolInput, org.springframework.ai.chat.model.ToolContext toolContext) {
+      if (closed.get()) return SKIPPED_AFTER_READ_BUDGET_FAILURE;
+      String result =
+          toolContext == null ? delegate.call(toolInput) : delegate.call(toolInput, toolContext);
+      if (manualReadNotice(getToolDefinition().name(), result) != null) closed.set(true);
+      return result;
     }
   }
 
@@ -427,8 +503,12 @@ public final class ToolLoopSupport {
   }
 
   private static String manualReadNotice(ToolResponseMessage.ToolResponse response) {
-    var failure = FileResultFailure.forTool(response.name());
-    return failure == null ? null : failure.manualReadNotice(response.responseData());
+    return manualReadNotice(response.name(), response.responseData());
+  }
+
+  private static String manualReadNotice(String tool, String responseData) {
+    var failure = FileResultFailure.forTool(tool);
+    return failure == null ? null : failure.manualReadNotice(responseData);
   }
 
   private static boolean fileBudgetRejected(ToolResponseMessage.ToolResponse response) {

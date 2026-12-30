@@ -990,6 +990,11 @@ public final class SubAgentRunner {
                                     validationHistory));
                             return;
                           }
+                          if (error instanceof BoundedToolLoop.ResultBudgetNotice notice) {
+                            // 上限超過の後は子の実行を続けず、固定の案内だけを結果として返す。
+                            finish.accept(SubAgentResult.Status.FAILED, notice.getMessage());
+                            return;
+                          }
                           if (error instanceof BoundedToolLoop.SharedBudgetExceeded) {
                             finish.accept(
                                 SubAgentResult.Status.FAILED,
