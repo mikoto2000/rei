@@ -106,6 +106,9 @@ jobs:
     needs: [regression, posix]
     if: always()
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Require successful Windows regressions
         if: needs.regression.result != 'success'
@@ -114,6 +117,8 @@ jobs:
         if: needs.posix.result != 'success'
         run: exit 1
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Test report and partition checks
         shell: pwsh
         run: |
@@ -131,6 +136,7 @@ jobs:
         id: windows-attempts
         env:
           ACTIONS_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          ACTIONS_API_TOKEN: ${{ github.run_attempt != '1' && github.token || '' }}
         run: python -B scripts/java-regression.py job-attempts target/shard-reports target/java-regression-attempts.json
       - name: Download first-attempt Architecture reports
         if: github.run_attempt == '1'

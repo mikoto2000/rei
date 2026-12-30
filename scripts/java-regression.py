@@ -1,8 +1,11 @@
 """Build ordinary Java shard selections and verify all current-run evidence."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
+from functools import partial
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -14,7 +17,7 @@ import sys
 from typing import NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import BadZipFile, ZipFile
 
 
@@ -49,9 +52,17 @@ class Execution(NamedTuple):
     conclusion: str
 
 
+class EvidenceMismatch(ValueError):
+    """An evidence check failed with a diagnostic safe to display."""
+
+
+class IncompleteInventory(EvidenceMismatch):
+    pass
+
+
 def require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise EvidenceMismatch(message)
 
 
 def read(path):
@@ -182,36 +193,127 @@ def stamp(lane, evidence, architecture, selection):
     stock["write_json"](evidence / "receipt.json", receipt)
 
 
-def actions_get(path):
-    repo = os.environ["GITHUB_REPOSITORY"]
-    require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII), "Invalid Actions repository")
-    url = f"https://api.github.com/repos/{repo}/actions/runs/{path}"
-    request = Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "rei-java-regression"})
+class RejectActionsRedirects(HTTPRedirectHandler):
+    # Let urllib's default HTTP error handler report the original status without following Location.
+    def http_error_302(self, request, response, code, message, headers):
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def actions_error(context, status, category, headers=None, *, detail=None):
+    result = [context, f"HTTP {status}" if status is not None else "HTTP unavailable", category]
+    if detail is not None:
+        result.append(detail)
+    if headers is not None:
+        for header, label, pattern in (
+            ("X-GitHub-Request-Id", "request-id", r"[0-9a-fA-F]{1,16}(?::[0-9a-fA-F]{1,16}){3,4}"),
+            ("X-RateLimit-Remaining", "rate-remaining", r"0|[1-9][0-9]{0,11}"),
+            ("X-RateLimit-Reset", "rate-reset", r"[1-9][0-9]{0,11}"),
+            ("Retry-After", "retry-after", r"0|[1-9][0-9]{0,11}"),
+        ):
+            value = headers.get(header, "")
+            if re.fullmatch(pattern, value):
+                result.append(f"{label}={value}")
+        if headers.get("X-Accepted-GitHub-Permissions", "").strip() == "actions=read":
+            result.append("required-permissions=actions:read")
+    return ValueError("; ".join(result))
+
+
+def reject_json_constant(_value):
+    raise ValueError("Invalid JSON constant")
+
+
+def actions_http_category(error):
+    status, headers = error.code, error.headers
+    if status in (403, 429):
+        if headers is not None and headers.get("X-RateLimit-Remaining") == "0":
+            return "primary-rate-limit"
+        # Inspect only GitHub's known error messages and emit a fixed category.
+        message = ""
+        try:
+            payload = json.loads(error.read(4096), parse_constant=reject_json_constant)
+            if isinstance(payload, dict) and isinstance(payload.get("message"), str):
+                message = payload["message"].lower()
+        except (HTTPException, OSError, ValueError, RecursionError):
+            pass
+        if message.startswith("you have exceeded a secondary rate limit"):
+            return "secondary-rate-limit"
+        if status == 429:
+            return "too-many-requests"
+        if message.rstrip(".") in {"resource not accessible by integration",
+                                  "resource not accessible by personal access token"}:
+            return "insufficient-permissions"
+        return "forbidden-unknown"
+    if 300 <= status < 400:
+        return "unexpected-redirect"
+    if 500 <= status < 600:
+        return "server-error"
+    return {401: "authentication-failed", 404: "not-found"}.get(status, "unexpected-status")
+
+
+def actions_get(run, path):
+    require(re.fullmatch(r"[1-9][0-9]*", run), "Invalid Actions API run ID")
+    route = re.fullmatch(
+        rf"{run}/(?:attempts/([1-9][0-9]*)(/jobs\?per_page=100)?|"
+        rf"artifacts\?name=architecture-{run}-([1-9][0-9]*)&per_page=100)", path)
+    require(route is not None, "Unexpected Actions API endpoint")
+    attempt, jobs, producer = route.groups()
+    endpoint = "artifacts" if producer else "jobs" if jobs else "attempt"
+    context = f"Actions API endpoint={endpoint} run={run} attempt={attempt or producer}"
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII) and not {".", ".."}.intersection(repo.split("/")),
+            "Invalid Actions repository")
+    token = os.environ.get("ACTIONS_API_TOKEN", "")
+    if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
+        raise actions_error(f"{context} auth=none", None, "missing-or-invalid-token")
+    context += " auth=bearer"
+    request = Request(f"https://api.github.com/repos/{repo}/actions/runs/{path}", method="GET",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "rei-java-regression"})
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
+    status, headers = None, None
     try:
-        with urlopen(request, timeout=12) as response:
-            return json.load(response)
+        with build_opener(RejectActionsRedirects()).open(request, timeout=12) as response:
+            status, headers = response.status, response.headers
+            if status == 200:
+                body = response.read()
     except HTTPError as error:
-        raise ValueError(f"Actions API {path}: HTTP {error.code}") from error
-    except (URLError, OSError, ValueError) as error:
-        raise ValueError(f"Actions API {path}: {error}") from error
+        with error:
+            raise actions_error(context, error.code, actions_http_category(error), error.headers) from None
+    except (HTTPException, OSError, ValueError) as error:
+        reason = error.reason if isinstance(error, URLError) else error
+        category = "timeout" if isinstance(reason, TimeoutError) else "transport-error"
+        raise actions_error(context, status, category, headers) from None
+    if status != 200:
+        raise actions_error(context, status, "unexpected-status", headers)
+    try:
+        record = json.loads(body, parse_constant=reject_json_constant)
+    except (ValueError, RecursionError):
+        raise actions_error(context, status, "invalid-json", headers) from None
+    if not isinstance(record, dict):
+        raise actions_error(context, status, "invalid-json-object", headers)
+    return record
+
+
+@contextmanager
+def validate_actions_evidence(endpoint, run, attempt):
+    # The transport only returns a decoded record after an authenticated HTTP 200.
+    context = f"Actions API endpoint={endpoint} run={run} attempt={attempt} auth=bearer"
+    try:
+        yield
+    except EvidenceMismatch as error:
+        category = "incomplete-inventory" if isinstance(error, IncompleteInventory) else "invalid-evidence"
+        raise actions_error(context, 200, category, detail=str(error)) from None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise actions_error(context, 200, "invalid-response-shape") from None
 
 
 def complete_inventory(record, key):
     rows = record.get(key)
     total = record.get("total_count")
-    require(isinstance(rows, list) and type(total) is int and total == len(rows),
-            f"Incomplete Actions {key} inventory")
+    if not (isinstance(rows, list) and type(total) is int and total == len(rows)):
+        raise IncompleteInventory(f"Incomplete Actions {key} inventory")
     return rows
-
-
-def attempt_snapshots(run, current, get):
-    snapshots = []
-    for attempt in range(1, current + 1):
-        path = f"{run}/attempts/{attempt}"
-        record = get(path)
-        jobs = complete_inventory(get(f"{path}/jobs?per_page=100"), "jobs")
-        snapshots.append((record, jobs))
-    return snapshots
 
 
 def timestamp(value, label):
@@ -220,28 +322,26 @@ def timestamp(value, label):
         f"Invalid UTC timestamp for {label}")
     try:
         return datetime.fromisoformat(value)
-    except ValueError as error:
-        raise ValueError(f"Invalid UTC timestamp for {label}") from error
+    except ValueError:
+        raise EvidenceMismatch(f"Invalid UTC timestamp for {label}") from None
 
 
-def attempt_starts(snapshots, run, sha, event):
-    starts = []
-    for attempt, (record, _) in enumerate(snapshots, 1):
-        require(type(record["id"]) is int and record["id"] == int(run)
-                and type(record["run_attempt"]) is int and record["run_attempt"] == attempt
-                and record["head_sha"] == sha and record["event"] == event and record["path"] == WORKFLOW_PATH,
-                f"Unexpected Actions metadata for attempt {attempt}")
-        start = timestamp(record["run_started_at"], f"attempt {attempt}")
-        require(not starts or starts[-1] < start, "Actions attempt starts must be strictly increasing")
-        starts.append(start)
-    return starts
+def attempt_start(record, run, sha, event, attempt, previous_start):
+    require(type(record["id"]) is int and record["id"] == int(run)
+            and type(record["run_attempt"]) is int and record["run_attempt"] == attempt
+            and record["head_sha"] == sha and record["event"] == event and record["path"] == WORKFLOW_PATH,
+            f"Unexpected Actions metadata for attempt {attempt}")
+    start = timestamp(record["run_started_at"], f"attempt {attempt}")
+    require(previous_start is None or previous_start < start, "Actions attempt starts must be strictly increasing")
+    return start
 
 
 def windows_jobs(jobs, run, sha, attempt, job_names):
     lanes, ids = set(), set()
     for job in jobs:
         name = job["name"]
-        label = f"{name}, attempt {attempt}"
+        match = re.fullmatch(r"Windows regression \(([A-I])\)", name) if isinstance(name, str) else None
+        label = f"{match[0] if match else 'job'}, attempt {attempt}"
         job_id = job["id"]
         shown_attempt = job["run_attempt"]
         require(type(job_id) is int and job_id > 0 and job_id not in ids,
@@ -254,7 +354,6 @@ def windows_jobs(jobs, run, sha, attempt, job_names):
                 f"Unexpected Actions job provenance for {label}")
         if not name.startswith("Windows regression"):
             continue
-        match = re.fullmatch(r"Windows regression \(([A-I])\)", name)
         require(match, f"Unexpected Windows job name for {label}")
         lane = match[1]
         require(lane not in lanes, f"Duplicate Actions job for lane {lane}, attempt {attempt}")
@@ -262,7 +361,7 @@ def windows_jobs(jobs, run, sha, attempt, job_names):
         yield lane, job, label
 
 
-def update_execution(previous, job, label, attempt, start, end):
+def update_execution(previous, job, label, attempt, start, historical):
     started = None if job["started_at"] is None else timestamp(job["started_at"], f"{label} start")
     completed = None if job["completed_at"] is None else timestamp(job["completed_at"], f"{label} completion")
     shown_attempt = job["run_attempt"]
@@ -274,49 +373,69 @@ def update_execution(previous, job, label, attempt, start, end):
                 and (started, completed, status, conclusion)
                 == (previous.started, previous.completed, previous.status, previous.conclusion),
                 f"Inherited job does not match its latest original execution for {label}")
-        return previous
+        return previous, None
 
     require(shown_attempt == attempt, f"Execution attempt conflicts with job timestamps for {label}")
-    require(all(time is None or (time >= start and (end is None or time < end))
-                for time in (started, completed)), f"Job timestamps cross an attempt boundary for {label}")
+    observed_times = [time for time in (started, completed) if time is not None]
+    require(all(time >= start for time in observed_times), f"Job timestamps cross an attempt boundary for {label}")
     require(status == "completed" and isinstance(conclusion, str) and conclusion,
             f"Windows job is unfinished for {label}")
     if started is None or completed is None:
         # An older failed job with incomplete timing can only be superseded by a proven new execution.
-        require(end is not None and conclusion != "success", f"Missing job timestamps for {label}")
-        return None
+        require(historical and conclusion != "success", f"Missing job timestamps for {label}")
+        return None, max(observed_times, default=None)
     require(started <= completed, f"Job completion precedes its start for {label}")
-    return Execution(attempt, job["id"], started, completed, status, conclusion)
+    return Execution(attempt, job["id"], started, completed, status, conclusion), completed
 
 
-def latest_executions(snapshots, run, sha, event):
-    starts = attempt_starts(snapshots, run, sha, event)
+def latest_executions(run, current, sha, event, get):
     latest = {}
     job_names, job_attempts = {}, {}
     architecture_steps = None
-    for index, (_, jobs) in enumerate(snapshots):
-        attempt = index + 1
-        end = starts[attempt] if attempt < len(starts) else None
-        for lane, job, label in windows_jobs(jobs, run, sha, attempt, job_names):
-            execution = update_execution(latest.get(lane), job, label, attempt, starts[index], end)
-            # Bind aliases to the attempt that executed the job, even if this row has a newer run_attempt.
-            original_attempt = execution.attempt if execution is not None else attempt
-            job_id = job["id"]
-            require(job_attempts.setdefault(job_id, original_attempt) == original_attempt,
-                    f"Actions job ID {job_id} refers to different executions: {label}")
-            latest[lane] = execution
-            if lane == "A" and execution is not None and execution.attempt == attempt:
-                architecture_steps = job.get("steps")
+    previous_start = None
+    latest_job_time = None
+    for attempt in range(1, current + 1):
+        path = f"{run}/attempts/{attempt}"
+        record = get(path)
+        with validate_actions_evidence("attempt", run, attempt):
+            start = attempt_start(record, run, sha, event, attempt, previous_start)
+        # The next attempt's start establishes the upper time bound for the previous job list.
+        if latest_job_time is not None:
+            with validate_actions_evidence("jobs", run, attempt - 1):
+                require(latest_job_time < start, "Job timestamps cross an attempt boundary")
+        previous_start, latest_job_time = start, None
+
+        record = get(f"{path}/jobs?per_page=100")
+        with validate_actions_evidence("jobs", run, attempt):
+            jobs = complete_inventory(record, "jobs")
+            for lane, job, label in windows_jobs(jobs, run, sha, attempt, job_names):
+                execution, job_time = update_execution(latest.get(lane), job, label, attempt, start, attempt < current)
+                if job_time is not None and (latest_job_time is None or latest_job_time < job_time):
+                    latest_job_time = job_time
+                # Bind aliases to the attempt that executed the job, even if this row has a newer run_attempt.
+                original_attempt = execution.attempt if execution is not None else attempt
+                job_id = job["id"]
+                require(job_attempts.setdefault(job_id, original_attempt) == original_attempt,
+                        f"Actions job ID {job_id} refers to different executions: {label}")
+                latest[lane] = execution
+                if lane == "A" and execution is not None and execution.attempt == attempt:
+                    architecture_steps = job.get("steps")
     for lane in LANES:
         execution = latest.get(lane)
-        require(execution is not None, f"Missing proven Windows execution for lane {lane}")
-        require(execution.conclusion == "success", f"Most recent Windows execution failed for lane {lane}: "
-                f"attempt {execution.attempt}, {execution.conclusion}")
-    require(isinstance(architecture_steps, list), "Missing steps for the original lane A job")
-    for name in ARCHITECTURE_STEPS:
-        steps = [step for step in architecture_steps if step["name"] == name]
-        require(len(steps) == 1 and steps[0]["status"] == "completed" and steps[0]["conclusion"] == "success",
-                f"Expected one successful '{name}' step in original lane A job {latest['A'].job_id}")
+        with validate_actions_evidence("jobs", run, execution.attempt if execution is not None else current):
+            require(execution is not None, f"Missing proven Windows execution for lane {lane}")
+            conclusion = execution.conclusion if execution.conclusion in {
+                "action_required", "cancelled", "failure", "neutral", "skipped", "stale", "startup_failure",
+                "success", "timed_out",
+            } else "unknown conclusion"
+            require(execution.conclusion == "success", f"Most recent Windows execution failed for lane {lane}: "
+                    f"attempt {execution.attempt}, {conclusion}")
+    with validate_actions_evidence("jobs", run, latest["A"].attempt):
+        require(isinstance(architecture_steps, list), "Missing steps for the original lane A job")
+        for name in ARCHITECTURE_STEPS:
+            steps = [step for step in architecture_steps if step["name"] == name]
+            require(len(steps) == 1 and steps[0]["status"] == "completed" and steps[0]["conclusion"] == "success",
+                    f"Expected one successful '{name}' step in original lane A job {latest['A'].job_id}")
     return latest
 
 
@@ -344,7 +463,7 @@ def architecture_artifact(record, name, run, sha, execution):
     return {"id": artifact_id, "name": name, "digest": archive_digest}
 
 
-def resolve_download(evidence, ctx, get=actions_get):
+def resolve_download(evidence, ctx, get=None):
     run, current = ctx["run"], ctx["attempt"]
     # The workflow already requires successful Windows and POSIX jobs. Attempt 1 has no inherited jobs.
     if current == 1:
@@ -353,7 +472,9 @@ def resolve_download(evidence, ctx, get=actions_get):
         sha, event = os.environ["ACTIONS_HEAD_SHA"], os.environ["GITHUB_EVENT_NAME"]
         require(re.fullmatch(r"[a-f0-9]{40}", sha) and event in {"pull_request", "push"}
                 and (event != "push" or sha == ctx["sha"]), "Invalid Actions REST context")
-        executions = latest_executions(attempt_snapshots(run, current, get), run, sha, event)
+        if get is None:
+            get = partial(actions_get, run)
+        executions = latest_executions(run, current, sha, event, get)
         attempts = {lane: execution.attempt for lane, execution in executions.items()}
 
     name = architecture_name(run, attempts["A"])
@@ -367,7 +488,9 @@ def resolve_download(evidence, ctx, get=actions_get):
 
     query = urlencode({"name": name, "per_page": 100})
     original = executions["A"]
-    artifact = architecture_artifact(get(f"{run}/artifacts?{query}"), name, run, sha, original)
+    record = get(f"{run}/artifacts?{query}")
+    with validate_actions_evidence("artifacts", run, original.attempt):
+        artifact = architecture_artifact(record, name, run, sha, original)
     print(f"Selected {name} (artifact ID {artifact['id']}) from original lane A job {original.job_id}, "
           f"attempt {original.attempt}")
     return attempts, artifact
