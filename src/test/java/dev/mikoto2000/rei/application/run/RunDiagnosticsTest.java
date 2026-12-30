@@ -21,12 +21,14 @@ import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.ErrorInformation;
 import dev.mikoto2000.rei.event.ExecutionProgressPayload;
+import dev.mikoto2000.rei.event.RunDiagnosticEvents;
 import dev.mikoto2000.rei.event.SqliteProjectAgentEventStore;
 import dev.mikoto2000.rei.rundiagnostics.RunDiagnosticsController;
 import dev.mikoto2000.rei.rundiagnostics.RunDiagnosticsService;
 import dev.mikoto2000.rei.storage.StorageMigrationCoordinator;
 import dev.mikoto2000.rei.timing.TimingRecorder.Category;
 import dev.mikoto2000.rei.timing.TimingRecorder.Status;
+import dev.mikoto2000.rei.timing.TimingRecorder.Summary;
 import dev.mikoto2000.rei.timing.TimingStore;
 import dev.mikoto2000.rei.web.ApiExceptionHandler;
 import dev.mikoto2000.rei.web.ApiKeyProperties;
@@ -38,7 +40,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -85,6 +89,62 @@ class RunDiagnosticsTest {
     timing = timing(100);
     events = new SqliteProjectAgentEventStore(directory);
     diagnostics = new RunDiagnosticsService(registry, events, timing, progress, wall);
+  }
+
+  @Test
+  void diagnosticSnapshotsOwnImmutableCopiesOfTheirCollections() {
+    var run = new RunDiagnosticState(project, "session", "run", RunStatus.RUNNING, START, null);
+    var event =
+        new RunDiagnosticEvents.Event(
+            "run", AgentEventType.LLM_REQUEST_STARTED, 1, START, "request", null);
+    var phase = new RunDiagnosticsService.Phase(event.type().name(), START);
+    var category = new RunDiagnosticsService.TimingCategory(Category.LLM, 1, 15);
+
+    var runs = new ArrayList<>(List.of(run));
+    var recent = new ArrayList<>(List.of(event));
+    var phases = new ArrayList<>(List.of(phase));
+    var categories = new ArrayList<>(List.of(category));
+    var listed = new RunDiagnosticsService.Listing(project, "session", runs, false);
+    var recorded = new RunDiagnosticEvents(null, null, null, recent, false);
+    var measured =
+        new RunDiagnosticsService.Timing(
+            15, false, new Summary(15, 15, Map.of(Category.LLM, 15L), 0, 0, 0), categories);
+    var detail =
+        new RunDiagnosticsService.Detail(
+            project,
+            "session",
+            "run",
+            RunDiagnosticsService.Availability.AVAILABLE,
+            START,
+            run,
+            RunDiagnosticsService.StateSource.LEDGER,
+            null,
+            null,
+            phases,
+            false,
+            false,
+            new RunDiagnosticsService.Activity(1, 0, 0, true),
+            null,
+            RunDiagnosticsService.TimingAvailability.RECORDED,
+            measured,
+            null);
+
+    runs.clear();
+    recent.clear();
+    phases.clear();
+    categories.clear();
+    assertThat(listed.runs()).containsExactly(run);
+    assertThat(recorded.recent()).containsExactly(event);
+    assertThat(detail.phases()).containsExactly(phase);
+    assertThat(measured.categories()).containsExactly(category);
+    assertThatThrownBy(() -> listed.runs().clear())
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThatThrownBy(() -> recorded.recent().clear())
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThatThrownBy(() -> detail.phases().clear())
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThatThrownBy(() -> measured.categories().clear())
+        .isInstanceOf(UnsupportedOperationException.class);
   }
 
   @Test

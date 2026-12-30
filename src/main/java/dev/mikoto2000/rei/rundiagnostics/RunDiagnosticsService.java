@@ -20,7 +20,11 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.stereotype.Service;
@@ -49,11 +53,30 @@ public final class RunDiagnosticsService {
           "run_timeout",
           "connection_lost");
 
-  private final RunRegistry registry;
-  private final SqliteProjectAgentEventStore events;
-  private final TimingStore timing;
-  private final TaskProgressStore progress;
+  private final Function<String, Optional<RunDiagnosticState>> findRun;
+  private final RecentRuns recentRuns;
+  private final ScopedRunLookup<RunDiagnosticEvents> readEvents;
+  private final RecentTerminals recentTerminals;
+  private final ScopedRunLookup<TimingStore.DiagnosticSnapshot> readTiming;
+  private final BooleanSupplier timingEnabled;
+  private final Function<String, TaskCounts> readTaskCounts;
   private final Clock clock;
+
+  @FunctionalInterface
+  private interface RecentRuns {
+    List<RunDiagnosticState> read(String project, String session, Instant cutoff, int limit);
+  }
+
+  @FunctionalInterface
+  private interface RecentTerminals {
+    List<Event> read(
+        String project, String session, Instant cutoff, int limit, Predicate<String> missingLedger);
+  }
+
+  @FunctionalInterface
+  private interface ScopedRunLookup<T> {
+    T read(String project, String session, String runId);
+  }
 
   public RunDiagnosticsService(
       RunRegistry registry,
@@ -61,15 +84,28 @@ public final class RunDiagnosticsService {
       TimingStore timing,
       TaskProgressStore progress,
       Clock clock) {
-    this.registry = registry;
-    this.events = events;
-    this.timing = timing;
-    this.progress = progress;
+    this.findRun = registry::diagnosticRun;
+    this.recentRuns = registry::diagnosticRuns;
+    this.readEvents = events::diagnosticEvents;
+    this.recentTerminals = events::diagnosticTerminals;
+    this.readTiming = timing::diagnosticSnapshot;
+    this.timingEnabled = timing::enabled;
+    this.readTaskCounts =
+        runId -> {
+          var task = progress.get(runId);
+          return task == null
+              ? null
+              : new TaskCounts(task.completed().size(), task.pending().size());
+        };
     this.clock = clock;
   }
 
   public record Listing(
-      String projectId, String sessionId, List<RunDiagnosticState> runs, boolean truncated) {}
+      String projectId, String sessionId, List<RunDiagnosticState> runs, boolean truncated) {
+    public Listing {
+      runs = List.copyOf(runs);
+    }
+  }
 
   public enum Availability {
     AVAILABLE,
@@ -98,7 +134,11 @@ public final class RunDiagnosticsService {
   public record TimingCategory(Category category, int spans, long occupiedNanos) {}
 
   public record Timing(
-      long elapsedNanos, boolean incomplete, Summary summary, List<TimingCategory> categories) {}
+      long elapsedNanos, boolean incomplete, Summary summary, List<TimingCategory> categories) {
+    public Timing {
+      categories = List.copyOf(categories);
+    }
+  }
 
   public record Detail(
       String projectId,
@@ -117,21 +157,25 @@ public final class RunDiagnosticsService {
       TaskCounts tasks,
       TimingAvailability timingAvailability,
       Timing timing,
-      Long wallElapsedMillis) {}
+      Long wallElapsedMillis) {
+    public Detail {
+      phases = List.copyOf(phases);
+    }
+  }
 
   /** The two sources have independent bounds, so callers can tell when the list may be partial. */
   public Listing list(String project, String session) {
     var cutoff = clock.instant().minus(RunRegistry.RETENTION);
     var states = new LinkedHashMap<String, RunDiagnosticState>();
-    var registered = registry.diagnosticRuns(project, session, cutoff, RUN_LIMIT + 1);
+    var registered = recentRuns.read(project, session, cutoff, RUN_LIMIT + 1);
     registered.forEach(state -> states.put(state.runId(), state));
     var terminals =
-        events.diagnosticTerminals(
+        recentTerminals.read(
             project,
             session,
             cutoff,
             RUN_LIMIT + 1,
-            run -> !states.containsKey(run) && registry.diagnosticRun(run).isEmpty());
+            run -> !states.containsKey(run) && findRun.apply(run).isEmpty());
     for (var event : terminals)
       states.put(event.runId(), terminalState(project, session, event, null));
     return new Listing(
@@ -144,13 +188,13 @@ public final class RunDiagnosticsService {
   public Detail detail(String project, String session, String runId) {
     var observedAt = clock.instant();
     var cutoff = observedAt.minus(RunRegistry.RETENTION);
-    var ledger = registry.diagnosticRun(runId).orElse(null);
+    var ledger = findRun.apply(runId).orElse(null);
     if (ledger != null && (!runId.equals(ledger.runId()) || !ledger.belongsTo(project, session)))
       throw new RunNotFoundException();
     if (ledger != null && ledger.expiredAt(cutoff))
       return expired(project, session, runId, observedAt);
 
-    var recorded = events.diagnosticEvents(project, session, runId);
+    var recorded = readEvents.read(project, session, runId);
     var started = recorded.started();
     var terminal = currentTerminal(started, recorded.terminal());
     if (ledger == null && terminal == null) throw new RunNotFoundException();
@@ -158,7 +202,7 @@ public final class RunDiagnosticsService {
       return expired(project, session, runId, observedAt);
     var state = ledger == null ? terminalState(project, session, terminal, started) : ledger;
     var stateSource = ledger == null ? StateSource.TERMINAL_EVENT : StateSource.LEDGER;
-    var measured = timing.diagnosticSnapshot(project, session, runId);
+    var measured = readTiming.read(project, session, runId);
     var runTiming = state.status() == RunStatus.QUEUED ? null : measured.run();
     var startedAt = state.startedAt();
     if (startedAt == null && state.status() != RunStatus.QUEUED) {
@@ -173,8 +217,10 @@ public final class RunDiagnosticsService {
             ? TimingAvailability.RECORDED
             : measured.expired()
                 ? TimingAvailability.EXPIRED
-                : timing.enabled() ? TimingAvailability.MISSING : TimingAvailability.DISABLED;
-    var task = state.status().isTerminal() ? null : progress.get(runId);
+                : timingEnabled.getAsBoolean()
+                    ? TimingAvailability.MISSING
+                    : TimingAvailability.DISABLED;
+    var tasks = state.status().isTerminal() ? null : readTaskCounts.apply(runId);
     var lastProgress = recorded.progress();
     if (lastProgress != null && started != null && lastProgress.sequence() < started.sequence())
       lastProgress = null;
@@ -192,7 +238,7 @@ public final class RunDiagnosticsService {
         recorded.truncated(),
         started != null,
         activity(recorded, state.status()),
-        task == null ? null : new TaskCounts(task.completed().size(), task.pending().size()),
+        tasks,
         timingAvailability,
         runTiming == null ? null : summarizeTiming(runTiming),
         runTiming == null ? wallElapsed(run, observedAt) : null);

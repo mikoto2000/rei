@@ -3,6 +3,8 @@ package dev.mikoto2000.rei.rundiagnostics;
 import dev.mikoto2000.rei.application.project.ProjectQueryService;
 import dev.mikoto2000.rei.application.run.ResourceNotFoundException;
 import dev.mikoto2000.rei.application.session.SessionLifecycle;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.http.CacheControl;
@@ -19,14 +21,14 @@ import org.springframework.web.bind.annotation.RestController;
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 public final class RunDiagnosticsController {
   private final RunDiagnosticsService diagnostics;
-  private final ProjectQueryService projects;
-  private final SessionLifecycle sessions;
+  private final Predicate<String> registeredProject;
+  private final BiConsumer<String, String> validateSession;
 
   public RunDiagnosticsController(
       RunDiagnosticsService diagnostics, ProjectQueryService projects, SessionLifecycle sessions) {
     this.diagnostics = diagnostics;
-    this.projects = projects;
-    this.sessions = sessions;
+    this.registeredProject = projects::registered;
+    this.validateSession = sessions::validate;
   }
 
   @GetMapping
@@ -54,8 +56,8 @@ public final class RunDiagnosticsController {
         || projectId.length() > 128
         || sessionId != null && (sessionId.isBlank() || sessionId.length() > 4096))
       throw new IllegalArgumentException("Invalid diagnostic scope");
-    if (!projects.registered(projectId)) throw new ResourceNotFoundException("Project");
-    if (sessionId != null) sessions.validate(sessionId, projectId);
+    if (!registeredProject.test(projectId)) throw new ResourceNotFoundException("Project");
+    if (sessionId != null) validateSession.accept(sessionId, projectId);
     return projectId;
   }
 }

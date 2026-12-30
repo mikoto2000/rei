@@ -70,7 +70,28 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
   private static final String DIAGNOSTIC_RUN_QUERY =
       "SELECT "
           + DIAGNOSTIC_COLUMNS
-          + " FROM agent_events WHERE project_id=? AND run_id=? AND session_id IS ? AND event_type IN ";
+          + """
+          FROM agent_events
+          WHERE project_id=? AND run_id=? AND session_id IS ?
+            AND event_type IN (SELECT value FROM json_each(?))
+          ORDER BY sequence DESC LIMIT ?
+          """;
+  private static final String DIAGNOSTIC_TERMINALS_QUERY =
+      "SELECT "
+          + DIAGNOSTIC_COLUMNS
+          + """
+          FROM agent_events AS candidate
+          WHERE project_id=? AND session_id IS ? AND (created_seconds, created_nanos)>(?,?)
+            AND run_id IS NOT NULL AND run_id <> ''
+            AND event_type IN (SELECT value FROM json_each(?))
+            AND NOT EXISTS (
+              SELECT 1 FROM agent_events AS later
+              WHERE later.project_id=candidate.project_id AND later.run_id=candidate.run_id
+                AND later.session_id IS candidate.session_id AND later.sequence>candidate.sequence
+                AND later.event_type IN (SELECT value FROM json_each(?))
+            )
+          ORDER BY created_seconds DESC, created_nanos DESC, run_id
+          """;
 
   /** データベース。 */
   private final StorageDatabase database;
@@ -261,11 +282,11 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
                 latestDiagnostic(db, project, session, run, RunDiagnosticEvents.START),
                 latestDiagnostic(db, project, session, run, RunDiagnosticEvents.TERMINAL),
                 latestDiagnostic(db, project, session, run, RunDiagnosticEvents.PROGRESS),
-                List.copyOf(recent),
+                recent,
                 truncated);
         db.setAutoCommit(true);
         return snapshot;
-      } catch (SQLException | RuntimeException error) {
+      } catch (IOException | SQLException | RuntimeException error) {
         db.rollback();
         throw error;
       }
@@ -281,35 +302,14 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
       java.time.Instant cutoff,
       int limit,
       java.util.function.Predicate<String> missingLedger) {
-    var lifecycle = java.util.EnumSet.copyOf(RunDiagnosticEvents.START);
-    lifecycle.addAll(RunDiagnosticEvents.TERMINAL);
-    String sql =
-        "SELECT "
-            + DIAGNOSTIC_COLUMNS
-            + """
-            FROM agent_events AS candidate
-            WHERE project_id=? AND session_id IS ? AND (created_seconds, created_nanos)>(?,?)
-              AND run_id IS NOT NULL AND run_id <> '' AND event_type IN
-            """
-            + typeList(RunDiagnosticEvents.TERMINAL)
-            + """
-              AND NOT EXISTS (
-                SELECT 1 FROM agent_events AS later
-                WHERE later.project_id=candidate.project_id AND later.run_id=candidate.run_id
-                  AND later.session_id IS candidate.session_id AND later.sequence>candidate.sequence
-                  AND later.event_type IN
-            """
-            + typeList(lifecycle)
-            + """
-              )
-            ORDER BY created_seconds DESC, created_nanos DESC, run_id
-            """;
     return database.read(db -> {
-      try (var query = db.prepareStatement(sql)) {
+      try (var query = db.prepareStatement(DIAGNOSTIC_TERMINALS_QUERY)) {
         query.setString(1, scope(project));
         query.setString(2, session);
         query.setLong(3, cutoff.getEpochSecond());
         query.setInt(4, cutoff.getNano());
+        query.setString(5, diagnosticTypeNames(RunDiagnosticEvents.TERMINAL));
+        query.setString(6, diagnosticTypeNames(RunDiagnosticEvents.LIFECYCLE));
         var result = new ArrayList<RunDiagnosticEvents.Event>();
         try (var rows = query.executeQuery()) {
           while (result.size() < limit && rows.next()) {
@@ -323,7 +323,7 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
 
   private RunDiagnosticEvents.Event latestDiagnostic(
       Connection db, String project, String session, String run, Set<AgentEventType> types)
-      throws SQLException {
+      throws IOException, SQLException {
     return diagnosticEvents(db, project, session, run, types, 1).stream().findFirst().orElse(null);
   }
 
@@ -334,22 +334,19 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
       String run,
       Set<AgentEventType> types,
       int limit)
-      throws SQLException {
-    try (var query =
-        db.prepareStatement(
-            DIAGNOSTIC_RUN_QUERY + typeList(types) + " ORDER BY sequence DESC LIMIT ?")) {
+      throws IOException, SQLException {
+    try (var query = db.prepareStatement(DIAGNOSTIC_RUN_QUERY)) {
       query.setString(1, scope(project));
       query.setString(2, run);
       query.setString(3, session);
-      query.setInt(4, limit);
+      query.setString(4, diagnosticTypeNames(types));
+      query.setInt(5, limit);
       return readDiagnostics(query);
     }
   }
 
-  private static String typeList(Set<AgentEventType> types) {
-    return types.stream()
-        .map(type -> "'" + type.name() + "'")
-        .collect(java.util.stream.Collectors.joining(",", "(", ")"));
+  private String diagnosticTypeNames(Set<AgentEventType> types) throws IOException {
+    return json.writeValueAsString(types.stream().map(AgentEventType::name).toList());
   }
 
   private static List<RunDiagnosticEvents.Event> readDiagnostics(java.sql.PreparedStatement query)
