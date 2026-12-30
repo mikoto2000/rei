@@ -4,7 +4,10 @@ import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.CredentialRedactor;
 import dev.mikoto2000.rei.event.ExecutionProgressPayload;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetMessage;
+import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -132,20 +135,33 @@ public final class WebApiEventMapper {
       if (fields(event.type()).contains(name) && name.equals("error") && value != null) {
         // Internal exception messages may contain arbitrary credentials, paths or stack traces.
         if (value instanceof Map<?, ?> error
-            && dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE.equals(
-                error.get("code"))) {
+            && FileResultBudgetExceededException.CODE.equals(error.get("code"))) {
           String toolName =
               event.type() == AgentEventType.TOOL_FAILED
                       && source.get("toolName") instanceof String tool
                   ? tool
                   : null;
-          payload.put(
-              name,
-              Map.of(
-                  "type",
-                  dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE,
-                  "message",
-                  FileResultBudgetMessage.display(toolName)));
+          if (FileResultFailure.forTool(toolName) != null
+              && source.get("fileResultBudget") != null) {
+            var diagnostic = MAPPER.convertValue(source.get("fileResultBudget"), Diagnostic.class);
+            payload.put(
+                name,
+                Map.of(
+                    "type",
+                    FileResultBudgetExceededException.CODE,
+                    "message",
+                    FileResultBudgetMessage.display(toolName, diagnostic.limit()),
+                    "limit",
+                    diagnostic.limit()));
+          } else {
+            payload.put(
+                name,
+                Map.of(
+                    "type",
+                    FileResultBudgetExceededException.CODE,
+                    "message",
+                    FileResultBudgetMessage.display(toolName)));
+          }
         } else if (value instanceof Map<?, ?> error
             && "ContextHardLimit".equals(error.get("errorType")))
           payload.put(

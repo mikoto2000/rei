@@ -57,6 +57,7 @@ import dev.mikoto2000.rei.event.WorkingSetItemRemovedPayload;
 import dev.mikoto2000.rei.event.WorkingSetSearchCompletedPayload;
 import dev.mikoto2000.rei.event.WorkingSetSearchStartedPayload;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetMessage;
 import dev.mikoto2000.rei.topic.TopicSpeakSkipReason;
 import java.time.Duration;
@@ -564,7 +565,7 @@ public final class ShellAgentEventRenderer implements AgentEventListener {
             event.type() == dev.mikoto2000.rei.event.AgentEventType.AGENT_RUN_CANCELLED
                     || payload.error() != null && "cancelled".equals(payload.error().code())
                 ? "[agent] cancelled: " + errorMessage(payload.error())
-                : "[agent] failed: " + fileAwareErrorMessage(payload.error(), null));
+                : "[agent] failed: " + fileAwareErrorMessage(payload.error(), null, null));
       }
       case LLM_REQUEST_STARTED -> {
         closeAssistantLine();
@@ -635,7 +636,8 @@ public final class ShellAgentEventRenderer implements AgentEventListener {
             "  ✗ "
                 + payload.toolName()
                 + ": "
-                + fileAwareErrorMessage(payload.error(), payload.toolName()));
+                + fileAwareErrorMessage(
+                    payload.error(), payload.toolName(), payload.fileResultBudget()));
       }
       case SKILL_SELECTION_STARTED -> {
         closeAssistantLine();
@@ -1251,9 +1253,14 @@ public final class ShellAgentEventRenderer implements AgentEventListener {
     }
   }
 
-  private String fileAwareErrorMessage(ErrorInformation error, String toolName) {
+  private String fileAwareErrorMessage(
+      ErrorInformation error, String toolName, Diagnostic diagnostic) {
     if (error != null && FileResultBudgetExceededException.CODE.equals(error.code()))
-      return "[" + error.code() + "] " + FileResultBudgetMessage.display(toolName);
+      return "["
+          + error.code()
+          + "] "
+          + FileResultBudgetMessage.display(
+              toolName, diagnostic == null ? null : diagnostic.limit());
     return errorMessage(error);
   }
 
