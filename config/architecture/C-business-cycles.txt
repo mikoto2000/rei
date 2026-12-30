@@ -426,7 +426,6 @@ dev.mikoto2000.rei.checkpoint.PersistentCheckpointService -> dev.mikoto2000.rei.
 dev.mikoto2000.rei.checkpoint.PersistentCheckpointService -> dev.mikoto2000.rei.event.AgentEventType
 dev.mikoto2000.rei.checkpoint.PersistentCheckpointService -> dev.mikoto2000.rei.event.BackgroundProcessStartedPayload
 dev.mikoto2000.rei.checkpoint.PersistentCheckpointService -> dev.mikoto2000.rei.event.CheckpointLifecyclePayload
-dev.mikoto2000.rei.checkpoint.PersistentCheckpointService -> dev.mikoto2000.rei.event.ErrorInformation
 dev.mikoto2000.rei.checkpoint.PersistentCheckpointService -> dev.mikoto2000.rei.event.ToolCompletedPayload
 dev.mikoto2000.rei.checkpoint.PersistentCheckpointService -> dev.mikoto2000.rei.event.ToolFailedPayload
 dev.mikoto2000.rei.checkpoint.PersistentCheckpointService -> dev.mikoto2000.rei.event.ToolStartedPayload
