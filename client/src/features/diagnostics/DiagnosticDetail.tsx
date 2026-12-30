@@ -14,6 +14,7 @@ const phases = new Map(
     EXECUTION_COMPLETED: "実行完了",
     AGENT_RUN_FAILED: "Run 失敗イベント",
     EXECUTION_FAILED: "実行失敗イベント",
+    RUN_OUTCOME_UNKNOWN: "実行結果不明の終端通知",
     AGENT_RUN_CANCELLED: "Run 取消",
     EXECUTION_CANCELLED: "実行取消",
     PROGRESS_DETECTED: "進捗を検出",
@@ -225,7 +226,9 @@ export function DiagnosticDetail({
             </ul>
           )}
           {activity.incomplete && (
-            <p>開始または終端を照合できない工程があります。</p>
+            <p>
+              観測が不完全な工程があります。その工程の現在の活動は不明です。
+            </p>
           )}
         </>
       )}

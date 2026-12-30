@@ -194,6 +194,27 @@ it("opens from Active Runs, shows measured overlap and retains saved state after
   ).toHaveLength(0);
 });
 
+it("renders an uncertain terminal outcome and ambiguous activity without claiming failure or waiting", async () => {
+  fixture(async () => ({
+    ...detail,
+    run: { ...state, status: "UNKNOWN", completedAt: detail.observedAt },
+    stateSource: "TERMINAL_EVENT",
+    phases: [{ type: "RUN_OUTCOME_UNKNOWN", at: detail.observedAt }],
+    activity: {
+      awaitingLlm: 0,
+      receivingLlm: 0,
+      processingTools: 0,
+      incomplete: true,
+    },
+  }));
+  await openDiagnostics();
+  expect(await screen.findByText("結果不明", { exact: true })).toBeTruthy();
+  expect(screen.getByText("実行結果不明の終端通知")).toBeTruthy();
+  expect(screen.getByText(/その工程の現在の活動は不明/)).toBeTruthy();
+  expect(screen.queryByText("失敗理由")).toBeNull();
+  expect(screen.queryByText(/LLM 応答待ちの可能性/)).toBeNull();
+});
+
 it("discards a detail received after scope and server changes and stops polling when closed", async () => {
   const startPolling = vi.spyOn(window, "setInterval");
   const stopPolling = vi.spyOn(window, "clearInterval");

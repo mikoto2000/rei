@@ -6,7 +6,6 @@ import dev.mikoto2000.rei.application.run.RunNotFoundException;
 import dev.mikoto2000.rei.application.run.RunRegistry;
 import dev.mikoto2000.rei.application.run.RunStatus;
 import dev.mikoto2000.rei.context.TaskProgressStore;
-import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.RunDiagnosticEvents;
 import dev.mikoto2000.rei.event.RunDiagnosticEvents.Event;
 import dev.mikoto2000.rei.event.SqliteProjectAgentEventStore;
@@ -34,6 +33,7 @@ import org.springframework.stereotype.Service;
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 public final class RunDiagnosticsService {
   private static final int RUN_LIMIT = 100;
+  private static final String OUTCOME_UNKNOWN = "outcome_unknown";
   private static final Set<String> FAILURE_CODES =
       Set.of(
           "output_limit",
@@ -88,8 +88,7 @@ public final class RunDiagnosticsService {
     MISSING
   }
 
-  public record Phase(
-      AgentEventType type, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant at) {}
+  public record Phase(String type, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant at) {}
 
   public record Activity(
       int awaitingLlm, int receivingLlm, int processingTools, boolean incomplete) {}
@@ -126,21 +125,20 @@ public final class RunDiagnosticsService {
     var states = new LinkedHashMap<String, RunDiagnosticState>();
     var registered = registry.diagnosticRuns(project, session, cutoff, RUN_LIMIT + 1);
     registered.forEach(state -> states.put(state.runId(), state));
-    var terminals = events.diagnosticTerminals(project, session, cutoff, RUN_LIMIT + 1);
-    for (var event : terminals) {
-      if (states.containsKey(event.runId())) continue;
-      var state =
-          registry
-              .diagnosticRun(event.runId())
-              .orElseGet(() -> terminalState(project, session, event, null));
-      if (state.belongsTo(project, session) && !state.expiredAt(cutoff))
-        states.put(state.runId(), state);
-    }
+    var terminals =
+        events.diagnosticTerminals(
+            project,
+            session,
+            cutoff,
+            RUN_LIMIT + 1,
+            run -> !states.containsKey(run) && registry.diagnosticRun(run).isEmpty());
+    for (var event : terminals)
+      states.put(event.runId(), terminalState(project, session, event, null));
     return new Listing(
         project,
         session,
         states.values().stream().sorted(RunDiagnosticState.DISPLAY_ORDER).limit(RUN_LIMIT).toList(),
-        states.size() > RUN_LIMIT || terminals.size() > RUN_LIMIT);
+        states.size() > RUN_LIMIT);
   }
 
   public Detail detail(String project, String session, String runId) {
@@ -242,8 +240,10 @@ public final class RunDiagnosticsService {
     return switch (event.type()) {
       case AGENT_RUN_COMPLETED, EXECUTION_COMPLETED -> RunStatus.COMPLETED;
       case AGENT_RUN_CANCELLED, EXECUTION_CANCELLED -> RunStatus.CANCELLED;
-      case AGENT_RUN_FAILED, EXECUTION_FAILED ->
-          "cancelled".equals(event.code()) ? RunStatus.CANCELLED : RunStatus.FAILED;
+      case AGENT_RUN_FAILED, EXECUTION_FAILED -> {
+        if (OUTCOME_UNKNOWN.equals(event.code())) yield RunStatus.UNKNOWN;
+        yield "cancelled".equals(event.code()) ? RunStatus.CANCELLED : RunStatus.FAILED;
+      }
       default -> throw new IllegalArgumentException("Terminal event required");
     };
   }
@@ -256,33 +256,66 @@ public final class RunDiagnosticsService {
   }
 
   private static Phase phase(Event event) {
-    return event == null ? null : new Phase(event.type(), event.at());
+    if (event == null) return null;
+    var type = OUTCOME_UNKNOWN.equals(event.code()) ? "RUN_OUTCOME_UNKNOWN" : event.type().name();
+    return new Phase(type, event.at());
+  }
+
+  private enum ObservedPhase {
+    STARTED,
+    RECEIVING,
+    ENDED
   }
 
   private static Activity activity(RunDiagnosticEvents recorded, RunStatus status) {
-    Map<String, Boolean> llm = new HashMap<>();
-    Set<String> tools = new java.util.HashSet<>();
+    Map<String, ObservedPhase> llm = new HashMap<>();
+    Map<String, ObservedPhase> tools = new HashMap<>();
     boolean incomplete = recorded.truncated();
     long first = recorded.started() == null ? 0 : recorded.started().sequence();
+    boolean missingEarlierPhases =
+        recorded.truncated() && recorded.recent().getLast().sequence() > first;
     // Persisted sequence is authoritative even when the wall clock runs backwards.
     for (var event : recorded.recent().reversed()) {
       if (event.sequence() < first) continue;
       String id = event.correlation();
       boolean matched =
           switch (event.type()) {
-            case LLM_REQUEST_STARTED -> id != null && llm.put(id, false) == null;
-            case LLM_RESPONSE_FIRST_TOKEN -> id != null && llm.replace(id, true) != null;
-            case LLM_REQUEST_FAILED, LLM_RESPONSE_COMPLETED -> id != null && llm.remove(id) != null;
-            case TOOL_STARTED -> id != null && tools.add(id);
-            case TOOL_COMPLETED, TOOL_FAILED -> id != null && tools.remove(id);
+            case LLM_REQUEST_STARTED -> observe(llm, id, ObservedPhase.STARTED);
+            case LLM_RESPONSE_FIRST_TOKEN -> observe(llm, id, ObservedPhase.RECEIVING);
+            case LLM_REQUEST_FAILED, LLM_RESPONSE_COMPLETED ->
+                observe(llm, id, ObservedPhase.ENDED);
+            case TOOL_STARTED -> observe(tools, id, ObservedPhase.STARTED);
+            case TOOL_COMPLETED, TOOL_FAILED -> observe(tools, id, ObservedPhase.ENDED);
             default -> true;
           };
       incomplete |= !matched;
     }
-    incomplete |= !llm.isEmpty() || !tools.isEmpty();
+    int awaiting = count(llm, ObservedPhase.STARTED);
+    int receiving = count(llm, ObservedPhase.RECEIVING);
+    int processing = count(tools, ObservedPhase.STARTED);
+    incomplete |= awaiting + receiving + processing > 0;
     if (status.isTerminal() || status == RunStatus.QUEUED) return new Activity(0, 0, 0, incomplete);
-    int receiving = (int) llm.values().stream().filter(Boolean::booleanValue).count();
-    return new Activity(llm.size() - receiving, receiving, tools.size(), incomplete);
+    return new Activity(
+        missingEarlierPhases ? 0 : awaiting,
+        receiving,
+        missingEarlierPhases ? 0 : processing,
+        incomplete);
+  }
+
+  /**
+   * Observation only advances for each ID. An end is retained so a repeated start cannot reopen it.
+   */
+  private static boolean observe(Map<String, ObservedPhase> phases, String id, ObservedPhase next) {
+    if (id == null || id.isBlank()) return false;
+    var previous = phases.get(id);
+    if (previous == null || next.compareTo(previous) > 0) phases.put(id, next);
+    return next == ObservedPhase.STARTED
+        ? previous == null
+        : previous != null && previous != ObservedPhase.ENDED;
+  }
+
+  private static int count(Map<String, ObservedPhase> phases, ObservedPhase stage) {
+    return (int) phases.values().stream().filter(stage::equals).count();
   }
 
   private static Timing summarizeTiming(dev.mikoto2000.rei.timing.TimingRecorder.Run run) {

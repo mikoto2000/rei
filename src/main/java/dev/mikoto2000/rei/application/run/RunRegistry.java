@@ -11,8 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * 実行状態を一貫した記録として管理し、再起動後も状態を照会できるようにする。
@@ -473,55 +475,52 @@ public final class RunRegistry implements AutoCloseable {
   public List<RunDiagnosticState> diagnosticRuns(
       String project, String session, Instant cutoff, int limit) {
     var admission = admissionStore();
-    var states = new LinkedHashMap<String, RunDiagnosticState>();
+    var selected =
+        new PriorityQueue<RunDiagnosticState>(RunDiagnosticState.DISPLAY_ORDER.reversed());
+    Set<String> admitted = new HashSet<>();
     if (admission != null && session != null) {
       admission.diagnosticRuns(project, session, cutoff, limit).stream()
           .map(RunRegistry::diagnosticState)
-          .filter(state -> state.belongsTo(project, session))
-          .forEach(state -> states.put(state.runId(), state));
+          .filter(state -> state.belongsTo(project, session) && !state.expiredAt(cutoff))
+          .forEach(state -> {
+            selected.add(state);
+            admitted.add(state.runId());
+          });
     }
-    var registered =
-        db == null
-            ? diagnosticMemory().stream()
-                .map(RunRegistry::diagnosticState)
-                .filter(state -> state.belongsTo(project, session) && !state.expiredAt(cutoff))
-                .sorted(RunDiagnosticState.DISPLAY_ORDER)
-                .limit(limit)
-                .toList()
-            : db
-                .sql(
-                    """
-                    SELECT snapshot FROM rei_run_registry
-                    WHERE json_extract(snapshot, '$.projectId')=:project
-                      AND nullif(json_extract(snapshot, '$.sessionId'), '') IS :session
-                      AND (json_extract(snapshot, '$.completedAt') IS NULL
-                        OR json_extract(snapshot, '$.completedAt') >= :cutoffSecond)
-                    ORDER BY json_extract(snapshot, '$.status') IN ('COMPLETED','FAILED','CANCELLED','UNKNOWN'),
-                      coalesce(json_extract(snapshot, '$.completedAt'), json_extract(snapshot, '$.startedAt')) DESC,
-                      run_id
-                    LIMIT :limit
-                    """)
-                .param("project", project)
-                .param("session", session, java.sql.Types.VARCHAR)
-                .param("cutoffSecond", cutoff.getEpochSecond())
-                .param("limit", limit)
-                .query(String.class)
-                .list()
-                .stream()
-                .map(this::diagnosticState)
-                .toList();
-    for (var candidate : registered) {
-      var state =
-          admission == null
-              ? candidate
-              : admission
-                  .get(candidate.runId())
-                  .map(RunRegistry::diagnosticState)
-                  .orElse(candidate);
-      if (state.belongsTo(project, session) && !state.expiredAt(cutoff))
-        states.put(state.runId(), state);
+    try (var registered = diagnosticCandidates(project, session, cutoff)) {
+      registered
+          .filter(state -> state.belongsTo(project, session) && !state.expiredAt(cutoff))
+          .filter(state -> !admitted.contains(state.runId()))
+          .forEach(state -> {
+            // SQLite rounds fractional epoch seconds to REAL. Rank exact Instants before capping.
+            if (selected.size() == limit
+                && RunDiagnosticState.DISPLAY_ORDER.compare(state, selected.element()) >= 0) return;
+            if (admission != null && admission.get(state.runId()).isPresent()) return;
+            selected.add(state);
+            if (selected.size() > limit) selected.remove();
+          });
     }
-    return states.values().stream().sorted(RunDiagnosticState.DISPLAY_ORDER).limit(limit).toList();
+    return selected.stream().sorted(RunDiagnosticState.DISPLAY_ORDER).toList();
+  }
+
+  private Stream<RunDiagnosticState> diagnosticCandidates(
+      String project, String session, Instant cutoff) {
+    if (db == null) return diagnosticMemory().stream().map(RunRegistry::diagnosticState);
+    return db
+        .sql(
+            """
+            SELECT snapshot FROM rei_run_registry
+            WHERE json_extract(snapshot, '$.projectId')=:project
+              AND nullif(json_extract(snapshot, '$.sessionId'), '') IS :session
+              AND (json_extract(snapshot, '$.completedAt') IS NULL
+                OR json_extract(snapshot, '$.completedAt') >= :cutoffSecond)
+            """)
+        .param("project", project)
+        .param("session", session, java.sql.Types.VARCHAR)
+        .param("cutoffSecond", cutoff.getEpochSecond())
+        .query(String.class)
+        .stream()
+        .map(this::diagnosticState);
   }
 
   private synchronized List<RunSnapshot> diagnosticMemory() {

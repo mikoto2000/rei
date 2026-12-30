@@ -58,8 +58,13 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
         WHEN event_type IN ('TOOL_STARTED','TOOL_COMPLETED','TOOL_FAILED')
           THEN coalesce(nullif(json_extract(record,'$.correlationId'),''), json_extract(record,'$.payload.toolCallId'))
       END,
-      CASE WHEN event_type IN ('AGENT_RUN_FAILED','EXECUTION_FAILED')
-        THEN json_extract(record,'$.payload.error.code')
+      CASE
+        WHEN event_type='AGENT_RUN_FAILED' AND json_extract(record,'$.payload.error.errorType')='UnknownOutcome'
+          THEN 'outcome_unknown'
+        WHEN event_type='EXECUTION_FAILED' AND json_extract(record,'$.payload.status')='UNKNOWN'
+          THEN 'outcome_unknown'
+        WHEN event_type IN ('AGENT_RUN_FAILED','EXECUTION_FAILED')
+          THEN json_extract(record,'$.payload.error.code')
       END
       """;
   private static final String DIAGNOSTIC_RUN_QUERY =
@@ -267,9 +272,15 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
     });
   }
 
-  /** Use the project/time index to bound terminal candidates and the Run index for newer phases. */
+  /**
+   * Use the project/time index for candidates and apply the cap after checking ledger authority.
+   */
   public List<RunDiagnosticEvents.Event> diagnosticTerminals(
-      String project, String session, java.time.Instant cutoff, int limit) {
+      String project,
+      String session,
+      java.time.Instant cutoff,
+      int limit,
+      java.util.function.Predicate<String> missingLedger) {
     var lifecycle = java.util.EnumSet.copyOf(RunDiagnosticEvents.START);
     lifecycle.addAll(RunDiagnosticEvents.TERMINAL);
     String sql =
@@ -291,7 +302,7 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
             + typeList(lifecycle)
             + """
               )
-            ORDER BY created_seconds DESC, created_nanos DESC, sequence DESC LIMIT ?
+            ORDER BY created_seconds DESC, created_nanos DESC, run_id
             """;
     return database.read(db -> {
       try (var query = db.prepareStatement(sql)) {
@@ -299,8 +310,13 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
         query.setString(2, session);
         query.setLong(3, cutoff.getEpochSecond());
         query.setInt(4, cutoff.getNano());
-        query.setInt(5, limit);
-        return readDiagnostics(query);
+        var result = new ArrayList<RunDiagnosticEvents.Event>();
+        try (var rows = query.executeQuery()) {
+          while (result.size() < limit && rows.next()) {
+            if (missingLedger.test(rows.getString(1))) result.add(diagnosticEvent(rows));
+          }
+        }
+        return result;
       }
     });
   }
@@ -340,18 +356,20 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
       throws SQLException {
     var events = new ArrayList<RunDiagnosticEvents.Event>();
     try (var rows = query.executeQuery()) {
-      while (rows.next()) {
-        events.add(
-            new RunDiagnosticEvents.Event(
-                rows.getString(1),
-                AgentEventType.valueOf(rows.getString(2)),
-                rows.getLong(3),
-                java.time.Instant.ofEpochSecond(rows.getLong(4), rows.getInt(5)),
-                rows.getString(6),
-                rows.getString(7)));
-      }
+      while (rows.next()) events.add(diagnosticEvent(rows));
     }
     return events;
+  }
+
+  private static RunDiagnosticEvents.Event diagnosticEvent(java.sql.ResultSet rows)
+      throws SQLException {
+    return new RunDiagnosticEvents.Event(
+        rows.getString(1),
+        AgentEventType.valueOf(rows.getString(2)),
+        rows.getLong(3),
+        java.time.Instant.ofEpochSecond(rows.getLong(4), rows.getInt(5)),
+        rows.getString(6),
+        rows.getString(7));
   }
 
   private Page read(

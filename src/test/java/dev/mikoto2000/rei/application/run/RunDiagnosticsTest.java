@@ -142,16 +142,37 @@ class RunDiagnosticsTest {
     var detail = diagnostics.detail(project, "session", "work");
     assertThat(detail.run().status()).isEqualTo(RunStatus.RUNNING);
     assertThat(detail.lastProgress().at()).isEqualTo(START.plusSeconds(3));
-    assertThat(detail.lastProgress().type()).isEqualTo(AgentEventType.PROGRESS_DETECTED);
+    assertThat(detail.lastProgress().type()).isEqualTo(AgentEventType.PROGRESS_DETECTED.name());
     assertThat(detail.activity()).isEqualTo(new RunDiagnosticsService.Activity(1, 1, 1, true));
     assertThat(detail.tasks()).isEqualTo(new RunDiagnosticsService.TaskCounts(1, 1));
-    assertThat(detail.phases()).noneMatch(phase -> phase.type() == AgentEventType.MESSAGE_DELTA);
+    assertThat(detail.phases())
+        .noneMatch(phase -> phase.type().equals(AgentEventType.MESSAGE_DELTA.name()));
     assertThat(detail.toString()).doesNotContain(SECRET);
     for (int i = 0; i <= 200; i++) put(run, factory.llmRequestStarted("work", "wait-" + i, SECRET));
     var truncated = diagnostics.detail(project, "session", "work");
     assertThat(truncated.phasesTruncated()).isTrue();
     assertThat(truncated.phases()).hasSize(200);
     assertThat(truncated.lastProgress()).isEqualTo(detail.lastProgress());
+    assertThat(truncated.activity()).isEqualTo(new RunDiagnosticsService.Activity(0, 0, 0, true));
+  }
+
+  @Test
+  void duplicatedStartsDoNotRollBackObservedResponsesOrReopenEndedActivity() {
+    var run = running("work", "session", project);
+    put(run, factory.runStarted("work", SECRET, null));
+    put(run, factory.llmRequestStarted("work", "receiving", SECRET));
+    put(run, factory.llmResponseFirstToken("work", "receiving", 1));
+    put(run, factory.llmRequestStarted("work", "receiving", SECRET));
+    put(run, factory.llmRequestStarted("work", "ended", SECRET));
+    put(run, factory.llmResponseCompleted("work", "ended", 1));
+    put(run, factory.llmRequestStarted("work", "ended", SECRET));
+    put(run, factory.llmResponseFirstToken("work", "ended", 2));
+    put(run, factory.toolStarted("tool", SECRET, SECRET));
+    put(run, factory.toolCompleted("tool", SECRET, 1, SECRET));
+    put(run, factory.toolStarted("tool", SECRET, SECRET));
+    put(run, factory.toolStarted("", SECRET, SECRET));
+    assertThat(diagnostics.detail(project, "session", "work").activity())
+        .isEqualTo(new RunDiagnosticsService.Activity(0, 1, 0, true));
   }
 
   @Test
@@ -231,6 +252,106 @@ class RunDiagnosticsTest {
     assertThat(diagnostics.detail(project, "session", "recorded").availability())
         .isEqualTo(RunDiagnosticsService.Availability.EXPIRED);
     assertThat(registry.get("recorded").status()).isEqualTo(RunStatus.COMPLETED);
+  }
+
+  @Test
+  void terminalFallbackRecognizesRecordedUnknownOutcomeWithoutALedger() {
+    var uncertain = owner("uncertain", "session", project);
+    put(uncertain, factory.runStarted("uncertain", SECRET, null));
+    put(
+        uncertain,
+        factory.runFailed("uncertain", new ErrorInformation("UnknownOutcome", SECRET, null)));
+    assertThat(diagnostics.list(project, "session").runs())
+        .singleElement()
+        .extracting(RunDiagnosticState::status)
+        .isEqualTo(RunStatus.UNKNOWN);
+    var detail = diagnostics.detail(project, "session", "uncertain");
+    assertThat(detail.stateSource()).isEqualTo(RunDiagnosticsService.StateSource.TERMINAL_EVENT);
+    assertThat(detail.run().status()).isEqualTo(RunStatus.UNKNOWN);
+    assertThat(detail.failureCode()).isNull();
+    assertThat(detail.phases())
+        .extracting(RunDiagnosticsService.Phase::type)
+        .containsExactly("RUN_OUTCOME_UNKNOWN", "AGENT_RUN_STARTED");
+    assertThat(detail.toString()).doesNotContain(SECRET);
+  }
+
+  @Test
+  void denseRetentionBoundaryKeepsNanosecondNewerEntriesFromBothLedgers() {
+    var expired = START.plusNanos(100);
+    var retained = expired.plusNanos(1);
+    var source = new SQLiteDataSource();
+    source.setUrl("jdbc:sqlite:" + directory.resolve("run-registry.db"));
+    var admissionSource = new SQLiteDataSource();
+    admissionSource.setUrl("jdbc:sqlite:" + directory.resolve("storage.db"));
+    try (var durable = new RunRegistry(wall, source);
+        var admissions = new ConversationAdmissionStore(directory, wall)) {
+      durable.register(owner("z-registry", "session", project));
+      durable.transition("z-registry", RunStatus.RUNNING, null);
+      wall.now = retained;
+      durable.transition("z-registry", RunStatus.COMPLETED, null);
+      var admitted = owner("z-admission", "session", project);
+      admissions.accept(session("session", project), admitted, null, null);
+      admissions.transition(admitted.runId(), RunStatus.RUNNING);
+      admissions.transition(admitted.runId(), RunStatus.COMPLETED);
+      durable.setAdmissions(admissions);
+      // Dense synthetic rows use the serialized shapes of the two real fixture entries.
+      JdbcClient.create(source)
+          .sql(
+              """
+              WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<105)
+              INSERT INTO rei_run_registry(run_id,snapshot)
+              SELECT printf('a-registry-%03d',n),
+                json_set(snapshot,'$.runId',printf('a-registry-%03d',n),'$.completedAt',json(:boundary))
+              FROM ids, rei_run_registry WHERE run_id='z-registry'
+              """)
+          .param("boundary", expired.getEpochSecond() + ".000000100")
+          .update();
+      JdbcClient.create(admissionSource)
+          .sql(
+              """
+              WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<105)
+              INSERT INTO conversation_admissions(
+                run_id,project_id,session_id,context,status,active,owner_instance,owner_pid,
+                owner_start,accepted,started,completed)
+              SELECT printf('a-admission-%03d',n),project_id,session_id,
+                     json_set(context,'$.runId',printf('a-admission-%03d',n)),status,0,owner_instance,
+                owner_pid,owner_start,accepted,started,:boundary
+              FROM ids, conversation_admissions WHERE run_id='z-admission'
+              """)
+          .param("boundary", expired.toString())
+          .update();
+      wall.now = expired.plus(RunRegistry.RETENTION);
+      var service = new RunDiagnosticsService(durable, events, timing, progress, wall);
+      var list = service.list(project, "session");
+      assertThat(list.truncated()).isFalse();
+      assertThat(list.runs())
+          .extracting(RunDiagnosticState::runId)
+          .containsExactly("z-admission", "z-registry");
+      assertThat(service.detail(project, "session", "a-admission-001").availability())
+          .isEqualTo(RunDiagnosticsService.Availability.EXPIRED);
+      assertThat(service.detail(project, "session", "a-registry-001").availability())
+          .isEqualTo(RunDiagnosticsService.Availability.EXPIRED);
+    }
+  }
+
+  @Test
+  void fallbackLimitDoesNotCountEventsWhoseAuthoritativeLedgerHasExpired() {
+    for (int i = 0; i < 105; i++) {
+      var id = "expired-" + i;
+      var run = running(id, "session", project);
+      registry.transition(id, RunStatus.COMPLETED, null);
+    }
+    wall.now = START.plusNanos(1);
+    put(owner("retained", "session", project), factory.runCompleted("retained", 1));
+    wall.now = START.plusNanos(2);
+    for (int i = 0; i < 105; i++) {
+      var id = "expired-" + i;
+      put(owner(id, "session", project), factory.runCompleted(id, 1));
+    }
+    wall.now = START.plus(RunRegistry.RETENTION);
+    var list = diagnostics.list(project, "session");
+    assertThat(list.truncated()).isFalse();
+    assertThat(list.runs()).extracting(RunDiagnosticState::runId).containsExactly("retained");
   }
 
   @Test

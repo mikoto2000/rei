@@ -245,21 +245,19 @@ public final class ConversationAdmissionStore implements AutoCloseable {
               SELECT context, status, started, completed, run_id
               FROM conversation_admissions
               WHERE project_id=? AND session_id=?
-                AND (completed IS NULL OR julianday(completed) > julianday(?))
-              ORDER BY active DESC, julianday(coalesce(completed, started, accepted)) DESC, run_id
+                AND (completed IS NULL OR rtrim(completed, 'Z') > ?)
+              ORDER BY status IN ('COMPLETED','FAILED','CANCELLED','UNKNOWN'),
+                rtrim(coalesce(completed, started), 'Z') DESC, run_id
               LIMIT ?
               """)) {
         query.setString(1, project);
         query.setString(2, session);
-        // Include the cutoff second for the caller's exact Instant comparison.
-        query.setString(3, Instant.ofEpochSecond(cutoff.getEpochSecond() - 1).toString());
+        // Stored Instants use canonical UTC text. Remove Z so an absent fraction sorts before one.
+        String boundary = cutoff.toString();
+        query.setString(3, boundary.substring(0, boundary.length() - 1));
         query.setInt(4, limit);
         try (var rows = query.executeQuery()) {
-          while (rows.next()) {
-            Instant completed = instant(rows.getString(4));
-            if (completed == null || completed.isAfter(cutoff))
-              result.add(decodeSnapshot(rows, rows.getString(5)));
-          }
+          while (rows.next()) result.add(decodeSnapshot(rows, rows.getString(5)));
         }
       }
       return java.util.List.copyOf(result);
