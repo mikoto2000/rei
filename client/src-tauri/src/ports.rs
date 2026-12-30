@@ -26,6 +26,21 @@ pub trait NotificationPort: Send + Sync {
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>>> + Send>>;
 #[async_trait]
 pub trait ReiClient: Send + Sync {
+    async fn run_diagnostic_list(
+        &self,
+        _project: &str,
+        _session: Option<&str>,
+    ) -> Result<RunDiagnosticList> {
+        Err(AppError::EndpointNotFound)
+    }
+    async fn run_diagnostic_detail(
+        &self,
+        _project: &str,
+        _session: Option<&str>,
+        _run: &str,
+    ) -> Result<RunDiagnosticDetail> {
+        Err(AppError::EndpointNotFound)
+    }
     async fn llm_endpoints(&self) -> Result<Vec<LlmEndpoint>> {
         Err(AppError::EndpointNotFound)
     }

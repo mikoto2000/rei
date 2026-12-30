@@ -1,6 +1,8 @@
 package dev.mikoto2000.rei.core;
 
 import dev.mikoto2000.rei.core.contextbudget.TokenEstimator;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Axis;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Limit;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.function.UnaryOperator;
@@ -20,9 +22,19 @@ final class FileResultBudget {
 
   /** 共通の実行基盤において、fitsに該当するか判定する。 */
   static boolean fits(Object value, int bytes, int tokens) throws IOException {
-    byte[] encoded = JSON.writeValueAsBytes(value);
-    return encoded.length <= bytes
-        && TOKENS.text(new String(encoded, StandardCharsets.UTF_8)) <= tokens;
+    return exceeded(value, bytes, tokens) == null;
+  }
+
+  static Limit exceeded(Object value, int bytes, int tokens) throws IOException {
+    byte[] encoded = encoded(value);
+    if (encoded.length > bytes) return new Limit(Axis.JSON_BYTES, bytes, encoded.length);
+    if (tokens == Integer.MAX_VALUE) return null;
+    int measured = TOKENS.text(new String(encoded, StandardCharsets.UTF_8));
+    return measured > tokens ? new Limit(Axis.CONSERVATIVE_TOKENS, tokens, measured) : null;
+  }
+
+  static byte[] encoded(Object value) throws IOException {
+    return JSON.writeValueAsBytes(value);
   }
 
   /** 条件を満たさない操作を拒否するため、ファイル結果予算の前提条件を確認する。 */

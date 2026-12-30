@@ -19,6 +19,8 @@
 
 一括取得は、実際にモデルへ送った会話・指示とツールschema・回答予約・安全余白を
 差し引いた入力残量、および `bulk-max-tokens`（既定64,000）の小さい方を上限とします。
+全文取得の対象だけで構成されたバッチで、結果予算が `page-max-tokens` を超える場合に
+一括モードを使います。節やシンボルを含むバッチは通常ページを使います。
 同一応答の複数ツール呼び出しには残量を分配します。残量が少ない場合はページを縮め、
 収まらない本文には連続prefixと版付き `nextRead` を返します。続きにも `FULL` を保持します。
 全文が収まった場合は、モデル送信前に通常の16,000-tokenページへ再分割しません。
@@ -35,13 +37,25 @@
 `{"files":[{"path":"docs/a.md","startLine":20,"endLine":50,"purpose":"TARGETED"}]}`。
 診断ログの `readMode`（BULK/PAGED）、`tokenBudget`、`truncated` と `nextRead` で
 実際の選択と未取得部分を確認できます。BULKでもtruncatedなら継続が必要です。
+結果予算で本文を縮めた場合、先頭ページの診断 `resultBudgetLimit` に、制限軸
+（本文バイト、JSON バイト、保守推定トークン、配信推定トークン）、上限値と
+収まらなかった候補ページの計測値を記録します。
 
 ## ページ予算と継続引数の引き継ぎ（2026-10-31）
 
-ツール返却の既定ページ予算を target 8,000 / max 16,000 tokens に拡大しました。
-`REI_RESULT_PAGE_TARGET` / `REI_RESULT_PAGE_MAX` または
-`rei.tool-result-delivery.page-target-tokens` / `page-max-tokens` で上書きできます。
-1ファイル1,000行、全体5,000行、本文64 KiB、モデル入力全体の上限は維持します。
+`readMultiFile` の通常ページは `page-max-tokens`（既定16,000）と、
+その呼び出しに配分されたモデル入力残量の小さい方を使います。
+`OVERVIEW` を含むバッチはさらに `page-target-tokens`（既定8,000）で制限します。
+入力残量を算出できる場合は、残量0も予算不足として扱います。
+選択した予算が `page-min-tokens`（既定256）未満の場合や、
+必須メタデータと進行できる本文を収められない場合は `CONTEXT_BUDGET_INSUFFICIENT` を返します。
+固定上限のためページが成立しない場合は既存の `file_result_budget_exceeded` を使います。
+
+設定の接頭辞は `rei.tool-result-delivery` です。
+`REI_RESULT_PAGE_TARGET` と `REI_RESULT_PAGE_MAX` でも target と max を設定できます。
+返却する配列全体を、既存の配信用トークン推定器と UTF-8 バイト数で測ります。
+計測にはエスケープ、パス、エラー、候補、版、継続引数を含めます。
+通常ページの本文は1ファイル1,000行、全体5,000行、64 KiBまでです。
 
 共通ツール実行境界は、現在のユーザー要求以降の FILE_CONTENT ツール結果を確認し、
 同じ path/startLine に対応する最新の `nextRead` が一意の場合、要求から欠けた
@@ -144,7 +158,7 @@
 
 `readMultiFile` / `readPdfPage` のコンテキスト不足は I/O 障害ではなく、本文未配信の読み取り拒否として返す。次の文脈投影では最大8000トークン（入力上限の1/8以下）の空きを確保し、要約または古い完全な会話単位の除外で送信履歴を減らす。要約がタイムアウトして再試行待ちの間も、元の履歴と既存要約を保持したまま投影を縮める。モデルは拒否された読み取りだけを新しいツール呼び出しとして再試行し、成功済みの兄弟呼び出しは再実行しない。既存の修正回数・LLM呼び出し予算は維持し、固定入力などを減らせず空きを確保できない場合は `CONTEXT_HARD_LIMIT` で停止する。
 
-通常の行範囲の `truncationReason` は `SOURCE_BYTE_BUDGET` / `SOURCE_LINE_BUDGET` / `RESULT_TOKEN_BUDGET` を区別する。`truncated: true` と `nextRead` がある場合の空 `content` は、返却予算による継続待ちであり、空ファイルや読み取り失敗ではない。`continuationInstruction` の指示どおり各結果の `nextRead` を改変せず次の `files` 配列にまとめて渡す。空ファイルや範囲外は `truncated: false` で `nextRead` を持たない。Java symbol の選択結果も従来の `symbolOffset` による継続を維持する。
+通常の行範囲の `truncationReason` は `SOURCE_BYTE_BUDGET` / `SOURCE_LINE_BUDGET` / `RESULT_BYTE_BUDGET` / `RESULT_TOKEN_BUDGET` を区別する。`truncated: true` と `nextRead` がある場合の空 `content` は、返却予算による継続待ちであり、空ファイルや読み取り失敗ではない。`continuationInstruction` の指示どおり各結果の `nextRead` を改変せず次の `files` 配列にまとめて渡す。空ファイルや範囲外は `truncated: false` で `nextRead` を持たない。Java symbol の選択結果も従来の `symbolOffset` による継続を維持する。
 
 返却 `version` は SHA-256 hex、`nextRead` は既存 `readMultiFile` にそのまま渡せる入力。`offset` は指定 startLine 内の UTF-16 offset であり、返却値を改変せず使う。`returnedBytes` は返却した source payload と行区切りの UTF-8 byte 数。search の `sections.startLine/endLine` は返却済みの行、`truncated` は source の省略を示す。巨大行の最後の行も部分返却になり得る。
 
@@ -261,7 +275,15 @@ TDD: ranking API 未実装の Red、順位・ノイズ・日本語巨大行・wh
 
 同じ SHA-256 の source と AST を結び付ける。optional SQLite metadata profile を v2 に更新し、古い offsets 不在 index は再解析する。Repository Map の本文非公開契約は既存回帰テストで維持する。署名の最大長2048文字、source宣言最大64個など既存解析上限は残る。
 
-巨大宣言は JSON 全体の byte / conservative token 予算（64KiB / 8000、batch共有）と行上限で打ち切る。nextRead をそのまま渡す。symbolOffset は選択した declaration＋指定文脈の開始からの UTF-16 offset で、通常行読みの offset と区別する。version が変われば続きは拒否する。symbol と line ranges / charset の混在も拒否する。
+シンボル付きバッチは、通常行を混在させた場合も同じページ予算を共有します。
+さらに JSON 配列全体に UTF-8 64 KiB と保守推定8,000トークンの固定上限を適用します。
+本文が収まらない場合は各読み取りの先頭から連続した範囲を返します。短い結果の未使用分は他の本文に使います。
+曖昧なシンボルの候補を省略した場合は `truncated` で示します。
+候補ごとの `path`・`version`・`symbolId` を使って選び直せます。
+
+本文の続きは `nextRead` をそのまま渡します。`symbolOffset` は選択した宣言と指定文脈の開始からの UTF-16 位置です。
+新しいページ境界ではサロゲートペアと CRLF を分割しません。版が変わった続きは拒否します。
+同じ要求要素へのシンボルと行範囲・文字コードの同時指定は拒否します。
 
 index 処理は symbol request ごと10秒を上限とし、file 間・解析後に中断 / deadline を確認する。クラス header の raw Unicode escapes は Java の前処理で delimiter が変わるため、signature-only read は明示エラー。本文付き read は可能。未確定 header を宣言全体の signature に置き換えず、Repository Map から本文が漏れない。最終レビューで escaped 外側 delimiter と通常の method brace の混在を Red にして修正した。
 

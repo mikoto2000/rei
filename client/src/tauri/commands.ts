@@ -8,6 +8,11 @@ import type {
 } from "../entities/artifacts";
 import type { ManagedTask, TaskAction, TaskPage } from "../entities/tasks";
 import type {
+  RunDiagnosticDetail,
+  RunDiagnosticList,
+  RunDiagnosticScope,
+} from "../entities/runDiagnostics";
+import type {
   Snapshot,
   Server,
   Project,
@@ -26,6 +31,11 @@ import type {
   WorkspaceResult,
 } from "../entities/workspace";
 interface Commands {
+  run_diagnostic_list: [RunDiagnosticScope, RunDiagnosticList];
+  run_diagnostic_detail: [
+    RunDiagnosticScope & { runId: string },
+    RunDiagnosticDetail,
+  ];
   llm_endpoints: [{ serverId: string }, LlmEndpoint[]];
   llm_select: [{ serverId: string; endpoint: string }, LlmEndpoint];
   llm_models: [{ serverId: string }, LlmModels];

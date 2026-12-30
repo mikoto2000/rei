@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -25,14 +26,13 @@ final class JavaSymbolReads {
   public record Candidate(String path, String version, RepositoryMapService.Symbol symbol) {}
 
   /** 指定された対象の内容を読み取り、後続の処理で参照できるようにする。 */
-  static Tools.ReadFileResult read(
+  static FileResultTokenPager.Entry read(
       Tools.ReadFileRequest request,
       Path root,
       FileSnapshots snapshots,
       RepositoryMapService maps,
       TextReadBudget budget,
-      int lineLimit,
-      int tokens)
+      int lineLimit)
       throws IOException {
     RunCancellation.propagate(null);
     long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
@@ -104,26 +104,7 @@ final class JavaSymbolReads {
               null,
               List.copyOf(found),
               List.of());
-      return FileResultBudget.fit(
-          result,
-          Math.max(256, budget.remaining()),
-          tokens,
-          value -> {
-            if (value.candidates().isEmpty()) return value;
-            return new Tools.ReadFileResult(
-                value.path(),
-                null,
-                null,
-                List.of(),
-                true,
-                value.error(),
-                null,
-                null,
-                0,
-                null,
-                value.candidates().subList(0, value.candidates().size() - 1),
-                List.of());
-          });
+      return FileResultTokenPager.Entry.fixed(result);
     }
     var candidate = found.getFirst();
     var symbol = candidate.symbol();
@@ -170,13 +151,6 @@ final class JavaSymbolReads {
         || from + offset < source.length()
             && Character.isLowSurrogate(source.charAt(from + offset)))
       throw new IllegalArgumentException("Invalid symbolOffset");
-    int start = from + offset, stop = to, lines = 0;
-    for (int i = start; i < stop; i++)
-      if (source.charAt(i) == '\n' && ++lines >= Math.min(1000, lineLimit)) {
-        stop = i + 1;
-        break;
-      }
-    if (lineLimit <= 0) stop = start;
     var overview =
         Boolean.TRUE.equals(request.includeOwnerOverview())
             ? metadata.get(candidate.path()).symbols().stream()
@@ -188,53 +162,90 @@ final class JavaSymbolReads {
                 .limit(4)
                 .toList()
             : List.<String>of();
-    if (stop == start && start < to)
-      throw new IOException("Symbol line budget exhausted; narrow the request");
-    int available = Math.max(256, budget.remaining());
-    Tools.ReadFileResult result;
-    while (true) {
-      var excerpt = source.substring(start, stop);
-      boolean truncated = stop < to;
-      var next =
-          truncated
-              ? new Tools.ReadFileRequest(
-                  candidate.path(),
-                  null,
-                  null,
-                  candidate.version(),
-                  null,
-                  null,
-                  request.symbol(),
-                  request.includeBody(),
-                  request.includeJavadoc(),
-                  context,
-                  request.includeOwnerOverview(),
-                  stop - from)
-              : null;
-      int first = line(source, start), last = line(source, Math.max(start, stop - 1));
-      result =
-          new Tools.ReadFileResult(
-              candidate.path(),
-              first,
-              last,
-              excerpt.lines().toList(),
-              truncated,
-              null,
-              candidate.version(),
-              next,
-              excerpt.getBytes(StandardCharsets.UTF_8).length,
-              symbol,
-              List.of(),
-              overview);
-      if (FileResultBudget.fits(result, available, tokens)) break;
-      if (stop == start)
-        throw new IOException("Symbol metadata exceeds result budget; narrow request");
-      stop = start + (stop - start) / 2;
-      if (stop > start && Character.isLowSurrogate(source.charAt(stop))) stop--;
+    int start = from + offset;
+    int first = line(source, 1, 0, start);
+    int maxLines = Math.min(1000, lineLimit);
+    // Each unit advances one code point or one complete CRLF in the verified source.
+    int[] ends = new int[Math.min(to - start, budget.remaining()) + 1];
+    ends[0] = start;
+    int units = 0;
+    int bytes = 0;
+    int lines = 0;
+    int stop = start;
+    while (stop < to && lines < maxLines) {
+      int cp = source.codePointAt(stop);
+      int width = Character.charCount(cp);
+      boolean crlf = cp == '\r' && stop + 1 < to && source.charAt(stop + 1) == '\n';
+      int cost = crlf ? 2 : cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+      if (bytes + cost > budget.remaining()) break;
+      bytes += cost;
+      stop += crlf ? 2 : width;
+      ends[++units] = stop;
+      if (cp == '\r' || cp == '\n') lines++;
     }
-    budget.reserve(
-        new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(result).length);
-    return result;
+    if (stop == start && start < to)
+      throw new IOException("Symbol source budget exhausted; narrow the request");
+    budget.reserve(bytes);
+    var excerpt =
+        new Excerpt(source, from, start, first, to, context, request, candidate, overview);
+    String reason =
+        stop == to ? null : lines >= maxLines ? "SOURCE_LINE_BUDGET" : "SOURCE_BYTE_BUDGET";
+    var result = excerpt.result(stop, reason, null);
+    if (units == 0) return FileResultTokenPager.Entry.fixed(result);
+    var boundaries = Arrays.copyOf(ends, units + 1);
+    return new FileResultTokenPager.Entry(
+        result,
+        units,
+        (original, quota) ->
+            excerpt.result(boundaries[quota], "RESULT_TOKEN_BUDGET", original.delivery()));
+  }
+
+  private record Excerpt(
+      String source,
+      int from,
+      int start,
+      int first,
+      int end,
+      int context,
+      Tools.ReadFileRequest request,
+      Candidate candidate,
+      List<String> overview) {
+    Tools.ReadFileResult result(
+        int stop, String reason, dev.mikoto2000.rei.tooldelivery.ReadingDelivery.Notice delivery) {
+      var excerpt = source.substring(start, stop);
+      var next =
+          stop == end
+              ? null
+              : new Tools.ReadFileRequest(
+                      candidate.path(),
+                      null,
+                      null,
+                      candidate.version(),
+                      null,
+                      null,
+                      request.symbol(),
+                      request.includeBody(),
+                      request.includeJavadoc(),
+                      context,
+                      request.includeOwnerOverview(),
+                      stop - from)
+                  .withPurpose(request.purpose());
+      return new Tools.ReadFileResult(
+          candidate.path(),
+          first,
+          line(source, first, start, Math.max(start, stop - 1)),
+          excerpt.lines().toList(),
+          next != null,
+          null,
+          candidate.version(),
+          next,
+          excerpt.getBytes(StandardCharsets.UTF_8).length,
+          candidate.symbol(),
+          List.of(),
+          overview,
+          reason,
+          delivery);
+    }
   }
 
   /** 指定された条件と対象が一致するかを判定する。 */
@@ -246,9 +257,8 @@ final class JavaSymbolReads {
   }
 
   /** 共通の実行基盤で用いる行を返す。 */
-  private static int line(String text, int end) {
-    int line = 1;
-    for (int i = 0; i < end; i++)
+  private static int line(String text, int line, int start, int end) {
+    for (int i = start; i < end; i++)
       if (text.charAt(i) == '\n'
           || text.charAt(i) == '\r' && (i + 1 >= text.length() || text.charAt(i + 1) != '\n'))
         line++;
