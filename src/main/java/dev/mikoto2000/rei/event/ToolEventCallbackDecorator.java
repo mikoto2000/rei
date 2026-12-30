@@ -1,6 +1,10 @@
 package dev.mikoto2000.rei.event;
 
 import dev.mikoto2000.rei.core.diagnostic.FailureDiagnostics;
+import dev.mikoto2000.rei.core.stagnation.RunExecutionContext;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
+import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -102,11 +106,16 @@ public class ToolEventCallbackDecorator
                 .getContext()
                 .get(dev.mikoto2000.rei.core.chat.AgentRunContext.class.getName())
             instanceof dev.mikoto2000.rei.core.chat.AgentRunContext captured) owner = captured;
-    var modelBudget = dev.mikoto2000.rei.llm.ModelCallBudgetScope.current();
-    if (toolContext != null
-        && toolContext.getContext().get(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY)
-            instanceof dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution)
-      modelBudget = execution.modelCallBudget();
+    RunExecutionContext execution =
+        toolContext != null
+                && toolContext.getContext().get(RunExecutionContext.KEY)
+                    instanceof RunExecutionContext captured
+            ? captured
+            : null;
+    var modelBudget =
+        execution == null
+            ? dev.mikoto2000.rei.llm.ModelCallBudgetScope.current()
+            : execution.modelCallBudget();
     var scope = dev.mikoto2000.rei.core.chat.AgentRunScope.open(owner);
     try (scope) {
       var budgetScope = dev.mikoto2000.rei.llm.ModelCallBudgetScope.open(modelBudget);
@@ -122,42 +131,56 @@ public class ToolEventCallbackDecorator
           // Cancellation can arrive while the durable STARTED boundary is being written.
           if (Thread.currentThread().isInterrupted())
             throw new java.util.concurrent.CancellationException();
-          if (toolContext != null
-              && toolContext
-                      .getContext()
-                      .get(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY)
-                  instanceof dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution)
-            execution.checkActive();
+          if (execution != null) execution.checkActive();
           result = caller.get();
         } catch (RuntimeException | Error e) {
+          var fileFailure = FileResultFailure.forTool(toolName);
+          Diagnostic fileBudget = null;
+          String fileBudgetResult = null;
+          if (fileFailure != null && e instanceof RuntimeException) {
+            var exceeded = fileResultBudget(e);
+            if (exceeded != null) {
+              fileBudget = exceeded.diagnostic();
+              fileBudgetResult = fileFailure.result(fileBudget);
+            }
+          }
           String searchFailure =
               e instanceof RuntimeException runtime ? searchFailureResult(toolName, runtime) : null;
           String structuredFailure =
               e instanceof RuntimeException
                       && !Thread.currentThread().isInterrupted()
-                      && !dev.mikoto2000.rei.core.stagnation.RunExecutionContext.isControlFailure(e)
+                      && !RunExecutionContext.isControlFailure(e)
                   ? FailureDiagnostics.toolFailureResult(e)
                   : null;
           var diagnostic = FailureDiagnostics.safeError(e);
+          ErrorInformation reported = diagnostic;
+          if (fileBudgetResult != null) {
+            reported =
+                new ErrorInformation(
+                    FileResultBudgetExceededException.class.getSimpleName(),
+                    fileFailure.display(fileBudget),
+                    FileResultBudgetExceededException.CODE);
+          } else if (searchFailure == null
+              && structuredFailure == null
+              && !FailureDiagnostics.GOOGLE_REAUTHORIZATION_REQUIRED.equals(diagnostic.code())) {
+            reported =
+                new ErrorInformation(e.getClass().getSimpleName(), summarize(e.getMessage()), null);
+          }
           try {
             publishBoundary(
-                toolContext,
-                eventFactory.toolFailed(
-                    toolCallId,
-                    toolName,
-                    searchFailure != null
-                            || structuredFailure != null
-                            || FailureDiagnostics.GOOGLE_REAUTHORIZATION_REQUIRED.equals(
-                                diagnostic.code())
-                        ? diagnostic
-                        : new ErrorInformation(
-                            e.getClass().getSimpleName(), summarize(e.getMessage()), null)));
+                toolContext, eventFactory.toolFailed(toolCallId, toolName, reported, fileBudget));
           } catch (RuntimeException | Error recording) {
             if (e instanceof Error) {
               if (recording != e) e.addSuppressed(recording);
               throw e;
             }
             throw recording;
+          }
+          if (fileBudgetResult != null) {
+            if (Thread.currentThread().isInterrupted())
+              throw new java.util.concurrent.CancellationException();
+            if (execution != null) execution.checkActive();
+            return fileBudgetResult;
           }
           if (searchFailure != null) return searchFailure;
           if (structuredFailure != null) return structuredFailure;
@@ -193,6 +216,23 @@ public class ToolEventCallbackDecorator
     }
   }
 
+  private static FileResultBudgetExceededException fileResultBudget(Throwable error) {
+    if (Thread.currentThread().isInterrupted() || RunExecutionContext.isControlFailure(error))
+      return null;
+    FileResultBudgetExceededException budgetFailure = null;
+    for (int depth = 0; error != null && depth < 16; depth++, error = error.getCause()) {
+      if (error instanceof java.util.concurrent.TimeoutException
+          || error instanceof java.io.InterruptedIOException
+          || error instanceof java.net.http.HttpTimeoutException
+          || error instanceof java.sql.SQLTimeoutException
+          || error instanceof dev.mikoto2000.rei.toolcontract.ToolReadRejectedException
+          || error instanceof dev.mikoto2000.rei.toolcontract.ToolAccessDeniedException)
+        return null;
+      if (error instanceof FileResultBudgetExceededException exceeded) budgetFailure = exceeded;
+    }
+    return budgetFailure;
+  }
+
   private void publishBoundary(ToolContext context, AgentEvent event) {
     if (context != null
         && context.getContext().get(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY)
@@ -206,22 +246,9 @@ public class ToolEventCallbackDecorator
 
   /** 検索先の障害は失敗結果として返し、独立したローカル作業を続行できるようにする。 */
   private String searchFailureResult(String toolName, RuntimeException error) {
-    if (java.util.Set.of("searchAndRead", "grepMultiQuery", "searchFilePage").contains(toolName)
-        && !Thread.currentThread().isInterrupted()
-        && !dev.mikoto2000.rei.core.stagnation.RunExecutionContext.isControlFailure(error)
-        && dev.mikoto2000.rei.core.diagnostic.FailureDiagnostics.classify(error)
-            .code()
-            .equals(dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE)) {
-      return """
-      {"success":false,"error":"file_result_budget_exceeded","message":"%s","guidance":"検索結果は取得できていません。同じ条件を繰り返さず、baseDir・includeGlob・検索語を絞り、maxFiles・contextLinesを減らして再試行してください。既知のパスはreadMultiFileで確認できます。"}
-      """
-          .stripTrailing()
-          .formatted(dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.MESSAGE);
-    }
     if (!java.util.Set.of("webSearch", "webSearchAndRead").contains(toolName)
         || Thread.currentThread().isInterrupted()
-        || dev.mikoto2000.rei.core.stagnation.RunExecutionContext.isControlFailure(error))
-      return null;
+        || RunExecutionContext.isControlFailure(error)) return null;
     Integer status = null;
     boolean recoverable = false;
     Throwable cause = error;
@@ -233,7 +260,8 @@ public class ToolEventCallbackDecorator
       if (cause instanceof java.io.IOException) recoverable = true;
     }
     if (!recoverable) return null;
-    var diagnostic = dev.mikoto2000.rei.core.diagnostic.FailureDiagnostics.classify(error);
+    var diagnostic = FailureDiagnostics.classify(error);
+    if (FileResultBudgetExceededException.CODE.equals(diagnostic.code())) return null;
     return """
     {"success":false,"error":"%s","httpStatus":%s,"message":"%s","guidance":"検索結果は取得できていません。同じ検索の再試行を繰り返さず、既知の公式URLを取得するか、外部確認が不要なローカルのレビュー・修正を続けてください。外部確認が必要な項目は未確認として記録し、推測で確定しないでください。"}
     """

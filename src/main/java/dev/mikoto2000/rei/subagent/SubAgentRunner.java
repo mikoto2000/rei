@@ -11,6 +11,7 @@ import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.ToolEventCallbackDecorator;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetNotice;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -988,6 +989,11 @@ public final class SubAgentRunner {
                                     invalid.errors(),
                                     repairAttempts.get(),
                                     validationHistory));
+                            return;
+                          }
+                          if (error instanceof FileResultBudgetNotice notice) {
+                            // 上限超過の後は子の実行を続けず、固定の案内だけを結果として返す。
+                            finish.accept(SubAgentResult.Status.FAILED, notice.getMessage());
                             return;
                           }
                           if (error instanceof BoundedToolLoop.SharedBudgetExceeded) {

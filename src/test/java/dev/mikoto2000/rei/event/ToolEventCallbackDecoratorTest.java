@@ -15,8 +15,11 @@ import com.google.api.client.http.GenericUrl;
 import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.client.testing.http.MockHttpTransport;
 import com.google.api.client.testing.http.MockLowLevelHttpResponse;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Axis;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Limit;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
 import dev.mikoto2000.rei.tooldelivery.FileReadContext;
 import java.time.Clock;
 import java.time.Instant;
@@ -180,15 +183,79 @@ class ToolEventCallbackDecoratorTest {
         received.stream().map(AgentEvent::type).toList());
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "readMultiFile,シンボル",
+    "readSkillResource,同じスキル",
+    "searchAndRead,maxFiles",
+    "grepMultiQuery,maxMatches",
+    "searchFilePage,カーソル"
+  })
+  void localFileBudgetFailureAllowsANewNarrowerRequestAndPublishesSafeDiagnostic(
+      String tool, String guidance) throws Exception {
+    bus.subscribe(received::add);
+    var callback = delegate(tool, "unused");
+    var diagnostic = new Diagnostic(Stage.FINAL_JSON, 1_048_576, 1_048_577, null, null, 1);
+    when(callback.call("broad"))
+        .thenThrow(
+            new IllegalStateException(
+                "PRIVATE_WRAPPER", new FileResultBudgetExceededException(diagnostic)));
+    when(callback.call("narrow")).thenReturn("[{\"path\":\"Target.java\"}]");
+    var decorated = new ToolEventCallbackDecorator(callback, factory, bus);
+    String result = decorated.call("broad");
+    var json = new tools.jackson.databind.json.JsonMapper().readTree(result);
+    assertEquals("file_result_budget_exceeded", json.path("error").asString());
+    assertEquals(tool, json.path("tool").asString());
+    assertEquals("bytes", json.path("limit").asString());
+    assertTrue(json.path("guidance").asString().contains(guidance));
+    assertTrue(dev.mikoto2000.rei.core.stagnation.ProgressEvaluator.failedResult(result));
+    assertTrue(!result.contains("PRIVATE"));
+    assertTrue(decorated.call("narrow").contains("Target.java"));
+    var failed = (ToolFailedPayload) received.get(1).payload();
+    assertEquals("file_result_budget_exceeded", failed.error().code());
+    assertTrue(failed.error().message().contains("出力上限（バイト）"));
+    assertTrue(failed.error().message().contains(guidance));
+    assertEquals(diagnostic, failed.fileResultBudget());
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    String stored = mapper.writeValueAsString(failed);
+    assertTrue(!stored.contains("PRIVATE") && !stored.contains("Target.java"));
+    assertEquals(failed, mapper.readValue(stored, ToolFailedPayload.class));
+    assertEquals(
+        null,
+        mapper
+            .readValue(
+                "{\"toolCallId\":\"old\",\"toolName\":\"readMultiFile\",\"error\":null}",
+                ToolFailedPayload.class)
+            .fileResultBudget());
+    assertEquals(
+        List.of(
+            AgentEventType.TOOL_STARTED,
+            AgentEventType.TOOL_FAILED,
+            AgentEventType.TOOL_STARTED,
+            AgentEventType.TOOL_COMPLETED),
+        received.stream().map(AgentEvent::type).toList());
+  }
+
   @Test
   void fileSearchRecoveryDoesNotSwallowCancellationOrUnrelatedIoFailures() {
-    var callback = delegate("searchAndRead", "unused");
+    var callback = delegate("readMultiFile", "unused");
+    var exceeded =
+        new FileResultBudgetExceededException(
+            new Diagnostic(Stage.READ_SYMBOL_BATCH, 65536, 65000, 8000, 16250, 2));
     var cancelled = new java.util.concurrent.CancellationException();
-    cancelled.initCause(new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException());
+    cancelled.initCause(exceeded);
+    var deadline = new java.util.concurrent.TimeoutException("Run deadline");
+    deadline.initCause(exceeded);
+    var stopped =
+        new dev.mikoto2000.rei.core.stagnation.ExecutionStoppedException(
+            dev.mikoto2000.rei.core.stagnation.ExecutionStoppedException.Reason.STAGNATED);
+    stopped.initCause(exceeded);
     for (var failure :
         List.of(
             new IllegalStateException(cancelled),
-            new java.io.UncheckedIOException(new java.io.IOException("disk failure")))) {
+            new IllegalStateException(deadline),
+            new IllegalStateException(stopped),
+            new java.io.UncheckedIOException(new java.io.IOException(exceeded.getMessage())))) {
       org.mockito.Mockito.doThrow(failure).when(callback).call("input");
       assertSame(
           failure,
@@ -196,6 +263,39 @@ class ToolEventCallbackDecoratorTest {
               RuntimeException.class,
               () -> new ToolEventCallbackDecorator(callback, factory, bus).call("input")));
     }
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              Thread.currentThread().interrupt();
+              throw new java.io.UncheckedIOException(exceeded);
+            })
+        .when(callback)
+        .call("input");
+    try {
+      assertThrows(
+          RuntimeException.class,
+          () -> new ToolEventCallbackDecorator(callback, factory, bus).call("input"));
+      assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  @Test
+  void fileBudgetRecoveryStillRequiresTheFailedEventToBeRecorded() {
+    var callback = delegate("readMultiFile", "unused");
+    var exceeded =
+        new FileResultBudgetExceededException(
+            new Diagnostic(Stage.READ_SYMBOL_BATCH, 65536, 65000, 8000, 16250, 2));
+    when(callback.call("input")).thenThrow(new java.io.UncheckedIOException(exceeded));
+    var recording = new IllegalStateException("store write");
+    bus.subscribePersistence(event -> {
+      if (event.type() == AgentEventType.TOOL_FAILED) throw recording;
+    });
+    assertSame(
+        recording,
+        assertThrows(
+            IllegalStateException.class,
+            () -> new ToolEventCallbackDecorator(callback, factory, bus).call("input")));
   }
 
   @Test

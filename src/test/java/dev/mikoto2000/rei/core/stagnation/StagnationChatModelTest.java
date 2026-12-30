@@ -13,6 +13,9 @@ import dev.mikoto2000.rei.event.ToolFailedPayload;
 import dev.mikoto2000.rei.event.ToolStartedPayload;
 import dev.mikoto2000.rei.llm.OutputLimitRunBudget;
 import dev.mikoto2000.rei.temporal.ClockTools;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
+import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -141,6 +144,92 @@ class StagnationChatModelTest {
         .isInstanceOf(dev.mikoto2000.rei.core.chat.RunWaitingException.class);
     assertThat(calls.get()).isEqualTo(1);
     assertThat(saved.get()).isEqualTo(1);
+  }
+
+  /** 上限超過の案内は外部応答待ちの中断より優先し、新しい利用者入力なしで Run を再開させない。 */
+  @Test
+  void budgetNoticeEndsTheTurnWithoutWaitingForAnExternalDependency() {
+    var context = context(5, new ArrayList<>());
+    var saved = new AtomicInteger();
+    context.setContinuation(
+        new dev.mikoto2000.rei.core.chat.RunContinuation() {
+          /** {@code restore} の条件を再現するための補助情報を返す。 */
+          public Saved restore(dev.mikoto2000.rei.core.chat.AgentRunContext owner) {
+            return null;
+          }
+
+          /** {@code suspend} が外部応答待ちとして Run を中断できることを再現する。 */
+          public boolean suspend(RunExecutionContext execution, List<Message> history) {
+            saved.incrementAndGet();
+            return true;
+          }
+        });
+    String failure =
+        FileResultFailure.READ.result(
+            new Diagnostic(Stage.FINAL_JSON, 65536, 70000, null, null, 1));
+    ToolCallback callback =
+        new ToolCallback() {
+          /** 検証用に、実行の停滞への対処で参照するツール定義を返す。 */
+          public ToolDefinition getToolDefinition() {
+            return ToolDefinition.builder()
+                .name("readMultiFile")
+                .description("read")
+                .inputSchema("{}")
+                .build();
+          }
+
+          /** 検証用に、上限超過の失敗結果を返す。 */
+          public String call(String input) {
+            return failure;
+          }
+
+          /** 検証用に、上限超過の失敗結果を返す。 */
+          public String call(String input, ToolContext toolContext) {
+            return call(input);
+          }
+        };
+    var options =
+        ToolCallingChatOptions.builder()
+            .toolCallbacks(callback)
+            .toolContext(Map.of(RunExecutionContext.KEY, context))
+            .build();
+    List<Prompt> prompts = new ArrayList<>();
+    ChatModel delegate =
+        new ChatModel() {
+          /** 検証用に、実行の停滞への対処の要求を実行し、呼び出し元へ結果を返す。 */
+          public ChatResponse call(Prompt prompt) {
+            throw new UnsupportedOperationException();
+          }
+
+          /** {@code stream} の条件を再現するための補助情報を返す。 */
+          public Flux<ChatResponse> stream(Prompt prompt) {
+            prompts.add(prompt);
+            return Flux.just(
+                new ChatResponse(
+                    List.of(
+                        new Generation(
+                            AssistantMessage.builder()
+                                .content("")
+                                .toolCalls(
+                                    List.of(
+                                        new AssistantMessage.ToolCall(
+                                            "call-1",
+                                            "function",
+                                            "readMultiFile",
+                                            "{\"files\":[{\"path\":\"large.txt\"}]}")))
+                                .build()))));
+          }
+        };
+
+    var response =
+        new StagnationChatModel(delegate)
+            .stream(new Prompt("read large file", options)).blockLast();
+
+    assertThat(response.getResult().getOutput().getText())
+        .contains("出力上限", "新しいメッセージ")
+        .doesNotContain("PRIVATE");
+    assertThat(prompts).hasSize(1);
+    assertThat(saved.get()).isZero();
   }
 
   /** 実行の停滞への対処で、実施してはいけない操作や影響が、指定された条件で発生しないことを確認する。 */

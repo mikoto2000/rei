@@ -4,6 +4,7 @@ import com.openai.errors.OpenAIIoException;
 import com.openai.errors.OpenAIRetryableException;
 import com.openai.errors.OpenAIServiceException;
 import dev.mikoto2000.rei.llm.OutputLimitDetector;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetNotice;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -436,6 +437,9 @@ public final class BoundedToolLoop {
                                   .subscribeOn(Schedulers.boundedElastic());
                       return dispatch.flatMap(result -> {
                         checkActive.run();
+                        // 上限超過の案内が出たら、同じ Run でモデルを呼び直さずターンを終える。
+                        var notice = ToolLoopSupport.manualReadNotice(result);
+                        if (notice != null) return Mono.error(new FileResultBudgetNotice(notice));
                         if (result.returnDirect()) {
                           var output =
                               ToolExecutionResult.buildGenerations(result).getFirst().getOutput();

@@ -13,6 +13,9 @@ import dev.mikoto2000.rei.event.AgentEventFactory;
 import dev.mikoto2000.rei.event.ErrorInformation;
 import dev.mikoto2000.rei.event.InMemoryAgentEventBus;
 import dev.mikoto2000.rei.event.ReplayBuffer;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -79,7 +82,8 @@ class SseControllerTest {
   @Test
   void streamsSseFramesAndUnknownRunIs404BeforeStartingStream() throws Exception {
     var registry = new RunRegistry(Clock.systemUTC());
-    registry.register(RunRegistryTest.context("run"));
+    var owner = RunRegistryTest.context("run");
+    registry.register(owner);
     var bus = new InMemoryAgentEventBus();
     try (var bridge = new SseBridge(bus, new RunService(registry), "")) {
       var mvc =
@@ -91,13 +95,31 @@ class SseControllerTest {
           mvc.perform(get("/api/v1/runs/run/events"))
               .andExpect(request().asyncStarted())
               .andReturn();
-      bus.publish(new AgentEventFactory(Clock.systemUTC()).runCompleted("run", 1));
+      var factory = new AgentEventFactory(Clock.systemUTC());
+      bus.publish(
+          factory
+              .toolFailed(
+                  "too-wide",
+                  "readMultiFile",
+                  new ErrorInformation("internal", "PRIVATE_BODY", "file_result_budget_exceeded"),
+                  new Diagnostic(Stage.READ_SYMBOL_BATCH, 65536, 36789, 8000, 9451, 2))
+              .withOwnership(owner));
+      bus.publish(factory.runCompleted("run", 1));
       result.getAsyncResult(5000);
       mvc.perform(asyncDispatch(result))
           .andExpect(status().isOk())
           .andExpect(content().contentTypeCompatibleWith("text/event-stream"));
-      assertThat(result.getResponse().getContentAsString())
-          .contains("event:agent.run.completed", "id:1", "data:");
+      assertThat(new String(result.getResponse().getContentAsByteArray(), StandardCharsets.UTF_8))
+          .contains(
+              "event:tool.failed",
+              "too-wide",
+              "\"limit\":\"tokens\"",
+              "行範囲",
+              "event:agent.run.completed",
+              "id:1",
+              "id:2",
+              "data:")
+          .doesNotContain("PRIVATE_BODY", "36789", "READ_SYMBOL_BATCH");
     }
   }
 }

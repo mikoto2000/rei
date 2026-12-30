@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.subagent;
 
+import dev.mikoto2000.rei.toolcontract.FileResultFailure;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -49,11 +50,20 @@ final class SubAgentEvidence {
     return snapshot;
   }
 
-  /** 後から状況を確認できるよう、補助エージェント根拠を記録する。 */
+  /**
+   * 後から状況を確認できるよう、補助エージェント根拠を記録する。
+   *
+   * <p>観測内容の上限は64件のまま維持する。上限に達している場合でも、結果上限の固定案内を停止判定へ届けるため、上限超過の固定結果だけは証跡へ数えず、そのまま呼び出し元へ返す。
+   */
   synchronized String capture(String tool, String input, String output) {
     if (input == null) throw new IllegalArgumentException("Evidence capture requires tool input");
-    if (observations.size() >= 64 || output == null)
+    if (output == null)
       throw new IllegalStateException("Evidence capture limit or invalid tool output");
+    if (observations.size() >= 64) {
+      var failure = FileResultFailure.forTool(tool);
+      if (failure != null && failure.isFixedBudgetFailure(output)) return output;
+      throw new IllegalStateException("Evidence capture limit or invalid tool output");
+    }
     String id = UUID.randomUUID().toString();
     String retained = output.substring(0, Math.min(16384, output.length()));
     String hash = hash(output);

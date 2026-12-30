@@ -112,6 +112,29 @@ class ShellAgentEventRendererTest {
     assertTrue(output.text().contains("readMultiFile: [io] disk"));
   }
 
+  @Test
+  void fileOutputBudgetFailureShowsTheExceededLimitAxisWithoutInternalDetails() {
+    var output = new RecordingOutput();
+    var renderer = new ShellAgentEventRenderer(output);
+    var error =
+        new ErrorInformation("PRIVATE_CLASS", "PRIVATE_BODY", "file_result_budget_exceeded");
+    var diagnostic =
+        new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic(
+            dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage.READ_PAGE,
+            null,
+            null,
+            8000,
+            9000,
+            2);
+    renderer.onEvent(events.toolFailed("read", "readMultiFile", error, diagnostic));
+    assertTrue(output.text().contains("file_result_budget_exceeded"));
+    assertTrue(output.text().contains("推定トークン"));
+    assertTrue(output.text().contains("行範囲を減らす"));
+    assertTrue(output.text().contains("新しいメッセージ"));
+    assertFalse(output.text().contains("PRIVATE"));
+    assertFalse(output.text().contains("9000"));
+  }
+
   /** ターミナルでの対話の中断時に、実行状態と後続の処理が中断の契約に従うことを確認する。 */
   @Test
   void checkpointNotificationsStaySilentAndDoNotInterruptAnswerStreams() {
