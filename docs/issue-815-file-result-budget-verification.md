@@ -16,6 +16,23 @@
 - 上限超過の例外には、どの時点・どの軸（バイト／推定トークン）・上限値・計測値・結果件数を示す診断情報がなかった。
 - 省略・切り詰めの状態は既存の `truncated` / `truncationReason` / `nextRead` で識別できるが、メタデータのみの超過と本文を含む超過の識別が限定的だった。
 
+## 独立レビュー指摘への対応（2026-12-30）
+
+独立静的レビューの必須指摘2件への対応内容。
+
+- 指摘1「検索の上限超過では同じ Run が継続する経路が残っている」
+  - `FileResultFailure.requiresUserInput()` の読み取り限定をやめ、上限超過の失敗結果（`readMultiFile` / `readSkillResource` / `searchAndRead` / `grepMultiQuery` / `searchFilePage`）をすべて利用者への案内でターン終了とする扱いに統一した。
+  - `ToolLoopSupport.executeResumable` は上限対象ツールを含むバッチを常に再開可能経路へ通し、失敗後に同じ応答の後続ツールを `executed:false` として記録する。
+  - 検索系の失敗結果も `manualReadNotice` が認識し、モデルへ失敗結果を返して同じ Run を継続させない。案内にはツールごとの絞り込み方法（例: `maxMatches`、カーソルを外す）を含める。
+- 指摘2「先行ツールが外部応答待ちに入った場合、利用者の新規入力なしで Run が再開し得る」
+  - `StagnationChatModel` の新規バッチ経路と承認再開バッチ経路の両方で、上限超過の案内がある場合は `RunExecutionContext.suspendIfWaiting` を呼ばないようにした。外部応答待ち（`requestDotResearch` の待機や継続サービス）による WAITING 遷移と、その後の自動再開を防ぎ、案内を返してターンを終了する。
+
+### 追加した回帰テスト
+
+- `ToolLoopSupportTest.onlyTheCurrentBudgetFailureBatchCanEndTheTurnWithANotice`（読み取り・スキル・検索3種すべてで案内が出ること、改変された案内や前のバッチでは出ないこと）
+- `ToolLoopSupportTest.aSearchBudgetFailureClosesUnexecutedCallsAndEndsTheTurn`（検索の上限超過で後続ツールが `executed:false` になり、案内でターン終了すること）
+- `StagnationChatModelTest.budgetNoticeEndsTheTurnWithoutWaitingForAnExternalDependency`（外部応答待ちの継続があっても上限超過の案内では待機・再開せず、案内を返してモデル呼び出しが1回で終わること）
+
 ## 実装方針
 
 1. `FileResultBudgetExceededException` に安全な `Diagnostic`（Stage、Limit、計測値、結果件数、Axis）を持たせ、本文や機密情報を例外メッセージへ含めない。
@@ -29,10 +46,12 @@
 | 検証 | 結果 |
 | --- | --- |
 | `./mvnw.cmd -q -DskipTests compile` | 成功 |
-| `./mvnw.cmd -q test`（fast 既定対象） | 成功（終了コード 0） |
+| `./mvnw.cmd -q test`（fast 既定対象） | 成功（終了コード 0）※指摘対応後の再実行を含む |
 | 対象テスト（`FileResultBudgetDiagnosticsTest`、`FileReadResultBudgetIntegrationTest`、`ToolEventCallbackDecoratorTest`、`ToolLoopSupportTest`、`ShellWebHistoryIntegrationTest`、`ShellAgentEventRendererTest`、`SseControllerTest`、`WebApiEventDtoTest`、`FailureDiagnosticsTest`、`StagnationChatModelTest`） | 失敗 0（終了コード 0） |
+| 指摘対応後の対象テスト再実行（`ToolLoopSupportTest`、`StagnationChatModelTest`、`ToolEventCallbackDecoratorTest`、`FileResultBudgetDiagnosticsTest`、`FileReadResultBudgetIntegrationTest`） | 失敗 0（終了コード 0） |
 | `./mvnw.cmd -q -Pquality verify -DskipTests "-Dspotless.check.skip=true"` | 成功（Checkstyle / SpotBugs 通過） |
 | `./mvnw.cmd -q spotless:check "-DspotlessFiles=src/main/java/dev/mikoto2000/rei/toolcontract/FileResultBudgetMessage.java"` | 成功（変更対象ファイルの Spotless 通過） |
+| 指摘対応後の変更ファイル5件の `spotless:check` | 成功 |
 | 全体 `spotless:check` | 差分外の `WindowsShellExecutionTest.java` に既存の書式指摘があり失敗（対象外ファイルは変更せず復元） |
 | `git diff --check` | 成功 |
 
@@ -43,5 +62,7 @@
 ## 未確認事項
 
 - 本番ログでの実データ再現と、実モデル・実サービスを用いた再現は未実施。
-- full プロファイル（`./mvnw.cmd test -Pfull`）の全体回帰は実行したが、Surefire のレポートが `DelegationShellIntegrationTest` / `LocalStreamUsageTest` 付近で更新されなくなり、Maven の出力取得も UTF-8 読み取り失敗となって終了コードを確認できなかった。プロセスを停止したため full 回帰の合否は未確認。fast 既定対象（`./mvnw.cmd test`）は終了コード 0 で成功している。
-- 独立レビューおよび main 統合後の CI 確認は未実施（独立した担当への委譲経路がこの実行環境にないため、最終回答でも未検証として明記する）。
+- 独立静的レビューで指摘された2件（検索の上限超過で同じ Run が継続する経路、先行ツールの外部応答待ちによる新規入力なしの再開）は修正と回帰テストを追加した。再レビューは未実施。
+- full プロファイル（`./mvnw.cmd test -Pfull`）の全体回帰は実行したが、Surefire のレポートが `DelegationShellIntegrationTest` / `LocalStreamUsageTest` 付近で更新されなくなり、Maven の出力取得も UTF-8 読み取り失敗となって終了コードを確認できなかった。プロセスを停止したため full 回帰の合否は未確認。fast 既定対象（`./mvnw.cmd test`）は指摘対応後も終了コード 0 で成功している。
+- 旧SSE表示の回帰テストの一部（独立レビューで未確認と指摘）は今回の対応では追加確認しておらず、未確認のまま。
+- main 統合後の CI 確認は未実施（独立した担当への委譲経路がこの実行環境にないため、最終回答でも未検証として明記する）。

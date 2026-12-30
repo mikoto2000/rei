@@ -466,8 +466,10 @@ public final class ToolLoopSupport {
         && !context.hasApprovalContinuation()
         && output.getToolCalls().stream()
             .noneMatch(call -> {
+              // Any budget-enforced read or search call can end the turn with a notice, so the
+              // whole batch goes through the path that skips calls after a budget failure.
               var failure = FileResultFailure.forTool(call.name());
-              return (failure != null && failure.requiresUserInput())
+              return failure != null
                   || context.supportsArgumentCorrection(call.name(), schema(prompt, call.name()));
             })) return execute(prompt, response);
     if (response.getResults().size() != 1)

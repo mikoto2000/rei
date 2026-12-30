@@ -52,13 +52,13 @@ public enum FileResultFailure {
     return FileResultBudgetMessage.display(tool, diagnostic == null ? null : diagnostic.limit());
   }
 
-  public boolean requiresUserInput() {
-    return this == READ || this == SKILL;
-  }
-
-  /** Only a complete application-generated read failure ends the turn with a local notice. */
+  /**
+   * Every enforced result budget failure ends the turn with a local notice so the user can narrow
+   * the request and send a new message. A failure is never fed back to the model to continue the
+   * same Run, and it never starts an automatic retry or resume.
+   */
   public String manualReadNotice(String response) {
-    if (!requiresUserInput() || response == null || !response.startsWith("{")) return null;
+    if (response == null || !response.startsWith("{")) return null;
     for (String limit : List.of("bytes", "tokens", "bytes_and_tokens")) {
       if (result(limit).equals(response)) {
         return tool + ": " + FileResultBudgetMessage.display(tool, limit);

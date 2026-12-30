@@ -199,7 +199,11 @@ public final class StagnationChatModel implements ChatModel {
                                   .subList(pending.completed().size(), pending.calls().size()));
                           var result = tools.executePending(outbound, pending, context);
                           context.preserveToolResults(result.conversationHistory());
-                          context.suspendIfWaiting(result.conversationHistory());
+                          // A budget notice must end the turn for a new user message. Skipping the
+                          // wait keeps a preceding external dependency from resuming this Run and
+                          // continuing without new user input.
+                          if (ToolLoopSupport.manualReadNotice(result) == null)
+                            context.suspendIfWaiting(result.conversationHistory());
                           return result;
                         } finally {
                           context.endIteration();
@@ -496,7 +500,11 @@ public final class StagnationChatModel implements ChatModel {
                               if (assemblePrompt != null && context.runContext() != null)
                                 preserveDeliveredResults.accept(history, context.runContext());
                               context.preserveToolResults(history);
-                              context.suspendIfWaiting(history);
+                              // A budget notice must end the turn for a new user message. Skipping
+                              // the wait keeps a preceding external dependency in the same batch
+                              // from resuming this Run and continuing without new user input.
+                              if (ToolLoopSupport.manualReadNotice(toolResult) == null)
+                                context.suspendIfWaiting(history);
                               return toolResult;
                             } finally {
                               context.endIteration();

@@ -56,7 +56,7 @@ class ToolLoopSupportTest {
   }
 
   @Test
-  void onlyTheCurrentReadBatchCanEndTheTurnWithAFileBudgetNotice() {
+  void onlyTheCurrentBudgetFailureBatchCanEndTheTurnWithANotice() {
     var diagnostic = new Diagnostic(Stage.READ_SYMBOL_BATCH, 65536, 50000, 8000, 12500, 1);
     var read =
         new ToolResponseMessage.ToolResponse(
@@ -67,6 +67,12 @@ class ToolLoopSupportTest {
     var search =
         new ToolResponseMessage.ToolResponse(
             "search", "searchAndRead", FileResultFailure.SEARCH.result(diagnostic));
+    var grep =
+        new ToolResponseMessage.ToolResponse(
+            "grep", "grepMultiQuery", FileResultFailure.GREP.result(diagnostic));
+    var page =
+        new ToolResponseMessage.ToolResponse(
+            "page", "searchFilePage", FileResultFailure.PAGE.result(diagnostic));
     var success =
         new ToolResponseMessage.ToolResponse(
             "sibling", "readMultiFile", "[{\"content\":[\"PRIVATE_SIBLING\"]}]");
@@ -79,15 +85,37 @@ class ToolLoopSupportTest {
         .contains("推定トークン", "行範囲", "新しいメッセージ")
         .doesNotContain("PRIVATE_SIBLING");
 
+    for (var failure : List.of(search, grep, page)) {
+      var searchBatch = ToolResponseMessage.builder().responses(List.of(success, failure)).build();
+      assertThat(
+              ToolLoopSupport.manualReadNotice(
+                  ToolExecutionResult.builder().conversationHistory(List.of(searchBatch)).build()))
+          .as(failure.name())
+          .contains("出力上限", "新しいメッセージ")
+          .doesNotContain("PRIVATE_SIBLING");
+    }
+    assertThat(
+            ToolLoopSupport.manualReadNotice(
+                ToolExecutionResult.builder()
+                    .conversationHistory(
+                        List.of(ToolResponseMessage.builder().responses(List.of(grep)).build()))
+                    .build()))
+        .contains("maxMatches");
+    assertThat(
+            ToolLoopSupport.manualReadNotice(
+                ToolExecutionResult.builder()
+                    .conversationHistory(
+                        List.of(ToolResponseMessage.builder().responses(List.of(page)).build()))
+                    .build()))
+        .contains("カーソル");
+
     var later =
         ToolExecutionResult.builder()
             .conversationHistory(
                 List.of(
                     current,
                     new UserMessage("narrow"),
-                    ToolResponseMessage.builder()
-                        .responses(List.of(search, success, altered))
-                        .build()))
+                    ToolResponseMessage.builder().responses(List.of(success, altered)).build()))
             .build();
     assertThat(ToolLoopSupport.manualReadNotice(later)).isNull();
     var resource =
@@ -96,6 +124,49 @@ class ToolLoopSupportTest {
                 List.of(ToolResponseMessage.builder().responses(List.of(skill)).build()))
             .build();
     assertThat(ToolLoopSupport.manualReadNotice(resource)).contains("同じスキル内");
+  }
+
+  @Test
+  void aSearchBudgetFailureClosesUnexecutedCallsAndEndsTheTurn() {
+    var grep = fixtureCallback("grepMultiQuery");
+    var other = fixtureCallback("countFileLines");
+    String broadArguments = "{\"queries\":[{\"pattern\":\"broad\"}]}";
+    String lateArguments = "{\"queries\":[{\"pattern\":\"late\"}]}";
+    String failure =
+        FileResultFailure.GREP.result(
+            new Diagnostic(Stage.SEARCH_BATCH, 8000, 9000, null, null, 1));
+    when(grep.call(org.mockito.ArgumentMatchers.eq(broadArguments), any(ToolContext.class)))
+        .thenReturn(failure);
+    var calls =
+        List.of(
+            new AssistantMessage.ToolCall("broad", "function", "grepMultiQuery", broadArguments),
+            new AssistantMessage.ToolCall("late", "function", "grepMultiQuery", lateArguments),
+            new AssistantMessage.ToolCall(
+                "other", "function", "countFileLines", "{\"paths\":[\"a.txt\"]}"));
+    var prompt =
+        new Prompt(
+            "Search the files", OpenAiChatOptions.builder().toolCallbacks(List.of(grep, other)).build());
+    var context = mock(RunExecutionContext.class);
+    var result =
+        new ToolLoopSupport()
+            .executeResumable(
+                prompt,
+                new ChatResponse(
+                    List.of(new Generation(AssistantMessage.builder().toolCalls(calls).build()))),
+                context);
+
+    var toolMessage = (ToolResponseMessage) result.conversationHistory().getLast();
+    assertThat(toolMessage.getResponses().getFirst())
+        .isEqualTo(new ToolResponseMessage.ToolResponse("broad", "grepMultiQuery", failure));
+    assertThat(toolMessage.getResponses().subList(1, 3))
+        .allSatisfy(
+            response ->
+                assertThat(response.responseData())
+                    .contains("\"executed\":false", "tool_skipped_after_file_budget_failure"));
+    assertThat(ToolLoopSupport.manualReadNotice(result))
+        .contains("maxMatches", "新しいメッセージ");
+    verify(grep, times(1)).call(anyString(), any(ToolContext.class));
+    verify(other, never()).call(anyString(), any(ToolContext.class));
   }
 
   @org.junit.jupiter.params.ParameterizedTest
