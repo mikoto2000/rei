@@ -4,6 +4,7 @@ import dev.mikoto2000.rei.event.AgentEvent;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.CredentialRedactor;
 import dev.mikoto2000.rei.event.ExecutionProgressPayload;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetMessage;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -132,14 +133,20 @@ public final class WebApiEventMapper {
         // Internal exception messages may contain arbitrary credentials, paths or stack traces.
         if (value instanceof Map<?, ?> error
             && dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE.equals(
-                error.get("code")))
+                error.get("code"))) {
+          String toolName =
+              event.type() == AgentEventType.TOOL_FAILED
+                      && source.get("toolName") instanceof String tool
+                  ? tool
+                  : null;
           payload.put(
               name,
               Map.of(
-                  "type", dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE,
+                  "type",
+                  dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.CODE,
                   "message",
-                      dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.MESSAGE));
-        else if (value instanceof Map<?, ?> error
+                  FileResultBudgetMessage.display(toolName)));
+        } else if (value instanceof Map<?, ?> error
             && "ContextHardLimit".equals(error.get("errorType")))
           payload.put(
               name,
