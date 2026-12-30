@@ -119,10 +119,11 @@ class CheckpointEventResumeTest {
     try (var service = service()) {
       service.start(original, "original work");
       task = service.activeParentTask(original);
+      service.preserveResults(original, List.of(), fixtureProgress(null));
       String filter = leaveStarted ? "" : " AND NEW.event NOT LIKE 'terminal:%'";
       checkpointSql(
           "CREATE TRIGGER fail_result BEFORE INSERT ON checkpoint_revisions"
-              + " WHEN NEW.revision=3"
+              + " WHEN NEW.revision=4"
               + filter
               + " BEGIN SELECT RAISE(ABORT,'fixture result failure'); END");
       try (var owner = AgentRunScope.open(original)) {
@@ -222,8 +223,9 @@ class CheckpointEventResumeTest {
       service.preserveResults(
           original,
           List.of(),
-          new dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState(
-              null, null, 0, 0, 0, null, history));
+          fixtureProgress(
+              new dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState(
+                  null, null, 0, 0, 0, null, history)));
       String blocked = ModelMessagePayloadStore.checkpointOwner(original.projectId(), task, 4);
       execute(
           protocol,
@@ -620,28 +622,20 @@ class CheckpointEventResumeTest {
             beans.getBeanProvider(WorkingSet.class),
             beans.getBeanProvider(TaskState.class),
             beans.getBeanProvider(CheckpointStore.class));
+    RunLlmConnection fixture = fixtureConnection();
     CurrentChatSelection chat =
-        () ->
-            new RunLlmConnection(
-                "fixture",
-                false,
-                LlmProvider.OPENAI_COMPATIBLE,
-                LlmAuthentication.NONE,
-                null,
-                null,
-                new ResolvedLlmEndpoint(
-                    "fixture",
-                    1,
-                    LlmApiType.CHAT_COMPLETIONS,
-                    "http://127.0.0.1:1",
-                    "fixture-ref",
-                    "fixture-model",
-                    new LlmCapabilities(ReasoningReplayMode.NONE, null),
-                    null,
-                    null,
-                    Duration.ofSeconds(1)),
-                Map.of(),
-                Map.of());
+        new CurrentChatSelection() {
+          @Override
+          public RunLlmConnection captureCurrentChat() {
+            return fixture;
+          }
+
+          @Override
+          public RunLlmConnection captureSavedChat(
+              dev.mikoto2000.rei.modeloptions.AcceptedRunOptions saved) {
+            return fixture;
+          }
+        };
     beans.addBean("chat", chat);
     service.setChatConnections(beans.getBeanProvider(CurrentChatSelection.class));
     // The synthetic responder asks for one new mutating tool through the normal boundary.
@@ -658,6 +652,43 @@ class CheckpointEventResumeTest {
               }
             }));
     return service;
+  }
+
+  private static RunLlmConnection fixtureConnection() {
+    return new RunLlmConnection(
+        "fixture",
+        true,
+        LlmProvider.CHATGPT_PLAN,
+        LlmAuthentication.CHATGPT_OAUTH,
+        "fixture-account",
+        "fixture-registration",
+        new ResolvedLlmEndpoint(
+            "fixture",
+            1,
+            LlmApiType.RESPONSES,
+            "https://api.openai.com/v1",
+            "chat-endpoint:fixture",
+            "fixture-model",
+            new LlmCapabilities(ReasoningReplayMode.ENCRYPTED, null),
+            null,
+            null,
+            Duration.ofSeconds(1)),
+        Map.of(),
+        Map.of());
+  }
+
+  private static dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState
+      fixtureProgress(
+          dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState base) {
+    return new dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState(
+        base == null ? null : base.information(),
+        base == null ? null : base.budget(),
+        base == null ? 0 : base.acquisitionOnlyIterations(),
+        base == null ? 0 : base.unknownIterations(),
+        base == null ? 0 : base.unknownReplanNotices(),
+        base == null ? null : base.continuity(),
+        base == null ? null : base.protocolHistory(),
+        fixtureConnection());
   }
 
   private AgentEvent start() {
@@ -679,6 +710,7 @@ class CheckpointEventResumeTest {
             "fixture request");
     var fields = repo.fields(initial);
     fields.put("status", "INTERRUPTED");
+    fields.put("progress", fixtureProgress(null));
     fields.put(
         "operations",
         List.of(

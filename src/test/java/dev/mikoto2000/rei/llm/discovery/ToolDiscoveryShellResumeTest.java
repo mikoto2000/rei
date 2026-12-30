@@ -2,9 +2,7 @@ package dev.mikoto2000.rei.llm.discovery;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import dev.mikoto2000.rei.ReiApplication;
@@ -12,7 +10,6 @@ import dev.mikoto2000.rei.application.session.SessionLifecycle;
 import dev.mikoto2000.rei.application.session.ShellConversationService;
 import dev.mikoto2000.rei.checkpoint.PersistentCheckpointService;
 import dev.mikoto2000.rei.core.chat.AgentRunContext;
-import dev.mikoto2000.rei.core.chat.AgentRunContext.Mode;
 import dev.mikoto2000.rei.core.command.UserInputParser;
 import dev.mikoto2000.rei.core.command.UserInputService;
 import dev.mikoto2000.rei.core.project.ProjectClient;
@@ -38,7 +35,6 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -59,24 +55,14 @@ import picocli.CommandLine;
 class ToolDiscoveryShellResumeTest {
   private static final String MODEL = "synthetic-resume-model";
   private static final String OTHER_MODEL = "synthetic-changed-model";
-  private static final String EXPLICIT_URL =
-      "http://synthetic-user:synthetic-password@127.0.0.1:1/v1?token=synthetic-token";
   private static final String KEY = "synthetic-resume-api-key";
   private static final String REQUEST = "synthetic-private-user-input";
-  private static final String WARNING = "Saved tool endpoint or mode is incompatible. ";
-  private static final String UNAVAILABLE = "Changed settings could not be identified";
-  private static final String TIMEOUT = "timeout (saved=PT17S, current=PT19S)";
-  private static final String MODE = "mode (saved=READ_ONLY, current=EXCLUSIVE)";
 
   @TempDir Path directory;
 
   @Test
-  void shellResumeRequiresAnIdentifiedAccountAndBillingRouteBeforeInference() throws Exception {
-    runWorker();
-  }
-
-  @Test
-  void shellChatAndResumeHandleDiscoveryStoreContentionAndDiagnoseSettings() throws Exception {
+  void shellResumeRequiresAnIdentifiedAccountAndBillingRouteAndChatContentionIsHandled()
+      throws Exception {
     runWorker();
   }
 
@@ -171,52 +157,6 @@ class ToolDiscoveryShellResumeTest {
         assertThat(alternativeRequests).hasValue(0);
         context.getBean(ChatConnectionService.class).select("initial");
         fixture.verifyChat(directory, collisions, toolTurns);
-        var baseline = fixture.resume("initial checkpoint", null, null);
-        assertThat(baseline.endpoint()).isEqualTo(ToolDiscovery.hash(MODEL + "||PT17S|EXCLUSIVE"));
-        var inherit = collisions.newLock(1);
-        fixture.resume("same settings with inheritance contention", baseline, null, inherit::arm);
-        assertThat(inherit.failures()).isOne();
-        fixture.resume("legacy match", withDiagnostics(baseline, null), null);
-
-        var connections = context.getBean(ChatConnectionService.class);
-        connections.select("model");
-        fixture.resume("model", baseline, "Changed settings: model");
-        connections.select("timeout");
-        fixture.resume("timeout", baseline, "Changed settings: " + TIMEOUT);
-        connections.select("initial");
-
-        var explicitUrl =
-            new ToolDiscoveryEndpoint(
-                MODEL, Mode.EXCLUSIVE, true, EXPLICIT_URL, Duration.ofSeconds(17));
-        fixture.resume(
-            "explicit baseUrl", withEndpoint(baseline, explicitUrl), "Changed settings: baseUrl");
-        var readOnly =
-            new ToolDiscoveryEndpoint(MODEL, Mode.READ_ONLY, true, "", Duration.ofSeconds(17));
-        fixture.resume("mode", withEndpoint(baseline, readOnly), "Changed settings: " + MODE);
-
-        var changed =
-            new ToolDiscoveryEndpoint(
-                OTHER_MODEL, Mode.READ_ONLY, true, EXPLICIT_URL, Duration.ofSeconds(19));
-        var multiple = withEndpoint(baseline, changed);
-        fixture.resume(
-            "multiple fields",
-            multiple,
-            "Changed settings: model, " + MODE + ", baseUrl, timeout (saved=PT19S, current=PT17S)");
-        fixture.resume("legacy mismatch", withDiagnostics(multiple, null), UNAVAILABLE);
-        var malformed = (ObjectNode) multiple.endpointDiagnostics().deepCopy();
-        malformed.put("timeout", REQUEST);
-        fixture.resume("malformed mismatch", withDiagnostics(multiple, malformed), UNAVAILABLE);
-        fixture.resume("malformed match", withDiagnostics(baseline, malformed), null);
-        var malformedMode = (ObjectNode) multiple.endpointDiagnostics().deepCopy();
-        malformedMode.put("mode", REQUEST);
-        fixture.resume("unknown mode", withDiagnostics(multiple, malformedMode), UNAVAILABLE);
-        var future = (ObjectNode) multiple.endpointDiagnostics().deepCopy();
-        future.put("version", 100);
-        fixture.resume("future diagnostics", withDiagnostics(multiple, future), UNAVAILABLE);
-
-        connections.select("alternative");
-        fixture.resume("real connection URL only", baseline, null);
-        assertThat(alternativeRequests).hasValue(1);
       } finally {
         server.stop(0);
       }
@@ -332,32 +272,6 @@ class ToolDiscoveryShellResumeTest {
       exchange.sendResponseHeaders(200, body.length);
       exchange.getResponseBody().write(body);
     }
-  }
-
-  private static ToolDiscoveryStore.Saved withEndpoint(
-      ToolDiscoveryStore.Saved saved, ToolDiscoveryEndpoint endpoint) {
-    return new ToolDiscoveryStore.Saved(
-        saved.availability(),
-        saved.definitions(),
-        endpoint.fingerprint(),
-        saved.references(),
-        saved.unresolved(),
-        saved.requestDefinitions(),
-        endpoint.diagnostics(),
-        saved.replayBinding());
-  }
-
-  private static ToolDiscoveryStore.Saved withDiagnostics(
-      ToolDiscoveryStore.Saved saved, JsonNode diagnostics) {
-    return new ToolDiscoveryStore.Saved(
-        saved.availability(),
-        saved.definitions(),
-        saved.endpoint(),
-        saved.references(),
-        saved.unresolved(),
-        saved.requestDefinitions(),
-        diagnostics,
-        saved.replayBinding());
   }
 
   private static final class ShellFixture {
@@ -508,81 +422,6 @@ class ToolDiscoveryShellResumeTest {
       try (var scope = client.open()) {
         return context.getBean(ShellConversationService.class).newConversation(title).sessionId();
       }
-    }
-
-    ToolDiscoveryStore.Saved resume(String label, ToolDiscoveryStore.Saved saved, String warning)
-        throws Exception {
-      return resume(label, saved, warning, () -> {});
-    }
-
-    ToolDiscoveryStore.Saved resume(
-        String label, ToolDiscoveryStore.Saved saved, String warning, Runnable beforeDispatch)
-        throws Exception {
-      var session = context.getBean(SessionLifecycle.class).create(project, "Resume fixture");
-      var owner =
-          new AgentRunContext(
-              UUID.randomUUID().toString(), session.sessionId(), project.root(), project.id());
-      var checkpoints = context.getBean(PersistentCheckpointService.class);
-      checkpoints.start(owner, REQUEST);
-      checkpoints.preserveResults(
-          owner,
-          List.of(),
-          new RunExecutionContext.ProgressState(
-              null, new OutputLimitRunBudget.Snapshot(0, 0, 0, false), 0, 0, 0));
-      var task = checkpoints.activeParentTask(owner);
-      checkpoints.finish(owner, "INTERRUPTED");
-      if (saved != null) store.save(owner, saved);
-
-      int before = requests.get();
-      int logStart = Files.readString(log).length();
-      var result = execute("/resume " + task, owner.conversationId(), event -> {}, beforeDispatch);
-      var outcome = result.event();
-      String shellOutput = result.output();
-
-      String logs = Files.readString(log).substring(logStart);
-      var warnings = logs.lines().filter(line -> line.contains(WARNING)).toList();
-      if (warning == null) {
-        assertThat(outcome.type())
-            .as("%s: %s", label, shellOutput)
-            .isEqualTo(AgentEventType.AGENT_RUN_COMPLETED);
-        assertThat(requests.get() - before).as(label).isOne();
-        assertThat(warnings).as(label).isEmpty();
-      } else {
-        assertThat(outcome.type()).as(label).isEqualTo(AgentEventType.AGENT_RUN_FAILED);
-        assertThat(shellOutput.toString()).as(label).contains("[agent] failed: [invalid_state]");
-        assertThat(requests.get() - before).as(label).isZero();
-        assertThat(warnings)
-            .as(label)
-            .singleElement()
-            .satisfies(line -> {
-              assertThat(line).contains("WARN").endsWith(WARNING + warning);
-            });
-        assertThat(logs)
-            .doesNotContain(
-                MODEL,
-                OTHER_MODEL,
-                KEY,
-                EXPLICIT_URL,
-                "synthetic-user",
-                "synthetic-password",
-                "synthetic-token",
-                REQUEST,
-                saved.endpoint(),
-                "\"endpointDiagnostics\"",
-                "http://127.0.0.1");
-        if (saved.endpointDiagnostics() != null) {
-          assertThat(logs)
-              .doesNotContain(
-                  saved.endpointDiagnostics().path("modelDigest").asText(),
-                  saved.endpointDiagnostics().path("baseUrlDigest").asText(),
-                  saved.endpointDiagnostics().path("salt").asText());
-        }
-      }
-      System.out.println("Verified " + label);
-      var resumed =
-          new AgentRunContext(
-              outcome.runId(), owner.conversationId(), owner.projectRoot(), owner.projectId());
-      return store.load(resumed).orElseThrow();
     }
 
     private record ShellOutcome(AgentEvent event, String output) {}

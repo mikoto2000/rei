@@ -734,7 +734,11 @@ public class ChatExecutionService implements ChatRunAdmission {
       if (checkpoints != null) {
         checkpoints.start(context, promptText);
         execution.setToolVisibilitySource(checkpoints.toolVisibilitySource(context));
-        execution.setResumeInputPolicy(checkpoints.resumeInputPolicy(context));
+        var resumeInputPolicy = checkpoints.resumeInputPolicy(context);
+        execution.setResumeInputPolicy(
+            resumeInputPolicy == null
+                ? dev.mikoto2000.rei.modeloptions.ResumeInputPolicy.STANDARD
+                : resumeInputPolicy);
       }
       if (context.mode() != AgentRunContext.Mode.EXCLUSIVE && !execution.isolatedResumeInput())
         execution.setConversationSnapshot(completedHistorySnapshot(context));
