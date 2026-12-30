@@ -48,6 +48,18 @@
 - `ToolLoopSupportTest.aBudgetFailureClosesUnexecutedCallsInTheBoundedEntry`（上限付き入口の `execute` で後続呼び出しが `executed:false` になること）
 - `SubAgentRunnerTest.resultBudgetFailureEndsTheChildTurnWithoutRepairOrSiblingExecution`（上限超過の案内で子のターンが終わり、修復呼び出し・後続ツール実行が0件であること）
 
+### 再々レビュー指摘への対応（証跡収集あり経路・2026-12-30）
+
+再レビューで「証跡収集を有効にしたローカル補助ロールでは上限超過の停止判定が効かない」と指摘された分の対応。
+
+- 原因: `SubAgentRunner.guarded` は証跡収集が有効なとき、ツール結果を証跡用 JSON の `output` へ包んで返す。一方、停止判定（`FileResultFailure.manualReadNotice`）はアプリが生成した失敗 JSON との完全一致だけを調べており、包まれた結果を認識できなかった。そのため同一応答の後続ツールが実行され得て、`BoundedToolLoop` も次のモデル呼び出しへ進み得た。
+- 対応: `FileResultFailure.manualReadNotice` は、証跡収集が付けた包み（`evidenceId` と `output` を持つオブジェクト）の場合だけ `output` の内側を取り出し、その文字列が固定形式の上限超過結果と完全一致するか確認するようにした。包みの判定にも固定形式の完全一致以外の材料は使わず、本文やパスを停止判定に使わない。`ToolLoopSupport.BudgetClosedCallback`・`BoundedToolLoop`・`StagnationChatModel` は同じ `manualReadNotice` を通るため、証跡収集ありでも後続ツールの `executed:false` 記録と固定案内でのターン終了が効く。
+- 証跡収集ありの経路でも、後続ツールは実行されず、モデル呼び出しは初回のみ、利用者向けの固定案内（`推定トークン` と `新しいメッセージ` を含み、`evidenceId` や生の失敗 JSON を含まない）で子の実行を終えることを確認した。
+
+#### 追加した回帰テスト（証跡収集あり経路）
+
+- `SubAgentRunnerTest.evidenceCollectionStillEndsTheChildTurnOnAResultBudgetFailure`（`evidenceTools: [readMultiFile]` の定義で上限超過を返し、後続ツールの実行0件・モデル呼び出し1回・修復0回・固定案内で FAILED 終了になること）
+
 ## 実装方針
 
 1. `FileResultBudgetExceededException` に安全な `Diagnostic`（Stage、Limit、計測値、結果件数、Axis）を持たせ、本文や機密情報を例外メッセージへ含めない。
@@ -69,6 +81,8 @@
 | 指摘対応後の変更ファイル5件の `spotless:check` | 成功 |
 | 再レビュー対応後の変更ファイル7件（新規 `BoundedToolLoopBudgetNoticeTest` を含む）の `spotless:check` | 成功（`spotless:apply` で整形後） |
 | 再レビュー対応後の対象テスト（`BoundedToolLoopBudgetNoticeTest`、`ToolLoopSupportTest`、`SubAgentRunnerTest`、`StagnationChatModelTest`） | 終了コード 0（整形前後で計3回実行。Maven の標準出力は UTF-8 として読めないため、合否は終了コードで確認） |
+| 証跡収集あり経路の対応後の対象テスト（`SubAgentRunnerTest`、`ToolLoopSupportTest`、`BoundedToolLoopBudgetNoticeTest`、`StagnationChatModelTest`、`FileResultBudgetDiagnosticsTest`、`-Pintegration`） | 成功（91件、失敗・エラー・スキップ各0。`SubAgentRunnerTest` は40件。Maven ログの `Tests run` 行で件数を確認） |
+| 証跡収集あり経路の対応後の変更ファイル（`FileResultFailure.java`、`SubAgentRunnerTest.java`、`StagnationChatModelTest.java`）の整形 | 成功（`spotless:apply` で整形後、全体 `spotless:check` の残りは差分外 `WindowsShellExecutionTest.java` の既存指摘のみ） |
 | 全体 `spotless:check` | 差分外の `WindowsShellExecutionTest.java` に既存の書式指摘があり失敗（対象外ファイルは変更せず復元） |
 | `git diff --check` | 成功 |
 

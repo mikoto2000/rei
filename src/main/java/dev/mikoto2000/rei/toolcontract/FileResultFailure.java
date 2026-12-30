@@ -2,6 +2,7 @@ package dev.mikoto2000.rei.toolcontract;
 
 import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
 import java.util.List;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Shared, bounded error text for local read and search tools. */
 public enum FileResultFailure {
@@ -52,18 +53,50 @@ public enum FileResultFailure {
     return FileResultBudgetMessage.display(tool, diagnostic == null ? null : diagnostic.limit());
   }
 
+  /** 停止判定に使う、証跡収集ありでも取り得る固定の上限超過結果としての制限軸。 */
+  private static final List<String> LIMITS = List.of("bytes", "tokens", "bytes_and_tokens");
+
+  /** 証跡収集が付けた包みを調べるためのデータ形式の変換。 */
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+
   /**
    * Every enforced result budget failure ends the turn with a local notice so the user can narrow
    * the request and send a new message. A failure is never fed back to the model to continue the
    * same Run, and it never starts an automatic retry or resume.
    */
   public String manualReadNotice(String response) {
+    var limit = fixedLimit(response);
+    if (limit == null) limit = fixedLimit(evidenceOutput(response));
+    return limit == null ? null : tool + ": " + FileResultBudgetMessage.display(tool, limit);
+  }
+
+  /** 応答が固定形式の上限超過の失敗結果と完全一致する場合だけ、その制限軸を返す。 */
+  private String fixedLimit(String response) {
     if (response == null || !response.startsWith("{")) return null;
-    for (String limit : List.of("bytes", "tokens", "bytes_and_tokens")) {
-      if (result(limit).equals(response)) {
-        return tool + ": " + FileResultBudgetMessage.display(tool, limit);
-      }
+    for (String limit : LIMITS) {
+      if (result(limit).equals(response)) return limit;
     }
     return null;
+  }
+
+  /**
+   * 証跡収集がツール結果を {@code output} に包んだ場合だけ、その内側の文字列を取り出す。
+   *
+   * <p>証跡収集ありのローカル補助ロールでは、上限超過の結果も証跡用 JSON の {@code output}
+   * として返る。包みを外した場合も固定形式の完全一致だけを確認し、本文やパスを停止判定の材料にしない。
+   */
+  private static String evidenceOutput(String response) {
+    if (response == null || !response.startsWith("{") || !response.contains("\"evidenceId\""))
+      return null;
+    try {
+      var envelope = JSON.readTree(response);
+      if (envelope == null || !envelope.isObject()) return null;
+      var id = envelope.get("evidenceId");
+      var output = envelope.get("output");
+      if (id == null || !id.isString() || output == null || !output.isString()) return null;
+      return output.asString();
+    } catch (RuntimeException malformed) {
+      return null;
+    }
   }
 }

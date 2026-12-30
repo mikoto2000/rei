@@ -165,7 +165,8 @@ class StagnationChatModelTest {
           }
         });
     String failure =
-        FileResultFailure.READ.result(new Diagnostic(Stage.FINAL_JSON, 65536, 70000, null, null, 1));
+        FileResultFailure.READ.result(
+            new Diagnostic(Stage.FINAL_JSON, 65536, 70000, null, null, 1));
     ToolCallback callback =
         new ToolCallback() {
           /** 検証用に、実行の停滞への対処で参照するツール定義を返す。 */
@@ -222,8 +223,7 @@ class StagnationChatModelTest {
 
     var response =
         new StagnationChatModel(delegate)
-            .stream(new Prompt("read large file", options))
-            .blockLast();
+            .stream(new Prompt("read large file", options)).blockLast();
 
     assertThat(response.getResult().getOutput().getText())
         .contains("出力上限", "新しいメッセージ")
