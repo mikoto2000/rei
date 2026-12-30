@@ -11,8 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * 実行状態を一貫した記録として管理し、再起動後も状態を照会できるようにする。
@@ -449,6 +451,112 @@ public final class RunRegistry implements AutoCloseable {
     var snapshot = runs.get(runId);
     if (snapshot == null) throw new RunNotFoundException();
     return snapshot;
+  }
+
+  /** Read admission state first without refreshing the lifecycle mirror. */
+  public Optional<RunDiagnosticState> diagnosticRun(String runId) {
+    var admission = admissionStore();
+    if (admission != null) {
+      var admitted = admission.get(runId);
+      if (admitted.isPresent()) return admitted.map(RunRegistry::diagnosticState);
+    }
+    synchronized (this) {
+      if (db == null || owned.contains(runId))
+        return Optional.ofNullable(runs.get(runId)).map(RunRegistry::diagnosticState);
+    }
+    return db.sql("SELECT snapshot FROM rei_run_registry WHERE run_id=:id")
+        .param("id", runId)
+        .query(String.class)
+        .optional()
+        .map(this::diagnosticState);
+  }
+
+  /** Select a bounded set per ledger and combine it without expiry or state writebacks. */
+  public List<RunDiagnosticState> diagnosticRuns(
+      String project, String session, Instant cutoff, int limit) {
+    var admission = admissionStore();
+    var selected =
+        new PriorityQueue<RunDiagnosticState>(RunDiagnosticState.DISPLAY_ORDER.reversed());
+    Set<String> admitted = new HashSet<>();
+    if (admission != null && session != null) {
+      admission.diagnosticRuns(project, session, cutoff, limit).stream()
+          .map(RunRegistry::diagnosticState)
+          .filter(state -> state.belongsTo(project, session) && !state.expiredAt(cutoff))
+          .forEach(state -> {
+            selected.add(state);
+            admitted.add(state.runId());
+          });
+    }
+    try (var registered = diagnosticCandidates(project, session, cutoff)) {
+      registered
+          .filter(state -> state.belongsTo(project, session) && !state.expiredAt(cutoff))
+          .filter(state -> !admitted.contains(state.runId()))
+          .forEach(state -> {
+            // SQLite rounds fractional epoch seconds to REAL. Rank exact Instants before capping.
+            if (selected.size() == limit
+                && RunDiagnosticState.DISPLAY_ORDER.compare(state, selected.element()) >= 0) return;
+            if (admission != null && admission.get(state.runId()).isPresent()) return;
+            selected.add(state);
+            if (selected.size() > limit) selected.remove();
+          });
+    }
+    return selected.stream().sorted(RunDiagnosticState.DISPLAY_ORDER).toList();
+  }
+
+  private Stream<RunDiagnosticState> diagnosticCandidates(
+      String project, String session, Instant cutoff) {
+    if (db == null) return diagnosticMemory().stream().map(RunRegistry::diagnosticState);
+    return db
+        .sql(
+            """
+            SELECT snapshot FROM rei_run_registry
+            WHERE json_extract(snapshot, '$.projectId')=:project
+              AND nullif(json_extract(snapshot, '$.sessionId'), '') IS :session
+              AND (json_extract(snapshot, '$.completedAt') IS NULL
+                OR json_extract(snapshot, '$.completedAt') >= :cutoffSecond)
+            """)
+        .param("project", project)
+        .param("session", session, java.sql.Types.VARCHAR)
+        .param("cutoffSecond", cutoff.getEpochSecond())
+        .query(String.class)
+        .stream()
+        .map(this::diagnosticState);
+  }
+
+  private synchronized List<RunSnapshot> diagnosticMemory() {
+    return List.copyOf(runs.values());
+  }
+
+  private static RunDiagnosticState diagnosticState(RunSnapshot snapshot) {
+    var context = snapshot.context();
+    return new RunDiagnosticState(
+        context.projectId(),
+        context.conversationId().isEmpty() ? null : context.conversationId(),
+        context.runId(),
+        snapshot.status(),
+        snapshot.startedAt(),
+        snapshot.completedAt());
+  }
+
+  private RunDiagnosticState diagnosticState(String document) {
+    try {
+      if (document.length() <= 20000) {
+        var stored = json.readValue(document, StoredRun.class);
+        var state = diagnosticState(stored.snapshot());
+        if (state.status().isTerminal() || state.status().isWaiting() || stored.ownerAlive())
+          return state;
+        return new RunDiagnosticState(
+            state.projectId(),
+            state.sessionId(),
+            state.runId(),
+            RunStatus.UNKNOWN,
+            state.startedAt(),
+            state.completedAt());
+      }
+    } catch (java.io.IOException ignored) {
+      // A parse exception can contain excerpts from the stored snapshot.
+    }
+    throw new IllegalStateException("Cannot read Run diagnostic state");
   }
 
   /** Look up a Run without treating a missing record as an error. */
