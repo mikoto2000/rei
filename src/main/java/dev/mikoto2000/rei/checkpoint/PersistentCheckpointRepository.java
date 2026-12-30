@@ -3,6 +3,8 @@ package dev.mikoto2000.rei.checkpoint;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import dev.mikoto2000.rei.persistence.SqliteSaveBudget;
+import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolCall;
+import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolResult;
 import dev.mikoto2000.rei.toolcontract.ParentOrigin;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -53,7 +55,7 @@ public class PersistentCheckpointRepository {
 
   /** 対象データ一覧。 */
   private record CheckpointReferences(
-      java.util.function.Consumer<PersistentCheckpoint> protect,
+      java.util.function.BiConsumer<PersistentCheckpoint, Map<ToolCall, ToolResult>> protect,
       java.util.function.Consumer<List<String>> release) {}
 
   private CheckpointReferences checkpointReferences;
@@ -185,6 +187,10 @@ public class PersistentCheckpointRepository {
       return PersistentCheckpointRepository.this.get(project, task);
     }
 
+    ReadSnapshot readSnapshot(String project, String task) {
+      return PersistentCheckpointRepository.this.readSnapshot(project, task);
+    }
+
     Optional<String> startedTask(String project, String event) {
       var tasks =
           db.sql("SELECT task FROM checkpoint_event_keys WHERE project=? AND event=? LIMIT 2")
@@ -217,7 +223,16 @@ public class PersistentCheckpointRepository {
     }
 
     SaveResult save(PersistentCheckpoint state, long expected, String event, String lease) {
-      return PersistentCheckpointRepository.this.saveResult(state, expected, event, lease);
+      return save(state, expected, event, lease, Map.of());
+    }
+
+    SaveResult save(
+        PersistentCheckpoint state,
+        long expected,
+        String event,
+        String lease,
+        Map<ToolCall, ToolResult> results) {
+      return PersistentCheckpointRepository.this.saveResult(state, expected, event, lease, results);
     }
 
     Map<String, Object> fields(PersistentCheckpoint state) {
@@ -293,14 +308,22 @@ public class PersistentCheckpointRepository {
   }
 
   public PersistentCheckpoint get(String project, String task) {
+    return readSnapshot(project, task).state();
+  }
+
+  record ReadSnapshot(PersistentCheckpoint state, List<String> diagnostics) {}
+
+  private ReadSnapshot readSnapshot(String project, String task) {
     CheckpointException invalid = null;
+    var diagnostics = new ArrayList<String>();
     try (var rows = rows(project, task)) {
       var iterator = rows.iterator();
       while (iterator.hasNext()) {
         var row = iterator.next();
         try {
-          return decode(row, project, task);
+          return new ReadSnapshot(decode(row, project, task), List.copyOf(diagnostics));
         } catch (CheckpointException e) {
+          diagnostics.add(e.getMessage());
           invalid = e;
         }
       }
@@ -631,7 +654,7 @@ public class PersistentCheckpointRepository {
   }
 
   public PersistentCheckpoint save(PersistentCheckpoint state, long expected, String event) {
-    return saveResult(state, expected, event, null).state();
+    return saveResult(state, expected, event, null, Map.of()).state();
   }
 
   enum SaveStatus {
@@ -679,22 +702,30 @@ public class PersistentCheckpointRepository {
   }
 
   private SaveResult saveResult(
-      PersistentCheckpoint state, long expected, String event, String lease) {
+      PersistentCheckpoint state,
+      long expected,
+      String event,
+      String lease,
+      Map<ToolCall, ToolResult> results) {
     var caller = CheckpointSaveTransaction.caller(source);
-    if (caller == null) return saveWithDeadline(state, expected, event, lease);
+    if (caller == null) return saveWithDeadline(state, expected, event, lease, results);
     if (!TransactionSynchronizationManager.isSynchronizationActive())
       throw new IllegalStateException("Checkpoint requires a synchronized parent transaction");
     return SqliteSaveBudget.withCallerDeadline(
         CheckpointSaveTransaction.deadline(caller),
         () -> CheckpointSaveTransaction.checkCaller(caller),
-        () -> saveWithDeadline(state, expected, event, lease));
+        () -> saveWithDeadline(state, expected, event, lease, results));
   }
 
   @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
       value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
       justification = "Return the safe error appropriate to the checkpoint write outcome.")
   private SaveResult saveWithDeadline(
-      PersistentCheckpoint state, long expected, String event, String lease) {
+      PersistentCheckpoint state,
+      long expected,
+      String event,
+      String lease,
+      Map<ToolCall, ToolResult> results) {
     SqliteSaveBudget.checkActive();
     var next = state.revision(expected + 1);
     String encoded = encode(next);
@@ -704,7 +735,7 @@ public class PersistentCheckpointRepository {
     var budget = new SqliteSaveBudget();
     budget.beginAttempt();
     try {
-      protectReferences(next, expected);
+      protectReferences(next, expected, results);
     } catch (RuntimeException failure) {
       budget.logFailure(LOG, "checkpoint.protection", failure, "checkpoint_not_committed");
       throw safeFailure(failure);
@@ -816,9 +847,33 @@ public class PersistentCheckpointRepository {
         "Checkpoint persistence rejected", SqliteSaveBudget.safeCause(failure));
   }
 
-  private void protectReferences(PersistentCheckpoint next, long expected) {
-    // Preserve the established cross-database order: a failed save can leave extra protection.
-    if (checkpointReferences != null) checkpointReferences.protect().accept(next);
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
+      justification =
+          "Allow the caller to record the unmodified storage failure before sanitizing it.")
+  private void protectReferences(
+      PersistentCheckpoint next, long expected, Map<ToolCall, ToolResult> results) {
+    // Cross-DB order deliberately favors extra protection if this save fails.
+    if (checkpointReferences != null) {
+      try {
+        checkpointReferences.protect().accept(next, results);
+      } catch (RuntimeException unavailable) {
+        if (results.isEmpty()
+            || unavailable instanceof java.util.concurrent.CancellationException
+            || unavailable instanceof org.springframework.transaction.TransactionTimedOutException)
+          throw unavailable;
+        var error =
+            new CheckpointException(
+                CheckpointException.Code.RECONCILIATION_REQUIRED,
+                "Checkpoint tool evidence could not be protected");
+        error.initCause(unavailable);
+        throw error;
+      }
+    } else if (!results.isEmpty()) {
+      throw new CheckpointException(
+          CheckpointException.Code.RECONCILIATION_REQUIRED,
+          "Checkpoint tool evidence protection is unavailable");
+    }
     SqliteSaveBudget.checkActive();
     if (next.protocolHistory() != null) {
       var history = next.protocolHistory();

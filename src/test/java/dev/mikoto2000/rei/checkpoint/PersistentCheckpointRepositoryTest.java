@@ -291,6 +291,35 @@ class PersistentCheckpointRepositoryTest {
     assertFalse(repo.recordedEvent("A", "task", "expired"));
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void callerCommitStillObservesTokensFromParticipatingSaveScopes(boolean cancelFirst) {
+    var source = new SaveFaultSource();
+    var repo = new PersistentCheckpointRepository(source, new CheckpointProperties());
+    var first = PersistentCheckpoint.initial("task", "A", "session", "run", directory, "request");
+    repo.save(first, 0, "first");
+
+    var firstCancellation = new AtomicBoolean();
+    var secondCancellation = new AtomicBoolean();
+    var outer = new TransactionTemplate(new DataSourceTransactionManager(source));
+    assertThrows(
+        java.util.concurrent.CancellationException.class,
+        () ->
+            outer.executeWithoutResult(tx -> {
+              dev.mikoto2000.rei.persistence.SqliteSaveBudget.withCancellation(
+                  firstCancellation::get,
+                  () -> assertEquals(2, repo.save(first, 1, "outer-first").revision()));
+              dev.mikoto2000.rei.persistence.SqliteSaveBudget.withCancellation(
+                  secondCancellation::get,
+                  () -> assertEquals(3, repo.save(first, 2, "outer-second").revision()));
+              (cancelFirst ? firstCancellation : secondCancellation).set(true);
+              assertFalse(dev.mikoto2000.rei.persistence.SqliteSaveBudget.isCancelled());
+            }));
+    assertEquals(1, repo.get("A", "task").revision());
+    assertFalse(repo.recordedEvent("A", "task", "outer-first"));
+    assertFalse(repo.recordedEvent("A", "task", "outer-second"));
+  }
+
   @Test
   void interruptedCallerBeforeOuterCommitRollsBackParticipatingCheckpoint() {
     var source = new SaveFaultSource();

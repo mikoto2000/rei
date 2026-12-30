@@ -124,8 +124,8 @@ public class ToolEventCallbackDecorator
         String toolCallId = resolveToolCallId(toolContext);
         long startedAtNanos = System.nanoTime();
 
-        eventPublisher.publishBoundary(
-            eventFactory.toolStarted(toolCallId, toolName, summarize(toolInput)));
+        publishBoundary(
+            toolContext, eventFactory.toolStarted(toolCallId, toolName, summarize(toolInput)));
         String result;
         try {
           // Cancellation can arrive while the durable STARTED boundary is being written.
@@ -167,8 +167,8 @@ public class ToolEventCallbackDecorator
                 new ErrorInformation(e.getClass().getSimpleName(), summarize(e.getMessage()), null);
           }
           try {
-            eventPublisher.publishBoundary(
-                eventFactory.toolFailed(toolCallId, toolName, reported, fileBudget));
+            publishBoundary(
+                toolContext, eventFactory.toolFailed(toolCallId, toolName, reported, fileBudget));
           } catch (RuntimeException | Error recording) {
             if (e instanceof Error) {
               if (recording != e) e.addSuppressed(recording);
@@ -202,7 +202,8 @@ public class ToolEventCallbackDecorator
         }
         long duration = Duration.ofNanos(System.nanoTime() - startedAtNanos).toMillis();
         // Storage failure after the side effect must leave STARTED, never falsely record FAILED.
-        eventPublisher.publishBoundary(
+        publishBoundary(
+            toolContext,
             eventFactory.toolCompleted(
                 toolCallId,
                 toolName,
@@ -230,6 +231,17 @@ public class ToolEventCallbackDecorator
       if (error instanceof FileResultBudgetExceededException exceeded) budgetFailure = exceeded;
     }
     return budgetFailure;
+  }
+
+  private void publishBoundary(ToolContext context, AgentEvent event) {
+    if (context != null
+        && context.getContext().get(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY)
+            instanceof dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution) {
+      dev.mikoto2000.rei.persistence.SqliteSaveBudget.withCancellation(
+          execution::isCancelled, () -> eventPublisher.publishBoundary(event));
+    } else {
+      eventPublisher.publishBoundary(event);
+    }
   }
 
   /** 検索先の障害は失敗結果として返し、独立したローカル作業を続行できるようにする。 */

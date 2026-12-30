@@ -1,6 +1,8 @@
 package dev.mikoto2000.rei.event;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolCall;
+import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.ToolResult;
 import dev.mikoto2000.rei.storage.StorageDatabase;
 import dev.mikoto2000.rei.storage.StorageObjectRegistry;
 import java.io.IOException;
@@ -39,6 +41,33 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
         }
       }
     });
+  }
+
+  @Override
+  public Map<ToolCall, ToolResult> toolResults(
+      String project, String session, Set<ToolCall> calls) {
+    return database.read(db -> DurableToolResults.read(db, project, session, calls));
+  }
+
+  /** Verify the same proof under the storage writer transaction that admits its references. */
+  public static boolean matchesToolResults(
+      Connection db, String project, String session, Map<ToolCall, ToolResult> expected)
+      throws SQLException, IOException, java.security.NoSuchAlgorithmException {
+    return DurableToolResults.read(db, project, session, expected.keySet())
+        .entrySet()
+        .containsAll(expected.entrySet());
+  }
+
+  /** Verify a bounded event body against its registration metadata. */
+  public static boolean matchesEventBody(
+      String record, long size, long registeredSize, String digest)
+      throws java.security.NoSuchAlgorithmException {
+    return size == registeredSize
+        && java.util.HexFormat.of()
+            .formatHex(
+                java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(record.getBytes(StandardCharsets.UTF_8)))
+            .equals(digest);
   }
 
   /** 最大記録バイト数。 */

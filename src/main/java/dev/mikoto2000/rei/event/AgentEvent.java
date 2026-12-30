@@ -1,6 +1,7 @@
 package dev.mikoto2000.rei.event;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import dev.mikoto2000.rei.persistence.ToolOutcomeEvidence.Terminal;
 import java.time.Instant;
 
 /**
@@ -148,6 +149,17 @@ public record AgentEvent(
     if (version <= 0) {
       throw new IllegalArgumentException("version must be positive");
     }
+  }
+
+  /** Interpret terminal tool evidence identically in the live and recovered checkpoint paths. */
+  public Terminal terminalToolOutcome() {
+    if (type == AgentEventType.TOOL_COMPLETED && payload instanceof ToolCompletedPayload p)
+      return new Terminal(id, runId, p.toolCallId(), p.toolName(), false, p.resultSummary());
+    if (type == AgentEventType.TOOL_FAILED
+        && payload instanceof ToolFailedPayload p
+        && p.error() != null)
+      return new Terminal(id, runId, p.toolCallId(), p.toolName(), true, p.error().message());
+    throw new IllegalArgumentException("Expected a terminal tool event");
   }
 
   /** Returns the omitted tool-call count for a checkpoint protocol repair event. */

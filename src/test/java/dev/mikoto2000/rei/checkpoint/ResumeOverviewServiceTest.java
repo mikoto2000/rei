@@ -83,8 +83,7 @@ class ResumeOverviewServiceTest {
     assertEquals(0, command.execute("list"));
     verify(service).list("A");
     assertEquals(0, command.execute("show", "task"));
-    verify(service).get("A", "task");
-    verify(service).inspect("A", "task");
+    verify(service).inspectionReport("A", "task");
     assertEquals(0, command.execute("abandon", "task"));
     verify(service).abandon("A", "task");
     assertEquals(0, command.execute("task"));

@@ -95,10 +95,7 @@ public final class CheckpointController {
   /** Web APIによる操作で用いるレポート表示を返す。 */
   @GetMapping("/{taskId}/report")
   public Text reportShow(@PathVariable String projectId, @PathVariable String taskId) {
-    return new Text(
-        findCheckpoint.apply(projectId, taskId)
-            + "\n"
-            + inspectCheckpoint.apply(projectId, taskId));
+    return new Text(service.inspectionReport(projectId, taskId));
   }
 
   /** 利用者が対象の情報を確認できるように表示する。 */
