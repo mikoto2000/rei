@@ -52,11 +52,7 @@ public class ProjectShellActivity implements AgentEventListener {
     workContext = presenter;
   }
 
-  /** プロジェクト一覧。 */
   private final java.util.function.Supplier<ProjectClient> currentClient;
-
-  private final java.util.function.Supplier<ProjectContext> currentProject;
-  private final java.util.function.Supplier<String> currentSessionId;
 
   /** 保存先。 */
   private final BiFunction<String, Integer, List<AgentEvent>> recentEvents;
@@ -84,6 +80,8 @@ public class ProjectShellActivity implements AgentEventListener {
 
   /** 表示対象会話。 */
   private String visibleSession;
+
+  private long visibleEpoch;
 
   /** クライアント。 */
   private ProjectClient client;
@@ -117,8 +115,6 @@ public class ProjectShellActivity implements AgentEventListener {
       WorkingSet workingSet,
       ConversationMemory memory) {
     this.currentClient = () -> projects.currentClient();
-    this.currentProject = () -> projects.currentContext();
-    this.currentSessionId = () -> projects.currentSessionId();
     this.recentEvents = (project, limit) -> store.recent(project, limit);
     this.states = states;
     this.workingSetSize = () -> workingSet.getFiles().size();
@@ -136,8 +132,13 @@ public class ProjectShellActivity implements AgentEventListener {
     this.output = output;
     this.options = options;
     client = currentClient.get();
-    visibleSession = currentSessionId.get();
-    visibleProject = currentProject.get().id();
+    ProjectContext project;
+    try (var selection = client.open()) {
+      project = selection.selectionProject();
+      visibleSession = selection.selectionSessionId();
+      visibleProject = project.id();
+      visibleEpoch = selection.selectionEpoch();
+    }
     renderers.clear();
     renderer = rendererFor(visibleProject);
     globalRenderer = new ShellAgentEventRenderer(output, options);
@@ -149,9 +150,9 @@ public class ProjectShellActivity implements AgentEventListener {
       } catch (RuntimeException error) {
         overviewUnavailable(error);
       }
-      presentResume(currentProject.get());
+      presentResume(project);
     }
-    presentWorkContext(currentProject.get(), visibleSession);
+    presentWorkContext(project, visibleSession);
   }
 
   /** 通知に応じて状態や表示を更新するため、イベントを受け付ける。 */
@@ -185,10 +186,13 @@ public class ProjectShellActivity implements AgentEventListener {
   /** 保存済みの記録から、利用する状態を復元する。 */
   public synchronized void restore(ProjectContext project) {
     if (output == null) return;
-    refreshSession(false);
+    try (var selection = client.open()) {
+      var selectedProject = selection.selectionProject();
+      if (!selectedProject.id().equals(project.id())) return;
+      refreshSession(
+          selectedProject, selection.selectionSessionId(), selection.selectionEpoch(), false);
+    }
     renderer.finish();
-    visibleProject = project.id();
-    renderer = rendererFor(visibleProject);
     output.println("Switched project: " + project.name());
     presentResume(project);
     presentWorkContext(project, visibleSession);
@@ -220,7 +224,14 @@ public class ProjectShellActivity implements AgentEventListener {
    * current.
    */
   public synchronized void refreshSession() {
-    refreshSession(true);
+    if (client == null || renderer == null) return;
+    try (var selection = client.open()) {
+      refreshSession(
+          selection.selectionProject(),
+          selection.selectionSessionId(),
+          selection.selectionEpoch(),
+          true);
+    }
   }
 
   /** ターミナルでの対話で用いる表示対象会話を返す。 */
@@ -230,21 +241,19 @@ public class ProjectShellActivity implements AgentEventListener {
   }
 
   /** ターミナルでの対話に関する再確認会話を処理する。 */
-  private void refreshSession(boolean showContext) {
-    if (client == null || renderer == null) return;
-    String selected;
-    ProjectContext selectedProject;
-    var scope = client.open();
-    try (scope) {
-      selected = currentSessionId.get();
-      selectedProject = currentProject.get();
-    }
-    if (java.util.Objects.equals(selected, visibleSession)) return;
+  private void refreshSession(
+      ProjectContext project, String sessionId, long epoch, boolean showContext) {
+    boolean projectChanged = !visibleProject.equals(project.id());
+    boolean sessionChanged = !java.util.Objects.equals(visibleSession, sessionId);
+    boolean epochChanged = visibleEpoch != epoch;
+    if (!projectChanged && !sessionChanged && !epochChanged) return;
     renderer.finish();
-    visibleSession = selected;
-    if (showContext) presentWorkContext(selectedProject, selected);
-    renderers.clear();
+    if (sessionChanged || !projectChanged) renderers.clear();
+    visibleProject = project.id();
+    visibleSession = sessionId;
+    visibleEpoch = epoch;
     renderer = rendererFor(visibleProject);
+    if (showContext) presentWorkContext(project, visibleSession);
   }
 
   /** ターミナルでの対話に関する存在する作業文脈を処理する。 */

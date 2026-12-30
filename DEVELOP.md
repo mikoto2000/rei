@@ -113,16 +113,16 @@ Picocli のコマンドや引数を変更した場合は、対応する GraalVM 
 起動時 agent として読み込み、テスト JVM の CDS は使用しません。Maven・アプリの起動・
 Surefire は必要な native access を明示します。警告の抑制設定を足さずに原因を解消してください。
 
-CI の Java 全件回帰は Windows の3ジョブで実行します。
-[元の A 一覧](.github/ci/java-shard-a.txt) のうち、時間のかかる
-[C 一覧](.github/ci/java-shard-c.txt) のクラスを Shard C、残りを Shard A が実行します。
-Shard B は Surefire の既定対象から元の A 一覧全体を除いた残りを実行します。
-新規クラスは既定で Shard B に入ります。クラスを改名・削除する場合は該当する一覧も更新します。
-C 一覧は A 一覧の部分集合とし、両ジョブの合計が元の A 一覧に一致することを検査します。
+CI の Java 全件回帰は Windows の A〜I の 9 レーンで実行します。
+[所有表](.github/ci/java-regression-ownership.json)がクラスまたはメソッドの割り当てを定め、B は明示された割り当て以外の Surefire 既定対象を実行します。
+新規クラスは既定で B に入ります。割り当て済みのクラスやメソッドを改名・削除するときは所有表も更新します。
 Ubuntu では別ジョブが `sh ./build.sh` と両起動スクリプトの `--help` に加え、
 書き込み時の POSIX ファイル権限の保持、シンボリックリンク経由の読み取り拒否、外部プロセスの起動・終了・取り消しを検証します。
-Windows と Ubuntu のジョブの成功後、`test` ジョブがクラスの割り当て、テスト ID の重複、
-および [想定スキップ](config/test-expected-skips.json) の ID と理由を照合します。
+両方の成功後、`test` ジョブが割り当て、ソース宣言と既知のテスト ID の網羅性、ID の重複、および [想定スキップ](config/test-expected-skips.json) の ID と理由を照合します。
+
+A は Architecture の 3 スイートを実行し、レポート 12 ファイルを生成します。初回はジョブ API を呼ばず、同じ run の `architecture-<run>-1` を名前で取得します。
+再実行時は試行開始時刻と元ジョブの実行記録から各レーンの実行試行を確定し、履歴上で各ジョブ ID が同じレーンと実行を指すことを確認します。A の receipt と一致し、元ジョブの実行中に作られた一意の成果物を ID で取得します。集約は取得した ZIP の名前とダイジェストを選択時の Actions API の値と比較してから展開し、receipt に記録されたファイル指紋を照合します。
+この選択処理のオフライン回帰は `python -B -m unittest discover -s scripts -p test_java_regression.py` で実行できます。
 
 別の Java 静的解析ワークフローは Checkstyle と SpotBugs を実行し、両方の指摘が 0 件であることを確認します。レポートの欠落・形式不正や SpotBugs の解析エラーも失敗として扱います。[ローカル実行と CI レポート](docs/static-analysis.md)
 

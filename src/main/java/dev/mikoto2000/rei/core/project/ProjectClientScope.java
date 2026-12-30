@@ -14,15 +14,34 @@ public final class ProjectClientScope implements AutoCloseable {
   /** 前回。 */
   private final ProjectClient previous;
 
+  private final ProjectService service;
+  private final ProjectClient.Selection selection;
+
   /** 指定された値や利用先を使って、ProjectClientScopeを初期化する。 */
   private ProjectClientScope(ProjectClient client) {
+    Objects.requireNonNull(client);
     previous = CURRENT.get();
-    CURRENT.set(Objects.requireNonNull(client));
+    service = client.service;
+    selection = client.selection;
+    CURRENT.set(client);
   }
 
   /** 必要な対象を利用できるよう、プロジェクトクライアント対象範囲の利用を開始する。 */
   public static ProjectClientScope open(ProjectClient client) {
     return new ProjectClientScope(client);
+  }
+
+  /** Project at scope entry, paired with the Session and epoch read by this scope. */
+  public ProjectContext selectionProject() {
+    return service.resolveSelection(selection.root());
+  }
+
+  public String selectionSessionId() {
+    return selection.sessionId();
+  }
+
+  public long selectionEpoch() {
+    return selection.epoch();
   }
 
   /** プロジェクトごとの作業環境で用いる現在を返す。 */

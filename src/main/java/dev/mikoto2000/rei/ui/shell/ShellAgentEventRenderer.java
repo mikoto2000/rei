@@ -13,6 +13,7 @@ import dev.mikoto2000.rei.event.BackgroundProcessStartedPayload;
 import dev.mikoto2000.rei.event.ContextBudgetEvaluatedPayload;
 import dev.mikoto2000.rei.event.ContextBudgetTrimmedPayload;
 import dev.mikoto2000.rei.event.ContextInjectedPayload;
+import dev.mikoto2000.rei.event.ErrorInformation;
 import dev.mikoto2000.rei.event.FileCreatedPayload;
 import dev.mikoto2000.rei.event.FileDeletedPayload;
 import dev.mikoto2000.rei.event.FileModifiedPayload;
@@ -55,6 +56,9 @@ import dev.mikoto2000.rei.event.WorkingSetItemAddedPayload;
 import dev.mikoto2000.rei.event.WorkingSetItemRemovedPayload;
 import dev.mikoto2000.rei.event.WorkingSetSearchCompletedPayload;
 import dev.mikoto2000.rei.event.WorkingSetSearchStartedPayload;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetMessage;
 import dev.mikoto2000.rei.topic.TopicSpeakSkipReason;
 import java.time.Duration;
 import java.time.Instant;
@@ -561,7 +565,7 @@ public final class ShellAgentEventRenderer implements AgentEventListener {
             event.type() == dev.mikoto2000.rei.event.AgentEventType.AGENT_RUN_CANCELLED
                     || payload.error() != null && "cancelled".equals(payload.error().code())
                 ? "[agent] cancelled: " + errorMessage(payload.error())
-                : "[agent] failed: " + errorMessage(payload.error()));
+                : "[agent] failed: " + fileAwareErrorMessage(payload.error(), null, null));
       }
       case LLM_REQUEST_STARTED -> {
         closeAssistantLine();
@@ -628,7 +632,12 @@ public final class ShellAgentEventRenderer implements AgentEventListener {
       case TOOL_FAILED -> {
         beforeTool();
         ToolFailedPayload payload = (ToolFailedPayload) event.payload();
-        output.println("  ✗ " + payload.toolName() + ": " + errorMessage(payload.error()));
+        output.println(
+            "  ✗ "
+                + payload.toolName()
+                + ": "
+                + fileAwareErrorMessage(
+                    payload.error(), payload.toolName(), payload.fileResultBudget()));
       }
       case SKILL_SELECTION_STARTED -> {
         closeAssistantLine();
@@ -1242,6 +1251,17 @@ public final class ShellAgentEventRenderer implements AgentEventListener {
       output.println("");
       thinkingLineOpen = false;
     }
+  }
+
+  private String fileAwareErrorMessage(
+      ErrorInformation error, String toolName, Diagnostic diagnostic) {
+    if (error != null && FileResultBudgetExceededException.CODE.equals(error.code()))
+      return "["
+          + error.code()
+          + "] "
+          + FileResultBudgetMessage.display(
+              toolName, diagnostic == null ? null : diagnostic.limit());
+    return errorMessage(error);
   }
 
   /** ターミナルでの対話で用いるエラーメッセージを返す。 */

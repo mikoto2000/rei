@@ -71,25 +71,33 @@ class StorageMigrationCoordinatorTest {
       statement.execute("PRAGMA journal_mode=WAL");
       statement.execute("PRAGMA wal_autocheckpoint=0");
       statement.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY,value TEXT)");
+      statement.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+      String databaseHash = StorageBackup.hash(database);
       statement.execute("INSERT INTO facts VALUES(1,'WALにしかない行')");
       assertThat(Files.size(Path.of(database + "-wal"))).isPositive();
+      assertThat(StorageBackup.hash(database)).isEqualTo(databaseHash);
       Path backup;
       try (var migration = new StorageMigrationCoordinator(root)) {
         backup = migration.prepare().backup();
       }
-      try (var copy =
-              DriverManager.getConnection(
-                  "jdbc:sqlite:" + backup.resolve("files/memory-consolidation.db"));
-          var query = copy.createStatement();
-          var result = query.executeQuery("SELECT value FROM facts")) {
-        assertThat(result.next()).isTrue();
-        assertThat(result.getString(1)).isEqualTo("WALにしかない行");
-      }
+      assertCommittedWalRow(backup.resolve("files/memory-consolidation.db"));
       Path restored = root.resolve("restored");
       StorageBackup.restoreToEmptyDirectory(backup, restored);
-      assertThat(restored.resolve("memory-consolidation.db")).exists();
+      assertCommittedWalRow(restored.resolve("memory-consolidation.db"));
       assertThatThrownBy(() -> StorageBackup.restoreToEmptyDirectory(backup, restored))
           .isInstanceOf(IOException.class);
+    }
+  }
+
+  /** 退避先と復元先の両方から、WAL にしかなかった行を確認する。 */
+  private static void assertCommittedWalRow(Path database) throws SQLException {
+    try (var copy = StorageBackup.readOnly(database);
+        var query = copy.createStatement();
+        var result = query.executeQuery("SELECT id, value FROM facts")) {
+      assertThat(result.next()).isTrue();
+      assertThat(result.getInt(1)).isEqualTo(1);
+      assertThat(result.getString(2)).isEqualTo("WALにしかない行");
+      assertThat(result.next()).isFalse();
     }
   }
 

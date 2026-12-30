@@ -2,6 +2,7 @@ package dev.mikoto2000.rei.subagent;
 
 import dev.mikoto2000.rei.core.chat.BoundedToolLoop;
 import dev.mikoto2000.rei.core.policy.ToolPermissionException;
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetNotice;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -39,6 +40,7 @@ public final class LocalDelegationFailure {
           return "database_busy: データベースが別の処理で使用中です。進行中の処理と保存済みの結果を確認してください。";
         return "database_failure: データベースの操作に失敗しました。保存先の状態・権限・空き容量と保存済みの結果を確認してください。";
       }
+      if (failure instanceof FileResultBudgetNotice notice) return notice.getMessage();
       if (failure instanceof BoundedToolLoop.SharedBudgetExceeded)
         return "SHARED_LLM_BUDGET_EXHAUSTED: 親と子の共有モデル呼び出し予算を使い切りました。";
       if (failure instanceof dev.mikoto2000.rei.core.stagnation.ExecutionStoppedException stopped)

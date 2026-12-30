@@ -479,6 +479,225 @@ class SubAgentRunnerTest {
                 && "PermissionRequired".equals(failed.error().errorType()));
   }
 
+  /** 結果上限の案内は子のターンを終え、修復のための再呼び出しと後続ツールの実行を防ぐ。 */
+  @Test
+  void resultBudgetFailureEndsTheChildTurnWithoutRepairOrSiblingExecution() throws Exception {
+    maxRepairs = 2;
+    maxSteps = 4;
+    var calls = new AtomicInteger();
+    var executed = new AtomicInteger();
+    String failure =
+        dev.mikoto2000.rei.toolcontract.FileResultFailure.READ.result(
+            new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic(
+                dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage
+                    .READ_SYMBOL_BATCH,
+                65_536,
+                50_000,
+                8_000,
+                12_500,
+                1));
+    ToolCallback read =
+        new ToolCallback() {
+          /** 検証用に、補助エージェントへの委譲で参照するツール定義を返す。 */
+          public ToolDefinition getToolDefinition() {
+            return ToolDefinition.builder()
+                .name("readMultiFile")
+                .description("read")
+                .inputSchema("{}")
+                .build();
+          }
+
+          /** 検証用に、必ず上限超過の結果を返す。 */
+          public String call(String input) {
+            executed.incrementAndGet();
+            return failure;
+          }
+        };
+    var runner =
+        runner(
+            p -> {
+              calls.incrementAndGet();
+              return Flux.just(
+                  new ChatResponse(
+                      List.of(
+                          new Generation(
+                              AssistantMessage.builder()
+                                  .content("")
+                                  .toolCalls(
+                                      List.of(
+                                          new AssistantMessage.ToolCall(
+                                              "broad", "function", "readMultiFile", READ_ARGUMENTS),
+                                          new AssistantMessage.ToolCall(
+                                              "late",
+                                              "function",
+                                              "readMultiFile",
+                                              "{\"files\":[{\"path\":\"b.txt\"}]}")))
+                                  .build()))));
+            },
+            "2s",
+            () -> List.of(read));
+    var result = runner.run("reviewer", "review", null);
+    assertThat(result.status()).isEqualTo(SubAgentResult.Status.FAILED);
+    assertThat(result.output()).contains("推定トークン", "新しいメッセージ");
+    assertThat(result.repairAttempts()).isZero();
+    assertThat(calls).hasValue(1);
+    assertThat(executed).hasValue(1);
+  }
+
+  /** 証跡収集ありの経路でも、上限超過は後続ツールを実行せず固定案内で子のターンを終える。 */
+  @Test
+  void evidenceCollectionStillEndsTheChildTurnOnAResultBudgetFailure() throws Exception {
+    maxRepairs = 2;
+    maxSteps = 4;
+    evidenceValidation = true;
+    var calls = new AtomicInteger();
+    var executed = new AtomicInteger();
+    String failure =
+        dev.mikoto2000.rei.toolcontract.FileResultFailure.READ.result(
+            new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic(
+                dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage
+                    .READ_SYMBOL_BATCH,
+                65_536,
+                50_000,
+                8_000,
+                12_500,
+                1));
+    ToolCallback read =
+        new ToolCallback() {
+          /** 検証用に、補助エージェントへの委譲で参照するツール定義を返す。 */
+          public ToolDefinition getToolDefinition() {
+            return ToolDefinition.builder()
+                .name("readMultiFile")
+                .description("read")
+                .inputSchema("{}")
+                .build();
+          }
+
+          /** 検証用に、必ず上限超過の結果を返す。 */
+          public String call(String input) {
+            executed.incrementAndGet();
+            return failure;
+          }
+        };
+    var runner =
+        runner(
+            p -> {
+              calls.incrementAndGet();
+              return Flux.just(
+                  new ChatResponse(
+                      List.of(
+                          new Generation(
+                              AssistantMessage.builder()
+                                  .content("")
+                                  .toolCalls(
+                                      List.of(
+                                          new AssistantMessage.ToolCall(
+                                              "broad", "function", "readMultiFile", READ_ARGUMENTS),
+                                          new AssistantMessage.ToolCall(
+                                              "late",
+                                              "function",
+                                              "readMultiFile",
+                                              "{\"files\":[{\"path\":\"b.txt\"}]}")))
+                                  .build()))));
+            },
+            "2s",
+            () -> List.of(read));
+    var result = runner.run("reviewer", "review", null);
+    assertThat(result.status()).isEqualTo(SubAgentResult.Status.FAILED);
+    assertThat(result.output())
+        .contains("推定トークン", "新しいメッセージ")
+        .doesNotContain("evidenceId", "\"success\"");
+    assertThat(result.repairAttempts()).isZero();
+    assertThat(calls).hasValue(1);
+    assertThat(executed).hasValue(1);
+  }
+
+  /** 証跡が上限に達しても、上限超過の固定結果だけは記録せず停止判定へ届くようそのまま返す。 */
+  @Test
+  void evidenceLimitStillPassesTheFixedBudgetFailureToTheStopCheck() {
+    var evidence = new SubAgentEvidence();
+    var failure =
+        dev.mikoto2000.rei.toolcontract.FileResultFailure.READ.result(
+            new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic(
+                dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage
+                    .READ_SYMBOL_BATCH,
+                65_536,
+                50_000,
+                8_000,
+                12_500,
+                1));
+    for (int index = 0; index < 64; index++)
+      evidence.capture("readMultiFile", READ_ARGUMENTS, "observed");
+    assertThat(evidence.capture("readMultiFile", READ_ARGUMENTS, failure)).isEqualTo(failure);
+    assertThatThrownBy(() -> evidence.capture("readMultiFile", READ_ARGUMENTS, "observed"))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  /** 証跡が満杯でも、実際の上限超過は内部エラーにせず固定案内で子のターンを終える。 */
+  @Test
+  void fullEvidenceStillEndsTheChildTurnWithTheResultBudgetNotice() throws Exception {
+    maxRepairs = 2;
+    maxSteps = 70;
+    evidenceValidation = true;
+    var calls = new AtomicInteger();
+    var executed = new AtomicInteger();
+    String failure =
+        dev.mikoto2000.rei.toolcontract.FileResultFailure.READ.result(
+            new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic(
+                dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage
+                    .READ_SYMBOL_BATCH,
+                65_536,
+                50_000,
+                8_000,
+                12_500,
+                1));
+    ToolCallback read =
+        new ToolCallback() {
+          /** 検証用に、補助エージェントへの委譲で参照するツール定義を返す。 */
+          public ToolDefinition getToolDefinition() {
+            return ToolDefinition.builder()
+                .name("readMultiFile")
+                .description("read")
+                .inputSchema("{}")
+                .build();
+          }
+
+          /** 検証用に、65件目の呼び出しだけ上限超過の結果を返す。 */
+          public String call(String input) {
+            return executed.incrementAndGet() <= 64 ? "observed" : failure;
+          }
+        };
+    var runner =
+        runner(
+            p -> {
+              int call = calls.incrementAndGet();
+              return Flux.just(
+                  new ChatResponse(
+                      List.of(
+                          new Generation(
+                              AssistantMessage.builder()
+                                  .content("")
+                                  .toolCalls(
+                                      List.of(
+                                          new AssistantMessage.ToolCall(
+                                              "call-" + call,
+                                              "function",
+                                              "readMultiFile",
+                                              READ_ARGUMENTS)))
+                                  .build()))));
+            },
+            "30s",
+            () -> List.of(read));
+    var result = runner.run("reviewer", "review", null);
+    assertThat(result.status()).isEqualTo(SubAgentResult.Status.FAILED);
+    assertThat(result.output())
+        .contains("推定トークン", "新しいメッセージ")
+        .doesNotContain("evidenceId", "\"success\"", "INTERNAL_ERROR");
+    assertThat(result.repairAttempts()).isZero();
+    assertThat(calls).hasValue(65);
+    assertThat(executed).hasValue(65);
+  }
+
   /** 保存や復元を既存データから独立して検証するための一時ディレクトリ。 */
   @TempDir Path directory;
 

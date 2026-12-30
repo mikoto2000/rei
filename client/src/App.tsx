@@ -23,6 +23,7 @@ import { Avatar } from "./shared/Avatar";
 import { SessionList } from "./features/history/SessionList";
 import { Recovery } from "./features/recovery/Recovery";
 import { RunCheckpointManager } from "./features/recovery/RunCheckpointManager";
+import { RunDiagnostics } from "./features/diagnostics/RunDiagnostics";
 import { Tasks } from "./features/tasks/Tasks";
 import { Artifacts } from "./features/artifacts/Artifacts";
 import type { ArtifactSelection } from "./entities/artifacts";
@@ -50,6 +51,7 @@ type Page =
   | "new"
   | "chat"
   | "runs"
+  | "runDiagnostics"
   | "settings"
   | "workspace"
   | "attention"
@@ -447,7 +449,9 @@ export function App({
             ▤ 会話 <span>{history.state.items.length}</span>
           </button>
           <button
-            className={page === "runs" ? "selected" : ""}
+            className={
+              page === "runs" || page === "runDiagnostics" ? "selected" : ""
+            }
             onClick={() => navigate("runs")}
           >
             ◉ 実行中の作業 <span>{active.length}</span>
@@ -549,6 +553,7 @@ export function App({
                   new: "新しい会話",
                   chat: "会話",
                   runs: "実行中の作業",
+                  runDiagnostics: "Run 診断",
                   settings: "設定",
                   workspace: "ツール",
                   attention: "通知・承認",
@@ -842,7 +847,12 @@ export function App({
                     <p className="eyebrow">LIVE ACTIVITY</p>
                     <h1>実行中の作業</h1>
                   </div>
-                  <span className="pill">{active.length} active</span>
+                  <button
+                    className="quiet"
+                    onClick={() => navigate("runDiagnostics")}
+                  >
+                    Run 診断
+                  </button>
                 </header>
                 {data.selectedServer && data.unlocked && (
                   <RunCheckpointManager
@@ -901,6 +911,24 @@ export function App({
                   </div>
                 )}
               </section>
+            )}
+            {page === "runDiagnostics" && (
+              <RunDiagnostics
+                key={JSON.stringify([data.selectedServer, data.unlocked])}
+                call={call}
+                serverId={data.unlocked ? data.selectedServer : null}
+                projects={projects[data.selectedServer ?? ""] ?? noProjects}
+                streams={data.runs.map(
+                  ({ serverId, projectId, sessionId, runId, streamState }) => ({
+                    serverId,
+                    projectId,
+                    sessionId,
+                    runId,
+                    streamState,
+                  }),
+                )}
+                onBack={() => navigate("runs")}
+              />
             )}
             {page === "chat" && selectedConversation && (
               <>

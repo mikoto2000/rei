@@ -34,7 +34,7 @@ def seconds(node):
     return value
 
 
-def read_evidence(directories):
+def read_evidence(directories, *, use_testcase_classname=False):
     evidence = Evidence({}, {}, defaultdict(Decimal))
     for directory in directories:
         files = sorted(directory.glob("TEST-*.xml"))
@@ -54,7 +54,15 @@ def read_evidence(directories):
             skips = 0
             for case in cases:
                 name = case.attrib["name"]
-                key = (suite_name, name)
+                testcase_suite = suite_name
+                if use_testcase_classname:
+                    # Surefire can report @Nested cases inside the enclosing suite's XML.
+                    testcase_suite = case.attrib["classname"]
+                    if not JAVA_NAME.fullmatch(testcase_suite) or (
+                        testcase_suite != suite_name and not testcase_suite.startswith(suite_name + "$")
+                    ):
+                        raise ValueError(f"Inconsistent testcase class in {suite_name}")
+                key = (testcase_suite, name)
                 if not name or key in evidence.cases:
                     raise ValueError(f"Missing or duplicate testcase identity in {suite_name}")
                 if not len(case):

@@ -53,3 +53,29 @@
 1. A/Cの長時間テストについて、実行・初期化・待機のどこを短縮できるかを既存証跡で絞る。実シェルと子JVM、ケース独立性、承認・停止・拒否、実receipt、独立した証跡を維持した改善候補と、検証枠がそろった時点で再開を検討する。
 2. レーン内並列化を再検討する場合は、Aで残存した子プロセスの所属と発生条件を特定する。正常終了・取消・残存を区別し、実行が所有するツリーだけを回収できることを限定試験で検証する。
 3. 採否は、同じSHAと比較可能な標準runner条件での逐次対照と候補の結果で判断する。全11,362 IDの結果、skip 13件の理由、Architecture 12点、既存9チェック、所有子プロセスの退出を確認する。最長Windowsジョブ、Java集約を含む経過、runner占有を記録し、変動を超える短縮が最長経路で確認できた場合に採用を再検討する。
+
+## 通常Java CIの9分割
+
+通常の `Java regression` はWindows A〜Iの9ジョブで実行する。従来のA/B/C、POSIX、集約 `test` は同じ名前で残る。各Windowsジョブは従来どおり `-Pfull` で逐次実行する。Architectureの3 suiteと12成果物はAが担当する。
+
+初期配分は `4717c97a` の[通常3分割の成功実行](https://github.com/mikoto2000/rei/actions/runs/52417998305/attempts/1)を基にした。保存済みXMLの全11,470 IDと既定skip 13件を再配分した結果を示す。CIでの実時間は通常PRで確認する。
+
+| Windows | ID | skip |
+| --- | ---: | ---: |
+| A | 1,320 | 2 |
+| B | 1,204 | 2 |
+| C | 1,344 | 1 |
+| D | 1,203 | 0 |
+| E | 1,488 | 2 |
+| F | 1,126 | 0 |
+| G | 1,198 | 2 |
+| H | 1,309 | 1 |
+| I | 1,278 | 3 |
+
+`java-regression-ownership.json` がB以外の所有先を定める。BはSurefireの既定選択から他レーンの所有分を除いた補集合なので、通常の新規クラスと、メソッド単位で割り当てる2クラスの新規メソッドはBに入る。既存クラスやメソッドのパラメーター追加は同じ所有先で実行される。一括指定のクラスに含まれる `@Nested` テストも同じレーンが担当し、そのクラス名で個別IDを照合する。
+
+集約 `test` はWindows全レーンとPOSIXの成功を確認し、サニタイズXMLをrun・checkout SHA・attempt・レーン・ファイル指紋と照合する。部分再試行では[GitHubのattempt別ジョブ一覧](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)から各レーンの直近の成功attemptを照合し、そのAのArchitectureを確認する。同じrunで再実行されていない成功レーンは再利用できる。最新ジョブが失敗・取消の場合や、成果物が欠落した場合は集約が失敗する。
+
+網羅性は、所有表から独立した追跡Javaソースの構文解析と、既知の完全なXML IDの台帳 `java-regression-baseline.json` で確認する。構文解析は通常のJUnit・jqwik宣言を数える。動的テストやパラメーターの実行回数と完全なIDはXMLで確認する。意図したテストの改名・削除は、その変更と同じPRで台帳を更新する。意図したskipの変更は `config/test-expected-skips.json` の理由も更新する。
+
+以前の同一SHAの手動比較1組では、Javaの経過が20分48秒から9分09秒、Windows runner占有が49.45分から64.67分（約31%増）だった。当時は11,362 IDで、占有時間は課金額と別の指標。通常PRでは全ID・結果・skip理由とArchitectureの正規化済み12点を確認し、queue、最長Windowsジョブ、集約を含む経過、標準runnerの占有、Rustを含む最終チェックまでの時間を記録する。全CIの5分達成は未確認。[手動3分割](https://github.com/mikoto2000/rei/actions/runs/52091344827/attempts/1) · [手動9分割](https://github.com/mikoto2000/rei/actions/runs/52094167190/attempts/1) · [Issue #762](https://github.com/mikoto2000/rei/issues/762)

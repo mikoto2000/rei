@@ -1,5 +1,6 @@
 package dev.mikoto2000.rei.core;
 
+import dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage;
 import dev.mikoto2000.rei.tooldelivery.ReadingProblem;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -92,6 +93,7 @@ final class MarkdownSectionReads {
           result,
           Math.max(256, budget.remaining()),
           2000,
+          Stage.READ_SECTION,
           value -> {
             var candidates = value.selection().candidates();
             return candidates.isEmpty()
@@ -128,7 +130,8 @@ final class MarkdownSectionReads {
     var next =
         result.nextRead() == null
             ? null
-            : continueRequest(request, result.nextRead(), section.id());
+            : continueRequest(request, result.nextRead(), section.id())
+                .withPurpose(request.purpose());
     return new Tools.ReadFileResult(
         result.path(),
         result.startLine(),

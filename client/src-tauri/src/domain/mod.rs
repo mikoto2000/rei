@@ -10,6 +10,8 @@ mod tasks;
 pub use tasks::*;
 mod artifacts;
 pub use artifacts::*;
+mod run_diagnostics;
+pub use run_diagnostics::*;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

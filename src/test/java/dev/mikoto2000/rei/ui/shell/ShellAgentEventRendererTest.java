@@ -91,6 +91,50 @@ class ShellAgentEventRendererTest {
     assertEquals("  ✓ readMultiFile (12 ms)\n    call=read-1 " + summary + "\n", output.text());
   }
 
+  @Test
+  void fileOutputBudgetFailuresShowManualNarrowingWithoutInternalDetails() {
+    var output = new RecordingOutput();
+    var renderer = new ShellAgentEventRenderer(output);
+    var error =
+        new ErrorInformation("PRIVATE_CLASS", "PRIVATE_BODY", "file_result_budget_exceeded");
+    renderer.onEvent(events.toolFailed("read", "readMultiFile", error));
+    renderer.onEvent(events.toolFailed("search", "searchFilePage", error));
+    renderer.onEvent(events.runFailed("run", error));
+    assertTrue(output.text().contains("[file_result_budget_exceeded] 検索・読み取り結果を出力上限内"));
+    assertTrue(output.text().contains("行範囲を減らす"));
+    assertTrue(output.text().contains("以前のカーソルを外"));
+    assertTrue(output.text().contains("新しいメッセージで再試行"));
+    assertFalse(output.text().contains("PRIVATE"));
+
+    renderer.onEvent(
+        events.toolFailed(
+            "other", "readMultiFile", new ErrorInformation("IOException", "disk", "io")));
+    assertTrue(output.text().contains("readMultiFile: [io] disk"));
+  }
+
+  @Test
+  void fileOutputBudgetFailureShowsTheExceededLimitAxisWithoutInternalDetails() {
+    var output = new RecordingOutput();
+    var renderer = new ShellAgentEventRenderer(output);
+    var error =
+        new ErrorInformation("PRIVATE_CLASS", "PRIVATE_BODY", "file_result_budget_exceeded");
+    var diagnostic =
+        new dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Diagnostic(
+            dev.mikoto2000.rei.toolcontract.FileResultBudgetExceededException.Stage.READ_PAGE,
+            null,
+            null,
+            8000,
+            9000,
+            2);
+    renderer.onEvent(events.toolFailed("read", "readMultiFile", error, diagnostic));
+    assertTrue(output.text().contains("file_result_budget_exceeded"));
+    assertTrue(output.text().contains("推定トークン"));
+    assertTrue(output.text().contains("行範囲を減らす"));
+    assertTrue(output.text().contains("新しいメッセージ"));
+    assertFalse(output.text().contains("PRIVATE"));
+    assertFalse(output.text().contains("9000"));
+  }
+
   /** ターミナルでの対話の中断時に、実行状態と後続の処理が中断の契約に従うことを確認する。 */
   @Test
   void checkpointNotificationsStaySilentAndDoNotInterruptAnswerStreams() {

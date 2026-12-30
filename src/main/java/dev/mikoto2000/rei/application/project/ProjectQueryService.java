@@ -3,6 +3,7 @@ package dev.mikoto2000.rei.application.project;
 import dev.mikoto2000.rei.core.project.ProjectContext;
 import dev.mikoto2000.rei.core.project.ProjectRegistry;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -16,6 +17,8 @@ public final class ProjectQueryService implements dev.mikoto2000.rei.secretary.S
   /** プロジェクト一覧。 */
   private final Supplier<List<ProjectContext>> listProjects;
 
+  private final Predicate<String> registeredProject;
+
   /** Shell and Backend share the registered identity query without changing current selection. */
   @org.springframework.beans.factory.annotation.Autowired
   public ProjectQueryService(
@@ -25,7 +28,8 @@ public final class ProjectQueryService implements dev.mikoto2000.rei.secretary.S
 
   /** 指定された値や利用先を使って、ProjectQueryServiceを初期化する。 */
   public ProjectQueryService(ProjectRegistry projects) {
-    this.listProjects = () -> projects.list();
+    this.listProjects = projects::list;
+    this.registeredProject = id -> projects.resolveById(id).isPresent();
   }
 
   /**
@@ -47,5 +51,10 @@ public final class ProjectQueryService implements dev.mikoto2000.rei.secretary.S
   @Override
   public List<String> registeredProjectIds() {
     return list().stream().map(ProjectSummary::id).toList();
+  }
+
+  /** Resolve a registered identity without returning its filesystem location. */
+  public boolean registered(String id) {
+    return registeredProject.test(id);
   }
 }

@@ -422,7 +422,8 @@ public final class ToolDiscovery {
               unresolved,
               requestDefinitions,
               endpointDiagnostics,
-              endpoint.replayBinding()));
+              endpoint.replayBinding()),
+          execution::checkActive);
     }
 
     private String statefulSet(String name) {

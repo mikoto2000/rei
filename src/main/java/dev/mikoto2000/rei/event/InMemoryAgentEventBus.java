@@ -45,11 +45,16 @@ public class InMemoryAgentEventBus implements AgentEventBus, AgentEventPublisher
   /** 実行状況を利用先で把握できるよう、境界を通知する。 */
   @Override
   public void publishBoundary(AgentEvent event) {
+    publishBoundary(event, null);
+  }
+
+  @Override
+  public void publishBoundary(AgentEvent event, Runnable onDelivered) {
     synchronized (eventLock) {
       java.util.Objects.requireNonNull(event, "event must not be null");
       var targets = reserveObservers();
       var sequenced = withSequence(event);
-      pending.addLast(new Pending(sequenced, true, targets));
+      pending.addLast(new Pending(sequenced, true, targets, onDelivered));
       boolean active = dispatching;
       dispatching = true;
       try {
@@ -77,7 +82,11 @@ public class InMemoryAgentEventBus implements AgentEventBus, AgentEventPublisher
   /** 実行先への引き渡し中かどうか。 */
   private boolean dispatching;
 
-  private record Pending(AgentEvent event, boolean persisted, List<AgentEventListener> observers) {
+  private record Pending(
+      AgentEvent event,
+      boolean persisted,
+      List<AgentEventListener> observers,
+      Runnable onDelivered) {
     private Pending {
       observers = List.copyOf(observers);
     }
@@ -323,7 +332,7 @@ public class InMemoryAgentEventBus implements AgentEventBus, AgentEventPublisher
   }
 
   private void enqueue(AgentEvent event, boolean persisted, List<AgentEventListener> targets) {
-    pending.addLast(new Pending(event, persisted, targets));
+    pending.addLast(new Pending(event, persisted, targets, null));
     drain();
   }
 
@@ -349,6 +358,7 @@ public class InMemoryAgentEventBus implements AgentEventBus, AgentEventPublisher
           }
         }
         if (!next.observers().isEmpty()) observerQueue.addLast(next);
+        if (next.onDelivered() != null) next.onDelivered().run();
       }
     } catch (RuntimeException | Error failure) {
       // 保存できなかったイベントや再入で待機したイベントを次のpublishへ持ち越さない。

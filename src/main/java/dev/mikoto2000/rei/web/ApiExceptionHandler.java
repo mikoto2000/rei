@@ -6,7 +6,8 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 /** API例外の要求や通知を受け付ける。 */
-@RestControllerAdvice(basePackages = "dev.mikoto2000.rei.web")
+@RestControllerAdvice(
+    basePackages = {"dev.mikoto2000.rei.web", "dev.mikoto2000.rei.rundiagnostics"})
 public class ApiExceptionHandler {
   @ExceptionHandler(dev.mikoto2000.rei.secretary.SecretaryProvider.Failure.class)
   public ResponseEntity<Error> externalServiceFailure(
