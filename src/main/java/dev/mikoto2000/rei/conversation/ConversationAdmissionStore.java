@@ -234,6 +234,38 @@ public final class ConversationAdmissionStore implements AutoCloseable {
     return database.read(db -> snapshot(db, runId));
   }
 
+  /** Read a bounded set of admissions for an explicit session. */
+  public java.util.List<RunSnapshot> diagnosticRuns(
+      String project, String session, Instant cutoff, int limit) {
+    return database.read(db -> {
+      var result = new java.util.ArrayList<RunSnapshot>();
+      try (var query =
+          db.prepareStatement(
+              """
+              SELECT context, status, started, completed, run_id
+              FROM conversation_admissions
+              WHERE project_id=? AND session_id=?
+                AND (completed IS NULL OR julianday(completed) > julianday(?))
+              ORDER BY active DESC, julianday(coalesce(completed, started, accepted)) DESC, run_id
+              LIMIT ?
+              """)) {
+        query.setString(1, project);
+        query.setString(2, session);
+        // Include the cutoff second for the caller's exact Instant comparison.
+        query.setString(3, Instant.ofEpochSecond(cutoff.getEpochSecond() - 1).toString());
+        query.setInt(4, limit);
+        try (var rows = query.executeQuery()) {
+          while (rows.next()) {
+            Instant completed = instant(rows.getString(4));
+            if (completed == null || completed.isAfter(cutoff))
+              result.add(decodeSnapshot(rows, rows.getString(5)));
+          }
+        }
+      }
+      return java.util.List.copyOf(result);
+    });
+  }
+
   /** Read the status for the exact admission context using the caller's conflict contract. */
   @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
       value = "THROWS_METHOD_THROWS_RUNTIMEEXCEPTION",
@@ -253,28 +285,30 @@ public final class ConversationAdmissionStore implements AutoCloseable {
             "SELECT context,status,started,completed FROM conversation_admissions WHERE run_id=?")) {
       query.setString(1, id);
       try (var rows = query.executeQuery()) {
-        if (!rows.next()) return Optional.empty();
-        String json = rows.getString(1);
-        // 扱える量を超える要求を検出し、上限に応じた扱いを選ぶ。
-        if (json.length() > 20000)
-          throw new IllegalStateException("Admission context capacity exceeded");
-        var context = StorageDatabase.JSON.readValue(json, Context.class).value();
-        var status = RunStatus.valueOf(rows.getString(2));
-        if (!context.runId().equals(id))
-          throw new IllegalStateException("Admission Run identity mismatch");
-        return Optional.of(
-            new RunSnapshot(
-                context,
-                status,
-                instant(rows.getString(3)),
-                instant(rows.getString(4)),
-                status == RunStatus.UNKNOWN
-                    ? new RunFailure("OwnerLost", "Inspect checkpoint before explicit resume")
-                    : status == RunStatus.FAILED
-                        ? new RunFailure("ExecutionFailure", "Agent run failed")
-                        : null));
+        return rows.next() ? Optional.of(decodeSnapshot(rows, id)) : Optional.empty();
       }
     }
+  }
+
+  private static RunSnapshot decodeSnapshot(java.sql.ResultSet rows, String id)
+      throws SQLException, JsonProcessingException {
+    String json = rows.getString(1);
+    if (json.length() > 20000)
+      throw new IllegalStateException("Admission context capacity exceeded");
+    var context = StorageDatabase.JSON.readValue(json, Context.class).value();
+    var status = RunStatus.valueOf(rows.getString(2));
+    if (!context.runId().equals(id))
+      throw new IllegalStateException("Admission Run identity mismatch");
+    return new RunSnapshot(
+        context,
+        status,
+        instant(rows.getString(3)),
+        instant(rows.getString(4)),
+        status == RunStatus.UNKNOWN
+            ? new RunFailure("OwnerLost", "Inspect checkpoint before explicit resume")
+            : status == RunStatus.FAILED
+                ? new RunFailure("ExecutionFailure", "Agent run failed")
+                : null);
   }
 
   /** 会話履歴と受付記録の管理で用いる日時を返す。 */

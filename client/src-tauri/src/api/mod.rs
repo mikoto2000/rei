@@ -13,6 +13,7 @@ mod dependencies;
 mod goals;
 mod history;
 mod llm;
+mod run_diagnostics;
 mod schedules;
 mod stateful;
 mod tasks;
@@ -192,6 +193,22 @@ impl HttpReiClient {
 }
 #[async_trait]
 impl ReiClient for HttpReiClient {
+    async fn run_diagnostic_list(
+        &self,
+        project: &str,
+        session: Option<&str>,
+    ) -> Result<RunDiagnosticList> {
+        self.diagnostic_list(project, session).await
+    }
+
+    async fn run_diagnostic_detail(
+        &self,
+        project: &str,
+        session: Option<&str>,
+        run: &str,
+    ) -> Result<RunDiagnosticDetail> {
+        self.diagnostic_detail(project, session, run).await
+    }
     async fn llm_endpoints(&self) -> Result<Vec<LlmEndpoint>> {
         self.connection_endpoints().await
     }

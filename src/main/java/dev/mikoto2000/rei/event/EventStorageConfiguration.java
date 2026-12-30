@@ -15,7 +15,7 @@ import org.springframework.context.annotation.Import;
 public class EventStorageConfiguration {
   /** 実行状況の通知で用いるプロジェクトエージェントイベント保存先を返す。 */
   @Bean
-  public ProjectAgentEventStore projectAgentEventStore(StorageObjectRegistry objects) {
+  public SqliteProjectAgentEventStore projectAgentEventStore(StorageObjectRegistry objects) {
     return new SqliteProjectAgentEventStore(objects.root());
   }
 

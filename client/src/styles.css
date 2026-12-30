@@ -593,6 +593,74 @@ main {
   margin-bottom: 16px;
   flex-wrap: wrap;
 }
+.run-diagnostics .card {
+  margin-block: 1rem;
+}
+.diagnostic-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+  margin-block: 0.75rem;
+}
+.diagnostic-scope select {
+  max-width: min(100%, 32rem);
+}
+.diagnostic-scope label {
+  min-width: 0;
+  max-width: 100%;
+}
+.diagnostic-runs {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+.diagnostic-runs button {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  text-align: left;
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.diagnostic-runs button[aria-pressed="true"] {
+  border-color: var(--mint);
+}
+.diagnostic-facts {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr);
+  gap: 0.45rem 1rem;
+}
+.diagnostic-facts dt,
+.diagnostic-phases time {
+  color: var(--muted);
+}
+.diagnostic-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.diagnostic-phases {
+  max-height: 18rem;
+  overflow: auto;
+}
+.diagnostic-phases time {
+  margin-inline-start: 0.5rem;
+}
+.diagnostic-timing {
+  width: 100%;
+  text-align: left;
+  border-collapse: collapse;
+}
+.diagnostic-timing caption {
+  text-align: left;
+  color: var(--muted);
+}
+.diagnostic-timing :is(th, td) {
+  padding: 0.4rem 0.35rem;
+  border-bottom: 1px solid var(--line);
+}
 .status {
   font-size: 9px;
   letter-spacing: 1px;

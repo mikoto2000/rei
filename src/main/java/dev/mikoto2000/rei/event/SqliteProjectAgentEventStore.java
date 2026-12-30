@@ -47,6 +47,26 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
   /** 読み取り予算。 */
   private static final long READ_BUDGET = 16L * 1024 * 1024;
 
+  private static final int DIAGNOSTIC_EVENT_LIMIT = 200;
+  private static final String DIAGNOSTIC_COLUMNS =
+      """
+      run_id, event_type, sequence, created_seconds, created_nanos,
+      CASE
+        WHEN event_type IN ('LLM_REQUEST_STARTED','LLM_REQUEST_FAILED',
+          'LLM_RESPONSE_FIRST_TOKEN','LLM_RESPONSE_COMPLETED')
+          THEN coalesce(nullif(json_extract(record,'$.correlationId'),''), json_extract(record,'$.payload.requestId'))
+        WHEN event_type IN ('TOOL_STARTED','TOOL_COMPLETED','TOOL_FAILED')
+          THEN coalesce(nullif(json_extract(record,'$.correlationId'),''), json_extract(record,'$.payload.toolCallId'))
+      END,
+      CASE WHEN event_type IN ('AGENT_RUN_FAILED','EXECUTION_FAILED')
+        THEN json_extract(record,'$.payload.error.code')
+      END
+      """;
+  private static final String DIAGNOSTIC_RUN_QUERY =
+      "SELECT "
+          + DIAGNOSTIC_COLUMNS
+          + " FROM agent_events WHERE project_id=? AND run_id=? AND session_id IS ? AND event_type IN ";
+
   /** データベース。 */
   private final StorageDatabase database;
 
@@ -218,6 +238,120 @@ public final class SqliteProjectAgentEventStore extends ProjectAgentEventStore {
       }
       return List.copyOf(result);
     });
+  }
+
+  /** Get recent phases and the last start, terminal and progress independently of the phase cap. */
+  public RunDiagnosticEvents diagnosticEvents(String project, String session, String run) {
+    return database.read(db -> {
+      // All four SELECTs describe one SQLite read snapshot.
+      db.setAutoCommit(false);
+      try {
+        var events =
+            diagnosticEvents(
+                db, project, session, run, RunDiagnosticEvents.PHASES, DIAGNOSTIC_EVENT_LIMIT + 1);
+        boolean truncated = events.size() > DIAGNOSTIC_EVENT_LIMIT;
+        var recent = truncated ? events.subList(0, DIAGNOSTIC_EVENT_LIMIT) : events;
+        var snapshot =
+            new RunDiagnosticEvents(
+                latestDiagnostic(db, project, session, run, RunDiagnosticEvents.START),
+                latestDiagnostic(db, project, session, run, RunDiagnosticEvents.TERMINAL),
+                latestDiagnostic(db, project, session, run, RunDiagnosticEvents.PROGRESS),
+                List.copyOf(recent),
+                truncated);
+        db.setAutoCommit(true);
+        return snapshot;
+      } catch (SQLException | RuntimeException error) {
+        db.rollback();
+        throw error;
+      }
+    });
+  }
+
+  /** Use the project/time index to bound terminal candidates and the Run index for newer phases. */
+  public List<RunDiagnosticEvents.Event> diagnosticTerminals(
+      String project, String session, java.time.Instant cutoff, int limit) {
+    var lifecycle = java.util.EnumSet.copyOf(RunDiagnosticEvents.START);
+    lifecycle.addAll(RunDiagnosticEvents.TERMINAL);
+    String sql =
+        "SELECT "
+            + DIAGNOSTIC_COLUMNS
+            + """
+            FROM agent_events AS candidate
+            WHERE project_id=? AND session_id IS ? AND (created_seconds, created_nanos)>(?,?)
+              AND run_id IS NOT NULL AND run_id <> '' AND event_type IN
+            """
+            + typeList(RunDiagnosticEvents.TERMINAL)
+            + """
+              AND NOT EXISTS (
+                SELECT 1 FROM agent_events AS later
+                WHERE later.project_id=candidate.project_id AND later.run_id=candidate.run_id
+                  AND later.session_id IS candidate.session_id AND later.sequence>candidate.sequence
+                  AND later.event_type IN
+            """
+            + typeList(lifecycle)
+            + """
+              )
+            ORDER BY created_seconds DESC, created_nanos DESC, sequence DESC LIMIT ?
+            """;
+    return database.read(db -> {
+      try (var query = db.prepareStatement(sql)) {
+        query.setString(1, scope(project));
+        query.setString(2, session);
+        query.setLong(3, cutoff.getEpochSecond());
+        query.setInt(4, cutoff.getNano());
+        query.setInt(5, limit);
+        return readDiagnostics(query);
+      }
+    });
+  }
+
+  private RunDiagnosticEvents.Event latestDiagnostic(
+      Connection db, String project, String session, String run, Set<AgentEventType> types)
+      throws SQLException {
+    return diagnosticEvents(db, project, session, run, types, 1).stream().findFirst().orElse(null);
+  }
+
+  private List<RunDiagnosticEvents.Event> diagnosticEvents(
+      Connection db,
+      String project,
+      String session,
+      String run,
+      Set<AgentEventType> types,
+      int limit)
+      throws SQLException {
+    try (var query =
+        db.prepareStatement(
+            DIAGNOSTIC_RUN_QUERY + typeList(types) + " ORDER BY sequence DESC LIMIT ?")) {
+      query.setString(1, scope(project));
+      query.setString(2, run);
+      query.setString(3, session);
+      query.setInt(4, limit);
+      return readDiagnostics(query);
+    }
+  }
+
+  private static String typeList(Set<AgentEventType> types) {
+    return types.stream()
+        .map(type -> "'" + type.name() + "'")
+        .collect(java.util.stream.Collectors.joining(",", "(", ")"));
+  }
+
+  private static List<RunDiagnosticEvents.Event> readDiagnostics(java.sql.PreparedStatement query)
+      throws SQLException {
+    var events = new ArrayList<RunDiagnosticEvents.Event>();
+    try (var rows = query.executeQuery()) {
+      while (rows.next()) {
+        events.add(
+            new RunDiagnosticEvents.Event(
+                rows.getString(1),
+                AgentEventType.valueOf(rows.getString(2)),
+                rows.getLong(3),
+                java.time.Instant.ofEpochSecond(rows.getLong(4), rows.getInt(5)),
+                rows.getString(6),
+                rows.getString(7)));
+      }
+    }
+    return events;
   }
 
   private Page read(

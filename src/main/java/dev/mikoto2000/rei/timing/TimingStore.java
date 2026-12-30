@@ -442,6 +442,24 @@ public final class TimingStore implements TimingRecorder {
         : Optional.empty();
   }
 
+  /** A scoped diagnostic read can identify an expired entry without evicting it. */
+  public record DiagnosticSnapshot(Run run, boolean expired) {}
+
+  /** Read the existing aggregate without performing timing retention cleanup. */
+  public synchronized DiagnosticSnapshot diagnosticSnapshot(
+      String projectId, String sessionId, String runId) {
+    var entry = runs.get(runId);
+    if (!enabled
+        || entry == null
+        || !Objects.equals(entry.project, projectId)
+        || !Objects.equals(entry.session, sessionId)) {
+      return new DiagnosticSnapshot(null, false);
+    }
+    long now = nanos.getAsLong();
+    if (now - entry.start >= ttlNanos) return new DiagnosticSnapshot(null, true);
+    return new DiagnosticSnapshot(snapshot(entry, now), false);
+  }
+
   /** 実行時間の把握で用いる最新を返す。 */
   @Override
   public synchronized Optional<Run> latest(String projectId, String sessionId) {
