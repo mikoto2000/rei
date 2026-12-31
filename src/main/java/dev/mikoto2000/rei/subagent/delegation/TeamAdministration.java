@@ -8,11 +8,14 @@ import dev.mikoto2000.rei.subagent.SubAgentRunner;
 import dev.mikoto2000.rei.toolcontract.CredentialMask;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
+import dev.mikoto2000.rei.toolcontract.FixedPlanShell;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -63,7 +66,8 @@ public final class TeamAdministration {
   private record Pin(
       TeamConfiguration.Snapshot teams, DelegationDefinitions agents, String epoch) {}
 
-  private record Prepared(Member member, DelegationService.Plan plan) {}
+  private record Prepared(
+      Member member, DelegationService.Plan plan, DelegationAdministration.External external) {}
 
   private record Outcome(MemberResult member, Code code) {}
 
@@ -73,6 +77,7 @@ public final class TeamAdministration {
   private final LocalAgentBackend backend;
   private final SubAgentProperties properties;
   private final Duration timeout;
+  private FixedPlanShell fixedPlans;
 
   TeamAdministration(
       Path directory,
@@ -87,6 +92,10 @@ public final class TeamAdministration {
     this.backend = backend;
     this.properties = properties;
     this.timeout = timeout;
+  }
+
+  public void configureFixedPlans(FixedPlanShell fixedPlans) {
+    this.fixedPlans = fixedPlans;
   }
 
   public String init(String id, List<String> agentIds) {
@@ -140,7 +149,7 @@ public final class TeamAdministration {
     var planned = new ArrayList<Prepared>();
     var results = new ArrayList<MemberResult>();
     try (var cancellation = backend.prepareShellCancellation(owner)) {
-      var scope = new Batch(owner, pin, () -> shellStop.getNow(false), cancellation);
+      var scope = new Batch(owner, pin, task, () -> shellStop.getNow(false), cancellation);
       shellStop.thenAccept(requested -> {
         if (requested) cancellation.requestStop().getAsBoolean();
       });
@@ -154,7 +163,7 @@ public final class TeamAdministration {
             results.add(
                 memberResult(
                     candidate,
-                    null,
+                    summary(scope, candidate),
                     null,
                     candidate.equals(member) && code != Code.CANCEL_REQUESTED
                         ? "BLOCKED"
@@ -165,7 +174,12 @@ public final class TeamAdministration {
       }
 
       int plannedCalls =
-          planned.stream().mapToInt(value -> value.plan().definition().maxSteps()).sum();
+          planned.stream()
+              .mapToInt(value ->
+                  value.plan() == null
+                      ? value.external().role().definition().maxSteps()
+                      : value.plan().definition().maxSteps())
+              .sum();
       var budget =
           StandaloneSubAgentBudget.forFixedPlan(
               plannedCalls,
@@ -185,6 +199,8 @@ public final class TeamAdministration {
                   "NOT_RUN",
                   Code.UNAVAILABLE,
                   budget.usageUnknown() ? "TOKEN_USAGE_UNKNOWN" : "SHARED_BUDGET_EXHAUSTED");
+        } else if (entry.plan() == null) {
+          outcome = executeExternal(scope, entry, progress);
         } else {
           outcome = execute(scope, entry, budget, progress);
         }
@@ -202,16 +218,138 @@ public final class TeamAdministration {
       batch.check(null);
       var definition = batch.pin.agents().agents().get(member.agent());
       if (definition == null) throw new DelegationProblem(Code.AGENT_UNKNOWN);
-      if (!"rei".equals(batch.pin.agents().profiles().get(definition.defaultProfile()).type()))
-        throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
+      if (!"rei".equals(batch.pin.agents().profiles().get(definition.defaultProfile()).type())) {
+        if (fixedPlans == null) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
+        var external = delegation.external(member.agent(), null);
+        delegation.requirePolicyAvailable(definition.policy());
+        delegation.requireOperation(batch.pin.agents(), external);
+        return new Prepared(member, null, external);
+      }
       var plan = delegation.prepare(batch.pin.agents(), member.agent(), task, null, null);
       if (!(plan.pinned() instanceof LocalAgentBackend.Config)
           || !plan.summary().tools().stream().allMatch(LocalAgentBackend::supportsLocalTool))
         throw new DelegationProblem(Code.CAPABILITY_UNVERIFIED);
       delegation.requirePolicyAvailable(definition.policy());
       agents.requireOperation(batch.pin.agents(), plan.summary(), List.of(), 0, Duration.ZERO);
-      return new Prepared(member, plan);
+      return new Prepared(member, plan, null);
     }
+  }
+
+  private DelegationService.Summary summary(Batch batch, Member member) {
+    var definition = batch.pin.agents().agents().get(member.agent());
+    if (definition == null) return null;
+    var profile = batch.pin.agents().profiles().get(definition.defaultProfile());
+    if (profile == null || "rei".equals(profile.type())) return null;
+    return new DelegationService.Summary(
+        batch.pin.agents().revision(),
+        member.agent(),
+        profile.id(),
+        profile.type(),
+        null,
+        profile.model(),
+        List.of(),
+        "none");
+  }
+
+  private Outcome executeExternal(Batch batch, Prepared entry, Consumer<Progress> progress) {
+    String runId = UUID.randomUUID().toString();
+    var memberOwner = SubAgentRunner.shellDelegationOwner(batch.owner, runId);
+    progress.accept(new Progress(batch.owner.runId(), entry.member().id(), runId, "STARTING"));
+    try {
+      batch.check(runId);
+      if (fixedPlans == null) throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
+      String policy = entry.external().policy().id();
+      delegation.requirePolicyAvailable(policy);
+      var sourcePaths =
+          fixedSources(batch.owner.projectRoot(), entry.external().policy().sourcePaths());
+      var review =
+          fixedPlans.prepare(
+              memberOwner,
+              entry.member().agent(),
+              batch.task,
+              entry.external().profile().id(),
+              sourcePaths,
+              null);
+      batch.check(runId);
+      var result = fixedPlans.execute(memberOwner, review.plan());
+      batch.check(runId);
+      String summary =
+          result instanceof Map<?, ?> map && map.get("summary") != null
+              ? String.valueOf(map.get("summary"))
+              : null;
+      return new Outcome(
+          new MemberResult(
+              entry.member().id(),
+              entry.member().agent(),
+              entry.external().profile().id(),
+              review.model(),
+              runId,
+              "COMPLETED",
+              review.model(),
+              "SUCCESS",
+              CredentialMask.redact(summary),
+              null),
+          Code.OK);
+    } catch (RuntimeException error) {
+      var code = problem(error, Code.OUTCOME_UNKNOWN);
+      return stoppedExternal(entry, runId, state(code, "FAILED"), code, code.name());
+    }
+  }
+
+  private static List<String> fixedSources(Path root, Set<String> patterns) {
+    var base = root.toAbsolutePath().normalize();
+    return patterns.stream()
+        .sorted()
+        .flatMap(pattern -> matchingSourcePaths(base, pattern).stream())
+        .distinct()
+        .limit(16)
+        .toList();
+  }
+
+  private static List<String> matchingSourcePaths(Path base, String pattern) {
+    if (!pattern.contains("*")) return List.of(pattern);
+    var prefix = pattern.substring(0, pattern.indexOf('*')).replaceAll("/+$", "");
+    var explicit = prefix.isEmpty() ? "" : prefix;
+    if (explicit.contains("..") || explicit.startsWith("/"))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    return matchingSourcePaths(base.resolve(explicit), explicit, pattern);
+  }
+
+  private static List<String> matchingSourcePaths(Path directory, String prefix, String pattern) {
+    if (!directory.toFile().isDirectory()) return List.of();
+    races:
+    for (int attempt = 0; attempt < 64; attempt++)
+      try (var paths = java.nio.file.Files.walk(directory)) {
+        return paths
+            .filter(java.nio.file.Files::isRegularFile)
+            .map(path -> baseRelative(directory, prefix, path))
+            .filter(path -> path != null && path.matches(sourceRegex(pattern)))
+            .sorted()
+            .toList();
+      } catch (java.io.IOException race) {
+        // A directory can change while walking. Start a fresh walk instead of accepting a partial
+        // list.
+      }
+    throw new DelegationProblem(Code.PROFILE_DENIED);
+  }
+
+  private static String baseRelative(Path directory, String prefix, Path path) {
+    try {
+      var relative = directory.relativize(path).toString().replace('\\', '/');
+      return prefix.isEmpty() ? relative : prefix + "/" + relative;
+    } catch (IllegalArgumentException outside) {
+      return null;
+    }
+  }
+
+  private static String sourceRegex(String pattern) {
+    var parts = pattern.split("\\*\\*", -1);
+    var regex = new StringBuilder();
+    for (int i = 0; i < parts.length; i++) {
+      if (i > 0) regex.append(".*");
+      regex.append(java.util.regex.Pattern.quote(parts[i]));
+    }
+    return regex.toString();
   }
 
   private Outcome execute(
@@ -338,9 +476,26 @@ public final class TeamAdministration {
     return new Outcome(
         memberResult(
             entry.member(),
-            entry.plan().summary(),
+            entry.plan() == null ? null : entry.plan().summary(),
             runId,
             state,
+            detail == null ? code.name() : detail),
+        code);
+  }
+
+  private static Outcome stoppedExternal(
+      Prepared entry, String runId, String state, Code code, String detail) {
+    return new Outcome(
+        new MemberResult(
+            entry.member().id(),
+            entry.member().agent(),
+            entry.external().profile().id(),
+            entry.external().profile().model(),
+            runId,
+            state,
+            null,
+            null,
+            null,
             detail == null ? code.name() : detail),
         code);
   }
@@ -378,6 +533,7 @@ public final class TeamAdministration {
   private final class Batch {
     private final ReadingRun owner;
     private final Pin pin;
+    private final String task;
     private final BooleanSupplier shellStopped;
     private final SubAgentRunner.ShellCancellation cancellation;
     private final long started = System.nanoTime();
@@ -385,10 +541,12 @@ public final class TeamAdministration {
     private Batch(
         ReadingRun owner,
         Pin pin,
+        String task,
         BooleanSupplier shellStopped,
         SubAgentRunner.ShellCancellation cancellation) {
       this.owner = owner;
       this.pin = pin;
+      this.task = task;
       this.shellStopped = shellStopped;
       this.cancellation = cancellation;
     }
@@ -405,7 +563,6 @@ public final class TeamAdministration {
       if (remaining() == 0) throw new DelegationProblem(Code.TIMEOUT);
       if (pin.teams() != teams.snapshot() || !pin.epoch().equals(agents.grantEpoch()))
         throw new DelegationProblem(Code.CONFLICT);
-      backend.requireInstalledLocal();
     }
   }
 }
