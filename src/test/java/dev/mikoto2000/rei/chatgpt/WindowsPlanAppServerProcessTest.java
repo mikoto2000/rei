@@ -97,7 +97,7 @@ class WindowsPlanAppServerProcessTest {
                       "capabilities",
                       Map.of("experimentalApi", true)))));
       var init = response(session, 1, json);
-      assertTrue(init.path("userAgent").asText().startsWith("rei/0.162.1 "));
+      assertTrue(init.path("userAgent").asText().startsWith("rei/" + launcher.version() + " "));
       assertEquals("windows", init.path("platformOs").asText());
       session.send("{\"method\":\"initialized\",\"params\":{}}");
       session.send("{\"id\":6,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}");

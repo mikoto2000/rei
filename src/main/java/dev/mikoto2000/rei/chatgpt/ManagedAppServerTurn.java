@@ -65,7 +65,6 @@ public final class ManagedAppServerTurn {
               journal.interrupt(turn);
             }
           };
-      var rpc = new PlanAppServerRpc(launcher.version(), launcher.platform(), secureJournal);
       boolean rpcOwnsSession = false;
       try {
         claim.accept(() ->
@@ -78,6 +77,8 @@ public final class ManagedAppServerTurn {
                 }));
         var started = runtime.get();
         if (started == null) throw ChatGptException.of(ChatGptException.Code.PERMISSION_DENIED);
+        // launcher.start() detects the actual executable version; build the RPC with it.
+        var rpc = new PlanAppServerRpc(launcher.version(), launcher.platform(), secureJournal);
         var left = remaining(deadline);
         rpcOwnsSession = true;
         var result =

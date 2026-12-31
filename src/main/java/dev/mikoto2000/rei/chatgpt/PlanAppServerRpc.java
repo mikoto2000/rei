@@ -24,7 +24,8 @@ import java.util.function.Function;
 /**
  * ChatGPTとの連携に必要な計画アプリケーションサーバーRpcを扱う。
  *
- * <p>Pinned Linux 0.154.0 / Windows 0.162.1 stdio schemas. No raw RPC is persisted.
+ * <p>Pinned Linux 0.154.0 / Windows 0.180.0+ (with legacy 0.162.1) stdio schemas. No raw RPC is
+ * persisted.
  */
 public final class PlanAppServerRpc {
   /** Bind only verified identities and put each external mutation behind its host fence. */
@@ -68,7 +69,7 @@ public final class PlanAppServerRpc {
     this.nanoTime = nanoTime;
     this.journal = journal;
     if (!(version.equals("0.154.0") && platform.equals("linux"))
-        && !(version.equals("0.162.1") && platform.equals("windows")))
+        && !(platform.equals("windows") && PlanAppServerVersions.supported(version)))
       throw new IllegalArgumentException("Unsupported Codex protocol");
     this.version = version;
     this.platform = platform;
@@ -296,7 +297,7 @@ public final class PlanAppServerRpc {
       if (disclosure != null)
         HostToolRequest.check(
             session instanceof HostToolRequest.Channel
-                && "0.162.1".equals(version)
+                && PlanAppServerVersions.supported(version)
                 && maxReads == 0);
       var initialized =
           call(
@@ -422,6 +423,7 @@ public final class PlanAppServerRpc {
                   "turn/completed",
                   "thread/tokenUsage/updated",
                   "thread/status/changed",
+                  "account/rateLimits/updated",
                   "item/agentMessage/delta",
                   "item/reasoning/summaryTextDelta",
                   "item/reasoning/textDelta")

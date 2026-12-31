@@ -69,7 +69,7 @@ public final class PlanShellExecution
             && (trusted.launcher() == null
                 ? copilot != null && copilot.isolated() && !trusted.preapproved()
                 : runtime.orElseThrow() == trusted.launcher()
-                    && "0.162.1".equals(trusted.launcher().version())));
+                    && dev.mikoto2000.rei.chatgpt.PlanAppServerVersions.supported(trusted.launcher().version())));
     administration.registerParentAuthority(trusted.authority());
     sourceHost = trusted;
   }

@@ -1,6 +1,6 @@
 # Windows Codex App Server の互換性診断
 
-[#833](https://github.com/mikoto2000/rei/issues/833) の候補最低版は **0.180.0**。Windows のオフライン診断で番号の下限、配布物の出所、固定資料レビューに必要なプロトコル適合証拠を個別に確認する。0.180.0 は利用者が初期化と一部の応答を観測した。固定資料レビューの実行と MXC の隔離境界は **未確認**、実環境は **NOT READY**。
+[#833](https://github.com/mikoto2000/rei/issues/833) の候補最低版は **0.180.0**。Windows のオフライン診断で番号の下限、配布物の出所、固定資料レビューに必要なプロトコル適合証拠を個別に確認する。Windows 経路の受け付ける版は 0.180.0 以上（既存の 0.162.1 経路も互換のため維持）に拡張した。追加観測で `thread/start` と MXC の隔離境界を確認したが、固定資料レビューの完走・実モデル推論・切断と未知イベントの製品 reader 判定は未確認で、実環境は **NOT READY** のまま。
 
 照合した Rei の公開 `main` は [`3c41cb94383baa00f5808eac70bb60676d10af75`](https://github.com/mikoto2000/rei/commit/3c41cb94383baa00f5808eac70bb60676d10af75)。Codex の公開仕様は [`rust-v0.162.1`](https://github.com/openai/codex/tree/rust-v0.162.1) と [`rust-v0.180.0`](https://github.com/openai/codex/releases/tag/rust-v0.180.0) を比較し、後者のソースは [`cc8ab2ea5654c15673ca3095fee461c88429a0c3`](https://github.com/openai/codex/commit/cc8ab2ea5654c15673ca3095fee461c88429a0c3) で照合した。
 
@@ -42,7 +42,7 @@ python scripts/windows_app_server_compatibility.py 'codex-cli 0.180.0'
 | 生成した `codex_app_server_protocol.schemas.json` | `361f85af12e3e9bc0f4246f1cc59ce05f2fad11f6b37f0c232eeb77f485ca4a0` |
 | 生成した `ServerNotification.json` | `666d5447e8e3c826d9d340e62f67d88349b31932f33a88648a2f2ca74c6aa280` |
 
-MXC の `CreateProcessSecurityEnvironment` が `0x80070005` を返したため、`thread/start` の成功、固定資料レビューの実行、MXC の隔離境界は **未確認**。この記録の範囲は初期化・起動通知・一部 RPC 応答の観測までで、診断 CLI のレビュー済み証拠への登録はない。今回の確認は静的差分と合成テストの範囲で行った。実環境は **NOT READY**。
+この観測の時点では、MXC の `CreateProcessSecurityEnvironment` が `0x80070005` を返したため、`thread/start` の成功、固定資料レビューの実行、MXC の隔離境界は **未確認**だった。この記録の範囲は初期化・起動通知・一部 RPC 応答の観測までで、診断 CLI のレビュー済み証拠への登録はない。実環境は **NOT READY**。
 
 ### 追加観測（2026-12-31、OS build 26300、非昇格）
 
@@ -60,7 +60,7 @@ MXC の `CreateProcessSecurityEnvironment` が `0x80070005` を返したため�
 | 通知列 | 成功 turn で `thread/status/changed`、`turn/started`、`item/*`、`thread/tokenUsage/updated`、`account/rateLimits/updated`、`turn/completed` を観測。`account/rateLimits/updated` は 0.162.1 のスキーマにもある通知 |
 | 一時領域回収 | プロセス終了後に専用 home を削除できた（最大2秒の bounded retry） |
 
-残件：実モデル推論・請求・固定資料レビューの完走、切断・未知イベントの製品 reader 判定、0.162.1 固定経路への有効化設計。0.180.0 の成功 turn が `account/rateLimits/updated` を送るため、現行 `PlanAppServerRpc` の disclosure 経路の許容通知集合は 0.180.0 有効化時に再確認が必要。実環境は **NOT READY**。
+追加観測により、前回記録で未確認だった `thread/start` と MXC 隔離境界はこの範囲で確認した（固定資料レビューの完走や実モデル推論は依然として未確認）。残件：実モデル推論・請求・固定資料レビューの完走、切断・未知イベントの製品 reader 判定。0.180.0 の成功 turn が送る `account/rateLimits/updated` は `PlanAppServerRpc` の disclosure 経路の許容通知集合へ追加した（0.162.1 のスキーマにもある通知）。実環境は **NOT READY** のまま。
 
 ## 公開仕様と現行コードの差分
 
@@ -76,9 +76,9 @@ MXC の `CreateProcessSecurityEnvironment` が `0x80070005` を返したため�
 
 | 参照先 | 固定条件の用途 |
 | --- | --- |
-| `WindowsPlanAppServerLauncher`、`PlanAppServerProperties`、`PlanAppServerRpc`、Phase 4 利用手順 | 現行 Windows 経路の **0.162.1** 完全一致、対応 OS、起動設定。0.180.0 は現行の固定版条件で拒否 |
+| `WindowsPlanAppServerLauncher`、`PlanAppServerProperties`、`PlanAppServerRpc`、Phase 4 利用手順 | Windows 経路は **0.180.0 以上**（互換のため 0.162.1 も維持）を受け付ける。`--version` は `codex-cli <version>` の 3 成分を数値比較し、最低版未満・不正版は拒否する。`PlanAppServerRpc` の実際のプロトコル許容は版番号だけでは広げない |
 | `WindowsPlanAppServerProcessTest`、`docs/probes/codex_app_server_windows.py`、Windows 切替報告 | 0.162.1 のプロセス・MXC の固定検証と履歴。0.180.0 の観測は `docs/probes/codex_app_server_windows_0180.py` の追加観測を含む |
-| `PlanShellExecution.installSource`、`SourceDisclosure`、追加開示ゲート、`scripts/host-tool-loopback.py` | 8-D の 0.162.1 固定証跡。実 Runtime の追加開示は無効 |
+| `PlanShellExecution.installSource`、`SourceDisclosure`、追加開示ゲート、`scripts/host-tool-loopback.py` | 8-D の 0.162.1 固定証跡。追加開示ゲートの版条件は 0.180.0 以上も受け付けるよう拡張した。実 Runtime の追加開示は無効のまま |
 | `WslPlanAppServerLauncher`、WSL の試験と probe、初版報告 | WSL/Linux の **0.154.0** 固定経路と履歴 |
 | `CodexCliInstallations`、`CodexCliEvents` | 個別の Codex CLI 経路の 0.162.1 固定条件 |
 
@@ -86,8 +86,8 @@ MXC の `CreateProcessSecurityEnvironment` が `0x80070005` を返したため�
 
 | 条件 | 結果 |
 | --- | --- |
-| 最低版未満、不正版、未確認・不一致の扱い | オフライン診断で達成。合成記録で後続版にも同じ照合規則を適用し、別配布物の証拠を流用できないことを確認。現行の Windows 固定版 RPC は未知版に `initialize` だけを送信し、`thread/start`、`turn/start`、発行・資料読取コールバックはいずれも0件 |
-| 0.180.0 の無認証・隔離起動と手動固定資料レビューの互換性 | **未達**。候補は現行 Windows 実行契約の 0.162.1 完全一致を満たさない。追加観測で `thread/start`、隔離境界、`turn/start`、成功終端、`rei_read_source` 往復、`turn/interrupt`、一時領域回収を確認した。実モデル推論・請求と固定資料レビューの完走は未確認 |
+| 最低版未満、不正版、未確認・不一致の扱い | オフライン診断で達成。合成記録で後続版にも同じ照合規則を適用し、別配布物の証拠を流用できないことを確認。Windows 経路は 0.180.0 以上の 3 成分版のみ受け付け、最低版未満・不正版は `--version` 段階で拒否する。RPC の handshake は期待版と異なる userAgent を拒否し、未知版に `initialize` だけを送信して `thread/start`、`turn/start`、発行・資料読取コールバックはいずれも0件にする |
+| 0.180.0 の無認証・隔離起動と手動固定資料レビューの互換性 | **一部達成**。Windows 実行契約は 0.180.0 以上を受け付けるようになった。追加観測で `thread/start`、隔離境界、`turn/start`、成功終端、`rei_read_source` 往復、`turn/interrupt`、一時領域回収を確認した。実モデル推論・請求と固定資料レビューの完走は未確認 |
 | 切断・停止・未知イベント・非互換と既存の保護 | 現行経路の非回帰と候補版の入口拒否を合成テストで確認。追加観測で 0.180.0 の通知順序、終端・使用量、`turn/interrupt` を確認した。切断と未知イベントの製品 reader 判定は **未確認** |
 | 設定・対応範囲・未確認事項 | 達成。診断と現行の起動設定、候補版と既存の固定版の用途を上記に記録 |
 

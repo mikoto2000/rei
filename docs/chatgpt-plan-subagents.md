@@ -364,9 +364,9 @@ comparisonは結論、JSON厳密一致の共通指摘、独自指摘、引用、
 
 ## Phase 4: Codex app-server
 
-既定無効の `codex-app-server` を明示選択できます。実行方式の既定はWindowsネイティブです。Windows Codex 0.162.1の実exeとnative MXCが必要です。通常Codexのログイン・設定は使わず、Phase 0自身のaccount/tokenを使用します。対応外のバージョン、MXC非対応や管理ポリシーによる拒否では停止し、WSL/legacy sandboxへ自動切替しません。
+既定無効の `codex-app-server` を明示選択できます。実行方式の既定はWindowsネイティブです。Windows Codex 0.180.0以上の実exeとnative MXCが必要です（既存の0.162.1経路も互換のため受け付けます）。通常Codexのログイン・設定は使わず、Phase 0自身のaccount/tokenを使用します。対応外のバージョン、MXC非対応や管理ポリシーによる拒否では停止し、WSL/legacy sandboxへ自動切替しません。
 
-Windows 0.180.0 以降は [#833 のオフライン互換性診断](codex-app-server-windows-compatibility.md) の対象です。0.180.0 では、利用者が `initialize` の応答、起動通知、一部 RPC の応答を観測しました。追加観測で `thread/start`、MXC の隔離境界、`turn/start`（合成 SSE 応答）、成功終端、`rei_read_source` 往復、`turn/interrupt` を確認しました。製品の固定版経路での互換性、実モデル推論、固定資料レビューの完走は未確認で、実環境は **NOT READY** です。以下の起動設定は現行の固定版用です。
+Windows 0.180.0 以降は [#833 のオフライン互換性診断](codex-app-server-windows-compatibility.md) の対象で、Windows 経路で受け付けます。0.180.0 では、利用者が `initialize` の応答、起動通知、一部 RPC の応答を観測しました。追加観測で `thread/start`、MXC の隔離境界、`turn/start`（合成 SSE 応答）、成功終端、`rei_read_source` 往復、`turn/interrupt` を確認しました。実モデル推論、切断・未知イベントの製品 reader 判定、固定資料レビューの完走は未確認で、実環境は **NOT READY** です。
 
 ```yaml
 rei:
