@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Queue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -42,6 +43,9 @@ class PlanAppServerRpcTest {
   /** 検証に使う使用状況。 */
   static final String USAGE =
       "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"tokenUsage\":{\"total\":{\"totalTokens\":17},\"last\":{\"totalTokens\":17}}}}";
+
+  private static final String SOURCE_REQUEST =
+      "{\"id\":91,\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"tool\":\"rei_read_source\",\"callId\":\"call-1\",\"arguments\":{\"path\":\"docs/source.md\"}}}";
 
   /** {@code done} の条件を再現するための補助情報を返す。 */
   static String done(String status) {
@@ -221,11 +225,15 @@ class PlanAppServerRpcTest {
 
   /** Windows の固定版・OS と異なる handshake を turn 発行前に拒否する。 */
   @org.junit.jupiter.params.ParameterizedTest
-  @CsvSource({"linux, 0.162.1", "windows, 0.180.0", "windows, 0.180.1"})
+  @CsvSource({"linux, 0.162.1", "windows, 0.180.0", "windows, 0.180.1", "windows, 1.0.0"})
   void windowsAdapterRejectsLinuxOrWrongVersionBeforeTurn(String platform, String version) {
-    var s = new Fake();
+    var s = new Fake(SOURCE_REQUEST, USAGE, done("completed"));
+    var frames = new ArrayList<>(s.incoming);
+    frames.set(0, INIT.replace("0.154.0", version).replace("linux", platform));
     s.incoming.clear();
-    s.incoming.add(INIT.replace("0.154.0", version).replace("linux", platform));
+    s.incoming.addAll(frames);
+    var dispatches = new AtomicInteger();
+    var paths = new ArrayList<String>();
     assertEquals(
         ChatGptException.Code.PROTOCOL,
         assertThrows(
@@ -234,19 +242,24 @@ class PlanAppServerRpcTest {
                     new PlanAppServerRpc("0.162.1", "windows")
                         .execute(
                             s,
-                            "cwd",
+                            "/isolated/workspace",
                             "model",
                             "instructions",
-                            List.of(),
+                            List.of(new PlanClient.Input("user", "task")),
                             Duration.ofSeconds(1),
                             4096,
                             () -> false,
-                            () -> {},
-                            path -> ""))
+                            dispatches::incrementAndGet,
+                            path -> {
+                              paths.add(path);
+                              return "approved snapshot";
+                            }))
             .code());
     assertTrue(s.closed);
-    assertEquals(1, s.sent.size());
-    assertEquals("initialize", s.sent.getFirst().path("method").asText());
+    assertEquals(
+        List.of("initialize"), s.sent.stream().map(n -> n.path("method").asText()).toList());
+    assertEquals(0, dispatches.get());
+    assertTrue(paths.isEmpty());
   }
 
   /** 検証用に、chatGPTとの連携の操作を実行する。 */
@@ -328,11 +341,7 @@ class PlanAppServerRpcTest {
   /** ChatGPTとの連携で、使用量と受付量が、設定された予算・上限に従うことを確認する。 */
   @Test
   void onlyBoundedGuardedSnapshotToolIsServed() {
-    var s =
-        new Fake(
-            "{\"id\":91,\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"tool\":\"rei_read_source\",\"callId\":\"call-1\",\"arguments\":{\"path\":\"docs/source.md\"}}}",
-            USAGE,
-            done("completed"));
+    var s = new Fake(SOURCE_REQUEST, USAGE, done("completed"));
     var paths = new ArrayList<String>();
     var o =
         run(

@@ -82,11 +82,11 @@ def diagnose(
 
     distribution = Distribution(version, architecture, distribution_sha256, executable_sha256)
     if distribution not in reviewed_distributions:
-        report["provenance"] = (
-            "MISMATCH"
-            if any(record.version == version for record in reviewed_distributions)
-            else "UNVERIFIED"
+        has_release_record = any(
+            record.version == version and record.architecture == architecture
+            for record in reviewed_distributions
         )
+        report["provenance"] = "MISMATCH" if has_release_record else "UNVERIFIED"
         return report
     report["provenance"] = "MATCHED"
 
@@ -95,7 +95,7 @@ def diagnose(
         report["protocol"] = protocol_status
     elif ProtocolEvidence(distribution, config_sha256, protocol_evidence_sha256) in reviewed_protocols:
         report["protocol"] = "MATCHED"
-    elif any(record.distribution.version == version for record in reviewed_protocols):
+    elif any(record.distribution == distribution for record in reviewed_protocols):
         report["protocol"] = "MISMATCH"
     else:
         report["protocol"] = "UNVERIFIED"

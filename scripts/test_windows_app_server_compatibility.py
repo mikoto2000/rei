@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 from pathlib import Path
 import subprocess
@@ -85,8 +86,30 @@ class WindowsAppServerCompatibilityTest(unittest.TestCase):
             with self.subTest(field=field):
                 report = self.diagnose(**{field: different})
                 self.assertEqual("MET", report["version_floor"])
-                self.assertEqual("MISMATCH", report["provenance"])
+                expected = "UNVERIFIED" if field == "architecture" else "MISMATCH"
+                self.assertEqual(expected, report["provenance"])
                 self.assertEqual("NOT_CHECKED", report["protocol"])
+
+    def test_other_distribution_cannot_supply_protocol_evidence(self):
+        for field, different in {
+            "version": "0.179.9",
+            "architecture": "aarch64",
+            "distribution_sha256": "e" * 64,
+            "executable_sha256": "e" * 64,
+        }.items():
+            with self.subTest(field=field):
+                other_distribution = replace(self.distribution, **{field: different})
+                other_protocol = replace(self.protocol, distribution=other_distribution)
+                report = compatibility.diagnose(
+                    "codex-cli 0.180.0",
+                    **self.observations,
+                    reviewed_distributions=frozenset({self.distribution, other_distribution}),
+                    reviewed_protocols=frozenset({other_protocol}),
+                )
+                self.assertEqual("MET", report["version_floor"])
+                self.assertEqual("MATCHED", report["provenance"])
+                self.assertEqual("UNVERIFIED", report["protocol"])
+                self.assertEqual("NOT READY", report["runtime_readiness"])
 
     def test_reviewed_distribution_cannot_supply_protocol_evidence(self):
         report = compatibility.diagnose(
@@ -123,11 +146,21 @@ class WindowsAppServerCompatibilityTest(unittest.TestCase):
                 self.assertEqual("NOT_CHECKED", report["protocol"])
                 self.assertEqual("NOT READY", report["runtime_readiness"])
 
-    def test_matching_test_records_still_leave_runtime_not_ready(self):
-        report = self.diagnose("codex-cli 0.180.0\n")
-        self.assertEqual("MET", report["version_floor"])
-        self.assertEqual("MATCHED", report["provenance"])
-        self.assertEqual("MATCHED", report["protocol"])
+    def test_minimum_and_later_versions_share_the_diagnostic_contract(self):
+        for version in ("0.180.0", "0.180.1", "1.0.0"):
+            with self.subTest(version=version):
+                distribution = replace(self.distribution, version=version)
+                protocol = replace(self.protocol, distribution=distribution)
+                report = compatibility.diagnose(
+                    f"codex-cli {version}\n",
+                    **self.observations,
+                    reviewed_distributions=frozenset({distribution}),
+                    reviewed_protocols=frozenset({protocol}),
+                )
+                self.assertEqual("MET", report["version_floor"])
+                self.assertEqual("MATCHED", report["provenance"])
+                self.assertEqual("MATCHED", report["protocol"])
+                self.assertEqual("NOT READY", report["runtime_readiness"])
 
     def test_cli_does_not_treat_supplied_observations_as_reviewed_records(self):
         script = Path(compatibility.__file__).resolve()
