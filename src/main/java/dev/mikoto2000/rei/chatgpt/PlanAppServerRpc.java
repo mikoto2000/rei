@@ -68,7 +68,8 @@ public final class PlanAppServerRpc {
     this.nanoTime = nanoTime;
     this.journal = journal;
     if (!(version.equals("0.154.0") && platform.equals("linux"))
-        && !(version.equals("0.162.1") && platform.equals("windows")))
+        && !(version.equals("0.162.1") && platform.equals("windows"))
+        && !(version.equals("0.180.0") && platform.equals("windows")))
       throw new IllegalArgumentException("Unsupported Codex protocol");
     this.version = version;
     this.platform = platform;
@@ -698,6 +699,9 @@ public final class PlanAppServerRpc {
       }
       if (!n.path("method").isTextual()) throw ChatGptException.of(PROTOCOL);
       if (method.equals("turn/start")) pendingTurnFrames.addLast(n);
+      else if (startupNotice(n)) continue;
+      else if ("0.180.0".equals(version) && "windows".equals(platform))
+        throw ChatGptException.of(PROTOCOL);
       else if (disclosure != null
           && n.has("params")
           && (n.has("id") || n.at("/params/turnId").isTextual()))
@@ -788,6 +792,30 @@ public final class PlanAppServerRpc {
             .debug("App server interrupt request failed ({})", failure.getClass().getSimpleName());
       }
     }
+  }
+
+  /**
+   * 0.180.0 の接続後に一般 broadcast される制御情報だけを限定的に許容する。
+   *
+   * <p>両通知は thread／turn を参照せず、params は object でなければならない。
+   */
+  private boolean startupNotice(JsonNode n) {
+    if (n.has("id") || !"windows".equals(platform) || !"0.180.0".equals(version)) return false;
+    var params = n.path("params");
+    if (!params.isObject() || params.has("threadId") || params.has("turnId")) return false;
+    var method = n.path("method").asText();
+    if (method.equals("remoteControl/status/changed")) {
+      var status = params.path("status");
+      return status.isTextual()
+          && Set.of("disabled", "connecting", "connected", "errored").contains(status.asText())
+          && params.path("serverName").isTextual()
+          && params.path("installationId").isTextual()
+          && (!params.has("environmentId")
+              || params.path("environmentId").isNull()
+              || params.path("environmentId").isTextual());
+    }
+    if (method.equals("configWarning")) return params.path("summary").isTextual();
+    return false;
   }
 
   /** ChatGPTとの連携で用いるエラーコードを返す。 */

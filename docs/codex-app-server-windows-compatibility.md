@@ -1,6 +1,6 @@
 # Windows Codex App Server の互換性診断
 
-[#833](https://github.com/mikoto2000/rei/issues/833) の候補最低版は **0.180.0**。Windows のオフライン診断で番号の下限、配布物の出所、固定資料レビューに必要なプロトコル適合証拠を個別に確認する。0.180.0 のバイナリ互換性は **未確認**、実環境は **NOT READY**。
+[#833](https://github.com/mikoto2000/rei/issues/833) の候補最低版は **0.180.0**。Windows のオフライン診断で番号の下限、配布物の出所、固定資料レビューに必要なプロトコル適合証拠を個別に確認する。0.180.0 のバイナリ互換性は **限定確認済み**（起動・handshake・スキーマ照合）、実環境は **NOT READY**。
 
 照合した Rei の公開 `main` は [`3c41cb94383baa00f5808eac70bb60676d10af75`](https://github.com/mikoto2000/rei/commit/3c41cb94383baa00f5808eac70bb60676d10af75)。Codex の公開仕様は [`rust-v0.162.1`](https://github.com/openai/codex/tree/rust-v0.162.1) と [`rust-v0.180.0`](https://github.com/openai/codex/releases/tag/rust-v0.180.0) を比較し、後者のソースは [`cc8ab2ea5654c15673ca3095fee461c88429a0c3`](https://github.com/openai/codex/commit/cc8ab2ea5654c15673ca3095fee461c88429a0c3) で照合した。
 
@@ -32,6 +32,12 @@ python scripts/windows_app_server_compatibility.py 'codex-cli 0.180.0'
 
 現時点の CLI に登録された記録は0件。JSON の `runtime_readiness` は常に `NOT READY` で、診断の終了コードは `1`。コマンドの引数が不正な場合は `2`。診断は Rei の起動経路や設定の読み取りから独立している。実行時の設定は [Phase 4 利用手順](chatgpt-plan-subagents.md#phase-4-codex-app-server) を参照。
 
+## 0.180.0 実行体の観測記録
+
+2026-12-31 に、npm の `@openai/codex` 0.180.0（Windows x64、`codex-cli 0.180.0`）の実行体を、専用の空 CODEX_HOME／空 workspace／資格情報環境なしで `app-server --listen stdio://` 起動して確認した。固定 TOML は `--strict-config` で通り、`initialize` は `userAgent=rei/0.180.0 (...)`、`platformFamily=windows`、`platformOs=windows` を返した。普通の起動では `initialize` 応答の後に `remoteControl/status/changed`（既定 disabled）と、設定状態によって `configWarning` が通知される。`permissionProfile/list`、`account/read`、`model/list` は応答スキーマと一致した。実体から生成した experimental schema の SHA-256 は `codex_app_server_protocol.schemas.json` = `361f85af12e3e9bc0f4246f1cc59ce05f2fad11f6b37f0c232eeb77f485ca4a0`、`ServerNotification.json` = `666d5447e8e3c826d9d340e62f67d88349b31932f33a88648a2f2ca74c6aa280`。
+
+観測した実行体の SHA-256 は `1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2`。この環境の 0.180.0 は MXC の `CreateProcessSecurityEnvironment` が `0x80070005` を返したため、`thread/start` と MXC の境界検査は **未確認**。したがって固定資料レビューの実 Runtime はまだ **NOT READY**。0.180.0 の README が要求する `[agents].enabled = false` を固定 TOML に追加しないと `configWarning` が継続する。追加した設定は `--strict-config` で受理されたが、まだ `WindowsPlanAppServerLauncher` の固定版条件は変更していない。
+
 ## 公開仕様と現行コードの差分
 
 | 観点 | 静的に確認できたことと候補版の残件 |
@@ -46,8 +52,8 @@ python scripts/windows_app_server_compatibility.py 'codex-cli 0.180.0'
 
 | 参照先 | 固定条件の用途 |
 | --- | --- |
-| `WindowsPlanAppServerLauncher`、`PlanAppServerProperties`、`PlanAppServerRpc`、Phase 4 利用手順 | 現行 Windows 経路の **0.162.1** 完全一致、対応OS、起動設定。版を満たす候補版も起動・承認の対象外 |
-| `WindowsPlanAppServerProcessTest`、`docs/probes/codex_app_server_windows.py`、Windows 切替報告 | 0.162.1 のプロセス・MXC の固定検証と履歴。今回の 0.180.0 の証拠は未取得 |
+| `WindowsPlanAppServerLauncher`、`PlanAppServerProperties`、`PlanAppServerRpc`、Phase 4 利用手順 | 固定経路の **0.162.1** 完全一致、対応OS、起動設定。候補版は handshake と通知の限定対応まで。版を満たす候補版も起動・承認の対象外 |
+| `WindowsPlanAppServerProcessTest`、`docs/probes/codex_app_server_windows.py`、Windows 切替報告 | 0.162.1 のプロセス・MXC の固定検証と履歴。0.180.0 は手動 probe で initialize／プロファイル確認、MXC と thread/start は未確認 |
 | `PlanShellExecution.installSource`、`SourceDisclosure`、追加開示ゲート、`scripts/host-tool-loopback.py` | 8-D の 0.162.1 固定証跡。実 Runtime の追加開示は無効 |
 | `WslPlanAppServerLauncher`、WSL の試験と probe、初版報告 | WSL/Linux の **0.154.0** 固定経路と履歴 |
 | `CodexCliInstallations`、`CodexCliEvents` | 個別の Codex CLI 経路の 0.162.1 固定条件 |
