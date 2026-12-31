@@ -425,7 +425,11 @@ public class LlmChatClientProvider {
   /** Builds a main-chat client whose inference is routed through the accepted Run connection. */
   public ChatClient runChatClient(
       dev.mikoto2000.rei.core.chat.AgentRunContext.Mode mode, LlmApiType api, ChatModel model) {
-    return runChatClient(mode, api, model, false);
+    var defaults = protocolDefaults(api);
+    model = new ProtocolDefaultsChatModel(java.util.Objects.requireNonNull(model), defaults);
+    return mode == dev.mikoto2000.rei.core.chat.AgentRunContext.Mode.EXCLUSIVE
+        ? createChatClient(LlmFeature.CHAT, model, defaults)
+        : createParallelChatClient(mode, model, defaults);
   }
 
   ChatClient runChatClient(
@@ -433,29 +437,30 @@ public class LlmChatClientProvider {
       LlmApiType api,
       ChatModel model,
       boolean isolatedResume) {
-    ToolCallingChatOptions defaults =
-        switch (api) {
-          // Native constructors substitute an OpenAI model for null. Leave this unresolved until
-          // the caller supplies accepted options; the Run dispatcher rejects unbound requests.
-          case CHAT_COMPLETIONS -> {
-            var builder = org.springframework.ai.openai.OpenAiChatOptions.builder();
-            builder.model("");
-            builder.maxRetries(0);
-            yield builder.build();
-          }
-          case RESPONSES -> {
-            var builder =
-                org.springframework.ai.openai.responses.OpenAiResponsesChatOptions.builder();
-            builder.model("");
-            builder.maxRetries(0);
-            yield builder.build();
-          }
-        };
+    if (!isolatedResume) return runChatClient(mode, api, model);
+    var defaults = protocolDefaults(api);
     model = new ProtocolDefaultsChatModel(java.util.Objects.requireNonNull(model), defaults);
-    if (isolatedResume) return createHandoffClient(mode, model, defaults);
-    return mode == dev.mikoto2000.rei.core.chat.AgentRunContext.Mode.EXCLUSIVE
-        ? createChatClient(LlmFeature.CHAT, model, defaults)
-        : createParallelChatClient(mode, model, defaults);
+    return createHandoffClient(mode, model, defaults);
+  }
+
+  private static ToolCallingChatOptions protocolDefaults(LlmApiType api) {
+    return switch (api) {
+      // Native constructors substitute an OpenAI model for null. Leave this unresolved until
+      // the caller supplies accepted options; the Run dispatcher rejects unbound requests.
+      case CHAT_COMPLETIONS -> {
+        var builder = org.springframework.ai.openai.OpenAiChatOptions.builder();
+        builder.model("");
+        builder.maxRetries(0);
+        yield builder.build();
+      }
+      case RESPONSES -> {
+        var builder =
+            org.springframework.ai.openai.responses.OpenAiResponsesChatOptions.builder();
+        builder.model("");
+        builder.maxRetries(0);
+        yield builder.build();
+      }
+    };
   }
 
   private ChatClient createHandoffClient(
