@@ -61,8 +61,7 @@ class ToolDiscoveryShellResumeTest {
   @TempDir Path directory;
 
   @Test
-  void shellResumeRequiresAnIdentifiedAccountAndBillingRouteAndChatContentionIsHandled()
-      throws Exception {
+  void shellChatAndResumeHandleDiscoveryStoreContentionAndDiagnoseSettings() throws Exception {
     runWorker();
   }
 
