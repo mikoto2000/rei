@@ -223,10 +223,36 @@ class PlanAppServerRpcTest {
     assertTrue(s.closed);
   }
 
+  /** 判定期間連携の窓口について、Linuxを受け付けないことを確認する。 */
+  @Test
+  void windowsAdapterRejectsLinuxOrWrongVersionBeforeTurn() {
+    var s = new Fake();
+    assertEquals(
+        ChatGptException.Code.PROTOCOL,
+        assertThrows(
+                ChatGptException.class,
+                () ->
+                    new PlanAppServerRpc("0.162.1", "windows")
+                        .execute(
+                            s,
+                            "cwd",
+                            "model",
+                            "instructions",
+                            List.of(),
+                            Duration.ofSeconds(1),
+                            4096,
+                            () -> false,
+                            () -> {},
+                            path -> ""))
+            .code());
+    assertTrue(s.closed);
+    assertEquals(1, s.sent.size());
+  }
+
   /** Windows の固定版・OS と異なる handshake を turn 発行前に拒否する。 */
   @org.junit.jupiter.params.ParameterizedTest
   @CsvSource({"linux, 0.162.1", "windows, 0.180.0", "windows, 0.180.1", "windows, 1.0.0"})
-  void windowsAdapterRejectsLinuxOrWrongVersionBeforeTurn(String platform, String version) {
+  void windowsAdapterRejectsUnexpectedHandshakeBeforeTurn(String platform, String version) {
     var s = new Fake(SOURCE_REQUEST, USAGE, done("completed"));
     var frames = new ArrayList<>(s.incoming);
     frames.set(0, INIT.replace("0.154.0", version).replace("linux", platform));
