@@ -221,14 +221,22 @@ pub enum WorkspaceOperation {
     Approvals {
         project_id: String,
     },
+    ApprovalInference {
+        project_id: String,
+        id: String,
+    },
     ApprovalContinue {
         project_id: String,
         id: String,
+        #[serde(default)]
+        reviewed_content_fingerprint: Option<String>,
     },
     ApprovalDecision {
         project_id: String,
         id: String,
         approved: bool,
+        #[serde(default)]
+        reviewed_content_fingerprint: Option<String>,
     },
     WorkContext {
         project_id: String,
@@ -373,6 +381,25 @@ pub struct WorkspaceResult {
 #[derive(Debug, Clone)]
 pub struct CheckpointReceipt {
     pub task_id: String,
+    pub recovery: Option<CheckpointRecovery>,
     pub checkpoint_revision: u64,
     pub snapshot: super::RunSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointRecovery {
+    pub route: CheckpointRecoveryRoute,
+    pub reason: Option<String>,
+    pub previous_run_id: String,
+    pub checkpoint_revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CheckpointRecoveryRoute {
+    Restored,
+    RestoreAccepted,
+    Handoff,
+    HandoffApprovalRequired,
 }

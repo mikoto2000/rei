@@ -168,6 +168,61 @@ it("reads owned items and performs only explicit ack or approval", async () => {
     ),
   ).toBe(false);
 });
+it.each([true, false])(
+  "requires the exact inference preview before approval (%s)",
+  async (available) => {
+    const request = {
+      ...approval,
+      title: "inferenceExport",
+      fields: [...approval.fields, ["Continuation", "WAITING_APPROVAL"]],
+    };
+    const digest = "a".repeat(64);
+    const call = vi.fn().mockImplementation((_name, args) => {
+      if (args.operation.operation === "approvalInference") {
+        if (!available) return Promise.reject("InvalidResponse");
+        return Promise.resolve({
+          items: [
+            {
+              id: "request",
+              fields: [
+                ["Project", "p"],
+                ["Destination", "fixture destination"],
+                ["Input", "fixture input"],
+                ["Tools", "[]"],
+                ["ContentFingerprint", digest],
+              ],
+            },
+          ],
+        });
+      }
+      return Promise.resolve({
+        items: args.operation.operation === "approvals" ? [request] : [],
+      });
+    });
+    render(
+      <Attention call={call as Command} serverId="s" projects={[project]} />,
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "承認内容を確認" }),
+    );
+    if (available) {
+      expect(await screen.findByText("fixture destination")).toBeTruthy();
+      expect(screen.getByText("fixture input")).toBeTruthy();
+    } else {
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "承認できません",
+      );
+    }
+    await userEvent.click(screen.getByRole("button", { name: "承認して続行" }));
+    const decisions = call.mock.calls.filter(
+      ([, args]) => args.operation.operation === "approvalContinue",
+    );
+    expect(decisions).toHaveLength(available ? 1 : 0);
+    if (available)
+      expect(decisions[0][1].operation.reviewedContentFingerprint).toBe(digest);
+  },
+);
+
 it("ignores delayed results after a server switch", async () => {
   const resolvers: Array<(value: unknown) => void> = [];
   const call = vi.fn().mockImplementation((_name, args) =>

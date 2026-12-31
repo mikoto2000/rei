@@ -425,28 +425,87 @@ public class LlmChatClientProvider {
   /** Builds a main-chat client whose inference is routed through the accepted Run connection. */
   public ChatClient runChatClient(
       dev.mikoto2000.rei.core.chat.AgentRunContext.Mode mode, LlmApiType api, ChatModel model) {
-    ToolCallingChatOptions defaults =
-        switch (api) {
-          // Native constructors substitute an OpenAI model for null. Leave this unresolved until
-          // the caller supplies accepted options; the Run dispatcher rejects unbound requests.
-          case CHAT_COMPLETIONS -> {
-            var builder = org.springframework.ai.openai.OpenAiChatOptions.builder();
-            builder.model("");
-            builder.maxRetries(0);
-            yield builder.build();
-          }
-          case RESPONSES -> {
-            var builder =
-                org.springframework.ai.openai.responses.OpenAiResponsesChatOptions.builder();
-            builder.model("");
-            builder.maxRetries(0);
-            yield builder.build();
-          }
-        };
+    var defaults = protocolDefaults(api);
     model = new ProtocolDefaultsChatModel(java.util.Objects.requireNonNull(model), defaults);
     return mode == dev.mikoto2000.rei.core.chat.AgentRunContext.Mode.EXCLUSIVE
         ? createChatClient(LlmFeature.CHAT, model, defaults)
         : createParallelChatClient(mode, model, defaults);
+  }
+
+  ChatClient runChatClient(
+      dev.mikoto2000.rei.core.chat.AgentRunContext.Mode mode,
+      LlmApiType api,
+      ChatModel model,
+      boolean isolatedResume) {
+    if (!isolatedResume) return runChatClient(mode, api, model);
+    var defaults = protocolDefaults(api);
+    model = new ProtocolDefaultsChatModel(java.util.Objects.requireNonNull(model), defaults);
+    return createHandoffClient(mode, model, defaults);
+  }
+
+  private static ToolCallingChatOptions protocolDefaults(LlmApiType api) {
+    return switch (api) {
+      // Native constructors substitute an OpenAI model for null. Leave this unresolved until
+      // the caller supplies accepted options; the Run dispatcher rejects unbound requests.
+      case CHAT_COMPLETIONS -> {
+        var builder = org.springframework.ai.openai.OpenAiChatOptions.builder();
+        builder.model("");
+        builder.maxRetries(0);
+        yield builder.build();
+      }
+      case RESPONSES -> {
+        var builder =
+            org.springframework.ai.openai.responses.OpenAiResponsesChatOptions.builder();
+        builder.model("");
+        builder.maxRetries(0);
+        yield builder.build();
+      }
+    };
+  }
+
+  private ChatClient createHandoffClient(
+      dev.mikoto2000.rei.core.chat.AgentRunContext.Mode mode,
+      ChatModel model,
+      ToolCallingChatOptions defaults) {
+    var local = tools.getIfAvailable();
+    var taskState = taskStateTools.getIfAvailable();
+    var sources =
+        java.util.stream.Stream.of(local, taskState).filter(java.util.Objects::nonNull).toArray();
+    var callbacks =
+        java.util.Arrays.stream(
+                dev.mikoto2000.rei.core.contextbudget.DeliveryToolRegistration.provider(sources)
+                    .getToolCallbacks())
+            .filter(callback -> {
+              String name = callback.getToolDefinition().name();
+              return switch (name) {
+                case "listFile",
+                    "findFile",
+                    "readFile",
+                    "readMultiFile",
+                    "countFileLines",
+                    "grepMultiQuery",
+                    "searchAndRead",
+                    "searchFilePage" ->
+                    true;
+                case "applyTextDiff", "writeMultiFile", "createDirectories", "updateTaskState" ->
+                    mode == dev.mikoto2000.rei.core.chat.AgentRunContext.Mode.EXCLUSIVE;
+                default -> false;
+              };
+            })
+            .map(callback ->
+                new dev.mikoto2000.rei.event.ToolEventCallbackDecorator(
+                    callback, eventFactory, eventPublisher))
+            .toList();
+    return ChatClient.builder(
+            new dev.mikoto2000.rei.core.stagnation.StagnationChatModel(
+                model, contextAssembler, maxStreamTimeoutRetries))
+        .defaultAdvisors(new RunAwareToolCallingAdvisor())
+        .defaultSystem(dev.mikoto2000.rei.core.configuration.ToolUsagePolicy.INSTRUCTIONS)
+        .defaultTools(
+            (org.springframework.ai.tool.ToolCallbackProvider)
+                () -> callbacks.toArray(org.springframework.ai.tool.ToolCallback[]::new))
+        .defaultOptions(defaults.mutate())
+        .build();
   }
 
   /** Spring's option merge takes its native type from the model, even for a routed delegate. */

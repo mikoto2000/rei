@@ -36,6 +36,7 @@ import dev.mikoto2000.rei.event.AgentEventPublisher;
 import dev.mikoto2000.rei.event.AgentEventType;
 import dev.mikoto2000.rei.event.CredentialRedactor;
 import dev.mikoto2000.rei.llm.OutputLimitRunBudget.LlmCallReservation;
+import dev.mikoto2000.rei.toolcontract.ExternalSourceRedactor;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;

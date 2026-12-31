@@ -28,6 +28,29 @@ struct Approval {
     #[serde(default)]
     continuation_state: String,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InferenceReview {
+    approval_id: String,
+    #[serde(default)]
+    inspection_verified: bool,
+    destination: std::collections::BTreeMap<String, String>,
+    messages: Vec<serde_json::Value>,
+    tools: Vec<serde_json::Value>,
+    content_fingerprint: String,
+}
+
+fn decision(approved: bool, continued: bool, reviewed: Option<String>) -> serde_json::Value {
+    let mut body = serde_json::json!({"approved": approved});
+    if continued {
+        body["continueRun"] = true.into();
+    }
+    if let Some(digest) = reviewed {
+        body["reviewedContentFingerprint"] = digest.into();
+    }
+    body
+}
+
 impl Notice {
     fn item(self, project: &str) -> Result<WorkspaceItem> {
         if self.project_id != project || self.id.is_empty() || self.session_id.is_empty() {
@@ -140,7 +163,76 @@ impl HttpReiClient {
                         .collect::<Result<Vec<_>>>()?,
                 ))
             }
-            WorkspaceOperation::ApprovalContinue { project_id, id } => {
+            WorkspaceOperation::ApprovalInference { project_id, id } => {
+                let response = Self::checked(
+                    self.request(
+                        Method::GET,
+                        &format!(
+                            "/api/v1/projects/{}/approvals/{}/inference",
+                            segment(&project_id)?,
+                            segment(&id)?,
+                        ),
+                        true,
+                    )?
+                    .timeout(Duration::from_secs(30)),
+                    Operation::Resource,
+                )
+                .await?;
+                let view: InferenceReview = Self::decode_json(response, 128 * 1024).await?;
+                if !view.inspection_verified
+                    || view.approval_id != id
+                    || view.messages.is_empty()
+                    || ![
+                        "endpoint",
+                        "provider",
+                        "api",
+                        "authentication",
+                        "base_url",
+                        "model",
+                    ]
+                    .iter()
+                    .all(|k| view.destination.get(*k).is_some_and(|v| !v.is_empty()))
+                    || view.content_fingerprint.len() != 64
+                    || !view
+                        .content_fingerprint
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit())
+                {
+                    return Err(AppError::InvalidResponse);
+                }
+                let fields = vec![
+                    ("Project".into(), project_id),
+                    (
+                        "Destination".into(),
+                        serde_json::to_string_pretty(&view.destination)
+                            .map_err(|_| AppError::InvalidResponse)?,
+                    ),
+                    (
+                        "Input".into(),
+                        serde_json::to_string_pretty(&view.messages)
+                            .map_err(|_| AppError::InvalidResponse)?,
+                    ),
+                    (
+                        "Tools".into(),
+                        serde_json::to_string_pretty(&view.tools)
+                            .map_err(|_| AppError::InvalidResponse)?,
+                    ),
+                    ("ContentFingerprint".into(), view.content_fingerprint),
+                ];
+                Ok(result(
+                    "Inference export",
+                    vec![WorkspaceItem {
+                        id: Some(view.approval_id),
+                        title: "Inference export".into(),
+                        fields,
+                    }],
+                ))
+            }
+            WorkspaceOperation::ApprovalContinue {
+                project_id,
+                id,
+                reviewed_content_fingerprint,
+            } => {
                 let row: Approval = Self::json(
                     self.request(
                         Method::POST,
@@ -151,7 +243,7 @@ impl HttpReiClient {
                         ),
                         true,
                     )?
-                    .json(&serde_json::json!({"approved":true,"continueRun":true})),
+                    .json(&decision(true, true, reviewed_content_fingerprint)),
                     Operation::Resource,
                 )
                 .await?;
@@ -167,6 +259,7 @@ impl HttpReiClient {
                 project_id,
                 id,
                 approved,
+                reviewed_content_fingerprint,
             } => {
                 let row: Approval = Self::json(
                     self.request(
@@ -178,7 +271,11 @@ impl HttpReiClient {
                         ),
                         true,
                     )?
-                    .json(&serde_json::json!({"approved":approved})),
+                    .json(&decision(
+                        approved,
+                        false,
+                        reviewed_content_fingerprint,
+                    )),
                     Operation::Resource,
                 )
                 .await?;

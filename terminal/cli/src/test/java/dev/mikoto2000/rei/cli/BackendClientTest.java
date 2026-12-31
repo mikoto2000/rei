@@ -41,6 +41,19 @@ class BackendClientTest {
   }
 
   @Test
+  void checkpointResumeShowsTypedOperationReviewWithoutEchoingServerDetails() throws Exception {
+    var conflict = BackendClient.decodeConflict(
+        """
+        {"code":"RESUME_CONNECTION_CONFIRMATION_REQUIRED",
+         "reason":"OPERATION_REVIEW_REQUIRED","message":"private server detail"}
+        """.getBytes(StandardCharsets.UTF_8));
+    assertEquals(409, conflict.status());
+    assertFalse(conflict.requiresCheckpointReconciliation());
+    assertTrue(conflict.getMessage().contains("/resume show"));
+    assertFalse(conflict.getMessage().contains("private server detail"));
+  }
+
+  @Test
   void publishingErrorBodyDoesNotCancelTheHttpSubscription() throws Exception {
     HttpResponse.BodySubscriber<?> subscriber = BackendClient.responseBodySubscriber(503, 1024);
     var cancelled = new AtomicBoolean();

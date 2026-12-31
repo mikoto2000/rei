@@ -201,14 +201,17 @@ impl Application {
         {
             return Err(AppError::InvalidResponse);
         }
-        self.track_saved_snapshot(
-            server,
-            project,
-            &format!("Checkpoint {task}"),
-            receipt.snapshot,
-            api,
-        )
-        .await
+        let mut run = self
+            .track_saved_snapshot(
+                server,
+                project,
+                &format!("Checkpoint {task}"),
+                receipt.snapshot,
+                api,
+            )
+            .await?;
+        run.checkpoint_recovery = receipt.recovery;
+        Ok(run)
     }
     pub async fn goal_track(&self, server: &str, project: &str, goal: &str) -> Result<RunView> {
         let key = format!("goal:{server}:{project}:{goal}");

@@ -48,7 +48,7 @@ public final class ChatConnectionService
   private final java.util.concurrent.ConcurrentMap<ClientKey, ChatClient> clients =
       new java.util.concurrent.ConcurrentHashMap<>();
 
-  private record ClientKey(AgentRunContext.Mode mode, LlmApiType api) {}
+  private record ClientKey(AgentRunContext.Mode mode, LlmApiType api, boolean isolatedResume) {}
 
   public ChatConnectionService(
       ChatEndpointCatalog catalog,
@@ -388,6 +388,15 @@ public final class ChatConnectionService
     return connection;
   }
 
+  @Override
+  public RunLlmConnection captureSavedChat(
+      dev.mikoto2000.rei.modeloptions.AcceptedRunOptions saved) {
+    if (!(saved instanceof RunLlmConnection connection))
+      throw new IllegalStateException("Saved chat connection is unavailable");
+    factory.verifyBinding(connection);
+    return factory.capture(connection.profileId(), connection.endpoint().model());
+  }
+
   /** Accept an independent background inference without inheriting the normal chat selection. */
   public RunLlmConnection acceptIndependent(AgentRunContext owner) {
     return connections.acceptIndependent(owner);
@@ -537,9 +546,17 @@ public final class ChatConnectionService
 
   public ChatClient client(
       LlmChatClientProvider provider, AgentRunContext.Mode mode, RunLlmConnection connection) {
+    return client(provider, mode, connection, false);
+  }
+
+  public ChatClient client(
+      LlmChatClientProvider provider,
+      AgentRunContext.Mode mode,
+      RunLlmConnection connection,
+      boolean isolatedResume) {
     return clients.computeIfAbsent(
-        new ClientKey(mode, connection.endpoint().apiType()),
-        key -> provider.runChatClient(key.mode(), key.api(), routed));
+        new ClientKey(mode, connection.endpoint().apiType(), isolatedResume),
+        key -> provider.runChatClient(key.mode(), key.api(), routed, key.isolatedResume()));
   }
 
   private String credential(RunLlmConnection connection) {

@@ -275,16 +275,14 @@ class PersistentCheckpointServiceTest {
         events.toolCompleted("saved-write", "writeFile", 1, "saved").withOwnership(resumedOwner));
     service.finish(resumedOwner, "FAILED");
     var previous = state();
-    var rebuilt = service.resumeForShell("A", task, ignored -> {});
-
-    assertNotEquals(previous.runId(), rebuilt.runId());
-    assertEquals(previous.sessionId(), rebuilt.sessionId());
+    var held =
+        assertThrows(
+            CheckpointException.class, () -> service.resumeForShell("A", task, ignored -> {}));
+    assertEquals("OPERATION_REVIEW_REQUIRED", held.recoveryReason());
+    assertEquals(previous.runId(), state().runId());
+    assertEquals(previous.revision(), state().revision());
     assertEquals(previous.operations(), state().operations());
-    assertEquals(
-        PersistentCheckpoint.OperationStatus.SUCCEEDED, state().operations().getLast().status());
-    assertEquals(currentConnection(), state().progress().connection());
-    assertNull(state().protocolHistory());
-    assertTrue(state().progress().rebuildInput());
+    assertEquals(previous.protocolHistory(), state().protocolHistory());
     assertNotNull(
         payloads.load(
             exchange.scope(),
@@ -374,6 +372,8 @@ class PersistentCheckpointServiceTest {
     service.start(owner, "original request");
     var connections = org.mockito.Mockito.mock(dev.mikoto2000.rei.llm.ChatConnectionService.class);
     org.mockito.Mockito.when(connections.captureCurrentChat()).thenReturn(currentConnection());
+    org.mockito.Mockito.when(connections.captureSavedChat(currentConnection()))
+        .thenReturn(currentConnection());
     factory.addBean("chatConnections", connections);
     service.setChatConnections(
         factory.getBeanProvider(dev.mikoto2000.rei.llm.ChatConnectionService.class));
@@ -474,26 +474,39 @@ class PersistentCheckpointServiceTest {
     }
   }
 
+  private static RunExecutionContext.ProgressState withVerifiedConnection(
+      RunExecutionContext.ProgressState progress) {
+    return new RunExecutionContext.ProgressState(
+        progress.information(),
+        progress.budget(),
+        progress.acquisitionOnlyIterations(),
+        progress.unknownIterations(),
+        progress.unknownReplanNotices(),
+        progress.continuity(),
+        progress.protocolHistory(),
+        currentConnection());
+  }
+
   private static RunLlmConnection currentConnection() {
     var endpoint =
         new ResolvedLlmEndpoint(
             "current",
             1,
-            LlmApiType.CHAT_COMPLETIONS,
-            "http://localhost",
-            "fixture-ref",
+            LlmApiType.RESPONSES,
+            "https://api.openai.com/v1",
+            "chat-endpoint:current",
             "fixture-model",
-            new LlmCapabilities(ReasoningReplayMode.NONE, null),
+            new LlmCapabilities(ReasoningReplayMode.ENCRYPTED, null),
             null,
             null,
             Duration.ofSeconds(30));
     return new RunLlmConnection(
         "current",
-        false,
-        LlmProvider.OPENAI_COMPATIBLE,
-        LlmAuthentication.NONE,
-        null,
-        null,
+        true,
+        LlmProvider.CHATGPT_PLAN,
+        LlmAuthentication.CHATGPT_OAUTH,
+        "fixture-account",
+        "fixture-registration",
         endpoint,
         Map.of(),
         Map.of());
@@ -764,7 +777,7 @@ class PersistentCheckpointServiceTest {
     saved =
         json.treeToValue(
             fields, dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState.class);
-    service.preserveResults(owner, List.of(), saved);
+    service.preserveResults(owner, List.of(), withVerifiedConnection(saved));
     service.finish(owner, "FAILED");
     var stopped = state();
     var resumed = explicitResume(entry, stopped.taskId());
@@ -918,7 +931,7 @@ class PersistentCheckpointServiceTest {
     var progress =
         json.treeToValue(
             fields, dev.mikoto2000.rei.core.stagnation.RunExecutionContext.ProgressState.class);
-    service.preserveResults(owner, List.of(), progress);
+    service.preserveResults(owner, List.of(), withVerifiedConnection(progress));
     service.finish(owner, "FAILED");
     String task = state().taskId();
     var resumed = explicitResume(entry, task);
@@ -938,6 +951,14 @@ class PersistentCheckpointServiceTest {
     assertEquals(5, budget.snapshot().argumentCorrections());
     assertEquals(5, budget.snapshot().argumentCorrectionBaseline());
     assertEquals(10, budget.remainingArgumentCorrections());
+    var continuation = org.mockito.Mockito.mock(dev.mikoto2000.rei.core.chat.RunContinuation.class);
+    org.mockito.Mockito.when(
+            continuation.prepareInference(
+                org.mockito.ArgumentMatchers.same(execution), org.mockito.ArgumentMatchers.any()))
+        .thenAnswer(invocation ->
+            java.util.Optional.of(
+                invocation.getArgument(1, org.springframework.ai.chat.prompt.Prompt.class)));
+    execution.setContinuation(continuation);
     var calls = new java.util.concurrent.atomic.AtomicInteger();
     var model =
         new org.springframework.ai.chat.model.ChatModel() {
@@ -996,7 +1017,11 @@ class PersistentCheckpointServiceTest {
             .toolCallbacks(
                 java.util.Arrays.asList(org.springframework.ai.support.ToolCallbacks.from(tools)))
             .toolContext(
-                Map.of(dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY, execution))
+                Map.of(
+                    dev.mikoto2000.rei.core.stagnation.RunExecutionContext.KEY,
+                    execution,
+                    dev.mikoto2000.rei.modeloptions.ModelOptions.RUN_CONNECTION_CONTEXT_KEY,
+                    currentConnection()))
             .build();
     new dev.mikoto2000.rei.core.stagnation.StagnationChatModel(model)
         .stream(
@@ -1117,14 +1142,15 @@ class PersistentCheckpointServiceTest {
       strings = {"shell", "client-http", "client-current"})
   void explicitResumeRenewsLocalRetryWindowsAndPreservesSharedCounters(String entry)
       throws Exception {
-    var saved = exhaustedProgress();
+    var saved = withVerifiedConnection(exhaustedProgress());
     service.preserveResults(owner, List.of(), saved);
     service.finish(owner, "FAILED");
     var previous = state();
     var result = explicitResume(entry, previous.taskId());
+    assertEquals("RESTORE_ACCEPTED", result.recoveryRoute());
     var nextOwner = new AgentRunContext(result.runId(), "session", root, "A");
     var restored = service.progress(nextOwner);
-    assertEquals(!entry.equals("client-http"), restored.rebuildInput());
+    assertFalse(restored.rebuildInput());
     assertEquals(0, restored.continuity().detector().stagnationCount());
     assertFalse(restored.continuity().detector().replanRequested());
     assertPreservedExceptExplicitRetryWindows(saved, restored);
@@ -1188,9 +1214,47 @@ class PersistentCheckpointServiceTest {
     service.preserveResults(owner, List.of(), saved);
     service.finish(owner, "FAILED");
     var resumed = service.resumeForShell("A", state().taskId(), session -> {});
+    assertEquals("HANDOFF_APPROVAL_REQUIRED", resumed.recoveryRoute());
+    assertEquals("MISSING_CONNECTION_PROOF", resumed.recoveryReason());
+    var successor = new AgentRunContext(resumed.runId(), "session", root, "A");
+    assertEquals(saved.forResumeHandoff(currentConnection()), service.progress(successor));
     assertEquals(
-        saved.forExplicitResume().withNewModelInput(currentConnection()),
-        service.progress(new AgentRunContext(resumed.runId(), "session", root, "A")));
+        dev.mikoto2000.rei.modeloptions.ResumeInputPolicy.ISOLATED_WITH_EXPORT_APPROVAL,
+        service.resumeInputPolicy(successor));
+    assertTrue(service.context(resumed.runId()).contains("original request"));
+    assertTrue(service.context(resumed.runId()).contains("recordedCompletionClaims"));
+    assertTrue(service.protocolReferences(successor).isEmpty());
+  }
+
+  @Test
+  void handoffWithinTheSameRegisteredAccountReportsTheRequiredReview() {
+    var previous = CheckpointResumeRouteTest.connection("previous", "account", 25, Map.of());
+    var current = CheckpointResumeRouteTest.connection("current", "account", 25, Map.of());
+    var connections = factory.getBean(dev.mikoto2000.rei.llm.ChatConnectionService.class);
+    org.mockito.Mockito.when(connections.captureCurrentChat()).thenReturn(current);
+    service.preserveResults(
+        owner,
+        List.of(),
+        new RunExecutionContext.ProgressState(null, null, 0, 0, 0, null, null, previous));
+    service.finish(owner, "FAILED");
+    var receipt = service.resumeForShell("A", state().taskId(), ignored -> {});
+    assertEquals("HANDOFF_APPROVAL_REQUIRED", receipt.recoveryRoute());
+    assertEquals("INCOMPATIBLE_CONNECTION", receipt.recoveryReason());
+  }
+
+  @Test
+  void handoffRejectsCredentialsBeyondTheDisplayBudgetBeforeSavingSuccessor() {
+    var source = new AgentRunContext("credential-fixture", "other-session", root, "A");
+    service.start(source, "work ".repeat(4000) + "\npassword=synthetic-only-at-the-end");
+    service.finish(source, "FAILED");
+    var prior = service.checkpointsForRun("A", source.runId()).getFirst();
+    var failure =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> service.resumeForShell("A", prior.taskId(), ignored -> {}));
+    assertFalse(failure.getMessage().contains("synthetic-only-at-the-end"));
+    assertEquals(prior.revision(), service.get("A", prior.taskId()).revision());
+    assertTrue(queue.isEmpty());
   }
 
   private PersistentCheckpointService.ResumeResult explicitResume(String entry, String task)
@@ -1283,7 +1347,16 @@ class PersistentCheckpointServiceTest {
                 c.recoveries(),
                 c.reason()));
     assertEquals(
-        actual.rebuildInput() ? resumed.withNewModelInput(currentConnection()) : resumed, actual);
+        new RunExecutionContext.ProgressState(
+            resumed.information(),
+            resumed.budget(),
+            resumed.acquisitionOnlyIterations(),
+            resumed.unknownIterations(),
+            resumed.unknownReplanNotices(),
+            resumed.continuity(),
+            expected.protocolHistory(),
+            expected.connection()),
+        actual);
   }
 
   private void recordRead(dev.mikoto2000.rei.core.stagnation.RunExecutionContext execution) {

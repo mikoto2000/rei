@@ -137,12 +137,19 @@ export type WorkspaceOperation =
     }
   | { operation: "attention" | "approvals"; projectId: string }
   | { operation: "attentionAck"; projectId: string; id: string }
-  | { operation: "approvalContinue"; projectId: string; id: string }
+  | { operation: "approvalInference"; projectId: string; id: string }
+  | {
+      operation: "approvalContinue";
+      projectId: string;
+      id: string;
+      reviewedContentFingerprint?: string;
+    }
   | {
       operation: "approvalDecision";
       projectId: string;
       id: string;
       approved: boolean;
+      reviewedContentFingerprint?: string;
     }
   | { operation: "workContext" | "workContextHistory"; projectId: string }
   | { operation: "workContextUpdate"; sessionId: string }

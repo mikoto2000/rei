@@ -31,6 +31,10 @@ export function Attention({
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [review, setReview] = useState<Item | null>(null);
+  const [inference, setInference] = useState<{
+    approval: Item;
+    view: Item;
+  } | null>(null);
   const [accepted, setAccepted] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
@@ -41,6 +45,7 @@ export function Attention({
     setProject(projects[0]?.id ?? "");
     setSnapshot(null);
     setReview(null);
+    setInference(null);
     setAccepted(null);
     busy.current = false;
     setPending(false);
@@ -49,6 +54,7 @@ export function Attention({
     const revision = ++generation.current;
     setSnapshot(null);
     setReview(null);
+    setInference(null);
     setError(null);
     setPending(false);
     busy.current = false;
@@ -101,6 +107,7 @@ export function Attention({
       if (revision === generation.current) {
         if (operation.operation === "approvalContinue") setAccepted(owner);
         setReview(null);
+        setInference(null);
         setRefresh((value) => value + 1);
       }
     } catch (failure) {
@@ -112,6 +119,53 @@ export function Attention({
       }
     }
   };
+  const openReview = async (item: Item | undefined) => {
+    if (!item?.id || !serverId || busy.current || snapshot?.owner !== owner)
+      return;
+    setReview(item);
+    setInference(null);
+    if (item.title !== "inferenceExport") return;
+    busy.current = true;
+    setPending(true);
+    setError(null);
+    const revision = generation.current;
+    try {
+      const response = await call("workspace_execute", {
+        serverId,
+        operation: {
+          operation: "approvalInference",
+          projectId: project,
+          id: item.id,
+        },
+      });
+      if (revision !== generation.current) return;
+      const view = response.items[0];
+      if (
+        response.items.length !== 1 ||
+        view.id !== item.id ||
+        field(view, "Project") !== project ||
+        !field(view, "Destination") ||
+        !field(view, "Input") ||
+        !field(view, "Tools") ||
+        !/^[0-9a-f]{64}$/.test(field(view, "ContentFingerprint"))
+      )
+        throw "InvalidResponse";
+      setInference({ approval: item, view });
+    } catch {
+      if (revision === generation.current)
+        setError("送信先と入力を確認できないため、承認できません。");
+    } finally {
+      if (revision === generation.current) {
+        busy.current = false;
+        setPending(false);
+      }
+    }
+  };
+  const inferenceReview = review?.title === "inferenceExport";
+  const preview = inference?.approval === review ? inference?.view : undefined;
+  const reviewedInput = preview
+    ? { reviewedContentFingerprint: field(preview, "ContentFingerprint") }
+    : {};
   const visible =
     serverId &&
     projects.some((p) => p.id === project) &&
@@ -174,10 +228,10 @@ export function Attention({
               <button
                 disabled={pending}
                 onClick={() =>
-                  setReview(
+                  void openReview(
                     visible.approvals.find(
                       (a) => a.id === field(item, "Reference"),
-                    ) ?? null,
+                    ),
                   )
                 }
               >
@@ -208,7 +262,9 @@ export function Attention({
       {visible?.approvals.map((item) => (
         <article className="card" key={item.id ?? item.title}>
           <h3>{item.title}</h3>
-          <pre>{field(item, "Arguments")}</pre>
+          {item.title !== "inferenceExport" && (
+            <pre>{field(item, "Arguments")}</pre>
+          )}
           <p>
             Session: {field(item, "Session")} / Run: {field(item, "Run")} /
             期限: {field(item, "Expires")} / {field(item, "Status")}
@@ -229,11 +285,13 @@ export function Attention({
               <button
                 disabled={pending}
                 onClick={() =>
-                  void mutate({
-                    operation: "approvalContinue",
-                    projectId: project,
-                    id: item.id!,
-                  })
+                  item.title === "inferenceExport"
+                    ? void openReview(item)
+                    : void mutate({
+                        operation: "approvalContinue",
+                        projectId: project,
+                        id: item.id!,
+                      })
                 }
               >
                 承認済みの呼び出しから続行
@@ -241,7 +299,7 @@ export function Attention({
             )}
           {item.id && field(item, "Status") === "PENDING" && (
             <>
-              <button disabled={pending} onClick={() => setReview(item)}>
+              <button disabled={pending} onClick={() => void openReview(item)}>
                 承認内容を確認
               </button>
               <button
@@ -263,9 +321,22 @@ export function Attention({
       ))}
       {review && visible?.approvals.includes(review) && (
         <aside className="card" aria-label="承認の確認">
-          <h2>このTool呼び出しを一回だけ承認しますか？</h2>
-          <p>{review.title}</p>
-          <pre>{field(review, "Arguments")}</pre>
+          <h2>
+            {inferenceReview
+              ? "推論の送信内容を確認"
+              : "このTool呼び出しを一回だけ承認しますか？"}
+          </h2>
+          {!inferenceReview && <pre>{field(review, "Arguments")}</pre>}
+          {preview && (
+            <>
+              <h3>送信先</h3>
+              <pre>{field(preview, "Destination")}</pre>
+              <h3>送信する入力</h3>
+              <pre>{field(preview, "Input")}</pre>
+              <h3>ツール定義</h3>
+              <pre>{field(preview, "Tools")}</pre>
+            </>
+          )}
           <p>
             Project: {project} / Session: {field(review, "Session")} / Run:{" "}
             {field(review, "Run")}
@@ -273,6 +344,7 @@ export function Attention({
           <button
             disabled={
               pending ||
+              (inferenceReview && !preview) ||
               !["WAITING_APPROVAL", "QUEUED"].includes(
                 field(review, "Continuation"),
               )
@@ -282,19 +354,25 @@ export function Attention({
                 operation: "approvalContinue",
                 projectId: project,
                 id: review.id!,
+                ...reviewedInput,
               })
             }
           >
             承認して続行
           </button>
           <button
-            disabled={pending}
+            disabled={
+              pending ||
+              (inferenceReview &&
+                (!preview || field(review, "Status") !== "PENDING"))
+            }
             onClick={() =>
               void mutate({
                 operation: "approvalDecision",
                 projectId: project,
                 id: review.id!,
                 approved: true,
+                ...reviewedInput,
               })
             }
           >

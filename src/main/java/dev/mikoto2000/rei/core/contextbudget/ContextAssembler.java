@@ -406,6 +406,9 @@ public class ContextAssembler {
 
   /** モデルへ渡す文脈の管理で用いるassembleを返す。 */
   public Prompt assemble(Prompt raw, String conversation, String run, Runnable checkActive) {
+    var execution = execution(raw);
+    if (execution != null && execution.isolatedResumeInput())
+      return assembleRecent(raw, conversation, run, checkActive, () -> 0);
     var tokenLimit = recentTokens;
     if (tokenLimit != null) return assembleRecent(raw, conversation, run, checkActive, tokenLimit);
     if (!compressionEnabled.getAsBoolean() && !(summaries instanceof SelectionHistoryRepository)) {
