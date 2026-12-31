@@ -16,9 +16,11 @@ python scripts/windows_app_server_compatibility.py 'codex-cli 0.180.0'
 
 出所照合には `--architecture`（`x86_64` または `aarch64`）、`--distribution-sha256`（配布アーカイブ）、`--executable-sha256`（実行体）を渡す。プロトコル照合には、同じ配布物の `--config-sha256`（固定設定）と `--protocol-evidence-sha256`（検証報告）も渡す。ダイジェストは小文字の16進数64桁。診断の入力は記録済みの観測値で、出所と適合性の判断には独立してレビューされた完全一致の記録が必要になる。実行体、配布アーカイブ、検証報告は読み込まず、版取得プロセスも起動しない。
 
+プロトコル証拠の照合は `provenance=MATCHED` の場合に限る。出所記録が未登録（`UNVERIFIED`）または観測値と不一致（`MISMATCH`）の場合は、同じ配布物のプロトコル証拠が登録されていても `protocol=NOT_CHECKED` を返す。
+
 | 結果 | 意味 |
 | --- | --- |
-| `NOT_CHECKED` | 版判定または配布物識別の段階で照合を停止した |
+| `NOT_CHECKED` | 最低版の条件を満たさないか、出所照合が成立しなかったため、後続の照合を省略した |
 | `MISSING` / `INVALID` | 照合に必要な入力が欠けている、または形式が不正 |
 | `UNVERIFIED` | 観測した版に対するレビュー済みの記録がない |
 | `MISMATCH` | 同じ版にレビュー済みの記録があるが、配布物または設定・検証報告の組が一致しない |

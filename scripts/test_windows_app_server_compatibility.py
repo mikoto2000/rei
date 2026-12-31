@@ -65,7 +65,7 @@ class WindowsAppServerCompatibilityTest(unittest.TestCase):
         report = self.diagnose("codex-cli 0.180.1")
         self.assertEqual("MET", report["version_floor"])
         self.assertEqual("UNVERIFIED", report["provenance"])
-        self.assertEqual("UNVERIFIED", report["protocol"])
+        self.assertEqual("NOT_CHECKED", report["protocol"])
 
     def test_every_evidence_input_is_required_and_validated(self):
         for field in self.observations:
@@ -76,7 +76,7 @@ class WindowsAppServerCompatibilityTest(unittest.TestCase):
                 self.assertEqual("MISSING", self.diagnose(**{field: None})[status])
                 self.assertEqual("INVALID", self.diagnose(**{field: "invalid"})[status])
 
-    def test_protocol_cannot_reuse_evidence_for_different_distribution(self):
+    def test_changed_distribution_stops_protocol_check(self):
         for field, different in {
             "architecture": "aarch64",
             "distribution_sha256": "e" * 64,
@@ -86,7 +86,7 @@ class WindowsAppServerCompatibilityTest(unittest.TestCase):
                 report = self.diagnose(**{field: different})
                 self.assertEqual("MET", report["version_floor"])
                 self.assertEqual("MISMATCH", report["provenance"])
-                self.assertEqual("MISMATCH", report["protocol"])
+                self.assertEqual("NOT_CHECKED", report["protocol"])
 
     def test_reviewed_distribution_cannot_supply_protocol_evidence(self):
         report = compatibility.diagnose(
@@ -105,6 +105,24 @@ class WindowsAppServerCompatibilityTest(unittest.TestCase):
                 self.assertEqual("MATCHED", report["provenance"])
                 self.assertEqual("MISMATCH", report["protocol"])
 
+    def test_matching_protocol_evidence_requires_matching_provenance(self):
+        different_distribution = compatibility.Distribution("0.180.0", "x86_64", "a" * 64, "e" * 64)
+        for provenance, records in (
+            ("UNVERIFIED", frozenset()),
+            ("MISMATCH", frozenset({different_distribution})),
+        ):
+            with self.subTest(provenance=provenance):
+                report = compatibility.diagnose(
+                    "codex-cli 0.180.0",
+                    **self.observations,
+                    reviewed_distributions=records,
+                    reviewed_protocols=frozenset({self.protocol}),
+                )
+                self.assertEqual("MET", report["version_floor"])
+                self.assertEqual(provenance, report["provenance"])
+                self.assertEqual("NOT_CHECKED", report["protocol"])
+                self.assertEqual("NOT READY", report["runtime_readiness"])
+
     def test_matching_test_records_still_leave_runtime_not_ready(self):
         report = self.diagnose("codex-cli 0.180.0\n")
         self.assertEqual("MET", report["version_floor"])
@@ -122,7 +140,7 @@ class WindowsAppServerCompatibilityTest(unittest.TestCase):
         report = json.loads(result.stdout)
         self.assertEqual("MET", report["version_floor"])
         self.assertEqual("UNVERIFIED", report["provenance"])
-        self.assertEqual("UNVERIFIED", report["protocol"])
+        self.assertEqual("NOT_CHECKED", report["protocol"])
         self.assertEqual("NOT READY", report["runtime_readiness"])
 
 

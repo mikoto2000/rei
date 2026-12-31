@@ -81,12 +81,14 @@ def diagnose(
         return report
 
     distribution = Distribution(version, architecture, distribution_sha256, executable_sha256)
-    if distribution in reviewed_distributions:
-        report["provenance"] = "MATCHED"
-    elif any(record.version == version for record in reviewed_distributions):
-        report["provenance"] = "MISMATCH"
-    else:
-        report["provenance"] = "UNVERIFIED"
+    if distribution not in reviewed_distributions:
+        report["provenance"] = (
+            "MISMATCH"
+            if any(record.version == version for record in reviewed_distributions)
+            else "UNVERIFIED"
+        )
+        return report
+    report["provenance"] = "MATCHED"
 
     protocol_status = evidence_fields(config_sha256, protocol_evidence_sha256)
     if protocol_status is not None:
