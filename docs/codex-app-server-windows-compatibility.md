@@ -1,6 +1,6 @@
 # Windows Codex App Server の互換性診断
 
-[#833](https://github.com/mikoto2000/rei/issues/833) の候補最低版は **0.180.0**。Windows のオフライン診断で番号の下限、配布物の出所、固定資料レビューに必要なプロトコル適合証拠を個別に確認する。0.180.0 のバイナリ互換性は **限定確認済み**（起動・handshake・スキーマ照合）、実環境は **NOT READY**。
+[#833](https://github.com/mikoto2000/rei/issues/833) の候補最低版は **0.180.0**。Windows のオフライン診断で番号の下限、配布物の出所、固定資料レビューに必要なプロトコル適合証拠を個別に確認する。0.180.0 は利用者が初期化と一部の応答を観測した。固定資料レビューの実行と MXC の隔離境界は **未確認**、実環境は **NOT READY**。
 
 照合した Rei の公開 `main` は [`3c41cb94383baa00f5808eac70bb60676d10af75`](https://github.com/mikoto2000/rei/commit/3c41cb94383baa00f5808eac70bb60676d10af75)。Codex の公開仕様は [`rust-v0.162.1`](https://github.com/openai/codex/tree/rust-v0.162.1) と [`rust-v0.180.0`](https://github.com/openai/codex/releases/tag/rust-v0.180.0) を比較し、後者のソースは [`cc8ab2ea5654c15673ca3095fee461c88429a0c3`](https://github.com/openai/codex/commit/cc8ab2ea5654c15673ca3095fee461c88429a0c3) で照合した。
 
@@ -32,17 +32,23 @@ python scripts/windows_app_server_compatibility.py 'codex-cli 0.180.0'
 
 現時点の CLI に登録された記録は0件。JSON の `runtime_readiness` は常に `NOT READY` で、診断の終了コードは `1`。コマンドの引数が不正な場合は `2`。診断は Rei の起動経路や設定の読み取りから独立している。実行時の設定は [Phase 4 利用手順](chatgpt-plan-subagents.md#phase-4-codex-app-server) を参照。
 
-## 0.180.0 実行体の観測記録
+## 利用者による 0.180.0 の観測記録
 
-2026-12-31 に、npm の `@openai/codex` 0.180.0（Windows x64、`codex-cli 0.180.0`）の実行体を、専用の空 CODEX_HOME／空 workspace／資格情報環境なしで `app-server --listen stdio://` 起動して確認した。固定 TOML は `--strict-config` で通り、`initialize` は `userAgent=rei/0.180.0 (...)`、`platformFamily=windows`、`platformOs=windows` を返した。普通の起動では `initialize` 応答の後に `remoteControl/status/changed`（既定 disabled）と、設定状態によって `configWarning` が通知される。`permissionProfile/list`、`account/read`、`model/list` は応答スキーマと一致した。実体から生成した experimental schema の SHA-256 は `codex_app_server_protocol.schemas.json` = `361f85af12e3e9bc0f4246f1cc59ce05f2fad11f6b37f0c232eeb77f485ca4a0`、`ServerNotification.json` = `666d5447e8e3c826d9d340e62f67d88349b31932f33a88648a2f2ca74c6aa280`。
+2026-12-31 の利用者の記録では、npm の `@openai/codex` 0.180.0（Windows x64、`codex-cli 0.180.0`）を専用の空の `CODEX_HOME` と workspace、資格情報のない環境で stdio 起動した。`initialize` の応答は `userAgent=rei/0.180.0 (...)`、`platformFamily=windows`、`platformOs=windows`。初期化後に `remoteControl/status/changed`（`status=disabled`）と、設定によって `configWarning` を観測した。`permissionProfile/list`、`account/read`、`model/list` の応答は生成したスキーマと一致した。試験用 TOML に `[agents].enabled = false` を設定した場合は `--strict-config` で受理された。
 
-観測した実行体の SHA-256 は `1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2`。この環境の 0.180.0 は MXC の `CreateProcessSecurityEnvironment` が `0x80070005` を返したため、`thread/start` と MXC の境界検査は **未確認**。したがって固定資料レビューの実 Runtime はまだ **NOT READY**。0.180.0 の README が要求する `[agents].enabled = false` を固定 TOML に追加しないと `configWarning` が継続する。追加した設定は `--strict-config` で受理されたが、まだ `WindowsPlanAppServerLauncher` の固定版条件は変更していない。
+| 観測対象 | SHA-256 |
+| --- | --- |
+| Windows x64 実行体 | `1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2` |
+| 生成した `codex_app_server_protocol.schemas.json` | `361f85af12e3e9bc0f4246f1cc59ce05f2fad11f6b37f0c232eeb77f485ca4a0` |
+| 生成した `ServerNotification.json` | `666d5447e8e3c826d9d340e62f67d88349b31932f33a88648a2f2ca74c6aa280` |
+
+MXC の `CreateProcessSecurityEnvironment` が `0x80070005` を返したため、`thread/start` の成功、固定資料レビューの実行、MXC の隔離境界は **未確認**。この記録の範囲は初期化・起動通知・一部 RPC 応答の観測までで、診断 CLI のレビュー済み証拠への登録はない。今回の確認は静的差分と合成テストの範囲で行った。実環境は **NOT READY**。
 
 ## 公開仕様と現行コードの差分
 
 | 観点 | 静的に確認できたことと候補版の残件 |
 | --- | --- |
-| stdio・初期化 | `app-server --listen stdio://`、`initialize`／`initialized`、`permissionProfile/list`、`account/read`、`model/list`、`thread/start` は公開仕様にある。配布物の実験的スキーマ、起動時の版・OS・応答型の照合が未確認。 [CLI](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/cli/src/main.rs#L746) · [App Server 仕様](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server/README.md) |
+| stdio・初期化 | `app-server --listen stdio://`、`initialize`／`initialized`、`permissionProfile/list`、`account/read`、`model/list`、`thread/start` は公開仕様にある。利用者の初期化と一部 RPC の観測は上記のとおり。現行の固定実行経路に対する候補版の適合性は未確認。 [CLI](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/cli/src/main.rs#L746) · [App Server 仕様](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server/README.md) |
 | アカウント・権限 | `account/read` に nullable な `userId` が追加された。候補版の固定レビューでは `refreshToken:false` と `account`／`workspaceRouting`／`userId` の非 null 拒否が必要。`permissions`、`activePermissionProfile`、`dynamicTools` は実験的。`rei-read`、読取専用、`networkAccess:false`、`untrusted`／`user`、空の `instructionSources`、fresh ephemeral thread、`dynamicTools:[]` の実効性が未確認。 [アカウント仕様](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server/README.md#account-identity) · [thread の型](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L104) |
 | Windows MXC・内蔵機能 | 公開仕様に `sandbox = "mxc"` と `windowsSandbox/readiness` がある。`worktrees` と `skill_search` は `Removed`、`multi_agent` は `Deprecated`。固定 TOML の反映、隔離と実効ツール無効化は未確認。 [Windows 仕様](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server/README.md#windows-sandbox-implementation-selection) · [機能フラグ](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/features/src/lib.rs#L1969) |
 | 終端・結果・使用量 | テキストの `turn/start`、終端 status、`turn/interrupt` の空応答、累積 `totalTokens` は維持。`ThreadItem` の Rust 型は変わり、JSON の `type`、`id`、`text`、`phase` はフラットな形を維持。終端の `items` は要約または空で、`phase` は省略可能。候補版でも同じ thread／turn の確定終端にある一意な `final_answer` が必要。曖昧な項目、未確認の `moderation`、使用量・停止との相関は検証対象。 [item の型](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server-protocol/src/protocol/v2/item.rs#L260) · [終端の生成](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server/src/bespoke_event_handling.rs#L1425) |
@@ -52,8 +58,8 @@ python scripts/windows_app_server_compatibility.py 'codex-cli 0.180.0'
 
 | 参照先 | 固定条件の用途 |
 | --- | --- |
-| `WindowsPlanAppServerLauncher`、`PlanAppServerProperties`、`PlanAppServerRpc`、Phase 4 利用手順 | 固定経路の **0.162.1** 完全一致、対応OS、起動設定。候補版は handshake と通知の限定対応まで。版を満たす候補版も起動・承認の対象外 |
-| `WindowsPlanAppServerProcessTest`、`docs/probes/codex_app_server_windows.py`、Windows 切替報告 | 0.162.1 のプロセス・MXC の固定検証と履歴。0.180.0 は手動 probe で initialize／プロファイル確認、MXC と thread/start は未確認 |
+| `WindowsPlanAppServerLauncher`、`PlanAppServerProperties`、`PlanAppServerRpc`、Phase 4 利用手順 | 現行 Windows 経路の **0.162.1** 完全一致、対応 OS、起動設定。0.180.0 は現行の固定版条件で拒否 |
+| `WindowsPlanAppServerProcessTest`、`docs/probes/codex_app_server_windows.py`、Windows 切替報告 | 0.162.1 のプロセス・MXC の固定検証と履歴。0.180.0 の利用者観測は初期化と一部 RPC 応答まで |
 | `PlanShellExecution.installSource`、`SourceDisclosure`、追加開示ゲート、`scripts/host-tool-loopback.py` | 8-D の 0.162.1 固定証跡。実 Runtime の追加開示は無効 |
 | `WslPlanAppServerLauncher`、WSL の試験と probe、初版報告 | WSL/Linux の **0.154.0** 固定経路と履歴 |
 | `CodexCliInstallations`、`CodexCliEvents` | 個別の Codex CLI 経路の 0.162.1 固定条件 |
@@ -63,7 +69,7 @@ python scripts/windows_app_server_compatibility.py 'codex-cli 0.180.0'
 | 条件 | 結果 |
 | --- | --- |
 | 最低版未満、不正版、未確認・不一致の扱い | オフライン診断で達成。合成記録で後続版にも同じ照合規則を適用し、別配布物の証拠を流用できないことを確認。現行の Windows 固定版 RPC は未知版に `initialize` だけを送信し、`thread/start`、`turn/start`、発行・資料読取コールバックはいずれも0件 |
-| 0.180.0 の無認証・隔離起動と手動固定資料レビューの互換性 | **未達**。候補は現行 Windows 実行契約の 0.162.1 完全一致を満たさない。候補の版・アーキテクチャ、配布物と同梱物、固定 TOML、実体が出力するスキーマ、通信遮断下での RPC と一時領域回収の証拠が未取得 |
+| 0.180.0 の無認証・隔離起動と手動固定資料レビューの互換性 | **未達**。候補は現行 Windows 実行契約の 0.162.1 完全一致を満たさない。利用者の初期化観測は上記に記録。MXC のエラーにより `thread/start` の成功と隔離境界は未確認。固定資料レビュー、通信遮断、一時領域回収に関する候補版の証拠は未取得 |
 | 切断・停止・未知イベント・非互換と既存の保護 | 現行経路の非回帰と候補版の入口拒否を合成テストで確認。0.180.0 自体の通知順序、不明イベント、終端・使用量および停止は **未確認** |
 | 設定・対応範囲・未確認事項 | 達成。診断と現行の起動設定、候補版と既存の固定版の用途を上記に記録 |
 
