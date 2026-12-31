@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Queue;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** 計画アプリケーションサーバーRpcの結果と状態の契約を検証するテスト。 */
 class PlanAppServerRpcTest {
@@ -218,10 +219,13 @@ class PlanAppServerRpcTest {
     assertTrue(s.closed);
   }
 
-  /** 判定期間連携の窓口について、Linuxを受け付けないことを確認する。 */
-  @Test
-  void windowsAdapterRejectsLinuxOrWrongVersionBeforeTurn() {
+  /** Windows の固定版・OS と異なる handshake を turn 発行前に拒否する。 */
+  @org.junit.jupiter.params.ParameterizedTest
+  @CsvSource({"linux, 0.162.1", "windows, 0.180.0", "windows, 0.180.1"})
+  void windowsAdapterRejectsLinuxOrWrongVersionBeforeTurn(String platform, String version) {
     var s = new Fake();
+    s.incoming.clear();
+    s.incoming.add(INIT.replace("0.154.0", version).replace("linux", platform));
     assertEquals(
         ChatGptException.Code.PROTOCOL,
         assertThrows(
@@ -242,6 +246,7 @@ class PlanAppServerRpcTest {
             .code());
     assertTrue(s.closed);
     assertEquals(1, s.sent.size());
+    assertEquals("initialize", s.sent.getFirst().path("method").asText());
   }
 
   /** 検証用に、chatGPTとの連携の操作を実行する。 */
