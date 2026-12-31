@@ -40,6 +40,8 @@ pub struct RunView {
     pub activities: Vec<Activity>,
     pub timeline: Vec<TimelineEntry>,
     pub working_set: Vec<WorkingSetItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint_recovery: Option<CheckpointRecovery>,
 }
 fn serialize_ownership<S: serde::Serializer>(
     id: &str,
@@ -76,6 +78,7 @@ impl From<&Projection> for RunView {
             activities: p.activities.clone(),
             timeline: p.timeline.clone(),
             working_set: p.working_set.values().cloned().collect(),
+            checkpoint_recovery: None,
         }
     }
 }

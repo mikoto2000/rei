@@ -34,7 +34,27 @@ public class ToolDiscoveryStore {
       Map<String, Set<String>> references,
       Set<String> unresolved,
       Map<String, String> requestDefinitions,
-      @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode endpointDiagnostics) {
+      @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode endpointDiagnostics,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String replayBinding) {
+    public Saved(
+        RunToolAvailability.Saved availability,
+        Map<String, String> definitions,
+        String endpoint,
+        Map<String, Set<String>> references,
+        Set<String> unresolved,
+        Map<String, String> requestDefinitions,
+        JsonNode endpointDiagnostics) {
+      this(
+          availability,
+          definitions,
+          endpoint,
+          references,
+          unresolved,
+          requestDefinitions,
+          endpointDiagnostics,
+          null);
+    }
+
     public Saved(
         RunToolAvailability.Saved availability,
         Map<String, String> definitions,
@@ -55,6 +75,8 @@ public class ToolDiscoveryStore {
     }
 
     public Saved {
+      if (replayBinding != null && !replayBinding.matches("v1:[0-9a-f]{64}"))
+        throw new IllegalArgumentException("Unknown or invalid tool discovery replay binding");
       definitions = Map.copyOf(definitions);
       var copy = new TreeMap<String, Set<String>>();
       references.forEach((k, v) -> copy.put(k, Set.copyOf(v)));
@@ -112,6 +134,17 @@ public class ToolDiscoveryStore {
         });
   }
 
+  Optional<Saved> loadForResume(AgentRunContext owner) {
+    var saved = load(owner);
+    if (saved.isEmpty()
+        && db.sql("SELECT EXISTS(SELECT 1 FROM tool_discovery_runs WHERE run=?)")
+                .param(owner.runId())
+                .query(Integer.class)
+                .single()
+            != 0) throw new IllegalStateException("Saved tool availability owner mismatch");
+    return saved;
+  }
+
   public void save(AgentRunContext owner, Saved saved) {
     save(owner, saved, () -> {});
   }
@@ -141,7 +174,9 @@ public class ToolDiscoveryStore {
                     saved.endpoint(),
                     saved.references(),
                     saved.unresolved(),
-                    saved.requestDefinitions()));
+                    saved.requestDefinitions(),
+                    null,
+                    saved.replayBinding()));
       }
       if (encoded.length() > 262144)
         throw new IllegalStateException("Tool discovery metadata exceeds limit");

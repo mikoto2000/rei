@@ -36,6 +36,8 @@ struct Resume {
     previous_run_id: String,
     checkpoint_revision: u64,
     reconciliation: Reconciliation,
+    recovery_route: Option<CheckpointRecoveryRoute>,
+    recovery_reason: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,9 +154,9 @@ impl HttpReiClient {
         expected_revision: Option<u64>,
     ) -> Result<CheckpointReceipt> {
         let saved = self.saved_checkpoint(project, task).await?;
-        let (run, revision) = if let Some(expected_revision) = expected_revision {
+        let (run, revision, recovery) = if let Some(expected_revision) = expected_revision {
             let payload = saved.resume_payload(expected_revision)?;
-            let response = Self::checked(
+            let response = Self::send(
                 self.request(
                     Method::POST,
                     &format!(
@@ -166,9 +168,31 @@ impl HttpReiClient {
                 )?
                 .timeout(Duration::from_secs(30))
                 .json(&payload),
-                Operation::Resource,
             )
             .await?;
+            if response.status() == reqwest::StatusCode::CONFLICT {
+                let error: Result<Value> =
+                    Self::decode_json(response, RUN_RECEIPT_JSON_LIMIT).await;
+                if let Ok(error) = error {
+                    if error.get("code").and_then(Value::as_str)
+                        == Some("RESUME_CONNECTION_CONFIRMATION_REQUIRED")
+                    {
+                        return Err(
+                            if error.get("reason").and_then(Value::as_str)
+                                == Some("OPERATION_REVIEW_REQUIRED")
+                            {
+                                AppError::CheckpointResumeOperationReviewRequired
+                            } else {
+                                AppError::CheckpointResumeConnectionRequired
+                            },
+                        );
+                    }
+                }
+                return Err(AppError::Conflict);
+            }
+            if !response.status().is_success() {
+                return Err(http_error(response.status().as_u16(), Operation::Resource));
+            }
             if response.status() != reqwest::StatusCode::ACCEPTED {
                 return Err(AppError::InvalidResponse);
             }
@@ -182,9 +206,15 @@ impl HttpReiClient {
             {
                 return Err(AppError::InvalidResponse);
             }
-            (receipt.run_id, receipt.checkpoint_revision)
+            let recovery = receipt.recovery_route.map(|route| CheckpointRecovery {
+                route,
+                reason: receipt.recovery_reason,
+                previous_run_id: receipt.previous_run_id,
+                checkpoint_revision: receipt.checkpoint_revision,
+            });
+            (receipt.run_id, receipt.checkpoint_revision, recovery)
         } else {
-            (saved.run_id, saved.revision)
+            (saved.run_id, saved.revision, None)
         };
         let snapshot = self.run(&run).await?;
         if snapshot.run_id != run
@@ -196,6 +226,7 @@ impl HttpReiClient {
         Ok(CheckpointReceipt {
             task_id: task.into(),
             checkpoint_revision: revision,
+            recovery,
             snapshot,
         })
     }

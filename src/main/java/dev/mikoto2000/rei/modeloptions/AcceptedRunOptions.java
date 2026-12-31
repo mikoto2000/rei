@@ -6,6 +6,15 @@ public interface AcceptedRunOptions {
 
   boolean named();
 
+  /** Separate from the full approval binding. Missing evidence must never permit replay. */
+  default String replayFingerprint() {
+    return null;
+  }
+
+  default boolean hasIdentifiedResumeDestination() {
+    return false;
+  }
+
   boolean supportsOutputLimit();
 
   Integer maxOutputTokens();

@@ -1,4 +1,4 @@
-package dev.mikoto2000.rei.subagent;
+package dev.mikoto2000.rei.toolcontract;
 
 import java.util.Objects;
 import java.util.regex.Pattern;

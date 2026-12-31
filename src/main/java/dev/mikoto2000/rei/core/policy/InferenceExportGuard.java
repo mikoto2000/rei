@@ -84,13 +84,36 @@ public final class InferenceExportGuard {
         || input == null
         || !matchApproval
             .apply(id)
-            .test(canonical(owner, connection, input.contentFingerprint()), owner))
+            .test(
+                canonical(owner, connection, input.contentFingerprint(), input.handoffReview()),
+                owner))
       throw new IllegalArgumentException("Saved inference approval binding mismatch");
   }
 
   public Decision authorize(AgentRunContext owner, AcceptedRunOptions connection, Prompt prompt) {
+    return authorize(owner, connection, prompt, false);
+  }
+
+  Decision authorize(
+      AgentRunContext owner,
+      AcceptedRunOptions connection,
+      Prompt prompt,
+      boolean requireExplicit) {
+    return authorize(owner, connection, prompt, requireExplicit, false);
+  }
+
+  Decision authorize(
+      AgentRunContext owner,
+      AcceptedRunOptions connection,
+      Prompt prompt,
+      boolean requireExplicit,
+      boolean handoff) {
     java.util.Objects.requireNonNull(connection, "Accepted inference connection required");
-    if (!connection.named()) return new Decision(prompt, null);
+    if (!connection.named()) {
+      if (requireExplicit || handoff)
+        throw new IllegalArgumentException("Inference export requires an identified destination");
+      return new Decision(prompt, null);
+    }
     if (owner == null
         || owner.projectId() == null
         || owner.projectId().isBlank()
@@ -110,8 +133,14 @@ public final class InferenceExportGuard {
     if (decision == PermissionDecision.DENY)
       throw new ToolPermissionException("inferenceExport", PermissionDecision.DENY);
     var prepared = InferenceExportRequest.prepare(prompt);
-    String canonical = canonical(owner, connection, prepared.fingerprint());
-    if (decision == PermissionDecision.AUTO_APPROVE) return new Decision(prepared.prompt(), null);
+    if (handoff)
+      HandoffInferenceReview.verify(
+          connection.inferenceDescription(),
+          prepared.prompt().getInstructions(),
+          prepared.input(true).tools());
+    String canonical = canonical(owner, connection, prepared.fingerprint(), handoff);
+    if (!requireExplicit && !handoff && decision == PermissionDecision.AUTO_APPROVE)
+      return new Decision(prepared.prompt(), null);
     if (consumeApproval.test(canonical, owner)) return new Decision(prepared.prompt(), null);
     var request = requestApproval.apply(canonical, owner);
     if (!clock.instant().isBefore(request.expiresAt()))
@@ -138,11 +167,20 @@ public final class InferenceExportGuard {
       throw new IllegalArgumentException("Invalid revised inference binding");
     if (inferencePolicy.apply(owner.voiceInput()) == PermissionDecision.DENY)
       throw new ToolPermissionException("inferenceExport", PermissionDecision.DENY);
-    return requestApproval.apply(canonical(owner, connection, input.contentFingerprint()), owner);
+    return requestApproval.apply(
+        canonical(owner, connection, input.contentFingerprint(), input.handoffReview()), owner);
+  }
+
+  void requireSharingAllowed(AgentRunContext owner) {
+    if (inferencePolicy.apply(owner.voiceInput()) == PermissionDecision.DENY)
+      throw new ToolPermissionException("inferenceExport", PermissionDecision.DENY);
   }
 
   private static String canonical(
-      AgentRunContext owner, AcceptedRunOptions connection, String contentFingerprint) {
+      AgentRunContext owner,
+      AcceptedRunOptions connection,
+      String contentFingerprint,
+      boolean handoff) {
     var destination = new TreeMap<>(connection.inferenceDescription());
     if (!destination.keySet().containsAll(REQUIRED)
         || !DESCRIPTION.containsAll(destination.keySet())
@@ -166,7 +204,7 @@ public final class InferenceExportGuard {
       return JSON.writeValueAsString(
           Map.of(
               "purpose",
-              "inferenceExport",
+              handoff ? "handoffInferenceExport" : "inferenceExport",
               "version",
               1,
               "owner",

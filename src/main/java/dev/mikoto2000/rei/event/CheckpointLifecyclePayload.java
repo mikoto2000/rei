@@ -10,5 +10,20 @@ package dev.mikoto2000.rei.event;
  * @param decision 判断結果
  */
 public record CheckpointLifecyclePayload(
-    String taskId, long revision, String previousRunId, Long checkpointRevision, String decision)
-    implements AgentEventPayload {}
+    String taskId,
+    long revision,
+    String previousRunId,
+    Long checkpointRevision,
+    String decision,
+    String recoveryRoute,
+    String recoveryReason)
+    implements AgentEventPayload {
+  public CheckpointLifecyclePayload(
+      String taskId,
+      long revision,
+      String previousRunId,
+      Long checkpointRevision,
+      String decision) {
+    this(taskId, revision, previousRunId, checkpointRevision, decision, null, null);
+  }
+}

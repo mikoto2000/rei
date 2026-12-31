@@ -13,7 +13,7 @@ async fn checkpoint_resume_preserves_owner_and_returns_authoritative_run() {
  .route("/api/v1/projects/p/checkpoints",get(move||async move{Json(json!([list]))}))
  .route("/api/v1/projects/p/checkpoints/task",get(move||async move{Json(checkpoint)}))
  .route("/api/v1/projects/p/checkpoints/task/reconciliation",get(||async{Json(json!({"decision":"CONTINUE","usable":[],"changed":[],"recheck":[],"unknownOperations":[],"blockers":[],"nextAction":"verify"}))}))
- .route("/api/v1/projects/p/checkpoints/task/resume",post(|headers:HeaderMap, Json(body): Json<serde_json::Value>|async move{assert_eq!(headers["authorization"],"Bearer secret");assert_eq!(body,json!({"current":true,"expectedRevision":3}));(StatusCode::ACCEPTED,Json(json!({"taskId":"task","runId":"new","previousRunId":"old","checkpointRevision":3,"reconciliation":{"decision":"CONTINUE","usable":[],"changed":[],"recheck":[],"unknownOperations":[],"blockers":[],"nextAction":"verify"}})))}))
+ .route("/api/v1/projects/p/checkpoints/task/resume",post(|headers:HeaderMap, Json(body): Json<serde_json::Value>|async move{assert_eq!(headers["authorization"],"Bearer secret");assert_eq!(body,json!({"current":true,"expectedRevision":3}));(StatusCode::ACCEPTED,Json(json!({"taskId":"task","runId":"new","previousRunId":"old","checkpointRevision":3,"recoveryRoute":"HANDOFF_APPROVAL_REQUIRED","recoveryReason":"MISSING_CONNECTION_PROOF","reconciliation":{"decision":"CONTINUE","usable":[],"changed":[],"recheck":[],"unknownOperations":[],"blockers":[],"nextAction":"verify"}})))}))
  .route("/api/v1/runs/new",get(||async{Json(json!({"runId":"new","projectId":"p","sessionId":"session","turnId":null,"status":"QUEUED","failure":null}))}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -45,6 +45,13 @@ async fn checkpoint_resume_preserves_owner_and_returns_authoritative_run() {
     let receipt = api.resume_checkpoint("p", "task", 3).await.unwrap();
     assert_eq!(receipt.snapshot.run_id, "new");
     assert_eq!(receipt.snapshot.session_id, "session");
+    let recovery = receipt.recovery.unwrap();
+    assert!(matches!(
+        recovery.route,
+        CheckpointRecoveryRoute::HandoffApprovalRequired
+    ));
+    assert_eq!(recovery.previous_run_id, "old");
+    assert_eq!(recovery.reason.as_deref(), Some("MISSING_CONNECTION_PROOF"));
     task.abort();
 }
 

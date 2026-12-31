@@ -17,6 +17,8 @@ public class CheckpointException extends IllegalStateException {
     TASK_BUSY,
     /** 状態の照合結果必須。 */
     RECONCILIATION_REQUIRED,
+    /** Explicit resume could not establish an authorized compatible destination. */
+    RESUME_CONNECTION_CONFIRMATION_REQUIRED,
     /** 破損再開用の記録。 */
     CORRUPT_CHECKPOINT,
     /** 非互換データ形式。 */
@@ -74,16 +76,32 @@ public class CheckpointException extends IllegalStateException {
   /** 許容件数詳細。 */
   private final CapacityDetail capacityDetail;
 
+  private final String recoveryReason;
+
   /** 作業の中断と再開を利用するため、指定を補って共通の初期化へ引き渡す。 */
   public CheckpointException(Code code, String message) {
-    this(code, message, null);
+    this(code, message, null, null);
+  }
+
+  CheckpointException(Code code, String message, String recoveryReason) {
+    this(code, message, null, recoveryReason);
+  }
+
+  public String recoveryReason() {
+    return recoveryReason;
   }
 
   /** 指定された値や利用先を使って、CheckpointExceptionを初期化する。 */
   private CheckpointException(Code code, String message, CapacityDetail detail) {
+    this(code, message, detail, null);
+  }
+
+  private CheckpointException(
+      Code code, String message, CapacityDetail detail, String recoveryReason) {
     super(message);
     this.code = code;
     this.capacityDetail = detail;
+    this.recoveryReason = recoveryReason;
   }
 
   /** 作業の中断と再開で用いるコードを返す。 */

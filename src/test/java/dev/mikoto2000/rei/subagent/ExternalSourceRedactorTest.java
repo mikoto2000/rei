@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.mikoto2000.rei.toolcontract.ExternalSourceRedactor;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
