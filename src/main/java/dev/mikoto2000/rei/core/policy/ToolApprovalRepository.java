@@ -352,7 +352,7 @@ public class ToolApprovalRepository
             () -> new IllegalArgumentException("Approval request not found in this project"));
   }
 
-  List<Request> shellDelegations(String project, String session) {
+  public List<Request> shellDelegations(String project, String session) {
     return db.sql(
             """
             SELECT * FROM tool_approvals WHERE project=? AND session=? AND tool=?
@@ -375,7 +375,8 @@ public class ToolApprovalRepository
   }
 
   /** Human Shell decision, scoped to the selected project and session. */
-  Request decideShellDelegation(String project, String session, String id, boolean approved) {
+  public Request decideShellDelegation(
+      String project, String session, String id, boolean approved) {
     if (AgentRunContext.inExecutionScope())
       throw new IllegalStateException("Delegation decision requires the local operator");
     var request =

@@ -4,6 +4,7 @@ import dev.mikoto2000.rei.subagent.delegation.DelegationConfiguration;
 import dev.mikoto2000.rei.subagent.delegation.TeamAdministration;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem;
 import dev.mikoto2000.rei.toolcontract.DelegationProblem.Code;
+import dev.mikoto2000.rei.toolcontract.FixedPlanShell;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +49,7 @@ public final class TeamCommand {
   }
 
   private TeamAdministration teams;
+  private FixedPlanShell pendingFixedPlans;
   private Supplier<ReadingRun> owner =
       () -> {
         throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
@@ -57,6 +59,16 @@ public final class TeamCommand {
   public void configure(TeamAdministration teams, SubAgentCommand owners) {
     this.teams = teams;
     this.owner = owners::manualDelegationOwner;
+    if (pendingFixedPlans != null) {
+      teams.configureFixedPlans(pendingFixedPlans);
+      pendingFixedPlans = null;
+    }
+  }
+
+  @Autowired(required = false)
+  public void configureFixedPlans(FixedPlanShell fixedPlans) {
+    if (fixedPlans != null && teams != null) teams.configureFixedPlans(fixedPlans);
+    else if (fixedPlans != null) pendingFixedPlans = fixedPlans;
   }
 
   @Command(name = "init", description = "登録済み Agent を参照する Team YAML を作成します")

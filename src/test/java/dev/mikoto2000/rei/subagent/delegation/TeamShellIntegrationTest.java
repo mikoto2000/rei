@@ -327,7 +327,7 @@ class TeamShellIntegrationTest {
         "agent-removed",
         "profile-revoked",
         "local-gate",
-        "external-backend",
+        "external-without-plan-hook",
         "no-session"
       })
   void refusesBeforeIssuingAnyMember(String refusal) throws Exception {
@@ -339,9 +339,18 @@ class TeamShellIntegrationTest {
         assertThat(delegation.reload().valid()).isTrue();
       }
       case "profile-revoked" -> delegation.denyProfile("review-local", true);
-      case "local-gate" -> allowLocal.set(false);
+      case "local-gate" -> {
+        var disabled =
+            AGENTS.replace(
+                "role: reviewer\n    policy: reads",
+                "role: reviewer\n    policy: reads\n    enabled: false");
+        assertThat(disabled).isNotEqualTo(AGENTS);
+        Files.writeString(agents, disabled);
+        assertThat(delegation.reload().valid()).isTrue();
+        assertThat(delegation.definitions("agents", "review").toString()).contains("enabled=false");
+      }
       case "no-session" -> when(projects.currentSessionId()).thenReturn(null);
-      case "external-backend" -> {
+      case "external-without-plan-hook" -> {
         var changed =
             AGENTS
                 .replace(
@@ -384,13 +393,16 @@ class TeamShellIntegrationTest {
       default -> throw new AssertionError(refusal);
     }
 
-    assertThat(command(TASK)).isPositive();
+    int teamCode = command(TASK);
+    assertThat(teamCode).withFailMessage(() -> out.toString() + err).isPositive();
     assertThat(models).isEmpty();
     if (refusal.equals("no-session")) {
       assertThat(out.toString()).contains("MANUAL_SHELL_OWNER_REQUIRED");
     } else {
       assertThat(result().path("members").valueStream().map(m -> m.path("state").asString()))
           .containsOnly("BLOCKED", "NOT_RUN");
+      if (refusal.equals("external-without-plan-hook"))
+        assertThat(result().path("code").asString()).isEqualTo("BACKEND_UNSUPPORTED");
     }
   }
 

@@ -437,6 +437,15 @@ public final class DelegationAdministration {
     return new External(snapshot, profile, role, policy, id);
   }
 
+  void requireOperation(DelegationDefinitions snapshot, External external) {
+    var profile = external.profile();
+    if (!snapshot.revision().equals(external.snapshot().revision()))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    config.requireAllowed(external.agent(), profile.id());
+    if (!external.policy().enabled() || !external.role().enabled() || !profile.enabled())
+      throw new DelegationProblem(Code.DISABLED);
+  }
+
   public java.util.List<String> configuredGrants() {
     return config.snapshot().policies().values().stream()
         .flatMap(p -> p.grants().keySet().stream())
