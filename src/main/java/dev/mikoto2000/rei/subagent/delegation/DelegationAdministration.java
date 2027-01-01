@@ -542,6 +542,120 @@ public final class DelegationAdministration {
     return prepare(config.snapshot(), id, task, profile, model).summary();
   }
 
+  public record WizardAgent(String id, String role, String name, String revision, Code problem) {}
+
+  public record WizardLocal(
+      DelegationService.Summary summary,
+      String task,
+      String connection,
+      String fingerprint,
+      int callLimit,
+      Duration timeout) {}
+
+  public List<WizardAgent> wizardAgents() {
+    var snapshot = config.snapshot();
+    return agents().stream()
+        .map(id -> {
+          var agent = snapshot.agents().get(id);
+          if (agent == null)
+            return new WizardAgent(
+                id, "", id, snapshot.revision(), Code.MIGRATED_AGENT_UNAVAILABLE);
+          var role = snapshot.roles().get(agent.role());
+          var policy = snapshot.policies().get(agent.policy());
+          return new WizardAgent(
+              id,
+              agent.role(),
+              role.definition().name(),
+              snapshot.revision(),
+              agent.enabled() && role.enabled() && policy.enabled() ? null : Code.DISABLED);
+        })
+        .toList();
+  }
+
+  public List<DelegationDefinitions.Profile> wizardProfiles(WizardAgent target) {
+    var snapshot = wizardSnapshot(target);
+    return snapshot.profiles().values().stream()
+        .sorted(java.util.Comparator.comparing(DelegationDefinitions.Profile::id))
+        .toList();
+  }
+
+  public void checkWizardProfile(WizardAgent target, String profile) {
+    var snapshot = wizardSnapshot(target);
+    var agent = requireAgent(snapshot, target.id());
+    if (!agent.allowedProfiles().contains(profile))
+      throw new DelegationProblem(Code.PROFILE_DENIED);
+    config.requireAllowed(target.id(), profile);
+  }
+
+  public List<String> wizardOverrides(WizardAgent target, DelegationDefinitions.Profile profile) {
+    var agent = requireAgent(wizardSnapshot(target), target.id());
+    return agent.modelOverride() ? profile.allowedModels().stream().sorted().toList() : List.of();
+  }
+
+  public WizardLocal previewWizardLocal(
+      WizardAgent target, String task, String profile, String model) {
+    var snapshot = wizardSnapshot(target);
+    return wizardLocal(snapshot, prepare(snapshot, target.id(), task, profile, model));
+  }
+
+  private DelegationDefinitions wizardSnapshot(WizardAgent target) {
+    var snapshot = config.snapshot();
+    if (!snapshot.revision().equals(target.revision()))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    return snapshot;
+  }
+
+  private WizardLocal wizardLocal(DelegationDefinitions snapshot, DelegationService.Plan plan) {
+    var summary = plan.summary();
+    if (!(plan.pinned() instanceof dev.mikoto2000.rei.subagent.LocalAgentBackend.Config local))
+      throw new DelegationProblem(Code.BACKEND_UNSUPPORTED);
+    var bound = local.connection();
+    if (summary.model() == null
+        || summary.model().isBlank()
+        || dev.mikoto2000.rei.modeloptions.LlmModelName.UNKNOWN.equals(summary.model())
+        || bound.fingerprint() == null)
+      throw new DelegationProblem(
+          Code.CAPABILITY_UNVERIFIED, DelegationProblem.Reason.MODEL_UNAVAILABLE);
+    var profile = snapshot.profiles().get(summary.profile());
+    if (profile.model() != null || summary.requestedModel() != null) {
+      var defaultModel = connections.apply(profile.connection(), null);
+      if (!summary.model().equals(defaultModel.selectedModel())) {
+        var configured = connections.apply(profile.connection(), profile.model());
+        var cached = catalogs.get(configured.fingerprint());
+        if (!fresh(cached) || !cached.models().contains(summary.model()))
+          throw new DelegationProblem(
+              Code.CAPABILITY_UNVERIFIED, DelegationProblem.Reason.MODEL_UNAVAILABLE);
+      }
+    }
+    var limits = plan.definition();
+    return new WizardLocal(
+        summary,
+        plan.task(),
+        bound.connection(),
+        bound.fingerprint(),
+        limits.maxSteps(),
+        limits.timeout());
+  }
+
+  public Result runWizardLocal(WizardLocal reviewed, ReadingRun owner) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    var expected = reviewed.summary();
+    var snapshot = config.snapshot();
+    if (!snapshot.revision().equals(expected.revision()))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    var plan =
+        prepare(
+            snapshot,
+            expected.agent(),
+            reviewed.task(),
+            expected.profile(),
+            expected.requestedModel());
+    if (!reviewed.equals(wizardLocal(snapshot, plan)))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    if (Thread.currentThread().isInterrupted()) throw new DelegationProblem(Code.CANCEL_REQUESTED);
+    return run(plan, snapshot, owner);
+  }
+
   /**
    * Explicit v1 Local only. The host must attest single, nonblocking subscription without retries.
    */
@@ -724,6 +838,11 @@ public final class DelegationAdministration {
     SubAgentRunner.requireShellDelegationOwner(owner);
     var snapshot = config.snapshot();
     var plan = prepare(snapshot, id, task, profile, model);
+    return run(plan, snapshot, owner);
+  }
+
+  private Result run(
+      DelegationService.Plan plan, DelegationDefinitions snapshot, ReadingRun owner) {
     long started = System.nanoTime();
     var run =
         startManual(

@@ -192,7 +192,8 @@ public final class PlanClient
     return oauth.delegationBinding(account);
   }
 
-  private void requireVisibleDelegationModel(String account, String registration, String modelId) {
+  /** Verify the pinned model against the current registration's saved catalog without I/O. */
+  public void requireVisibleDelegationModel(String account, String registration, String modelId) {
     var saved = catalog.get(account);
     if (saved == null
         || !registration.equals(saved.registrationId())

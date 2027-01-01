@@ -14,6 +14,16 @@ public interface DelegationApprovalPort {
 
   record Receipt(String id, String approver, Instant deadline) {}
 
+  record WizardApproval(String status, Instant expiresAt) {}
+
+  default WizardApproval wizardApproval(ReadingRun owner, String id) {
+    throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
+  }
+
+  default String decideWizardApproval(ReadingRun owner, String id, boolean approved) {
+    throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
+  }
+
   String requestFixed(ReadingRun owner, Binding binding, String disclosureSummary);
 
   default boolean pendingFixed(ReadingRun owner, Binding binding, String approvalId) {

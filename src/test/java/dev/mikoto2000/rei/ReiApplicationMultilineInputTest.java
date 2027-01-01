@@ -107,6 +107,41 @@ class ReiApplicationMultilineInputTest {
     }
   }
 
+  @Test
+  @org.junit.jupiter.api.Timeout(5)
+  void wizardReadsLiteralJapaneseInputThroughItsOwnJlineReader() throws Exception {
+    var command = Mockito.mock(dev.mikoto2000.rei.subagent.SubAgentCommand.class);
+    String literal = "依頼 !1 \"未閉じの引用 C:\\資料";
+    Mockito.doAnswer(
+            call -> {
+              java.util.function.Function<String, String> read = call.getArgument(0);
+              assertEquals(literal, read.apply("> "));
+              assertEquals(".", read.apply("> "));
+              return null;
+            })
+        .when(command)
+        .openWizard(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+    var shell = new picocli.CommandLine(new RootCommand());
+    shell.getCommandSpec().removeSubcommand("subagent");
+    shell.addSubcommand("subagent", new picocli.CommandLine(command));
+    var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+    try (var terminal =
+        new org.jline.terminal.impl.DumbTerminal(
+            "wizard",
+            "xterm",
+            new java.io.ByteArrayInputStream(
+                (literal + "\r.\r").getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+            new java.io.ByteArrayOutputStream(),
+            java.nio.charset.StandardCharsets.UTF_8)) {
+      terminal.setSize(org.jline.terminal.Size.of(120, 30));
+      newApp().executeDelegationWizard(shell, terminal, executor, () -> true);
+      Mockito.verify(command)
+          .openWizard(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
   /** 単一行形式を返すことを確認する。 */
   @Test
   void readPossiblyMultilineInput_returnsSingleLineAsIs() {

@@ -39,7 +39,8 @@ import picocli.CommandLine.Spec;
       DelegationCommands.Grants.class,
       DelegationCommands.Activation.class,
       DelegationCommands.Attempt.class,
-      DelegationCommands.Plan.class
+      DelegationCommands.Plan.class,
+      DelegationCommands.Wizard.class
     })
 public class SubAgentCommand implements Callable<Integer> {
   /** Spring や実行用サービスを初期化せず、明示された管理用コピーだけを診断する。 */
@@ -181,6 +182,21 @@ public class SubAgentCommand implements Callable<Integer> {
     this.selectedOwner = () -> RunCommand.selectedOwner(projects);
   }
 
+  record WizardOwner(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
+      java.util.function.BooleanSupplier selectionCurrent) {
+    void requireCurrent() {
+      if (!selectionCurrent.getAsBoolean())
+        throw new DelegationProblem(Code.EXECUTION_OWNER_DENIED);
+    }
+  }
+
+  WizardOwner wizardOwner(java.util.function.BooleanSupplier selectionCurrent) {
+    var selected = new WizardOwner(manualDelegationOwner(), selectionCurrent);
+    selected.requireCurrent();
+    return selected;
+  }
+
   dev.mikoto2000.rei.tooldelivery.ReadingRun manualDelegationOwner() {
     if (selectedOwner == null) throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
 
@@ -198,6 +214,15 @@ public class SubAgentCommand implements Callable<Integer> {
   }
 
   private dev.mikoto2000.rei.toolcontract.DelegationAttemptControl attempts;
+
+  public void openWizard(
+      java.util.function.Function<String, String> read,
+      java.io.PrintWriter output,
+      java.util.function.BooleanSupplier selectionCurrent,
+      java.util.function.BiConsumer<Runnable, java.util.function.BooleanSupplier> dispatch)
+      throws java.io.IOException {
+    new DelegationWizard(this, read, output, dispatch).open(selectionCurrent);
+  }
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   public void configureAttempts(dev.mikoto2000.rei.toolcontract.DelegationAttemptControl attempts) {
@@ -219,8 +244,15 @@ public class SubAgentCommand implements Callable<Integer> {
 
   Object attempt(
       String id, dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action) {
+    return attempt(manualDelegationOwner(), id, action);
+  }
+
+  dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Report attempt(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
+      String id,
+      dev.mikoto2000.rei.toolcontract.DelegationAttemptControl.Action action) {
     if (attempts == null) throw new DelegationProblem(Code.DELEGATION_UNAVAILABLE);
-    return attempts.apply(manualDelegationOwner(), id, action);
+    return attempts.apply(owner, id, action);
   }
 
   /** ターミナルへの表示先。 */

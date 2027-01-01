@@ -13,6 +13,10 @@ public record DelegationStatus(String message, List<String> actions) {
   public static final String VERSION = "rei.delegation/v1";
 
   public static DelegationStatus of(Code classification) {
+    if (classification == Code.WIZARD_INTERACTIVE_REQUIRED)
+      return new DelegationStatus(
+          "Open an interactive Rei Shell and enter /subagent wizard.",
+          List.of("/subagent plan --help", "/subagent run --help"));
     String message =
         switch (classification.exitCode()) {
           case 0 ->
