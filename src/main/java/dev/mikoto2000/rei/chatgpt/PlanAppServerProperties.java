@@ -53,7 +53,7 @@ public record PlanAppServerProperties(
           || !executable.matches("(?i)[A-Z]:[\\\\/].+\\.exe")
           || executable.contains("\n")
           || executable.contains("\r"))
-        throw new IllegalArgumentException("Absolute native Windows Codex 0.162.1 .exe required");
+        throw new IllegalArgumentException("Absolute native Windows Codex 0.180.0+ .exe required");
       executable = Path.of(executable).normalize().toString();
     }
   }

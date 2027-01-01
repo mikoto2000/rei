@@ -223,6 +223,66 @@ class PlanAppServerRpcTest {
     assertTrue(s.closed);
   }
 
+  @Test
+  void candidateWindowsHandshakeUsesSameTerminalAndBudgetProtocol() {
+    var s = new Fake(USAGE, done("completed"));
+    var frames = new ArrayList<>(s.incoming);
+    frames.set(0, INIT.replace("0.154.0", "0.180.0").replace("linux", "windows"));
+    s.incoming.clear();
+    s.incoming.addAll(frames);
+    var result =
+        new PlanAppServerRpc("0.180.0", "windows")
+            .execute(
+                s,
+                "/isolated/workspace",
+                "model",
+                "instructions",
+                List.of(new PlanClient.Input("user", "task")),
+                Duration.ofSeconds(1),
+                4096,
+                () -> false,
+                () -> {},
+                path -> "snapshot");
+    assertEquals(PlanSseAssembler.State.COMPLETED, result.result().state());
+    assertEquals(17, result.result().totalTokens());
+    assertTrue(s.closed);
+  }
+
+  @Test
+  void rateLimitsNotificationIsAcceptedForCandidateVersion() {
+    var s =
+        new Fake(
+            USAGE,
+            "{\"method\":\"account/rateLimits/updated\",\"params\":{\"rateLimits\":{\"limitId\":\"codex\"}}}",
+            done("completed"));
+    var frames = new ArrayList<>(s.incoming);
+    frames.set(0, INIT.replace("0.154.0", "0.180.0").replace("linux", "windows"));
+    s.incoming.clear();
+    s.incoming.addAll(frames);
+    var result =
+        new PlanAppServerRpc("0.180.0", "windows")
+            .execute(
+                s,
+                "/isolated/workspace",
+                "model",
+                "instructions",
+                List.of(new PlanClient.Input("user", "task")),
+                Duration.ofSeconds(1),
+                4096,
+                () -> false,
+                () -> {},
+                path -> "snapshot");
+    assertEquals(PlanSseAssembler.State.COMPLETED, result.result().state());
+    assertEquals(17, result.result().totalTokens());
+  }
+
+  @Test
+  void unsupportedCandidateVersionIsRejectedByConstructor() {
+    assertThrows(
+        IllegalArgumentException.class, () -> new PlanAppServerRpc("0.179.9", "windows"));
+    assertThrows(
+        IllegalArgumentException.class, () -> new PlanAppServerRpc("0.180.0-rc.1", "windows"));
+  }
   /** 判定期間連携の窓口について、Linuxを受け付けないことを確認する。 */
   @Test
   void windowsAdapterRejectsLinuxOrWrongVersionBeforeTurn() {

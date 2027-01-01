@@ -124,7 +124,7 @@ final class SourceDisclosure
     require(
         "manual".equals(doc.goal())
             && doc.sources().size() == 1
-            && "0.162.1".equals(env.version()));
+            && dev.mikoto2000.rei.chatgpt.PlanAppServerVersions.supported(env.version()));
     checkCapacity(host.current());
     var plan =
         List.of(

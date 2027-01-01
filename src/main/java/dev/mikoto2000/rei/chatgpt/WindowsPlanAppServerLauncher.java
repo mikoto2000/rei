@@ -65,6 +65,9 @@ public final class WindowsPlanAppServerLauncher implements PlanAppServerClient.L
   /** 設定。 */
   private final PlanAppServerProperties settings;
 
+  /** 起動で確認できた実行体のバージョン。確認前は固定版を返す。 */
+  private volatile String detectedVersion = PlanAppServerVersions.PINNED;
+
   /** 指定された値や利用先を使って、WindowsPlanAppServerLauncherを初期化する。 */
   public WindowsPlanAppServerLauncher(PlanAppServerProperties settings) {
     this.settings = settings;
@@ -72,7 +75,7 @@ public final class WindowsPlanAppServerLauncher implements PlanAppServerClient.L
 
   /** ChatGPTとの連携で用いる形式のバージョンを返す。 */
   public String version() {
-    return "0.162.1";
+    return detectedVersion;
   }
 
   /** ChatGPTとの連携で用いる実行環境を返す。 */
@@ -118,8 +121,10 @@ public final class WindowsPlanAppServerLauncher implements PlanAppServerClient.L
         }
         String output =
             new String(probe.getInputStream().readNBytes(256), StandardCharsets.UTF_8).strip();
-        if (probe.exitValue() != 0 || !output.equals("codex-cli " + version()))
+        String observed = output.startsWith("codex-cli ") ? output.substring("codex-cli ".length()) : "";
+        if (probe.exitValue() != 0 || !PlanAppServerVersions.supported(observed))
           throw ChatGptException.of(PROTOCOL);
+        detectedVersion = observed;
       } finally {
         probe.destroyForcibly();
       }
