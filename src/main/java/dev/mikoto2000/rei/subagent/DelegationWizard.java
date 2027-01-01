@@ -419,7 +419,14 @@ public final class DelegationWizard {
                   return command.fixedPlans().execute(owner, review.plan());
                 },
                 () -> stop(owner, review));
-            fixedResult(selection, owner, review);
+            try {
+              fixedResult(selection, owner, review);
+            } catch (Cancelled
+                | org.jline.reader.EndOfFileException
+                | org.jline.reader.UserInterruptException cancelled) {
+              discard(owner, review);
+              throw cancelled;
+            }
             return true;
           }
           default -> invalid();
@@ -434,18 +441,21 @@ public final class DelegationWizard {
   private boolean discard(ReadingRun owner, Review review) {
     try {
       var report = command.attempt(owner, review.plan(), Action.SHOW);
-      if (Set.of("PREPARED", "READY").contains(report.state()))
-        report = command.attempt(owner, review.plan(), Action.STOP);
+      if (canDiscard(report)) report = command.attempt(owner, review.plan(), Action.STOP);
       print("Attempt 状態 " + report.state());
-      if ("STOPPED".equals(report.state())) {
+      if ("STOPPED".equals(report.state()) && report.operations().isEmpty()) {
         denyFixed(owner, review);
         return true;
       }
     } catch (RuntimeException failure) {
       printFailure(failure);
     }
-    print("旧計画を閉じられませんでした。/subagent attempt show " + review.plan());
+    print("状態照会 /subagent attempt show " + review.plan());
     return false;
+  }
+
+  private static boolean canDiscard(Report report) {
+    return report.operations().isEmpty() && Set.of("PREPARED", "READY").contains(report.state());
   }
 
   private void denyFixed(ReadingRun owner, Review review) {
@@ -493,7 +503,11 @@ public final class DelegationWizard {
       }
       printResult(report);
       boolean stoppable = Set.of("PREPARED", "READY", "ACTIVE").contains(report.state());
-      switch (ask("u: 状態を更新 / d: 詳細 / " + (stoppable ? "s: 停止を要求 / " : "") + "b: 終了 > ")) {
+      switch (ask(
+          "u: 状態を更新 / d: 詳細 / "
+              + (stoppable ? "s: 停止を要求 / " : "")
+              + (canDiscard(report) ? "c: 取り消す / " : "")
+              + "b: 終了 > ")) {
         case "u" -> {}
         case "d" -> {
           selection.requireCurrent();

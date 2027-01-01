@@ -126,15 +126,33 @@ public class PlanShellExecutionTest {
   @ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
       strings = {
-        "ready", "denied", "cancel-before", "cancel-after", "changed", "expires", "unready",
-        "no-catalog", "disconnect", "queued-stop", "eof", "ctrl-c", "session", "reload",
-        "disabled-profile", "standing", "additional"
+        "ready",
+        "denied",
+        "cancel-before",
+        "cancel-after",
+        "changed",
+        "expires",
+        "unready",
+        "no-catalog",
+        "disconnect",
+        "disconnect-cancel",
+        "queued-stop",
+        "eof",
+        "ctrl-c",
+        "session",
+        "reload",
+        "reload-cancel",
+        "reload-eof",
+        "reload-ctrl-c",
+        "disabled-profile",
+        "standing",
+        "additional"
       })
   void fixedWizardUsesOwnedApprovalAndAttempt(String mode) throws Exception {
     wizardMode = mode;
     try {
       scenario(
-          "disconnect".equals(mode),
+          mode.startsWith("disconnect"),
           false,
           false,
           "additional".equals(mode) ? "source-complete" : null);
@@ -150,11 +168,14 @@ public class PlanShellExecutionTest {
       List<String> wire,
       Path source,
       ProjectService projects,
+      ToolApprovalRepository approvals,
       AdjustableClock clock,
       DelegationAdministration administration,
       Path configDir)
       throws Exception {
     String mode = wizardMode;
+    boolean cancelAfterRejection =
+        Set.of("reload-cancel", "reload-eof", "reload-ctrl-c").contains(mode);
     if ("standing".equals(mode)) {
       Files.writeString(
           configDir.resolve("plan.yaml"),
@@ -187,20 +208,22 @@ public class PlanShellExecutionTest {
     if ("disabled-profile".equals(mode))
       assertThat(shell.execute("config", "disable-profile", "personal")).isZero();
     if (Set.of(
-            "ready",
-            "denied",
-            "cancel-before",
-            "cancel-after",
-            "changed",
-            "expires",
-            "no-catalog",
-            "disconnect",
-            "queued-stop",
-            "eof",
-            "ctrl-c",
-            "session",
-            "reload")
-        .contains(mode)) {
+                "ready",
+                "denied",
+                "cancel-before",
+                "cancel-after",
+                "changed",
+                "expires",
+                "no-catalog",
+                "disconnect",
+                "disconnect-cancel",
+                "queued-stop",
+                "eof",
+                "ctrl-c",
+                "session",
+                "reload")
+            .contains(mode)
+        || cancelAfterRejection) {
       assertThat(shell.execute("backend", "route", "activate", "personal"))
           .as(output.toString())
           .isZero();
@@ -245,10 +268,14 @@ public class PlanShellExecutionTest {
                 List.of("d", "a", "b", "t", "修正済み", ".", "p", "d", "r", "a", "r", "b");
             case "expires" -> List.of("d", "<expire>", "a", "r", "b", "c");
             case "disconnect", "queued-stop" -> List.of("d", "a", "r", "u", "b");
+            case "disconnect-cancel" -> List.of("d", "a", "r", "u", "c");
             case "eof" -> List.of("d", "<eof>");
             case "ctrl-c" -> List.of("d", "a", "<interrupt>");
             case "session" -> List.of("d", "a", "<session>", "r");
             case "reload" -> List.of("d", "a", "<reload>", "r", "u", "b");
+            case "reload-cancel" -> List.of("d", "a", "<reload>", "r", "c");
+            case "reload-eof" -> List.of("d", "a", "<reload>", "r", "<eof>");
+            case "reload-ctrl-c" -> List.of("d", "a", "<reload>", "r", "<interrupt>");
             default -> throw new AssertionError(mode);
           });
     }
@@ -261,6 +288,8 @@ public class PlanShellExecutionTest {
                 prompt -> {
                   if (dispatches.get() == 0) assertThat(wire).isEmpty();
                   String next = answers.removeFirst();
+                  if (cancelAfterRejection && Set.of("c", "<eof>", "<interrupt>").contains(next))
+                    assertThat(prompt).contains("c: 取り消す");
                   switch (next) {
                     case "<expire>" -> clock.advance(Duration.ofMinutes(5));
                     case "<session>" -> projects.selectSession("other");
@@ -290,10 +319,10 @@ public class PlanShellExecutionTest {
                   work.run();
                 });
     switch (mode) {
-      case "eof" ->
+      case "eof", "reload-eof" ->
           org.junit.jupiter.api.Assertions.assertThrows(
               org.jline.reader.EndOfFileException.class, open);
-      case "ctrl-c" ->
+      case "ctrl-c", "reload-ctrl-c" ->
           org.junit.jupiter.api.Assertions.assertThrows(
               org.jline.reader.UserInterruptException.class, open);
       default -> {
@@ -363,14 +392,35 @@ public class PlanShellExecutionTest {
         assertThat(state).isEqualTo("STOPPED");
         assertThat(wire).hasSize(1).first().asString().contains("修正済み");
       }
-      case "disconnect" -> {
+      case "disconnect", "disconnect-cancel" -> {
         assertThat(state).isEqualTo("UNKNOWN");
         assertThat(transcript).contains("Attempt 状態 UNKNOWN");
         assertThat(wire).hasSize(1);
+        if ("disconnect-cancel".equals(mode))
+          assertThat(approvals.shellDelegations(projects.currentContext().id(), "test-shell"))
+              .anySatisfy(row -> {
+                assertThat(row.id()).isEqualTo(ids.getFirst().group(2));
+                assertThat(row.status()).isEqualTo("DELEGATION_PREPARED");
+              });
       }
       case "reload" -> {
+        assertThat(state).isEqualTo("PREPARED");
         assertThat(transcript).contains("PROFILE_REVOKED");
         assertThat(wire).isEmpty();
+      }
+      case "reload-cancel", "reload-eof", "reload-ctrl-c" -> {
+        assertThat(transcript).contains("PROFILE_REVOKED", "承認状態 APPROVED");
+        assertThat(dispatches).hasValue(1);
+        assertThat(wire).isEmpty();
+        assertThat(state).isEqualTo("STOPPED");
+        assertThat(transcript).contains("承認状態 DENIED");
+        output.getBuffer().setLength(0);
+        var approval = new ApprovalCommand(approvals, projects);
+        approval.setShellOutput(new PrintWriter(output, true));
+        assertThat(new CommandLine(approval).execute("show", ids.getFirst().group(2))).isZero();
+        assertThat(output.toString()).contains("[DENIED]");
+        Files.writeString(configDir.resolve("plan.yaml"), YAML);
+        assertThat(administration.reload().valid()).isTrue();
       }
       default -> {
         assertThat(state).isEqualTo("STOPPED");
@@ -1691,7 +1741,17 @@ public class PlanShellExecutionTest {
         if (wizardMode != null) {
           command.setShellOutput(new PrintWriter(output, true));
           command.configureWizardApprovals(approvals);
-          wizard(command, shell, output, wire, source, projects, clock, administration, configDir);
+          wizard(
+              command,
+              shell,
+              output,
+              wire,
+              source,
+              projects,
+              approvals,
+              clock,
+              administration,
+              configDir);
           return;
         }
         if ("limited-tool".equals(appMode)) {
