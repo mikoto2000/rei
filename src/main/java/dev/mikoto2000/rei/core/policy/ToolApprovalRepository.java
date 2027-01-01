@@ -376,26 +376,31 @@ public class ToolApprovalRepository
   }
 
   /** Read the current state of an owned Wizard approval with the decision clock. */
-  public Request wizardApproval(dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String id) {
+  @Override
+  public WizardApproval wizardApproval(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String id) {
+    var request = ownedWizardApproval(owner, id);
+    String status = request.status();
+    if (!request.expiresAt().isAfter(clock.instant())
+        && Set.of("PENDING", "APPROVED", "DELEGATION_PREPARED").contains(status))
+      status = "EXPIRED";
+    return new WizardApproval(status, request.expiresAt());
+  }
+
+  @Override
+  public String decideWizardApproval(
+      dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String id, boolean approved) {
+    ownedWizardApproval(owner, id);
+    return decideShellDelegation(owner.projectId(), owner.conversationId(), id, approved).status();
+  }
+
+  private Request ownedWizardApproval(dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String id) {
     validate(owner);
-    var request =
-        findShellDelegation(owner.projectId(), owner.conversationId(), id)
-            .filter(row -> owner.runId().equals(row.runId()))
-            .orElseThrow(() ->
-                new dev.mikoto2000.rei.toolcontract.DelegationProblem(
-                    dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.EXECUTION_OWNER_DENIED));
-    if (request.expiresAt().isAfter(clock.instant())
-        || !Set.of("PENDING", "APPROVED", "DELEGATION_PREPARED").contains(request.status()))
-      return request;
-    return new Request(
-        request.id(),
-        request.projectId(),
-        request.sessionId(),
-        request.runId(),
-        request.tool(),
-        request.argumentsPreview(),
-        "EXPIRED",
-        request.expiresAt());
+    return findShellDelegation(owner.projectId(), owner.conversationId(), id)
+        .filter(row -> owner.runId().equals(row.runId()))
+        .orElseThrow(() ->
+            new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+                dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.EXECUTION_OWNER_DENIED));
   }
 
   /** Human Shell decision, scoped to the selected project and session. */

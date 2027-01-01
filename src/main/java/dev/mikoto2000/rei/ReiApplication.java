@@ -531,9 +531,11 @@ public class ReiApplication {
                 String[] commandArgs = input.arguments();
                 printUserInputIfNeeded(input.text(), terminal, commandArgs);
                 if (isDelegationWizard(commandArgs)) {
-                  if (isInteractiveTerminal(terminal))
-                    executeDelegationWizard(cmd, terminal, commandExecutor);
-                  else cmd.execute(commandArgs);
+                  if (isInteractiveTerminal(terminal)) {
+                    long epoch = client.selectionEpoch();
+                    executeDelegationWizard(
+                        cmd, terminal, commandExecutor, () -> client.selectionEpoch() == epoch);
+                  } else cmd.execute(commandArgs);
                 } else if (commandArgs.length == 2
                     && "runs".equals(commandArgs[0])
                     && "manage".equals(commandArgs[1])) {
@@ -781,7 +783,11 @@ public class ReiApplication {
     return args.length == 2 && "subagent".equals(args[0]) && "wizard".equals(args[1]);
   }
 
-  void executeDelegationWizard(CommandLine cmd, Terminal terminal, ExecutorService commandExecutor)
+  void executeDelegationWizard(
+      CommandLine cmd,
+      Terminal terminal,
+      ExecutorService commandExecutor,
+      BooleanSupplier selectionCurrent)
       throws IOException {
     var input =
         org.jline.reader.LineReaderBuilder.builder()
@@ -811,7 +817,9 @@ public class ReiApplication {
     openDelegationWizard(
         cmd,
         input::readLine,
-        (work, stop) ->
+        selectionCurrent,
+        (work, stop) -> {
+          try {
             awaitInterruptible(
                 cmd,
                 terminal,
@@ -821,18 +829,23 @@ public class ReiApplication {
                   return 0;
                 },
                 stop,
-                true));
+                true);
+          } catch (IOException closed) {
+            throw new java.io.UncheckedIOException(closed);
+          }
+        });
   }
 
   static void openDelegationWizard(
       CommandLine cmd,
       java.util.function.Function<String, String> read,
-      dev.mikoto2000.rei.subagent.DelegationWizard.Dispatch dispatch)
+      BooleanSupplier selectionCurrent,
+      java.util.function.BiConsumer<Runnable, BooleanSupplier> dispatch)
       throws IOException {
     var subagent = cmd.getSubcommands().get("subagent");
     if (subagent != null
         && subagent.getCommand() instanceof dev.mikoto2000.rei.subagent.SubAgentCommand wizard) {
-      wizard.openWizard(read, cmd.getOut(), dispatch);
+      wizard.openWizard(read, cmd.getOut(), selectionCurrent, dispatch);
     } else {
       cmd.execute("subagent", "wizard");
     }
@@ -869,10 +882,14 @@ public class ReiApplication {
                           : "[cancel] 停止対象の実行がないか、既に停止を要求済みです。");
               cmd.getErr().flush();
             });
-      } catch (UserInterruptException | EndOfFileException interrupted) {
+      } catch (UserInterruptException interrupted) {
         stop.getAsBoolean();
         future.cancel(true);
         throw interrupted;
+      } catch (EndOfFileException closed) {
+        stop.getAsBoolean();
+        future.cancel(true);
+        throw closed;
       } catch (IOException closed) {
         if (wizard) {
           stop.getAsBoolean();

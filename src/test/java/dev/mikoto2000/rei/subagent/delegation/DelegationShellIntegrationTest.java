@@ -1097,6 +1097,7 @@ public class DelegationShellIntegrationTest {
             assertThat(calls).hasValue(0);
             return answers.removeFirst();
           },
+          () -> true,
           (work, stop) -> work.run());
       assertThat(answers).isEmpty();
       assertThat(calls).hasValue(1);
@@ -1113,6 +1114,7 @@ public class DelegationShellIntegrationTest {
               when(connection.fingerprint()).thenReturn("different-connection");
             return answer;
           },
+          () -> true,
           (work, stop) -> work.run());
       assertThat(answers).isEmpty();
       assertThat(calls).hasValue(1);

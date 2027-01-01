@@ -120,7 +120,7 @@ class ReiApplicationMultilineInputTest {
               return null;
             })
         .when(command)
-        .openWizard(Mockito.any(), Mockito.any(), Mockito.any());
+        .openWizard(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
     var shell = new picocli.CommandLine(new RootCommand());
     shell.getCommandSpec().removeSubcommand("subagent");
     shell.addSubcommand("subagent", new picocli.CommandLine(command));
@@ -134,8 +134,9 @@ class ReiApplicationMultilineInputTest {
             new java.io.ByteArrayOutputStream(),
             java.nio.charset.StandardCharsets.UTF_8)) {
       terminal.setSize(org.jline.terminal.Size.of(120, 30));
-      newApp().executeDelegationWizard(shell, terminal, executor);
-      Mockito.verify(command).openWizard(Mockito.any(), Mockito.any(), Mockito.any());
+      newApp().executeDelegationWizard(shell, terminal, executor, () -> true);
+      Mockito.verify(command)
+          .openWizard(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
     } finally {
       executor.shutdownNow();
     }

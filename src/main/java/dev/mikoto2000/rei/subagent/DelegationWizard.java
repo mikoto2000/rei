@@ -12,6 +12,7 @@ import dev.mikoto2000.rei.toolcontract.FixedPlanShell.Review;
 import dev.mikoto2000.rei.tooldelivery.ReadingRun;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,17 +20,13 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** Manual Shell input and the association between a displayed proposal and its owned records. */
-public final class DelegationWizard {
-  @FunctionalInterface
-  public interface Dispatch {
-    void await(Runnable work, BooleanSupplier stop) throws IOException;
-  }
-
+final class DelegationWizard {
   private record Choice<T>(T value, String label, String unavailable) {}
 
   private record Model(String override, String display) {}
@@ -45,22 +42,22 @@ public final class DelegationWizard {
   private final SubAgentCommand command;
   private final Function<String, String> input;
   private final PrintWriter output;
-  private final Dispatch dispatch;
+  private final BiConsumer<Runnable, BooleanSupplier> dispatch;
 
   DelegationWizard(
       SubAgentCommand command,
       Function<String, String> input,
       PrintWriter output,
-      Dispatch dispatch) {
+      BiConsumer<Runnable, BooleanSupplier> dispatch) {
     this.command = command;
     this.input = input;
     this.output = output;
     this.dispatch = dispatch;
   }
 
-  void open() throws IOException {
+  void open(BooleanSupplier selectionCurrent) throws IOException {
     try {
-      var selection = command.wizardOwner();
+      var selection = command.wizardOwner(selectionCurrent);
       var owner = selection.owner();
       print("手動委譲 / Project " + owner.projectId() + " / Session " + owner.conversationId());
       print("番号で選択します。b: 戻る / c: 取り消す");
@@ -81,8 +78,10 @@ public final class DelegationWizard {
       print("ウィザードを終了しました。");
     } catch (Cancelled cancelled) {
       print("ウィザードを取り消しました。");
-    } catch (org.jline.reader.UserInterruptException
-        | org.jline.reader.EndOfFileException stopped) {
+    } catch (org.jline.reader.UserInterruptException stopped) {
+      print("ウィザードへの入力を中断しました。");
+      throw stopped;
+    } catch (org.jline.reader.EndOfFileException stopped) {
       print("ウィザードへの入力を中断しました。");
       throw stopped;
     } catch (RuntimeException failure) {
@@ -117,7 +116,6 @@ public final class DelegationWizard {
       administration.checkWizardProfile(agent, profile.id());
       if (profile.fixedExternal()) {
         command.fixedPlans().checkWizardTarget(owner, agent.id(), profile.id(), agent.revision());
-        command.wizardApprovals();
         var model = new Model(null, profile.model());
         return new Choice<>(
             new Target(profile, List.of(new Choice<>(model, profile.model() + "（固定）", null))),
@@ -323,7 +321,7 @@ public final class DelegationWizard {
     boolean closed = false;
     try {
       var limits = command.fixedPlans().wizardLimits(owner, review.plan());
-      var approval = command.wizardApprovals().wizardApproval(owner, review.approval());
+      var approval = command.fixedPlans().wizardApproval(owner, review.approval());
       print(
           "計画プレビュー / "
               + profile.type()
@@ -355,7 +353,7 @@ public final class DelegationWizard {
       decision:
       while (true) {
         selection.requireCurrent();
-        approval = command.wizardApprovals().wizardApproval(owner, review.approval());
+        approval = command.fixedPlans().wizardApproval(owner, review.approval());
         String status = approval.status();
         print("承認状態 " + status);
         if ("EXPIRED".equals(status)) print("承認期限が切れました。b で戻り、新しいプレビューを作成できます。");
@@ -379,13 +377,8 @@ public final class DelegationWizard {
                   "APPROVED"
                       .equals(
                           command
-                              .wizardApprovals()
-                              .decideShellDelegation(
-                                  owner.projectId(),
-                                  owner.conversationId(),
-                                  review.approval(),
-                                  true)
-                              .status());
+                              .fixedPlans()
+                              .decideWizardApproval(owner, review.approval(), true));
             } catch (IllegalStateException conflict) {
               print("承認を保存できませんでした。現在の承認状態を確認してください。");
             }
@@ -409,8 +402,7 @@ public final class DelegationWizard {
             }
             selection.requireCurrent();
             if (!"APPROVED"
-                .equals(
-                    command.wizardApprovals().wizardApproval(owner, review.approval()).status()))
+                .equals(command.fixedPlans().wizardApproval(owner, review.approval()).status()))
               continue;
             submitted = true;
             dispatchResult(
@@ -419,13 +411,12 @@ public final class DelegationWizard {
                   return command.fixedPlans().execute(owner, review.plan());
                 },
                 () -> stop(owner, review));
+            boolean closedNormally = false;
             try {
               fixedResult(selection, owner, review);
-            } catch (Cancelled
-                | org.jline.reader.EndOfFileException
-                | org.jline.reader.UserInterruptException cancelled) {
-              discard(owner, review);
-              throw cancelled;
+              closedNormally = true;
+            } finally {
+              if (!closedNormally) discard(owner, review);
             }
             return true;
           }
@@ -459,20 +450,18 @@ public final class DelegationWizard {
   }
 
   private void denyFixed(ReadingRun owner, Review review) {
-    var repository = command.wizardApprovals();
-    var approval = repository.wizardApproval(owner, review.approval());
+    var plans = command.fixedPlans();
+    String status = plans.wizardApproval(owner, review.approval()).status();
     var live = Set.of("PENDING", "APPROVED", "DELEGATION_PREPARED");
-    if (live.contains(approval.status())) {
+    if (live.contains(status)) {
       try {
-        approval =
-            repository.decideShellDelegation(
-                owner.projectId(), owner.conversationId(), review.approval(), false);
+        status = plans.decideWizardApproval(owner, review.approval(), false);
       } catch (IllegalStateException conflict) {
-        approval = repository.wizardApproval(owner, review.approval());
-        if (live.contains(approval.status())) throw conflict;
+        status = plans.wizardApproval(owner, review.approval()).status();
+        if (live.contains(status)) throw conflict;
       }
     }
-    print("承認状態 " + approval.status());
+    print("承認状態 " + status);
   }
 
   private boolean stop(ReadingRun owner, Review review) {
@@ -494,8 +483,7 @@ public final class DelegationWizard {
       Report report;
       try {
         report = command.attempt(owner, review.plan(), Action.SHOW);
-        print(
-            "承認状態 " + command.wizardApprovals().wizardApproval(owner, review.approval()).status());
+        print("承認状態 " + command.fixedPlans().wizardApproval(owner, review.approval()).status());
       } catch (RuntimeException unavailable) {
         printFailure(unavailable);
         print("状態照会 /subagent attempt show " + review.plan());
@@ -541,15 +529,19 @@ public final class DelegationWizard {
   private void dispatchResult(Supplier<?> execution, BooleanSupplier cancel) throws IOException {
     print("実行を要求しました。Esc: 停止を要求");
     var result = new AtomicReference<DelegationCliResult>();
-    dispatch.await(
-        () -> {
-          try {
-            result.set(DelegationCliResult.completed(execution.get()));
-          } catch (RuntimeException error) {
-            result.set(DelegationCliResult.failed(error));
-          }
-        },
-        cancel);
+    try {
+      dispatch.accept(
+          () -> {
+            try {
+              result.set(DelegationCliResult.completed(execution.get()));
+            } catch (RuntimeException error) {
+              result.set(DelegationCliResult.failed(error));
+            }
+          },
+          cancel);
+    } catch (UncheckedIOException closed) {
+      throw closed.getCause();
+    }
     var envelope = result.get().envelope();
     print(envelope.code() + " / " + envelope.message());
     if (envelope.data() instanceof Result local) {
@@ -715,11 +707,7 @@ public final class DelegationWizard {
                 + " / 設定は /subagent backend status <profile> で確認できます。";
       };
     }
-    var cause =
-        failure instanceof dev.mikoto2000.rei.chatgpt.ChatGptException problemCode
-            ? problemCode.code().name()
-            : Code.INTERNAL_ERROR.name();
-    return cause + " / /subagent backend status <profile> で確認してください。";
+    return Code.INTERNAL_ERROR + " / /subagent backend status <profile> で確認してください。";
   }
 
   private void print(Object value) {

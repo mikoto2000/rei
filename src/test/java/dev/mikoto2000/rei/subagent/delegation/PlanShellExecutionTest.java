@@ -280,6 +280,8 @@ public class PlanShellExecutionTest {
           });
     }
     var dispatches = new java.util.concurrent.atomic.AtomicInteger();
+    var selectedClient = projects.currentClient();
+    long selectionEpoch = selectedClient.selectionEpoch();
     org.junit.jupiter.api.function.Executable open =
         () ->
             dev.mikoto2000.rei.DelegationWizardShellFixture.open(
@@ -311,11 +313,18 @@ public class PlanShellExecutionTest {
                   }
                   return answers.removeFirst();
                 },
+                () -> selectedClient.selectionEpoch() == selectionEpoch,
                 (work, stop) -> {
                   dispatches.incrementAndGet();
                   assertThat(wire).isEmpty();
                   if ("queued-stop".equals(mode)) assertThat(stop.getAsBoolean()).isTrue();
-                  if ("ready".equals(mode)) Files.writeString(source, "changed after approval");
+                  if ("ready".equals(mode)) {
+                    try {
+                      Files.writeString(source, "changed after approval");
+                    } catch (java.io.IOException closed) {
+                      throw new java.io.UncheckedIOException(closed);
+                    }
+                  }
                   work.run();
                 });
     switch (mode) {
@@ -1740,7 +1749,6 @@ public class PlanShellExecutionTest {
         var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
         if (wizardMode != null) {
           command.setShellOutput(new PrintWriter(output, true));
-          command.configureWizardApprovals(approvals);
           wizard(
               command,
               shell,

@@ -46,6 +46,14 @@ public interface FixedPlanShell {
     throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
   }
 
+  default DelegationApprovalPort.WizardApproval wizardApproval(ReadingRun owner, String id) {
+    throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
+  }
+
+  default String decideWizardApproval(ReadingRun owner, String id, boolean approved) {
+    throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
+  }
+
   default Object activation(ReadingRun owner, String id) {
     throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
   }

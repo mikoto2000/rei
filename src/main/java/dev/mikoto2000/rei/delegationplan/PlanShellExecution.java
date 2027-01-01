@@ -306,7 +306,13 @@ public final class PlanShellExecution
     if (!resolved.policy().grants().isEmpty())
       throw new DelegationProblem(Code.WIZARD_STANDING_GRANT);
     if (limited(resolved.profile())) throw new DelegationProblem(Code.WIZARD_ADDITIONAL_DISCLOSURE);
-    var bound = binding(resolved, owner);
+    PlanDisclosure.Profile bound;
+    try {
+      bound = binding(resolved, owner);
+    } catch (dev.mikoto2000.rei.chatgpt.ChatGptException unavailable) {
+      throw new DelegationProblem(
+          Code.CAPABILITY_UNVERIFIED, DelegationProblem.Reason.AUTHENTICATION_UNVERIFIED);
+    }
     ledger.requireAdmission(PlanDisclosure.scope(owner), bound.billingScope());
     if (app(resolved) || "plan-http".equals(resolved.profile().type())) {
       try {
@@ -350,6 +356,18 @@ public final class PlanShellExecution
       throw new DelegationProblem(Code.EXECUTION_OWNER_DENIED);
     var plan = ledger.protectedPlan(scope, id);
     return new WizardLimits(plan.deadline(), plan.payloadDigests().size());
+  }
+
+  @Override
+  public DelegationApprovalPort.WizardApproval wizardApproval(ReadingRun owner, String id) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    return approvals.wizardApproval(owner, id);
+  }
+
+  @Override
+  public String decideWizardApproval(ReadingRun owner, String id, boolean approved) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    return approvals.decideWizardApproval(owner, id, approved);
   }
 
   private final CopilotRetention retention;

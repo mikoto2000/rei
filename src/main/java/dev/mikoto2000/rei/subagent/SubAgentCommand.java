@@ -62,7 +62,6 @@ public class SubAgentCommand implements Callable<Integer> {
   private final SubAgentToolPolicy policy;
 
   private java.util.function.Supplier<OwnerSelection> selectedOwner;
-  private java.util.function.Supplier<dev.mikoto2000.rei.core.project.ProjectClient> selectedClient;
   private DelegationAdministration administration;
   private dev.mikoto2000.rei.toolcontract.FixedPlanShell fixedPlans;
 
@@ -181,25 +180,21 @@ public class SubAgentCommand implements Callable<Integer> {
   public void configureExecution(
       SubAgentRunner runner, dev.mikoto2000.rei.core.project.ProjectService projects) {
     this.selectedOwner = () -> RunCommand.selectedOwner(projects);
-    this.selectedClient = projects::currentClient;
   }
 
   record WizardOwner(
       dev.mikoto2000.rei.tooldelivery.ReadingRun owner,
-      dev.mikoto2000.rei.core.project.ProjectClient client,
-      long epoch) {
+      java.util.function.BooleanSupplier selectionCurrent) {
     void requireCurrent() {
-      if (client.selectionEpoch() != epoch)
+      if (!selectionCurrent.getAsBoolean())
         throw new DelegationProblem(Code.EXECUTION_OWNER_DENIED);
     }
   }
 
-  WizardOwner wizardOwner() {
-    if (selectedClient == null) throw new DelegationProblem(Code.MANUAL_SHELL_OWNER_REQUIRED);
-    var client = selectedClient.get();
-    synchronized (client) {
-      return new WizardOwner(manualDelegationOwner(), client, client.selectionEpoch());
-    }
+  WizardOwner wizardOwner(java.util.function.BooleanSupplier selectionCurrent) {
+    var selected = new WizardOwner(manualDelegationOwner(), selectionCurrent);
+    selected.requireCurrent();
+    return selected;
   }
 
   dev.mikoto2000.rei.tooldelivery.ReadingRun manualDelegationOwner() {
@@ -219,25 +214,14 @@ public class SubAgentCommand implements Callable<Integer> {
   }
 
   private dev.mikoto2000.rei.toolcontract.DelegationAttemptControl attempts;
-  private dev.mikoto2000.rei.core.policy.ToolApprovalRepository wizardApprovals;
-
-  @org.springframework.beans.factory.annotation.Autowired(required = false)
-  public void configureWizardApprovals(
-      dev.mikoto2000.rei.core.policy.ToolApprovalRepository service) {
-    this.wizardApprovals = service;
-  }
 
   public void openWizard(
       java.util.function.Function<String, String> read,
       java.io.PrintWriter output,
-      DelegationWizard.Dispatch dispatch)
+      java.util.function.BooleanSupplier selectionCurrent,
+      java.util.function.BiConsumer<Runnable, java.util.function.BooleanSupplier> dispatch)
       throws java.io.IOException {
-    new DelegationWizard(this, read, output, dispatch).open();
-  }
-
-  dev.mikoto2000.rei.core.policy.ToolApprovalRepository wizardApprovals() {
-    if (wizardApprovals == null) throw new DelegationProblem(Code.DELEGATION_UNAVAILABLE);
-    return wizardApprovals;
+    new DelegationWizard(this, read, output, dispatch).open(selectionCurrent);
   }
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)
