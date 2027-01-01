@@ -48,6 +48,13 @@ import reactor.core.publisher.Flux;
 @Tag("integration")
 public class DelegationShellIntegrationTest {
   @TempDir Path root;
+  private boolean wizard;
+
+  @Test
+  void localWizardUsesThePinnedRunnerWithoutDiscoveringModels() throws Exception {
+    wizard = true;
+    exercise(false, false);
+  }
 
   @Test
   void reloadPlanAndRunReachOnePinnedLocalRunnerFromTheShell() throws Exception {
@@ -610,6 +617,13 @@ public class DelegationShellIntegrationTest {
             policy: reads
             backend: {default: local}
         """;
+    if (wizard)
+      definition =
+          definition
+              .replace(
+                  "mode: backend-default",
+                  "mode: backend-default, allowed-ids: [fixture-model, unconfirmed]")
+              .replace("default: local", "default: local, allow-model-override: true");
     if (parentCase) definition = definition.replace("[readMultiFile]", "[]");
     if (graphMode != null)
       definition =
@@ -670,12 +684,34 @@ public class DelegationShellIntegrationTest {
     var connection = mock(RunLlmConnection.class);
     var endpoint = mock(ResolvedLlmEndpoint.class);
     when(connection.endpoint()).thenReturn(endpoint);
+    if (wizard) {
+      when(connection.profileId()).thenReturn("loopback");
+      when(connection.fingerprint()).thenReturn("fixture-local");
+    }
     when(connection.capabilities())
         .thenReturn(Map.of(Capability.FUNCTION_CALLING, Support.SUPPORTED));
     when(endpoint.model()).thenReturn("fixture-model");
     var connections = mock(ChatConnectionService.class);
     when(connections.captureLocalDelegation("loopback", null)).thenReturn(connection);
     when(connections.bindLocalModel("loopback", null)).thenCallRealMethod();
+    if (wizard) {
+      when(connections.bindLocalModel("loopback", "unconfirmed"))
+          .thenReturn(
+              new dev.mikoto2000.rei.modeloptions.LocalDelegationModels.Bound(
+                  "loopback",
+                  "unconfirmed",
+                  "fixture-unknown",
+                  Set.of("local-only", "structured-result", "cancel", "tool-callback"),
+                  () -> {
+                    throw new AssertionError("Unconfirmed model started");
+                  },
+                  owner -> {
+                    throw new AssertionError("Unconfirmed model started");
+                  },
+                  () -> {
+                    throw new AssertionError("Wizard queried model metadata");
+                  }));
+    }
     when(connections.localDelegationOptions(eq(connection), any()))
         .thenReturn(ToolCallingChatOptions.builder().model("fixture-model").build());
     when(connections.localDelegationModel(connection))
@@ -1040,6 +1076,51 @@ public class DelegationShellIntegrationTest {
     org.junit.jupiter.api.Assertions.assertThrows(
         dev.mikoto2000.rei.toolcontract.DelegationProblem.class,
         () -> runner.run("review", "Inspect", null));
+    if (wizard) {
+      output.getBuffer().setLength(0);
+      assertThat(shell.execute("wizard", "--format", "json")).isEqualTo(2);
+      assertThat(
+              tools.jackson.databind.json.JsonMapper.builder()
+                  .build()
+                  .readTree(output.toString())
+                  .path("code")
+                  .asString())
+          .isEqualTo("WIZARD_INTERACTIVE_REQUIRED");
+      output.getBuffer().setLength(0);
+      var answers =
+          new java.util.ArrayDeque<>(
+              List.of("1", "b", "1", "1", "2", "1", "t", "日本語の依頼", "二行目", ".", "p", "", "a", "r"));
+      dev.mikoto2000.rei.DelegationWizardShellFixture.open(
+          command,
+          new PrintWriter(output, true),
+          prompt -> {
+            assertThat(calls).hasValue(0);
+            return answers.removeFirst();
+          },
+          (work, stop) -> work.run());
+      assertThat(answers).isEmpty();
+      assertThat(calls).hasValue(1);
+      assertThat(output.toString())
+          .contains("日本語の依頼\n二行目", "loopback", "MODEL_UNAVAILABLE", "COMPLETED");
+      output.getBuffer().setLength(0);
+      answers.addAll(List.of("1", "1", "1", "t", "Inspect", ".", "p", "r"));
+      dev.mikoto2000.rei.DelegationWizardShellFixture.open(
+          command,
+          new PrintWriter(output, true),
+          prompt -> {
+            var answer = answers.removeFirst();
+            if ("r".equals(answer))
+              when(connection.fingerprint()).thenReturn("different-connection");
+            return answer;
+          },
+          (work, stop) -> work.run());
+      assertThat(answers).isEmpty();
+      assertThat(calls).hasValue(1);
+      assertThat(output.toString()).contains("PROFILE_REVOKED");
+      org.mockito.Mockito.verify(connections, org.mockito.Mockito.never())
+          .localDelegationModels(any());
+      return;
+    }
     output.getBuffer().setLength(0);
     assertThat(shell.execute("plan", "review", "--task", "Inspect"))
         .withFailMessage(output.toString())

@@ -530,7 +530,11 @@ public class ReiApplication {
               case COMMAND -> {
                 String[] commandArgs = input.arguments();
                 printUserInputIfNeeded(input.text(), terminal, commandArgs);
-                if (commandArgs.length == 2
+                if (isDelegationWizard(commandArgs)) {
+                  if (isInteractiveTerminal(terminal))
+                    executeDelegationWizard(cmd, terminal, commandExecutor);
+                  else cmd.execute(commandArgs);
+                } else if (commandArgs.length == 2
                     && "runs".equals(commandArgs[0])
                     && "manage".equals(commandArgs[1])) {
                   cmd.execute(commandArgs);
@@ -756,15 +760,100 @@ public class ReiApplication {
     var execute =
         dev.mikoto2000.rei.subagent.SubAgentCommand.prepareTeamDispatch(
             cmd, args, () -> executeWithOutputPolicy(cmd, args), stop::set);
+    try {
+      awaitInterruptible(
+          cmd,
+          terminal,
+          commandExecutor,
+          () -> ChatResponseNarrator.executeShellCommand(execute::getAsInt, observe),
+          () -> stop.get().getAsBoolean(),
+          false);
+    } finally {
+      boolean completion =
+          !chatResponseNarrator.wasNarrated()
+              && commandCompletionNotificationPolicy.shouldNotify(args);
+      chatResponseNarrator.reset();
+      finishCommandNotification(outcome.get(), completion);
+    }
+  }
+
+  static boolean isDelegationWizard(String[] args) {
+    return args.length == 2 && "subagent".equals(args[0]) && "wizard".equals(args[1]);
+  }
+
+  void executeDelegationWizard(CommandLine cmd, Terminal terminal, ExecutorService commandExecutor)
+      throws IOException {
+    var input =
+        org.jline.reader.LineReaderBuilder.builder()
+            .terminal(terminal)
+            .option(LineReader.Option.DISABLE_EVENT_EXPANSION, true)
+            .variable(LineReader.DISABLE_HISTORY, true)
+            .variable(LineReader.BELL_STYLE, "none")
+            .parser(
+                new org.jline.reader.impl.DefaultParser()
+                    .escapeChars(new char[0])
+                    .quoteChars(new char[0]))
+            .build();
+    String mouseKey = terminal.getStringCapability(org.jline.utils.InfoCmp.Capability.key_mouse);
+    if (mouseKey != null && mouseKey.startsWith("\\")) {
+      // A literal terminfo mouse prefix can consume the backslash before a Unicode character.
+      var main = input.getKeyMaps().get(LineReader.MAIN);
+      var keyboard = new org.jline.keymap.KeyMap<org.jline.reader.Binding>();
+      main.getBoundKeys()
+          .forEach((key, binding) -> {
+            if (!mouseKey.equals(key)) keyboard.bind(binding, key);
+          });
+      keyboard.setUnicode(main.getUnicode());
+      keyboard.setNomatch(main.getNomatch());
+      keyboard.setAmbiguousTimeout(main.getAmbiguousTimeout());
+      input.getKeyMaps().put(LineReader.MAIN, keyboard);
+    }
+    openDelegationWizard(
+        cmd,
+        input::readLine,
+        (work, stop) ->
+            awaitInterruptible(
+                cmd,
+                terminal,
+                commandExecutor,
+                () -> {
+                  work.run();
+                  return 0;
+                },
+                stop,
+                true));
+  }
+
+  static void openDelegationWizard(
+      CommandLine cmd,
+      java.util.function.Function<String, String> read,
+      dev.mikoto2000.rei.subagent.DelegationWizard.Dispatch dispatch)
+      throws IOException {
+    var subagent = cmd.getSubcommands().get("subagent");
+    if (subagent != null
+        && subagent.getCommand() instanceof dev.mikoto2000.rei.subagent.SubAgentCommand wizard) {
+      wizard.openWizard(read, cmd.getOut(), dispatch);
+    } else {
+      cmd.execute("subagent", "wizard");
+    }
+  }
+
+  private void awaitInterruptible(
+      CommandLine cmd,
+      Terminal terminal,
+      ExecutorService commandExecutor,
+      java.util.concurrent.Callable<Integer> execute,
+      BooleanSupplier stop,
+      boolean wizard)
+      throws IOException {
     Attributes originalAttributes = terminal.enterRawMode();
     try {
-      var future =
-          commandExecutor.submit(
-              () -> ChatResponseNarrator.executeShellCommand(execute::getAsInt, observe));
+      var future = commandExecutor.submit(execute);
       try {
         boolean consoleExit =
-            environment != null
-                && environment.getProperty(ForegroundConsole.PROPERTY, Boolean.class, false);
+            wizard
+                || environment != null
+                    && environment.getProperty(ForegroundConsole.PROPERTY, Boolean.class, false);
         escCancellationMonitor.await(
             future,
             timeoutMillis ->
@@ -772,7 +861,7 @@ public class ReiApplication {
                     ? ForegroundConsole.readCommandInput(terminal.reader(), timeoutMillis)
                     : terminal.reader().read(timeoutMillis),
             () -> {
-              boolean accepted = stop.get().getAsBoolean();
+              boolean accepted = stop.getAsBoolean();
               cmd.getErr()
                   .println(
                       accepted
@@ -780,22 +869,19 @@ public class ReiApplication {
                           : "[cancel] 停止対象の実行がないか、既に停止を要求済みです。");
               cmd.getErr().flush();
             });
-      } catch (UserInterruptException interrupted) {
-        stop.get().getAsBoolean();
+      } catch (UserInterruptException | EndOfFileException interrupted) {
+        stop.getAsBoolean();
         future.cancel(true);
         throw interrupted;
-      } catch (EndOfFileException closed) {
-        stop.get().getAsBoolean();
-        future.cancel(true);
+      } catch (IOException closed) {
+        if (wizard) {
+          stop.getAsBoolean();
+          future.cancel(true);
+        }
         throw closed;
       }
     } finally {
       terminal.setAttributes(originalAttributes);
-      boolean completion =
-          !chatResponseNarrator.wasNarrated()
-              && commandCompletionNotificationPolicy.shouldNotify(args);
-      chatResponseNarrator.reset();
-      finishCommandNotification(outcome.get(), completion);
     }
   }
 

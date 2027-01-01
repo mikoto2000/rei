@@ -17,6 +17,18 @@ public final class DelegationCommands {
     @ParentCommand SubAgentCommand root;
   }
 
+  @Command(
+      name = "wizard",
+      description = "Open the manual delegation wizard in an interactive Shell")
+  public static final class Wizard extends RootAction {
+    @Override
+    public Integer call() {
+      return root.delegationOutput(() -> {
+        throw new DelegationProblem(Code.WIZARD_INTERACTIVE_REQUIRED);
+      });
+    }
+  }
+
   abstract static class Definitions extends RootAction {
     @Parameters(index = "0", arity = "0..1")
     String id;

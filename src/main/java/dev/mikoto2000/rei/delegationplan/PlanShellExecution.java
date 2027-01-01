@@ -69,7 +69,8 @@ public final class PlanShellExecution
             && (trusted.launcher() == null
                 ? copilot != null && copilot.isolated() && !trusted.preapproved()
                 : runtime.orElseThrow() == trusted.launcher()
-                    && dev.mikoto2000.rei.chatgpt.PlanAppServerVersions.supported(trusted.launcher().version())));
+                    && dev.mikoto2000.rei.chatgpt.PlanAppServerVersions.supported(
+                        trusted.launcher().version())));
     administration.registerParentAuthority(trusted.authority());
     sourceHost = trusted;
   }
@@ -290,6 +291,65 @@ public final class PlanShellExecution
       String expectedResult) {
     SubAgentRunner.requireShellDelegationOwner(selected);
     return prepare(selected, agent, task, profileId, paths, expectedResult, false);
+  }
+
+  @Override
+  public void checkWizardTarget(ReadingRun owner, String agent, String profile, String revision) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    wizardBinding(owner, administration.external(agent, profile), revision);
+  }
+
+  private PlanDisclosure.Profile wizardBinding(
+      ReadingRun owner, DelegationAdministration.External resolved, String revision) {
+    if (!resolved.snapshot().revision().equals(revision))
+      throw new DelegationProblem(Code.PROFILE_REVOKED);
+    if (!resolved.policy().grants().isEmpty())
+      throw new DelegationProblem(Code.WIZARD_STANDING_GRANT);
+    if (limited(resolved.profile())) throw new DelegationProblem(Code.WIZARD_ADDITIONAL_DISCLOSURE);
+    var bound = binding(resolved, owner);
+    ledger.requireAdmission(PlanDisclosure.scope(owner), bound.billingScope());
+    if (app(resolved) || "plan-http".equals(resolved.profile().type())) {
+      try {
+        client.requireVisibleDelegationModel(bound.account(), bound.registration(), bound.model());
+      } catch (dev.mikoto2000.rei.chatgpt.ChatGptException unavailable) {
+        throw new DelegationProblem(
+            Code.CAPABILITY_UNVERIFIED, DelegationProblem.Reason.MODEL_UNAVAILABLE);
+      }
+    }
+    return bound;
+  }
+
+  @Override
+  public Review prepareWizard(
+      ReadingRun owner,
+      String agent,
+      String task,
+      String profile,
+      List<String> sources,
+      String expectedResult,
+      String revision) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    var resolved = administration.external(agent, profile);
+    var bound = wizardBinding(owner, resolved, revision);
+    PlanDisclosure.Frozen frozen;
+    try {
+      frozen = freeze(owner, resolved, bound, task, sources, expectedResult, "manual");
+    } catch (IllegalStateException failure) {
+      if (failure.getCause() instanceof java.io.IOException)
+        throw new DelegationProblem(Code.INVALID_INPUT);
+      throw failure;
+    }
+    return offer(owner, resolved, bound, frozen, null, null, true);
+  }
+
+  @Override
+  public WizardLimits wizardLimits(ReadingRun owner, String id) {
+    SubAgentRunner.requireShellDelegationOwner(owner);
+    var scope = PlanDisclosure.scope(owner);
+    if (!owner.runId().equals(activations.get(scope, id).run()))
+      throw new DelegationProblem(Code.EXECUTION_OWNER_DENIED);
+    var plan = ledger.protectedPlan(scope, id);
+    return new WizardLimits(plan.deadline(), plan.payloadDigests().size());
   }
 
   private final CopilotRetention retention;
@@ -957,6 +1017,17 @@ public final class PlanShellExecution
       PlanDisclosure.Frozen frozen,
       String predecessor,
       CopilotRetention.Entry continuation) {
+    return offer(owner, resolved, profile, frozen, predecessor, continuation, false);
+  }
+
+  private Review offer(
+      ReadingRun owner,
+      DelegationAdministration.External resolved,
+      PlanDisclosure.Profile profile,
+      PlanDisclosure.Frozen frozen,
+      String predecessor,
+      CopilotRetention.Entry continuation,
+      boolean requireHumanApproval) {
     String agent = resolved.agent();
     var ref = frozen.reference();
     var document = disclosure.restore(owner, ref);
@@ -969,6 +1040,8 @@ public final class PlanShellExecution
     String payload = nativeTurn ? rules.slots().getFirst() : frozen.payloadDigest();
     boolean workflow = rules.slots().size() > 1;
     boolean limited = limited(resolved.profile());
+    if (requireHumanApproval && limited)
+      throw new DelegationProblem(Code.WIZARD_ADDITIONAL_DISCLOSURE);
     if (limited) SourceDisclosure.require(predecessor == null && standing == null);
     var created =
         isCopilot(resolved.profile())

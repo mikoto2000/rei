@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -372,6 +373,29 @@ public class ToolApprovalRepository
         .params(project, session, id, DELEGATION_TOOL)
         .query(ROW)
         .optional();
+  }
+
+  /** Read the current state of an owned Wizard approval with the decision clock. */
+  public Request wizardApproval(dev.mikoto2000.rei.tooldelivery.ReadingRun owner, String id) {
+    validate(owner);
+    var request =
+        findShellDelegation(owner.projectId(), owner.conversationId(), id)
+            .filter(row -> owner.runId().equals(row.runId()))
+            .orElseThrow(() ->
+                new dev.mikoto2000.rei.toolcontract.DelegationProblem(
+                    dev.mikoto2000.rei.toolcontract.DelegationProblem.Code.EXECUTION_OWNER_DENIED));
+    if (request.expiresAt().isAfter(clock.instant())
+        || !Set.of("PENDING", "APPROVED", "DELEGATION_PREPARED").contains(request.status()))
+      return request;
+    return new Request(
+        request.id(),
+        request.projectId(),
+        request.sessionId(),
+        request.runId(),
+        request.tool(),
+        request.argumentsPreview(),
+        "EXPIRED",
+        request.expiresAt());
   }
 
   /** Human Shell decision, scoped to the selected project and session. */

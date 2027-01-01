@@ -25,6 +25,27 @@ public interface FixedPlanShell {
       List<String> sources,
       String expectedResult);
 
+  record WizardLimits(java.time.Instant deadline, int operationSlots) {}
+
+  default void checkWizardTarget(ReadingRun owner, String agent, String profile, String revision) {
+    throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
+  }
+
+  default Review prepareWizard(
+      ReadingRun owner,
+      String agent,
+      String task,
+      String profile,
+      List<String> sources,
+      String expectedResult,
+      String revision) {
+    throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
+  }
+
+  default WizardLimits wizardLimits(ReadingRun owner, String plan) {
+    throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
+  }
+
   default Object activation(ReadingRun owner, String id) {
     throw new DelegationProblem(DelegationProblem.Code.CAPABILITY_UNVERIFIED);
   }

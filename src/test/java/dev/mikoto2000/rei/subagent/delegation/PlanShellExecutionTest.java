@@ -49,6 +49,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Tag("integration")
 public class PlanShellExecutionTest {
   @TempDir Path root;
+  private String wizardMode;
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final String YAML =
       """
@@ -120,6 +121,268 @@ public class PlanShellExecutionTest {
   void approvedShellPlanUsesClaimedTransportAndNeverReissues(
       boolean disconnect, boolean grouped, boolean stopped) throws Exception {
     scenario(disconnect, grouped, stopped, null);
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "ready", "denied", "cancel-before", "cancel-after", "changed", "expires", "unready",
+        "no-catalog", "disconnect", "queued-stop", "eof", "ctrl-c", "session", "reload",
+        "disabled-profile", "standing", "additional"
+      })
+  void fixedWizardUsesOwnedApprovalAndAttempt(String mode) throws Exception {
+    wizardMode = mode;
+    try {
+      scenario(
+          "disconnect".equals(mode),
+          false,
+          false,
+          "additional".equals(mode) ? "source-complete" : null);
+    } finally {
+      if (sourceHost != null) sourceHost.close();
+    }
+  }
+
+  private void wizard(
+      SubAgentCommand command,
+      CommandLine shell,
+      StringWriter output,
+      List<String> wire,
+      Path source,
+      ProjectService projects,
+      AdjustableClock clock,
+      DelegationAdministration administration,
+      Path configDir)
+      throws Exception {
+    String mode = wizardMode;
+    if ("standing".equals(mode)) {
+      Files.writeString(
+          configDir.resolve("plan.yaml"),
+          YAML.replace("external: per-run", "external: standing")
+              .replace(
+                  "agents:",
+                  """
+                      standing-grants:
+                        - id: docs-review
+                          scope:
+                            subjects: [local-shell]
+                            projects: [%s]
+                            roles: [inspect]
+                            agents: [inspect]
+                            profiles: [personal]
+                            auth-refs: [default]
+                            model-modes: [explicit]
+                            billing-routes: [fixture-plan]
+                            purposes: [review]
+                          paths: [docs/**]
+                          operations: [dispatch, snapshot-send]
+                          expires-at: "%s"
+                          limits: {per-activation-attempts: 1, lifetime-attempts: 2}
+                  agents:\
+                  """
+                      .formatted(
+                          projects.currentContext().id(), clock.instant().plusSeconds(600))));
+    }
+    assertThat(shell.execute("config", "reload")).as(output.toString()).isZero();
+    if ("disabled-profile".equals(mode))
+      assertThat(shell.execute("config", "disable-profile", "personal")).isZero();
+    if (Set.of(
+            "ready",
+            "denied",
+            "cancel-before",
+            "cancel-after",
+            "changed",
+            "expires",
+            "no-catalog",
+            "disconnect",
+            "queued-stop",
+            "eof",
+            "ctrl-c",
+            "session",
+            "reload")
+        .contains(mode)) {
+      assertThat(shell.execute("backend", "route", "activate", "personal"))
+          .as(output.toString())
+          .isZero();
+      if (!"no-catalog".equals(mode))
+        assertThat(shell.execute("backend", "models", "personal", "--refresh")).isZero();
+    }
+    output.getBuffer().setLength(0);
+    var answers = new java.util.ArrayDeque<String>();
+    boolean unavailable =
+        Set.of("unready", "no-catalog", "disabled-profile", "standing", "additional")
+            .contains(mode);
+    if (unavailable) {
+      answers.addAll(List.of("1", "1", "c"));
+    } else {
+      answers.addAll(
+          List.of(
+              "1",
+              "1",
+              "1",
+              "t",
+              "固定資料の確認",
+              "二行目",
+              ".",
+              "a",
+              "../bad",
+              "a",
+              "docs/a.md",
+              "e",
+              "[]",
+              ".",
+              "e",
+              "{\"checked\":true}",
+              ".",
+              "p"));
+      answers.addAll(
+          switch (mode) {
+            case "ready" -> List.of("d", "r", "a", "", "r", "u", "d", "b");
+            case "denied" -> List.of("d", "n");
+            case "cancel-before" -> List.of("d", "c");
+            case "cancel-after" -> List.of("d", "a", "c");
+            case "changed" ->
+                List.of("d", "a", "b", "t", "修正済み", ".", "p", "d", "r", "a", "r", "b");
+            case "expires" -> List.of("d", "<expire>", "a", "r", "b", "c");
+            case "disconnect", "queued-stop" -> List.of("d", "a", "r", "u", "b");
+            case "eof" -> List.of("d", "<eof>");
+            case "ctrl-c" -> List.of("d", "a", "<interrupt>");
+            case "session" -> List.of("d", "a", "<session>", "r");
+            case "reload" -> List.of("d", "a", "<reload>", "r", "u", "b");
+            default -> throw new AssertionError(mode);
+          });
+    }
+    var dispatches = new java.util.concurrent.atomic.AtomicInteger();
+    org.junit.jupiter.api.function.Executable open =
+        () ->
+            dev.mikoto2000.rei.DelegationWizardShellFixture.open(
+                command,
+                new PrintWriter(output, true),
+                prompt -> {
+                  if (dispatches.get() == 0) assertThat(wire).isEmpty();
+                  String next = answers.removeFirst();
+                  switch (next) {
+                    case "<expire>" -> clock.advance(Duration.ofMinutes(5));
+                    case "<session>" -> projects.selectSession("other");
+                    case "<reload>" -> {
+                      try {
+                        var yaml = configDir.resolve("plan.yaml");
+                        Files.writeString(
+                            yaml, Files.readString(yaml).replace("Review sources", "Read sources"));
+                      } catch (java.io.IOException error) {
+                        throw new java.io.UncheckedIOException(error);
+                      }
+                      assertThat(administration.reload().valid()).isTrue();
+                    }
+                    case "<eof>" -> throw new org.jline.reader.EndOfFileException();
+                    case "<interrupt>" -> throw new org.jline.reader.UserInterruptException("");
+                    default -> {
+                      return next;
+                    }
+                  }
+                  return answers.removeFirst();
+                },
+                (work, stop) -> {
+                  dispatches.incrementAndGet();
+                  assertThat(wire).isEmpty();
+                  if ("queued-stop".equals(mode)) assertThat(stop.getAsBoolean()).isTrue();
+                  if ("ready".equals(mode)) Files.writeString(source, "changed after approval");
+                  work.run();
+                });
+    switch (mode) {
+      case "eof" ->
+          org.junit.jupiter.api.Assertions.assertThrows(
+              org.jline.reader.EndOfFileException.class, open);
+      case "ctrl-c" ->
+          org.junit.jupiter.api.Assertions.assertThrows(
+              org.jline.reader.UserInterruptException.class, open);
+      default -> {
+        try {
+          open.execute();
+        } catch (Exception failure) {
+          throw failure;
+        } catch (Throwable failure) {
+          throw new AssertionError(failure);
+        }
+      }
+    }
+    String transcript = output.toString();
+    assertThat(answers).as(transcript).isEmpty();
+    if (unavailable) {
+      assertThat(transcript)
+          .contains(
+              switch (mode) {
+                case "no-catalog" -> "MODEL_UNAVAILABLE";
+                case "disabled-profile" -> "PROFILE_REVOKED";
+                case "standing" -> "WIZARD_STANDING_GRANT";
+                case "additional" -> "WIZARD_ADDITIONAL_DISCLOSURE";
+                default -> "CAPABILITY_UNVERIFIED";
+              });
+      assertThat(dispatches).hasValue(0);
+      assertThat(wire).isEmpty();
+      return;
+    }
+    assertThat(transcript)
+        .contains(
+            "固定資料の確認\n二行目",
+            "計画プレビュー",
+            "docs/a.md [",
+            "結果条件 {\"checked\":true}",
+            "プロジェクト内の相対パス",
+            "空でない JSON オブジェクト",
+            "開示予定の固定資料");
+    var ids =
+        java.util.regex.Pattern.compile("計画 ID / Attempt ID ([a-f0-9-]+) / 承認 ID ([a-f0-9-]+)")
+            .matcher(transcript)
+            .results()
+            .toList();
+    assertThat(ids).isNotEmpty();
+    if ("session".equals(mode)) {
+      assertThat(transcript).contains("EXECUTION_OWNER_DENIED");
+      projects.selectSession("test-shell");
+    }
+    String old = ids.getFirst().group(1);
+    output.getBuffer().setLength(0);
+    assertThat(shell.execute("attempt", "show", old, "--format", "json")).isZero();
+    String state = JSON.readTree(output.toString()).path("data").path("state").asString();
+    switch (mode) {
+      case "ready" -> {
+        assertThat(state).isEqualTo("COMPLETE");
+        assertThat(wire)
+            .hasSize(1)
+            .first()
+            .asString()
+            .contains("original")
+            .doesNotContain("changed after approval");
+        assertThat(transcript).contains("承認状態 PENDING", "承認状態 APPROVED", "Attempt 状態 COMPLETE");
+      }
+      case "changed" -> {
+        assertThat(ids).hasSize(2);
+        assertThat(ids.getLast().group(1)).isNotEqualTo(old);
+        assertThat(ids.getLast().group(2)).isNotEqualTo(ids.getFirst().group(2));
+        assertThat(state).isEqualTo("STOPPED");
+        assertThat(wire).hasSize(1).first().asString().contains("修正済み");
+      }
+      case "disconnect" -> {
+        assertThat(state).isEqualTo("UNKNOWN");
+        assertThat(transcript).contains("Attempt 状態 UNKNOWN");
+        assertThat(wire).hasSize(1);
+      }
+      case "reload" -> {
+        assertThat(transcript).contains("PROFILE_REVOKED");
+        assertThat(wire).isEmpty();
+      }
+      default -> {
+        assertThat(state).isEqualTo("STOPPED");
+        assertThat(wire).isEmpty();
+      }
+    }
+    if ("expires".equals(mode)) assertThat(transcript).contains("承認状態 EXPIRED");
+    if (Set.of("denied", "cancel-before", "cancel-after", "changed", "eof", "ctrl-c", "session")
+        .contains(mode)) assertThat(transcript).contains("承認状態 DENIED");
+    int sent = wire.size();
+    assertThat(shell.execute("run", "--plan", old, "--format", "json")).isNotZero();
+    assertThat(wire).hasSize(sent);
   }
 
   @ParameterizedTest
@@ -1425,6 +1688,12 @@ public class PlanShellExecutionTest {
         command.configureFixedPlans(fixedPlans);
         var output = new StringWriter();
         var shell = new CommandLine(command).setOut(new PrintWriter(output, true));
+        if (wizardMode != null) {
+          command.setShellOutput(new PrintWriter(output, true));
+          command.configureWizardApprovals(approvals);
+          wizard(command, shell, output, wire, source, projects, clock, administration, configDir);
+          return;
+        }
         if ("limited-tool".equals(appMode)) {
           Path selectedFile = configDir.resolve("plan.yaml");
           Files.writeString(
