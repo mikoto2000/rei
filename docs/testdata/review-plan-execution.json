@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "rei.workflow-plan/v1",
+  "title": "実行例: ガイド草稿のレビュー",
+  "description": "チームと条件分岐を含む合成例。",
+  "steps": [
+    {
+      "id": "draft",
+      "title": "草稿を作る",
+      "description": "草稿を書く。",
+      "outputs": [
+        {
+          "id": "guide",
+          "description": "草稿"
+        }
+      ],
+      "assignee": {
+        "kind": "agent",
+        "label": "reviewer"
+      },
+      "checkpoint": true
+    },
+    {
+      "id": "spec-review",
+      "title": "仕様を確認する",
+      "description": "草稿を確認する。",
+      "dependsOn": [
+        "draft"
+      ],
+      "condition": {
+        "on": "depends_on_succeeded"
+      },
+      "retry": {
+        "attempts": 2
+      },
+      "assignee": {
+        "kind": "team",
+        "label": "review-team"
+      }
+    },
+    {
+      "id": "failure-note",
+      "title": "失敗メモを作る",
+      "description": "失敗時だけ記録する。",
+      "dependsOn": [
+        "spec-review"
+      ],
+      "condition": {
+        "on": "depends_on_failed"
+      },
+      "assignee": {
+        "kind": "agent",
+        "label": "reviewer"
+      }
+    }
+  ]
+}

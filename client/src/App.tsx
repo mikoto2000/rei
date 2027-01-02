@@ -26,6 +26,7 @@ import { RunCheckpointManager } from "./features/recovery/RunCheckpointManager";
 import { RunDiagnostics } from "./features/diagnostics/RunDiagnostics";
 import { Tasks } from "./features/tasks/Tasks";
 import { PlanPreview } from "./features/plan-preview/PlanPreview";
+import { Workflows } from "./features/workflows/Workflows";
 import { Artifacts } from "./features/artifacts/Artifacts";
 import type { ArtifactSelection } from "./entities/artifacts";
 import { Attention } from "./features/attention/Attention";
@@ -61,6 +62,7 @@ type Page =
   | "recovery"
   | "tasks"
   | "planPreview"
+  | "workflows"
   | "artifacts";
 const noProjects: Project[] = [];
 export function App({
@@ -422,6 +424,13 @@ export function App({
             手順プレビュー
           </button>
           <button
+            className={page === "workflows" ? "selected" : ""}
+            aria-current={page === "workflows" ? "page" : undefined}
+            onClick={() => navigate("workflows")}
+          >
+            ワークフロー
+          </button>
+          <button
             className={page === "activity" ? "selected" : ""}
             onClick={() => navigate("activity")}
           >
@@ -573,6 +582,7 @@ export function App({
                   recovery: "復旧・再開",
                   tasks: "作業一覧",
                   planPreview: "手順プレビュー",
+                  workflows: "ワークフロー",
                   artifacts: "生成物",
                 }[page]
               }
@@ -603,6 +613,13 @@ export function App({
         ) : (
           <>
             {page === "planPreview" && <PlanPreview />}
+            {page === "workflows" && (
+              <Workflows
+                call={call}
+                serverId={data.unlocked ? data.selectedServer : null}
+                projects={projects[data.selectedServer ?? ""] ?? noProjects}
+              />
+            )}
             {page === "tasks" && (
               <Tasks
                 call={call}

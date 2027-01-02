@@ -12,6 +12,7 @@ import type {
   RunDiagnosticList,
   RunDiagnosticScope,
 } from "../entities/runDiagnostics";
+import type { WorkflowDefinition, WorkflowRun } from "../entities/workflows";
 import type {
   Snapshot,
   Server,
@@ -31,6 +32,47 @@ import type {
   WorkspaceResult,
 } from "../entities/workspace";
 interface Commands {
+  workflow_definitions: [
+    { serverId: string; projectId: string; sessionId?: string | null },
+    WorkflowDefinition[],
+  ];
+  workflow_propose: [
+    {
+      serverId: string;
+      projectId: string;
+      sessionId?: string | null;
+      purpose: string;
+    },
+    WorkflowDefinition,
+  ];
+  workflow_save: [
+    {
+      serverId: string;
+      projectId: string;
+      sessionId?: string | null;
+      sourceJson: string;
+    },
+    WorkflowDefinition,
+  ];
+  workflow_approve: [
+    { serverId: string; id: string; by: string },
+    WorkflowDefinition,
+  ];
+  workflow_reject: [
+    { serverId: string; id: string; by: string },
+    WorkflowDefinition,
+  ];
+  workflow_run: [
+    { serverId: string; id: string; sessionId?: string | null },
+    WorkflowRun,
+  ];
+  workflow_runs: [
+    { serverId: string; projectId: string; sessionId?: string | null },
+    WorkflowRun[],
+  ];
+  workflow_run_get: [{ serverId: string; id: string }, WorkflowRun];
+  workflow_retry: [{ serverId: string; id: string }, WorkflowRun];
+  workflow_cancel: [{ serverId: string; id: string }, WorkflowRun];
   run_diagnostic_list: [RunDiagnosticScope, RunDiagnosticList];
   run_diagnostic_detail: [
     RunDiagnosticScope & { runId: string },

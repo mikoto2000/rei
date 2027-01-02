@@ -19,6 +19,7 @@ mod stateful;
 mod tasks;
 #[cfg(test)]
 mod tls_tests;
+mod workflow;
 mod workspace;
 use history::*;
 
@@ -193,6 +194,54 @@ impl HttpReiClient {
 }
 #[async_trait]
 impl ReiClient for HttpReiClient {
+    async fn workflow_definitions(
+        &self,
+        project: &str,
+        session: Option<&str>,
+    ) -> Result<Vec<WorkflowDefinition>> {
+        self.workflow_definitions(project, session).await
+    }
+    async fn workflow_propose(
+        &self,
+        project: &str,
+        session: Option<&str>,
+        purpose: &str,
+    ) -> Result<WorkflowDefinition> {
+        self.workflow_propose(project, session, purpose).await
+    }
+    async fn workflow_save(
+        &self,
+        project: &str,
+        session: Option<&str>,
+        source: &str,
+    ) -> Result<WorkflowDefinition> {
+        self.workflow_save(project, session, source).await
+    }
+    async fn workflow_approve(&self, id: &str, by: &str) -> Result<WorkflowDefinition> {
+        self.workflow_approve(id, by).await
+    }
+    async fn workflow_reject(&self, id: &str, by: &str) -> Result<WorkflowDefinition> {
+        self.workflow_reject(id, by).await
+    }
+    async fn workflow_run(&self, id: &str, session: Option<&str>) -> Result<WorkflowRun> {
+        self.workflow_run(id, session).await
+    }
+    async fn workflow_runs(
+        &self,
+        project: &str,
+        session: Option<&str>,
+    ) -> Result<Vec<WorkflowRun>> {
+        self.workflow_runs(project, session).await
+    }
+    async fn workflow_run_get(&self, id: &str) -> Result<WorkflowRun> {
+        self.workflow_run_get(id).await
+    }
+    async fn workflow_retry(&self, id: &str) -> Result<WorkflowRun> {
+        self.workflow_retry(id).await
+    }
+    async fn workflow_cancel(&self, id: &str) -> Result<WorkflowRun> {
+        self.workflow_cancel(id).await
+    }
     async fn run_diagnostic_list(
         &self,
         project: &str,

@@ -26,6 +26,54 @@ pub trait NotificationPort: Send + Sync {
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>>> + Send>>;
 #[async_trait]
 pub trait ReiClient: Send + Sync {
+    async fn workflow_definitions(
+        &self,
+        _project: &str,
+        _session: Option<&str>,
+    ) -> Result<Vec<WorkflowDefinition>> {
+        Err(AppError::EndpointNotFound)
+    }
+    async fn workflow_propose(
+        &self,
+        _project: &str,
+        _session: Option<&str>,
+        _purpose: &str,
+    ) -> Result<WorkflowDefinition> {
+        Err(AppError::EndpointNotFound)
+    }
+    async fn workflow_save(
+        &self,
+        _project: &str,
+        _session: Option<&str>,
+        _source: &str,
+    ) -> Result<WorkflowDefinition> {
+        Err(AppError::EndpointNotFound)
+    }
+    async fn workflow_approve(&self, _id: &str, _by: &str) -> Result<WorkflowDefinition> {
+        Err(AppError::EndpointNotFound)
+    }
+    async fn workflow_reject(&self, _id: &str, _by: &str) -> Result<WorkflowDefinition> {
+        Err(AppError::EndpointNotFound)
+    }
+    async fn workflow_run(&self, _id: &str, _session: Option<&str>) -> Result<WorkflowRun> {
+        Err(AppError::EndpointNotFound)
+    }
+    async fn workflow_runs(
+        &self,
+        _project: &str,
+        _session: Option<&str>,
+    ) -> Result<Vec<WorkflowRun>> {
+        Err(AppError::EndpointNotFound)
+    }
+    async fn workflow_run_get(&self, _id: &str) -> Result<WorkflowRun> {
+        Err(AppError::EndpointNotFound)
+    }
+    async fn workflow_retry(&self, _id: &str) -> Result<WorkflowRun> {
+        Err(AppError::EndpointNotFound)
+    }
+    async fn workflow_cancel(&self, _id: &str) -> Result<WorkflowRun> {
+        Err(AppError::EndpointNotFound)
+    }
     async fn run_diagnostic_list(
         &self,
         _project: &str,

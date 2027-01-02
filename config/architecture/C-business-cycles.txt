@@ -2524,6 +2524,7 @@ dev.mikoto2000.rei.ui.shell.RootCommand -> dev.mikoto2000.rei.temporal.TimerComm
 dev.mikoto2000.rei.ui.shell.RootCommand -> dev.mikoto2000.rei.timing.TimingCommand
 dev.mikoto2000.rei.ui.shell.RootCommand -> dev.mikoto2000.rei.voice.VoiceCommand
 dev.mikoto2000.rei.ui.shell.RootCommand -> dev.mikoto2000.rei.workcontext.WorkCommand
+dev.mikoto2000.rei.ui.shell.RootCommand -> dev.mikoto2000.rei.workflow.WorkflowCommand
 dev.mikoto2000.rei.ui.shell.SessionCommand -> dev.mikoto2000.rei.application.run.ResourceNotFoundException
 dev.mikoto2000.rei.ui.shell.SessionCommand -> dev.mikoto2000.rei.application.session.HistoryPage
 dev.mikoto2000.rei.ui.shell.SessionCommand -> dev.mikoto2000.rei.application.session.SessionMetadata
@@ -2836,3 +2837,14 @@ dev.mikoto2000.rei.workcontext.WorkContextTools -> dev.mikoto2000.rei.core.chat.
 dev.mikoto2000.rei.workcontext.WorkContextTools -> dev.mikoto2000.rei.core.chat.AgentRunScope
 dev.mikoto2000.rei.workcontext.WorkContextTools -> dev.mikoto2000.rei.core.project.ProjectContext
 dev.mikoto2000.rei.workcontext.WorkContextTools -> dev.mikoto2000.rei.core.project.ProjectService
+dev.mikoto2000.rei.workflow.WorkflowCommand -> dev.mikoto2000.rei.core.project.ProjectContext
+dev.mikoto2000.rei.workflow.WorkflowCommand -> dev.mikoto2000.rei.core.project.ProjectService
+dev.mikoto2000.rei.workflow.WorkflowExecutionService -> dev.mikoto2000.rei.core.project.ProjectContext
+dev.mikoto2000.rei.workflow.WorkflowExecutionService -> dev.mikoto2000.rei.core.project.ProjectService
+dev.mikoto2000.rei.workflow.WorkflowHostAdapter -> dev.mikoto2000.rei.llm.LlmModelProvider
+dev.mikoto2000.rei.workflow.WorkflowHostAdapter -> dev.mikoto2000.rei.subagent.SubAgentRunner
+dev.mikoto2000.rei.workflow.WorkflowHostAdapter -> dev.mikoto2000.rei.subagent.delegation.DelegationAdministration
+dev.mikoto2000.rei.workflow.WorkflowHostAdapter -> dev.mikoto2000.rei.subagent.delegation.DelegationAdministration$Result
+dev.mikoto2000.rei.workflow.WorkflowHostAdapter -> dev.mikoto2000.rei.subagent.delegation.TeamAdministration
+dev.mikoto2000.rei.workflow.WorkflowHostAdapter -> dev.mikoto2000.rei.subagent.delegation.TeamAdministration$MemberResult
+dev.mikoto2000.rei.workflow.WorkflowHostAdapter -> dev.mikoto2000.rei.subagent.delegation.TeamAdministration$Result

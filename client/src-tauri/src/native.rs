@@ -45,6 +45,93 @@ impl NotificationPort for NativeNotifications {
 }
 type App<'a> = State<'a, Arc<Application>>;
 #[tauri::command]
+async fn workflow_definitions(
+    app: App<'_>,
+    server_id: String,
+    project_id: String,
+    session_id: Option<String>,
+) -> Result<Vec<WorkflowDefinition>> {
+    app.api(&server_id, true)?
+        .workflow_definitions(&project_id, session_id.as_deref())
+        .await
+}
+#[tauri::command]
+async fn workflow_propose(
+    app: App<'_>,
+    server_id: String,
+    project_id: String,
+    session_id: Option<String>,
+    purpose: String,
+) -> Result<WorkflowDefinition> {
+    app.api(&server_id, true)?
+        .workflow_propose(&project_id, session_id.as_deref(), &purpose)
+        .await
+}
+#[tauri::command]
+async fn workflow_save(
+    app: App<'_>,
+    server_id: String,
+    project_id: String,
+    session_id: Option<String>,
+    source_json: String,
+) -> Result<WorkflowDefinition> {
+    app.api(&server_id, true)?
+        .workflow_save(&project_id, session_id.as_deref(), &source_json)
+        .await
+}
+#[tauri::command]
+async fn workflow_approve(
+    app: App<'_>,
+    server_id: String,
+    id: String,
+    by: String,
+) -> Result<WorkflowDefinition> {
+    app.api(&server_id, true)?.workflow_approve(&id, &by).await
+}
+#[tauri::command]
+async fn workflow_reject(
+    app: App<'_>,
+    server_id: String,
+    id: String,
+    by: String,
+) -> Result<WorkflowDefinition> {
+    app.api(&server_id, true)?.workflow_reject(&id, &by).await
+}
+#[tauri::command]
+async fn workflow_run(
+    app: App<'_>,
+    server_id: String,
+    id: String,
+    session_id: Option<String>,
+) -> Result<WorkflowRun> {
+    app.api(&server_id, true)?
+        .workflow_run(&id, session_id.as_deref())
+        .await
+}
+#[tauri::command]
+async fn workflow_runs(
+    app: App<'_>,
+    server_id: String,
+    project_id: String,
+    session_id: Option<String>,
+) -> Result<Vec<WorkflowRun>> {
+    app.api(&server_id, true)?
+        .workflow_runs(&project_id, session_id.as_deref())
+        .await
+}
+#[tauri::command]
+async fn workflow_run_get(app: App<'_>, server_id: String, id: String) -> Result<WorkflowRun> {
+    app.api(&server_id, true)?.workflow_run_get(&id).await
+}
+#[tauri::command]
+async fn workflow_retry(app: App<'_>, server_id: String, id: String) -> Result<WorkflowRun> {
+    app.api(&server_id, true)?.workflow_retry(&id).await
+}
+#[tauri::command]
+async fn workflow_cancel(app: App<'_>, server_id: String, id: String) -> Result<WorkflowRun> {
+    app.api(&server_id, true)?.workflow_cancel(&id).await
+}
+#[tauri::command]
 async fn goal_track(
     app: App<'_>,
     server_id: String,
@@ -607,6 +694,16 @@ pub fn run() {
             credential_delete,
             projects_list,
             session_list,
+            workflow_definitions,
+            workflow_propose,
+            workflow_save,
+            workflow_approve,
+            workflow_reject,
+            workflow_run,
+            workflow_runs,
+            workflow_run_get,
+            workflow_retry,
+            workflow_cancel,
             run_diagnostic_list,
             run_diagnostic_detail,
             session_get,
