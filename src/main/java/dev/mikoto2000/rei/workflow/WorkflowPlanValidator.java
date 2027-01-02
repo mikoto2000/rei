@@ -48,7 +48,6 @@ public final class WorkflowPlanValidator {
 
   private static final class Reader {
     private final Map<String, WorkflowDiagnostic> issues = new LinkedHashMap<>();
-    private final List<WorkflowJson.ObjectValue> objectNodes = new ArrayList<>();
 
     Result read(WorkflowJson.Node root) {
       var fields = fields(root, "$", List.of("schemaVersion", "title", "steps"), List.of("description"));
