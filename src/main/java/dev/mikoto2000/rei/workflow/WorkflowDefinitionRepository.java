@@ -11,7 +11,7 @@ import org.springframework.stereotype.Repository;
 
 /** Workflow の定義案を保存・取得する。 */
 @Repository
-public final class WorkflowDefinitionRepository {
+public class WorkflowDefinitionRepository {
   private final JdbcClient db;
   private final Clock clock;
 

@@ -12,7 +12,7 @@ import org.springframework.stereotype.Repository;
 
 /** Workflow の実行記録と工程結果を保存・取得する。 */
 @Repository
-public final class WorkflowRunRepository {
+public class WorkflowRunRepository {
   private final JdbcClient db;
   private final Clock clock;
 
