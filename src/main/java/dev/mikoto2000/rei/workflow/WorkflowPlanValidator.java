@@ -172,7 +172,7 @@ public final class WorkflowPlanValidator {
 
     private String text(WorkflowJson.Node node, String path, int limit) {
       if (node == null) return "";
-      if (!(node.value() instanceof WorkflowJson.Text text) || text.value().isBlank()) {
+      if (!(node.value() instanceof WorkflowJson.Text text) || isBlank(text.value())) {
         issue(path, "空白以外の文字を含む文字列が必要です。");
         return "";
       }
@@ -225,6 +225,18 @@ public final class WorkflowPlanValidator {
         }
       }
       checkCycles(steps, byId);
+    }
+
+    private static boolean isBlank(String value) {
+      return value.codePoints()
+          .allMatch(
+              cp ->
+                  Character.isWhitespace(cp)
+                      || cp == 0x85
+                      || cp == 0xA0
+                      || cp == 0x2007
+                      || cp == 0x202F
+                      || cp == 0xFEFF);
     }
 
     private void checkPortIds(List<String> ids, String path) {
