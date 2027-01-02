@@ -10,6 +10,8 @@ Tauri 2 + React + TypeScript + Rust の Run / Conversation クライアントで
 
 Web API Phase 1〜4 に対応しています。接続設定、Workspace の各操作、Run / SSE / cancel と既知の制限は [Web API 対応ガイド](../docs/native-web-api.md) を参照してください。
 
+人が記述した手順書は、メインメニューの **手順プレビュー** で確認できます。[手順プレビューの利用ガイド](../docs/native-plan-preview.md)
+
 ## ライブ Activity
 
 プロジェクトの作業引き継ぎは [Work Contextガイド](../docs/project-work-context.md) を参照してください。会話選択時に短い引き継ぎを表示し、Workspaceで取得・履歴・Sessionからの更新を行えます。項目訂正や完了・再開・撤回は自然言語からも依頼できます。

@@ -1,0 +1,64 @@
+{
+  "schemaVersion": "rei.workflow-plan/v1",
+  "title": "ガイド草稿のレビュー",
+  "description": "人が利用ガイドの草稿を読み、改善点を整理するための手順書です。",
+  "steps": [
+    {
+      "id": "draft",
+      "title": "草稿を作る",
+      "description": "架空の利用ガイドに、利用者が行う操作と確認結果を書く。",
+      "outputs": [{ "id": "guide", "description": "レビュー用のガイド草稿" }]
+    },
+    {
+      "id": "spec-review",
+      "title": "仕様の観点で確認する",
+      "description": "草稿を読み、記載した操作とその結果に食い違いがないか確認する。",
+      "dependsOn": ["draft"],
+      "inputs": [
+        {
+          "id": "guide",
+          "description": "操作の説明を確認するための草稿",
+          "from": { "stepId": "draft", "outputId": "guide" }
+        }
+      ],
+      "outputs": [{ "id": "notes", "description": "仕様に関する指摘メモ" }],
+      "assignee": { "kind": "agent", "label": "仕様レビュー係（例）" }
+    },
+    {
+      "id": "test-review",
+      "title": "テストの観点で確認する",
+      "description": "草稿を読み、正常な操作と入力を誤った場合の例を確認する。",
+      "dependsOn": ["draft"],
+      "inputs": [
+        {
+          "id": "guide",
+          "description": "確認観点を洗い出すための草稿",
+          "from": { "stepId": "draft", "outputId": "guide" }
+        }
+      ],
+      "outputs": [
+        { "id": "notes", "description": "テスト観点に関する指摘メモ" }
+      ],
+      "assignee": { "kind": "team", "label": "テストレビュー班（例）" }
+    },
+    {
+      "id": "summarize",
+      "title": "指摘を整理する",
+      "description": "二つの指摘メモを読み、重複をまとめて草稿の修正候補を記録する。",
+      "dependsOn": ["spec-review", "test-review"],
+      "inputs": [
+        {
+          "id": "spec-notes",
+          "description": "仕様に関する指摘メモ",
+          "from": { "stepId": "spec-review", "outputId": "notes" }
+        },
+        {
+          "id": "test-notes",
+          "description": "テスト観点に関する指摘メモ",
+          "from": { "stepId": "test-review", "outputId": "notes" }
+        }
+      ],
+      "outputs": [{ "id": "summary", "description": "草稿の修正候補一覧" }]
+    }
+  ]
+}
