@@ -75,6 +75,37 @@ public final class WorkflowScheduler {
     }
   }
 
+  /** チェックポイントから成功済み工程を復元し、後続を準備する。 */
+  public void restoreSucceeded(String stepId) {
+    if (!states.containsKey(stepId)) throw new IllegalArgumentException("Unknown step: " + stepId);
+    states.put(stepId, WorkflowStepState.SUCCEEDED);
+    promoteReady();
+  }
+
+  /** 工程 ID が存在するかを返す。 */
+  public boolean has(String stepId) {
+    return states.containsKey(stepId);
+  }
+
+  /** チェックポイントの成功済み工程を記録する。 */
+  public void recordSucceeded(String stepId) {
+    if (!states.containsKey(stepId)) throw new IllegalArgumentException("Unknown step: " + stepId);
+    states.put(stepId, WorkflowStepState.SUCCEEDED);
+    promoteReady();
+  }
+
+  /** 未完了の工程があるかを返す。 */
+  public boolean hasPending() {
+    return states.values().stream()
+        .anyMatch(state -> state == WorkflowStepState.PENDING || state == WorkflowStepState.READY);
+  }
+
+  /** 工程を実行しない状態にする。 */
+  public void skip(String stepId) {
+    if (!states.containsKey(stepId)) throw new IllegalArgumentException("Unknown step: " + stepId);
+    states.put(stepId, WorkflowStepState.NOT_RUN);
+  }
+
   /** 実行中の工程を停止済みにし、残りを実行しない状態にする。 */
   public void cancel(String stepId) {
     requireState(stepId, WorkflowStepState.RUNNING);

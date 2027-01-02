@@ -444,6 +444,11 @@ business: dev.mikoto2000.rei.web.WorkContextController -> dev.mikoto2000.rei.wor
 business: dev.mikoto2000.rei.web.WorkContextController -> dev.mikoto2000.rei.workcontext.WorkContextGit
 business: dev.mikoto2000.rei.web.WorkContextController -> dev.mikoto2000.rei.workcontext.WorkContextProperties
 business: dev.mikoto2000.rei.web.WorkContextController -> dev.mikoto2000.rei.workcontext.WorkContextService
+business: dev.mikoto2000.rei.web.WorkflowController -> dev.mikoto2000.rei.workflow.WorkflowDefinition
+business: dev.mikoto2000.rei.web.WorkflowController -> dev.mikoto2000.rei.workflow.WorkflowException
+business: dev.mikoto2000.rei.web.WorkflowController -> dev.mikoto2000.rei.workflow.WorkflowExecutionService
+business: dev.mikoto2000.rei.web.WorkflowController -> dev.mikoto2000.rei.workflow.WorkflowRun
+business: dev.mikoto2000.rei.web.WorkflowExceptionHandler -> dev.mikoto2000.rei.workflow.WorkflowException
 wiring: dev.mikoto2000.rei.ReiApplication -> dev.mikoto2000.rei.application.input.ConversationInput
 wiring: dev.mikoto2000.rei.ReiApplication -> dev.mikoto2000.rei.application.run.RunNotFoundException
 wiring: dev.mikoto2000.rei.ReiApplication -> dev.mikoto2000.rei.application.run.RunRegistry

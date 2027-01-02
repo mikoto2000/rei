@@ -217,6 +217,11 @@ public class ProjectService {
   }
 
   /** プロジェクトごとの作業環境で用いる現在文脈を返す。 */
+  /** Workflow の実行対象にできる登録済み Project を返す。 */
+  public java.util.Optional<ProjectContext> workflowProject(String id) {
+    return registry.resolveById(id);
+  }
+
   public ProjectContext currentContext() {
     return resolveSelection(currentProject());
   }

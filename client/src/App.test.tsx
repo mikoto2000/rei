@@ -220,3 +220,40 @@ it("shows a safe error when the native boundary is unavailable", async () => {
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(screen.queryByText("secret")).toBeNull();
 });
+
+it("opens Workflow management without starting a Run", async () => {
+  const call = vi.fn(async (name: string) => {
+    if (name === "app_snapshot")
+      return {
+        ...empty,
+        unlocked: true,
+        selectedServer: "s",
+        servers: [
+          {
+            id: "s",
+            name: "Home",
+            baseUrl: "http://localhost:8080",
+            hasCredential: true,
+          },
+        ],
+      };
+    if (name === "projects_list")
+      return [{ id: "p", name: "rei", path: "/server" }];
+    if (name === "session_list") return { items: [], nextCursor: null };
+    if (name === "workflow_definitions" || name === "workflow_runs") return [];
+    return [];
+  });
+  render(<App call={call as Command} subscriptions={events} />);
+  fireEvent.click(await screen.findByRole("button", { name: "ワークフロー" }));
+  expect(
+    await screen.findByRole("heading", { name: "ワークフロー" }),
+  ).toBeTruthy();
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith("workflow_definitions", {
+      serverId: "s",
+      projectId: "p",
+      sessionId: null,
+    }),
+  );
+  expect(call.mock.calls.some(([name]) => name === "chat_submit")).toBe(false);
+});

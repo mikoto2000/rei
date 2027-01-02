@@ -76,8 +76,11 @@ public final class WorkflowPlanValidator {
               node,
               path,
               List.of("id", "title", "description"),
-              List.of("dependsOn", "inputs", "outputs", "assignee"));
-      if (fields == null) return new WorkflowPlan.Step("", "", "", List.of(), List.of(), List.of(), null);
+              List.of(
+                  "dependsOn", "inputs", "outputs", "assignee", "condition", "retry",
+                  "checkpoint", "maxConcurrency", "parallel"));
+      if (fields == null)
+        return new WorkflowPlan.Step("", "", "", List.of(), List.of(), List.of(), null);
       var id = id(fields.get("id"), path + ".id");
       var title = text(fields.get("title"), path + ".title", TITLE_LIMIT);
       var description = text(fields.get("description"), path + ".description", DESCRIPTION_LIMIT);
@@ -96,8 +99,26 @@ public final class WorkflowPlanValidator {
       if (outputNodes != null)
         for (int index = 0; index < outputNodes.size(); index++)
           outputs.add(output(outputNodes.get(index), path + ".outputs[" + index + "]"));
+      var condition = condition(fields.get("condition"), path + ".condition");
+      var retry = retry(fields.get("retry"), path + ".retry");
+      boolean checkpoint = bool(fields.get("checkpoint"), path + ".checkpoint", false);
+      Integer maxConcurrency = maxConcurrency(fields.get("maxConcurrency"), path + ".maxConcurrency");
+      if (fields.containsKey("parallel")) {
+        boolean parallel = bool(fields.get("parallel"), path + ".parallel", false);
+        if (parallel && maxConcurrency == null) maxConcurrency = 2;
+      }
       return new WorkflowPlan.Step(
-          id, title, description, dependsOn, inputs, outputs, assignee(fields.get("assignee"), path + ".assignee"));
+          id,
+          title,
+          description,
+          dependsOn,
+          inputs,
+          outputs,
+          assignee(fields.get("assignee"), path + ".assignee"),
+          condition,
+          retry,
+          checkpoint,
+          maxConcurrency);
     }
 
     private WorkflowPlan.Input input(WorkflowJson.Node node, String path) {
@@ -127,7 +148,7 @@ public final class WorkflowPlanValidator {
 
     private WorkflowPlan.Assignee assignee(WorkflowJson.Node node, String path) {
       if (node == null) return null;
-      var fields = fields(node, path, List.of("kind", "label"), List.of());
+      var fields = fields(node, path, List.of("kind", "label"), List.of("id"));
       if (fields == null) return null;
       var label = text(fields.get("label"), path + ".label", TITLE_LIMIT);
       var kind = fields.get("kind");
@@ -136,7 +157,100 @@ public final class WorkflowPlanValidator {
         if ("team".equals(text.value())) return new WorkflowPlan.Assignee(WorkflowPlan.Assignee.Kind.TEAM, label);
       }
       if (kind != null) issue(path + ".kind", "agent または team が必要です。");
+      if (kind == null) issue(path + ".kind", "必須フィールドです。");
       return null;
+    }
+
+    private WorkflowPlan.Condition condition(WorkflowJson.Node node, String path) {
+      if (node == null) return null;
+      var fields = fields(node, path, List.of("on"), List.of("stepId", "outcome"));
+      if (fields == null) return null;
+      var on = fields.get("on");
+      if (on == null || !(on.value() instanceof WorkflowJson.Text type)) {
+        issue(path + ".on", "条件の種類が必要です。");
+        return null;
+      }
+      return switch (type.value()) {
+        case "always" -> new WorkflowPlan.Condition("always", null, null);
+        case "depends_on_succeeded", "depends-on-succeeded" ->
+            new WorkflowPlan.Condition("depends_on_succeeded", optionalStepId(fields.get("stepId"), path + ".stepId"), null);
+        case "depends_on_failed", "depends-on-failed" ->
+            new WorkflowPlan.Condition("depends_on_failed", optionalStepId(fields.get("stepId"), path + ".stepId"), null);
+        case "step_succeeded", "step-succeeded" ->
+            stepCondition(fields, path, WorkflowPlan.Condition.Outcome.SUCCEEDED);
+        case "step_failed", "step-failed" ->
+            stepCondition(fields, path, WorkflowPlan.Condition.Outcome.FAILED);
+        default -> {
+          issue(path + ".on", "条件の種類が不明です。");
+          yield null;
+        }
+      };
+    }
+
+    private WorkflowPlan.Condition stepCondition(
+        Map<String, WorkflowJson.Node> fields, String path, WorkflowPlan.Condition.Outcome outcome) {
+      var stepId = fields.get("stepId");
+      if (stepId == null) {
+        issue(path + ".stepId", "参照先の工程 ID が必要です。");
+        return null;
+      }
+      return new WorkflowPlan.Condition("step", id(stepId, path + ".stepId"), outcome.name());
+    }
+
+    private String optionalStepId(WorkflowJson.Node node, String path) {
+      return node == null ? null : id(node, path);
+    }
+
+    private WorkflowPlan.Retry retry(WorkflowJson.Node node, String path) {
+      if (node == null) return null;
+      var fields = fields(node, path, List.of(), List.of("attempts", "maxAttempts"));
+      if (fields == null) return null;
+      var value = fields.get("attempts") != null ? fields.get("attempts") : fields.get("maxAttempts");
+      if (value == null) {
+        issue(path + ".attempts", "必須フィールドです。");
+        return null;
+      }
+      if (!(value.value() instanceof WorkflowJson.NumberValue number)) {
+        issue(path + ".attempts", "数値が必要です。");
+        return null;
+      }
+      double raw = number.value();
+      if (!Double.isFinite(raw) || Math.abs(raw - Math.rint(raw)) > 0.0) {
+        issue(path + ".attempts", "整数が必要です。");
+        return null;
+      }
+      int attempts = (int) raw;
+      if (attempts < 1 || attempts > WorkflowPlan.Retry.MAX_ATTEMPTS) {
+        issue(path + ".attempts", "試行回数は 1〜3 にしてください。");
+        return null;
+      }
+      return new WorkflowPlan.Retry(attempts);
+    }
+
+    private Integer maxConcurrency(WorkflowJson.Node node, String path) {
+      if (node == null) return null;
+      if (!(node.value() instanceof WorkflowJson.NumberValue number)) {
+        issue(path, "数値が必要です。");
+        return null;
+      }
+      double raw = number.value();
+      if (!Double.isFinite(raw) || Math.abs(raw - Math.rint(raw)) > 0.0) {
+        issue(path, "整数が必要です。");
+        return null;
+      }
+      int value = (int) raw;
+      if (value < 1 || value > 2) {
+        issue(path, "並列の上限は 1〜2 にしてください。");
+        return null;
+      }
+      return value;
+    }
+
+    private boolean bool(WorkflowJson.Node node, String path, boolean fallback) {
+      if (node == null) return fallback;
+      if (node.value() instanceof WorkflowJson.Bool bool) return bool.value();
+      issue(path, "true または false が必要です。");
+      return fallback;
     }
 
     private Map<String, WorkflowJson.Node> fields(
@@ -223,8 +337,38 @@ public final class WorkflowPlanValidator {
           else if (steps.get(source).outputs().stream().noneMatch(output -> output.id().equals(from.outputId())))
             issue(location + ".outputId", "参照先の出力が見つかりません。");
         }
+        checkCondition(step, path, byId);
       }
       checkCycles(steps, byId);
+    }
+
+    private void checkCondition(WorkflowPlan.Step step, String path, Map<String, Integer> byId) {
+      var condition = step.condition();
+      if (condition == null || condition.type() == null || condition.type().equals("always")) return;
+      var target = condition.stepId();
+      if (condition.type().equals("depends_on_succeeded") || condition.type().equals("depends_on_failed")) {
+        if (target == null) target = step.dependsOn().size() == 1 ? step.dependsOn().getFirst() : null;
+        if (target == null) {
+          issue(path + ".condition.stepId", "条件の参照先の工程 ID が必要です。");
+          return;
+        }
+        if (!step.dependsOn().contains(target)) {
+          issue(path + ".condition.stepId", "条件の参照先を dependsOn に記載してください。");
+          return;
+        }
+        if (!byId.containsKey(target)) {
+          issue(path + ".condition.stepId", "条件の参照先の工程が見つかりません。");
+          return;
+        }
+        return;
+      }
+      if (target == null || !byId.containsKey(target)) {
+        issue(path + ".condition.stepId", "条件の参照先の工程が見つかりません。");
+        return;
+      }
+      if (target.equals(step.id())) issue(path + ".condition.stepId", "自分自身の結果を条件にできません。");
+      else if (!step.dependsOn().contains(target))
+        issue(path + ".condition.stepId", "条件の工程を dependsOn に記載してください。");
     }
 
     private static boolean isBlank(String value) {

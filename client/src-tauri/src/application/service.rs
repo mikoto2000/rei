@@ -54,6 +54,81 @@ pub struct Application {
     pending_chats: Mutex<HashMap<String, PendingChat>>,
 }
 impl Application {
+    pub async fn workflow_definitions(
+        &self,
+        server: &str,
+        project: &str,
+        session: Option<&str>,
+    ) -> Result<Vec<WorkflowDefinition>> {
+        self.api(server, true)?
+            .workflow_definitions(project, session)
+            .await
+    }
+    pub async fn workflow_propose(
+        &self,
+        server: &str,
+        project: &str,
+        session: Option<&str>,
+        purpose: &str,
+    ) -> Result<WorkflowDefinition> {
+        self.api(server, true)?
+            .workflow_propose(project, session, purpose)
+            .await
+    }
+    pub async fn workflow_save(
+        &self,
+        server: &str,
+        project: &str,
+        session: Option<&str>,
+        source_json: &str,
+    ) -> Result<WorkflowDefinition> {
+        self.api(server, true)?
+            .workflow_save(project, session, source_json)
+            .await
+    }
+    pub async fn workflow_approve(
+        &self,
+        server: &str,
+        id: &str,
+        by: &str,
+    ) -> Result<WorkflowDefinition> {
+        self.api(server, true)?.workflow_approve(id, by).await
+    }
+    pub async fn workflow_reject(
+        &self,
+        server: &str,
+        id: &str,
+        by: &str,
+    ) -> Result<WorkflowDefinition> {
+        self.api(server, true)?.workflow_reject(id, by).await
+    }
+    pub async fn workflow_run(
+        &self,
+        server: &str,
+        id: &str,
+        session: Option<&str>,
+    ) -> Result<WorkflowRun> {
+        self.api(server, true)?.workflow_run(id, session).await
+    }
+    pub async fn workflow_runs(
+        &self,
+        server: &str,
+        project: &str,
+        session: Option<&str>,
+    ) -> Result<Vec<WorkflowRun>> {
+        self.api(server, true)?
+            .workflow_runs(project, session)
+            .await
+    }
+    pub async fn workflow_run_get(&self, server: &str, id: &str) -> Result<WorkflowRun> {
+        self.api(server, true)?.workflow_run_get(id).await
+    }
+    pub async fn workflow_retry(&self, server: &str, id: &str) -> Result<WorkflowRun> {
+        self.api(server, true)?.workflow_retry(id).await
+    }
+    pub async fn workflow_cancel(&self, server: &str, id: &str) -> Result<WorkflowRun> {
+        self.api(server, true)?.workflow_cancel(id).await
+    }
     pub async fn llm_endpoints(&self, server: &str) -> Result<Vec<LlmEndpoint>> {
         self.api(server, true)?.llm_endpoints().await
     }

@@ -72,3 +72,34 @@ UTF-8 の単一 JSON オブジェクトです。`null`、コメント、末尾�
 - [手順書の静的プレビュー](native-plan-preview.md)（画面、フィールド表、サンプル）
 - [Agent Team の利用ガイド](agent-team.md)（担当者の定義と実行）
 - [Issue #712](https://github.com/mikoto2000/rei/issues/712)（全体の完了条件）
+
+## 実行・承認・状態管理（追加実装）
+
+### 生成と確認
+
+- `/workflow propose --purpose "..."` は現在の LLM 設定で `rei.workflow-plan/v1` の定義案を生成し、必ず同じ検証規則を通してから `PROPOSED` として保存します。検証に失敗した案は実行・承認できません。
+- 手動入力は `/workflow propose --source-file <path>` または `--source-json '<json>'` を使います。画面では目的から生成するか、手順書 JSON を検証して保存します。
+- `/workflow approve <id>`、`/workflow reject <id>` で利用者が明示的に判断します。未承認の定義は実行できません。
+
+### 実行モデル（拡張）
+
+- `/workflow run <definitionId>` は承認済み定義の工程を依存順に実行します。独立工程は工程の `maxConcurrency` に従い最大 2 並列で実行できます。
+- 担当の `agent` は登録済み Agent、`team` は登録済み Team の ID と照合します。実行は既存の `DelegationAdministration` / `TeamAdministration` の SHELL 所有者、固定計画、承認、共有予算、停止、結果検証、証跡の経路を使います。存在しない担当は実行前に拒否します。
+- 工程の `condition` は `always`、`depends_on_succeeded`、`depends_on_failed`、`step_succeeded`、`step_failed` を扱います。条件が偽の工程は `NOT_RUN` として記録します。
+- 工程の `retry` は 1〜3 回の上限付き再試行です。再試行で成功した場合は、その試行回数を結果に残します。
+- `checkpoint` が付いた工程を成功させると、工程状態のチェックポイントを保存します。`/workflow retry <runId>` は失敗した実行の再試行と、チェックポイントからの後続再開に使います。
+- 実行状態は `PENDING` / `RUNNING` / `SUCCEEDED` / `FAILED` / `CANCELLED`、工程状態は `PENDING` / `READY` / `RUNNING` / `SUCCEEDED` / `FAILED` / `NOT_RUN` / `CANCELLED` です。定義案・実行・工程結果・チェックポイントは共有 SQLite に保存します。
+- 停止は `/workflow cancel <runId>` で要求します。残りの工程は `NOT_RUN` になります。
+
+### Web API と Native クライアント
+
+認証済み HTTP API は次の経路を提供します。
+
+- `GET /api/v1/workflows/definitions?projectId=...`
+- `POST /api/v1/workflows/definitions`（`sourceJson` または `purpose`）
+- `POST /api/v1/workflows/definitions/{id}/approve` / `reject`
+- `POST /api/v1/workflows/definitions/{id}/run`
+- `GET /api/v1/workflows/runs?projectId=...` / `GET /api/v1/workflows/runs/{id}`
+- `POST /api/v1/workflows/runs/{id}/retry` / `cancel`
+
+Native クライアントのメインメニュー「ワークフロー」では、目的からの定義案生成、手順書 JSON の検証・保存、承認・却下、実行、工程ごとの状態・結果、失敗時の再試行・チェックポイント再開、停止を利用者操作で行えます。LLM の生成は既存の LLM 接続・認証設定を使用し、生成結果は検証後にのみ保存します。
