@@ -131,10 +131,17 @@ it.each([
     await screen.findByRole("heading", { name: "手順プレビュー" });
     const input = screen.getByRole("textbox", { name: "手順書の JSON" });
     const validate = screen.getByRole("button", { name: "検証してプレビュー" });
+    const main = within(screen.getByRole("main"));
+    const status = main.getByRole("status");
+    const success = "検証に成功しました。工程 2 件を表示しました。";
+    expect(status.textContent).toBe("");
     await user.click(input);
     await user.paste(documentText);
+    expect(status.textContent).toBe("");
     await user.click(validate);
 
+    expect(main.getByRole("status")).toBe(status);
+    expect(status.textContent).toBe(success);
     const preview = screen.getByRole("region", { name: "プレビュー" });
     const view = within(preview);
     expect(
@@ -153,16 +160,20 @@ it.each([
 
     await user.clear(input);
     expect(screen.queryByRole("region", { name: "プレビュー" })).toBeNull();
+    expect(main.getByRole("status")).toBe(status);
+    expect(status.textContent).toBe("");
     await user.paste('{"steps":[?]}');
     await user.click(validate);
     expect(screen.getByRole("alert").textContent).toContain("$.steps[0]");
     expect(screen.getByRole("alert").textContent).toContain("1 行 11 列");
+    expect(status.textContent).toBe("");
     expect(screen.queryByRole("region", { name: "プレビュー" })).toBeNull();
     await user.clear(input);
     expect(screen.queryByRole("alert")).toBeNull();
     await user.paste(documentText);
     await user.click(validate);
     expect(screen.getByRole("region", { name: "プレビュー" })).toBeTruthy();
+    expect(status.textContent).toBe(success);
 
     await user.click(nav.getByRole("button", { name: /設定/ }));
     await user.click(nav.getByRole("button", { name: "手順プレビュー" }));
@@ -174,6 +185,7 @@ it.each([
       ).value,
     ).toBe("");
     expect(screen.queryByRole("region", { name: "プレビュー" })).toBeNull();
+    expect(main.getByRole("status").textContent).toBe("");
     expect(call.mock.calls.map(([name]) => name).sort()).toEqual(
       [...startup].sort(),
     );

@@ -41,6 +41,22 @@ git diff --cached --check
 
 #712 の形式・静的検証・利用ガイドは部分達成です。LLM 生成、実行、実行状態管理、実環境での受入は未達です。Windows の製品実起動、実機のクリップボードと WebView での表示、上限近傍の実機計測、実データ・実 LLM、Android / iOS は未確認です。
 
+### 独立レビュー後の成功通知
+
+レビュー候補 `1f5abf192` に対する推奨を受け、手順プレビューに常設の `role="status"` を追加しました。成功時は工程数を通知し、入力の編集時は前回のプレビューと通知を消去します。接続設定あり・なしのテストで通知領域が同じ要素のまま更新されることと、通信・Native 呼び出し・保存が増えないことを確認しました。Playwright では Enter キーによる検証、フォーカス保持、編集・エラー時の通知消去を確認しました。
+
+| コマンド                                                                                                                                                        | 終了コード | 結果                                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
+| `npm.cmd test -- src/App.planPreview.test.tsx --reporter=dot --no-color`（修正前）                                                                              | 1          | 1 件成功、2 件失敗。通知領域が未実装                                                                   |
+| `npm.cmd test -- src/App.planPreview.test.tsx src/features/plan-preview/validatePlan.test.ts --no-color`                                                        | 0          | 52 件成功                                                                                              |
+| `npm.cmd test -- src/features/tasks/Tasks.test.tsx src/features/recovery/GoalControls.test.tsx -t 'paginates\|late reads\|previous server response' --no-color` | 0          | 3 件成功、絞り込み 9 件                                                                                |
+| 前掲の Maven `-Pintegration` による管理機能の `surefire:test`                                                                                                   | 0          | 22 件成功                                                                                              |
+| `npm.cmd run test:e2e -- plan-preview.spec.ts mobile-ux.spec.ts`                                                                                                | 0          | プレビュー 2 件と既存モバイル導線 1 件が成功。既存モバイルテストのデスクトップ実行は定義どおりスキップ |
+| `npm.cmd run typecheck`、`npm.cmd run lint`、`npm.cmd run format:check`、`git diff --cached --check`                                                            | 各 0       | 型・lint・整形・差分検査に成功                                                                         |
+| `CARGO_NET_OFFLINE=true` で `npm.cmd run tauri -- build --debug --no-bundle`                                                                                    | 0          | Vite と Windows Tauri ビルドに成功。Vite のチャンクサイズ警告あり                                      |
+
+スクリーンリーダー実機の発話と Native WebView での読み上げは未確認です。
+
 ## GitHub Actions の互換性修正（2026-11-21）
 
 `npm ci` がローカルミラーの名前解決で失敗したため、ロックファイルの配布元126件を

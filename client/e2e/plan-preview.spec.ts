@@ -17,8 +17,14 @@ test("previews the guide sample through the main navigation", async ({
   await openNavigation(page, "手順プレビュー");
   const input = page.getByRole("textbox", { name: "手順書の JSON" });
   const validate = page.getByRole("button", { name: "検証してプレビュー" });
+  const status = page.getByRole("main").getByRole("status");
+  await expect(status).toHaveText("");
   await input.fill(sample);
-  await validate.click();
+  await validate.press("Enter");
+  await expect(status).toHaveText(
+    "検証に成功しました。工程 4 件を表示しました。",
+  );
+  await expect(validate).toBeFocused();
   const preview = page.getByRole("region", { name: "プレビュー" });
   await expect(preview.getByRole("heading", { level: 3 })).toHaveText([
     "草稿を作る",
@@ -38,10 +44,12 @@ test("previews the guide sample through the main navigation", async ({
     sample.replace('"outputId": "guide"', '"outputId": "missing"'),
   );
   await expect(preview).toHaveCount(0);
+  await expect(status).toHaveText("");
   await validate.click();
   await expect(page.getByRole("alert")).toContainText(
     "$.steps[1].inputs[0].from.outputId",
   );
+  await expect(status).toHaveText("");
   await openNavigation(page, "作業一覧");
   await expect(
     page.getByRole("heading", { name: "Task Manager" }),

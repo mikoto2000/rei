@@ -36,6 +36,11 @@ export function PlanPreview() {
         </p>
         <button type="submit">検証してプレビュー</button>
       </form>
+      <p className="sr-only" role="status" aria-atomic="true">
+        {result?.ok
+          ? `検証に成功しました。工程 ${result.plan.steps.length} 件を表示しました。`
+          : ""}
+      </p>
       {result?.ok === false && (
         <div className="card plan-preview-result" role="alert">
           <h2>手順書を確認してください</h2>
