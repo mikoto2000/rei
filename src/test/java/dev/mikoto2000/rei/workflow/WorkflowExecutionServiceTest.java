@@ -15,7 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import dev.mikoto2000.rei.testsupport.SqliteTestDatabase;
 
 /** Workflow の定義・承認・実行・再試行・停止の契約を検証する。 */
 class WorkflowExecutionServiceTest {
@@ -27,14 +27,14 @@ class WorkflowExecutionServiceTest {
   @TempDir Path root;
 
   @Test
-  void validatesApprovesExecutesAndPersistsHistory() {
-    var source = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("workflow.db"));
-    var clock = Clock.fixed(Instant.parse("2027-01-02T10:00:00Z"), ZoneOffset.UTC);
+  void validatesApprovesExecutesAndPersistsHistory() throws Exception {
+        var clock = Clock.fixed(Instant.parse("2027-01-02T10:00:00Z"), ZoneOffset.UTC);
     var registry = new ProjectRegistry(root.resolve("projects.json"));
     var project = registry.resolve(root);
     var projects = new ProjectService(root, registry);
-    var definitions = new WorkflowDefinitionRepository(source, clock);
-    var runs = new WorkflowRunRepository(source, clock);
+    var database = new SqliteTestDatabase();
+    var definitions = new WorkflowDefinitionRepository(database.dataSource(), clock);
+    var runs = new WorkflowRunRepository(database.dataSource(), clock);
     var outcomes = new ArrayList<Boolean>(List.of(true, true));
     var service = new WorkflowExecutionService(definitions, runs, host(outcomes), clock, projects);
     var proposed = service.propose(project.id(), "session", "review guide", "llm");
@@ -50,14 +50,14 @@ class WorkflowExecutionServiceTest {
   }
 
   @Test
-  void retryRunsAfterFailureAndCancellationStops() {
-    var source = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("workflow2.db"));
-    var clock = Clock.systemUTC();
+  void retryRunsAfterFailureAndCancellationStops() throws Exception {
+        var clock = Clock.systemUTC();
     var registry = new ProjectRegistry(root.resolve("projects2.json"));
     var project = registry.resolve(root);
     var projects = new ProjectService(root, registry);
-    var definitions = new WorkflowDefinitionRepository(source, clock);
-    var runs = new WorkflowRunRepository(source, clock);
+    var database = new SqliteTestDatabase();
+    var definitions = new WorkflowDefinitionRepository(database.dataSource(), clock);
+    var runs = new WorkflowRunRepository(database.dataSource(), clock);
     var outcomes = new ArrayList<Boolean>(List.of(true, true));
     var service = new WorkflowExecutionService(definitions, runs, host(outcomes), clock, projects);
     var definition = service.createDefinition(project.id(), "session", SOURCE, "user");
@@ -78,14 +78,14 @@ class WorkflowExecutionServiceTest {
   }
 
   @Test
-  void rejectsUnknownAssigneeAndCancelledRunCannotExecute() {
-    var source = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("workflow3.db"));
-    var clock = Clock.systemUTC();
+  void rejectsUnknownAssigneeAndCancelledRunCannotExecute() throws Exception {
+        var clock = Clock.systemUTC();
     var registry = new ProjectRegistry(root.resolve("projects3.json"));
     var project = registry.resolve(root);
     var projects = new ProjectService(root, registry);
-    var definitions = new WorkflowDefinitionRepository(source, clock);
-    var runs = new WorkflowRunRepository(source, clock);
+    var database = new SqliteTestDatabase();
+    var definitions = new WorkflowDefinitionRepository(database.dataSource(), clock);
+    var runs = new WorkflowRunRepository(database.dataSource(), clock);
     var service = new WorkflowExecutionService(definitions, runs, host(new ArrayList<>(List.of(true, true))), clock, projects);
     var definition = service.createDefinition(project.id(), "session", SOURCE.replace("reviewer", "absent"), "user");
     service.approve(definition.id(), "user");
@@ -93,14 +93,14 @@ class WorkflowExecutionServiceTest {
   }
 
   @Test
-  void conditionFailureAndCheckpointAreRepresented() {
-    var source = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("workflow4.db"));
-    var clock = Clock.systemUTC();
+  void conditionFailureAndCheckpointAreRepresented() throws Exception {
+        var clock = Clock.systemUTC();
     var registry = new ProjectRegistry(root.resolve("projects4.json"));
     var project = registry.resolve(root);
     var projects = new ProjectService(root, registry);
-    var definitions = new WorkflowDefinitionRepository(source, clock);
-    var runs = new WorkflowRunRepository(source, clock);
+    var database = new SqliteTestDatabase();
+    var definitions = new WorkflowDefinitionRepository(database.dataSource(), clock);
+    var runs = new WorkflowRunRepository(database.dataSource(), clock);
     var outcomes = new ArrayList<Boolean>(List.of(false, false));
     var service = new WorkflowExecutionService(definitions, runs, host(outcomes), clock, projects);
     var conditionSource = SOURCE.replace("{\"on\":\"depends_on_succeeded\"}", "{\"on\":\"always\"}");
