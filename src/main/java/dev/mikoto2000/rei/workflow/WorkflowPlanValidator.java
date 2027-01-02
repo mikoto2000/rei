@@ -215,7 +215,7 @@ public final class WorkflowPlanValidator {
         return null;
       }
       double raw = number.value();
-      if (!Double.isFinite(raw) || raw != Math.rint(raw)) {
+      if (!Double.isFinite(raw) || Math.abs(raw - Math.rint(raw)) > 0.0) {
         issue(path + ".attempts", "整数が必要です。");
         return null;
       }
@@ -234,7 +234,7 @@ public final class WorkflowPlanValidator {
         return null;
       }
       double raw = number.value();
-      if (!Double.isFinite(raw) || raw != Math.rint(raw)) {
+      if (!Double.isFinite(raw) || Math.abs(raw - Math.rint(raw)) > 0.0) {
         issue(path, "整数が必要です。");
         return null;
       }

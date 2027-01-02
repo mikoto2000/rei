@@ -65,7 +65,7 @@ public final class WorkflowRunRepository {
             status.name(),
             ownerRunId,
             checkpointJson,
-            attempts == null ? 0 : attempts.intValue(),
+            toInt(attempts),
             now,
             completed ? now : null,
             id)
@@ -92,6 +92,10 @@ public final class WorkflowRunRepository {
             result.teamRunId(),
             result.subAgentRunId())
         .update();
+  }
+
+  private static int toInt(Integer value) {
+    return value == null ? 0 : value;
   }
 
   /** ID で検索する。 */

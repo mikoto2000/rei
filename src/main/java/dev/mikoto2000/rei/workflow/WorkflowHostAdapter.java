@@ -122,9 +122,12 @@ public final class WorkflowHostAdapter implements WorkflowHost {
             .formatted(availableAgents, availableTeams, purpose);
     var options = provider.requestOptions(LlmFeature.CHAT, selectedModel.get(), false);
     var response = model.call(new Prompt(new UserMessage(prompt), options));
-    var generation = response == null ? null : response.getResult();
-    var output = generation == null ? null : generation.getOutput();
-    return output == null || output.getText() == null ? "" : output.getText().strip();
+    if (response == null) return "";
+    var generation = response.getResult();
+    if (generation == null) return "";
+    var output = generation.getOutput();
+    if (output == null || output.getText() == null) return "";
+    return output.getText().strip();
   }
 
   /** 実行ごとの所有者 Run を作る。 */
