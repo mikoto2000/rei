@@ -82,6 +82,18 @@ public final class WorkflowScheduler {
     promoteReady();
   }
 
+  /** 工程 ID が存在するかを返す。 */
+  public boolean has(String stepId) {
+    return states.containsKey(stepId);
+  }
+
+  /** チェックポイントの成功済み工程を記録する。 */
+  public void recordSucceeded(String stepId) {
+    if (!states.containsKey(stepId)) throw new IllegalArgumentException("Unknown step: " + stepId);
+    states.put(stepId, WorkflowStepState.SUCCEEDED);
+    promoteReady();
+  }
+
   /** 未完了の工程があるかを返す。 */
   public boolean hasPending() {
     return states.values().stream()

@@ -4,8 +4,12 @@ import dev.mikoto2000.rei.core.project.ProjectContext;
 import dev.mikoto2000.rei.core.project.ProjectService;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -17,9 +21,11 @@ public final class WorkflowExecutionService {
   private final WorkflowHost host;
   private final Clock clock;
   private final ProjectService projects;
+  private final Map<String, Object> leases = new ConcurrentHashMap<>();
 
   /** 依存を接続する。 */
   @Autowired
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(value = "EI_EXPOSE_REP2", justification = "Workflow service uses the shared injected service")
   public WorkflowExecutionService(
       WorkflowDefinitionRepository definitions,
       WorkflowRunRepository runs,
@@ -45,7 +51,9 @@ public final class WorkflowExecutionService {
       String projectId, String sessionId, String purpose, String createdBy) {
     String source;
     try {
-      source = host.generateProposal(purpose, String.valueOf(host.availableAgents()), String.valueOf(host.availableTeams()));
+      source =
+          host.generateProposal(
+              purpose, String.valueOf(host.availableAgents()), String.valueOf(host.availableTeams()));
     } catch (RuntimeException unavailable) {
       throw new WorkflowException("LLM_UNAVAILABLE", unavailable.getMessage());
     }
@@ -68,7 +76,8 @@ public final class WorkflowExecutionService {
 
   /** 定義案を承認する。 */
   public WorkflowDefinition approve(String id, String approvedBy) {
-    var definition = definitions.get(id).orElseThrow(() -> new WorkflowException("DEFINITION_NOT_FOUND", id));
+    var definition =
+        definitions.get(id).orElseThrow(() -> new WorkflowException("DEFINITION_NOT_FOUND", id));
     validateSource(definition.sourceJson());
     return definitions.approve(id, approvedBy);
   }
@@ -81,14 +90,17 @@ public final class WorkflowExecutionService {
 
   /** 承認済み定義を実行する。 */
   public WorkflowRun run(String definitionId, String sessionId) {
-    var definition = definitions.get(definitionId).orElseThrow(() -> new WorkflowException("DEFINITION_NOT_FOUND", definitionId));
+    var definition =
+        definitions.get(definitionId).orElseThrow(() -> new WorkflowException("DEFINITION_NOT_FOUND", definitionId));
     if (!WorkflowDefinition.APPROVED.equals(definition.status()))
       throw new WorkflowException("DEFINITION_NOT_APPROVED", definition.status());
     var plan = validateSource(definition.sourceJson());
     validateAssignees(definition.projectId(), plan);
-    var project = requireProject(definition.projectId());
+    requireProject(definition.projectId());
     var ownerRunId = "workflow-" + UUID.randomUUID();
-    var run = runs.create(definition, plan.title(), ownerRunId, String.valueOf(definition.sourceJson().hashCode()));
+    var run =
+        runs.create(
+            definition, plan.title(), ownerRunId, String.valueOf(definition.sourceJson().hashCode()));
     runs.updateStatus(run.id(), WorkflowRun.Status.RUNNING, ownerRunId, null, 0, false);
     return execute(run.id(), sessionId == null ? definition.sessionId() : sessionId);
   }
@@ -106,51 +118,91 @@ public final class WorkflowExecutionService {
   /** 失敗した工程を再試行し、チェックポイントから後続を再開する。 */
   public WorkflowRun retry(String id) {
     var run = getRun(id);
-    if (run.steps().stream().noneMatch(step -> "FAILED".equals(step.state()) || "NOT_RUN".equals(step.state())))
-      throw new WorkflowException("NO_FAILED_STEP", "Retry requires a failed step");
-    runs.updateStatus(run.id(), WorkflowRun.Status.RUNNING, run.runId(), run.checkpointJson(), run.attemptCount() + 1, false);
-    return execute(run.id(), run.sessionId());
+    if (run.status().equals(WorkflowRun.Status.SUCCEEDED.name()))
+      throw new WorkflowException("NOT_FAILED", "Succeeded run cannot be retried");
+    if (!run.status().equals(WorkflowRun.Status.FAILED.name())
+        && !run.status().equals(WorkflowRun.Status.CANCELLED.name())
+        && !run.status().equals(WorkflowRun.Status.PENDING.name()))
+      throw new WorkflowException("RUN_BUSY", "Run is still active");
+    if (leases.putIfAbsent(run.id(), new Object()) != null)
+      throw new WorkflowException("RUN_BUSY", "Run is already active");
+    try {
+      runs.updateStatus(
+          run.id(),
+          WorkflowRun.Status.RUNNING,
+          run.runId(),
+          run.checkpointJson(),
+          run.attemptCount() + 1,
+          false);
+      return execute(run.id(), run.sessionId());
+    } finally {
+      leases.remove(run.id());
+    }
   }
 
   /** 実行を停止する。 */
   public WorkflowRun cancel(String id) {
     var run = getRun(id);
     if (isTerminal(run.status())) return run;
-    runs.updateStatus(run.id(), WorkflowRun.Status.CANCELLED, run.runId(), run.checkpointJson(), run.attemptCount(), true);
+    runs.updateStatus(
+        run.id(),
+        WorkflowRun.Status.CANCELLED,
+        run.runId(),
+        run.checkpointJson(),
+        run.attemptCount(),
+        true);
     return getRun(id);
   }
 
   private WorkflowRun execute(String id, String sessionId) {
     var run = getRun(id);
     var plan = validateSource(run.sourceJson());
-    var definition = definitions.get(run.definitionId()).orElseThrow(() -> new WorkflowException("DEFINITION_NOT_FOUND", run.definitionId()));
+    var definition =
+        definitions
+            .get(run.definitionId())
+            .orElseThrow(() -> new WorkflowException("DEFINITION_NOT_FOUND", run.definitionId()));
     var project = requireProject(definition.projectId());
     var scheduler = new WorkflowScheduler(plan);
-    restoreCheckpoint(run, scheduler);
+    var outcomes = new HashMap<String, String>();
+    restoreCheckpoint(run, scheduler, outcomes);
+    if (run.status().equals(WorkflowRun.Status.CANCELLED.name())) return run;
     try {
-      if (run.status().equals(WorkflowRun.Status.CANCELLED.name())) return run;
       while (true) {
-        var ready = scheduler.readySteps();
+        var ready = new ArrayList<>(scheduler.readySteps());
         if (ready.isEmpty()) break;
         var claimed = new ArrayList<String>();
-        var limit = Math.min(2, ready.stream().mapToInt(stepId -> concurrency(plan, stepId)).max().orElse(1));
+        var limit =
+            Math.min(2, ready.stream().mapToInt(stepId -> concurrency(plan, stepId)).max().orElse(1));
         for (int i = 0; i < limit; i++) {
           var next = scheduler.claimNext();
           if (next == null) break;
-          if (!conditionAllows(plan, next, scheduler)) {
+          if (!conditionAllows(plan, next, outcomes)) {
             scheduler.skip(next);
-            runs.saveStep(run.id(), new WorkflowRun.StepResult(next, "NOT_RUN", null, null, null, "CONDITION_FALSE", 0, clock.instant(), clock.instant(), null, null));
+            outcomes.put(next, WorkflowStepState.NOT_RUN.name());
+            runs.saveStep(
+                run.id(),
+                new WorkflowRun.StepResult(
+                    next, "NOT_RUN", null, null, null, "CONDITION_FALSE", 0, clock.instant(), clock.instant(), null, null));
             continue;
           }
           claimed.add(next);
         }
         if (claimed.isEmpty()) continue;
-        var outcomes = new ArrayList<StepOutcome>();
-        for (var stepId : claimed) outcomes.add(executeStep(run, project, plan, stepId, scheduler, sessionId));
+        var stepOutcomes = new ArrayList<StepOutcome>();
+        for (var stepId : claimed)
+          stepOutcomes.add(executeStep(run, project, plan, stepId, scheduler, sessionId));
         boolean failed = false;
-        for (var outcome : outcomes) {
-          scheduler.complete(outcome.stepId(), outcome.success() ? WorkflowScheduler.Outcome.SUCCEEDED : WorkflowScheduler.Outcome.FAILED);
-          if (!outcome.success()) failed = true;
+        for (var outcome : stepOutcomes) {
+          if (outcome.success()) {
+            outcomes.put(outcome.stepId(), WorkflowStepState.SUCCEEDED.name());
+            if (scheduler.state(outcome.stepId()) == WorkflowStepState.RUNNING)
+              scheduler.complete(outcome.stepId(), WorkflowScheduler.Outcome.SUCCEEDED);
+          } else {
+            outcomes.put(outcome.stepId(), WorkflowStepState.FAILED.name());
+            if (scheduler.state(outcome.stepId()) == WorkflowStepState.RUNNING)
+              scheduler.complete(outcome.stepId(), WorkflowScheduler.Outcome.FAILED);
+            failed = true;
+          }
         }
         if (failed) {
           markRemainingNotRun(run, plan, scheduler);
@@ -158,37 +210,56 @@ public final class WorkflowExecutionService {
         }
       }
       var status = scheduler.status();
-      var overall = switch (status) {
-        case SUCCEEDED -> WorkflowRun.Status.SUCCEEDED;
-        case FAILED -> WorkflowRun.Status.FAILED;
-        case CANCELLED -> WorkflowRun.Status.CANCELLED;
-        case RUNNING -> WorkflowRun.Status.FAILED;
-      };
-      runs.updateStatus(run.id(), overall, run.runId(), checkpointJson(plan, scheduler), run.attemptCount(), true);
+      var overall =
+          switch (status) {
+            case SUCCEEDED -> WorkflowRun.Status.SUCCEEDED;
+            case FAILED -> WorkflowRun.Status.FAILED;
+            case CANCELLED -> WorkflowRun.Status.CANCELLED;
+            case RUNNING -> WorkflowRun.Status.FAILED;
+          };
+      runs.updateStatus(
+          run.id(), overall, run.runId(), checkpointJson(plan, scheduler), run.attemptCount(), true);
       return getRun(run.id());
     } catch (RuntimeException error) {
       if (!isTerminal(run.status()))
-        runs.updateStatus(run.id(), WorkflowRun.Status.FAILED, run.runId(), run.checkpointJson(), run.attemptCount(), true);
+        runs.updateStatus(
+            run.id(),
+            WorkflowRun.Status.FAILED,
+            run.runId(),
+            checkpointJson(plan, scheduler),
+            run.attemptCount(),
+            true);
       return getRun(run.id());
     }
   }
 
   private StepOutcome executeStep(
-      WorkflowRun run, ProjectContext project, WorkflowPlan plan, String stepId, WorkflowScheduler scheduler, String sessionId) {
-    var step = plan.steps().stream().filter(candidate -> candidate.id().equals(stepId)).findFirst().orElseThrow();
+      WorkflowRun run,
+      ProjectContext project,
+      WorkflowPlan plan,
+      String stepId,
+      WorkflowScheduler scheduler,
+      String sessionId) {
+    var step =
+        plan.steps().stream()
+            .filter(candidate -> candidate.id().equals(stepId))
+            .findFirst()
+            .orElseThrow();
     int maxAttempts = step.retry() == null ? 1 : step.retry().maxAttempts();
     var started = clock.instant();
-    var previous = run.steps().stream().filter(item -> item.stepId().equals(stepId)).findFirst().orElse(null);
-    int attempts = (previous == null ? 0 : previous.attempts()) + 1;
-    if (attempts > maxAttempts) attempts = maxAttempts;
+    var previous =
+        run.steps().stream().filter(item -> item.stepId().equals(stepId)).findFirst().orElse(null);
+    boolean freshRetry = previous != null && !"SUCCEEDED".equals(previous.state());
+    int attempts = freshRetry ? 1 : (previous == null ? 0 : previous.attempts()) + 1;
     var assignee = step.assignee();
+    var kind = assignee == null ? null : assignee.kind().name().toLowerCase(Locale.ROOT);
     for (int attempt = attempts; attempt <= maxAttempts; attempt++) {
       var result =
           host.execute(
               project.id(),
               project.root(),
               sessionId == null ? "" : sessionId,
-              assignee == null ? null : assignee.kind().name().toLowerCase(),
+              kind,
               assignee == null ? step.id() : assignee.label(),
               taskFor(step, run),
               null);
@@ -198,7 +269,7 @@ public final class WorkflowExecutionService {
             new WorkflowRun.StepResult(
                 stepId,
                 "SUCCEEDED",
-                assignee == null ? null : assignee.kind().name().toLowerCase(),
+                kind,
                 assignee == null ? null : assignee.label(),
                 result.output(),
                 result.detail(),
@@ -207,8 +278,15 @@ public final class WorkflowExecutionService {
                 clock.instant(),
                 null,
                 null));
+        scheduler.recordSucceeded(stepId);
         if (step.checkpoint())
-          runs.updateStatus(run.id(), WorkflowRun.Status.RUNNING, run.runId(), checkpointJson(plan, scheduler), run.attemptCount(), false);
+          runs.updateStatus(
+              run.id(),
+              WorkflowRun.Status.RUNNING,
+              run.runId(),
+              checkpointJson(plan, scheduler),
+              run.attemptCount(),
+              false);
         return new StepOutcome(stepId, true);
       }
       if (attempt == maxAttempts) {
@@ -217,7 +295,7 @@ public final class WorkflowExecutionService {
             new WorkflowRun.StepResult(
                 stepId,
                 "FAILED",
-                assignee == null ? null : assignee.kind().name().toLowerCase(),
+                kind,
                 assignee == null ? null : assignee.label(),
                 result.output(),
                 result.detail(),
@@ -232,15 +310,19 @@ public final class WorkflowExecutionService {
     return new StepOutcome(stepId, false);
   }
 
-  private boolean conditionAllows(WorkflowPlan plan, String stepId, WorkflowScheduler scheduler) {
-    var step = plan.steps().stream().filter(candidate -> candidate.id().equals(stepId)).findFirst().orElseThrow();
+  private boolean conditionAllows(WorkflowPlan plan, String stepId, Map<String, String> outcomes) {
+    var step =
+        plan.steps().stream()
+            .filter(candidate -> candidate.id().equals(stepId))
+            .findFirst()
+            .orElseThrow();
     if (step.condition() == null || "always".equals(step.condition().type())) return true;
     var target = step.condition().stepId();
     if (target == null) target = step.dependsOn().size() == 1 ? step.dependsOn().getFirst() : null;
     if (target == null) return true;
-    var state = scheduler.state(target);
-    if (step.condition().type().contains("failed")) return state == WorkflowStepState.FAILED;
-    if (step.condition().type().contains("succeeded")) return state == WorkflowStepState.SUCCEEDED;
+    var state = outcomes.get(target);
+    if (step.condition().type().contains("failed")) return "FAILED".equals(state);
+    if (step.condition().type().contains("succeeded")) return "SUCCEEDED".equals(state);
     return true;
   }
 
@@ -253,20 +335,28 @@ public final class WorkflowExecutionService {
     return result.toString();
   }
 
-  private void restoreCheckpoint(WorkflowRun run, WorkflowScheduler scheduler) {
+  private void restoreCheckpoint(
+      WorkflowRun run, WorkflowScheduler scheduler, Map<String, String> outcomes) {
     if (run.checkpointJson() == null || run.checkpointJson().isBlank()) return;
     for (var part : run.checkpointJson().split(",")) {
       var pair = part.split("=", 2);
-      if (pair.length == 2 && "SUCCEEDED".equals(pair[1])) scheduler.restoreSucceeded(pair[0]);
+      if (pair.length == 2) {
+        outcomes.put(pair[0], pair[1]);
+        if ("SUCCEEDED".equals(pair[1]) && scheduler.has(pair[0])) scheduler.recordSucceeded(pair[0]);
+      }
     }
   }
 
   private void markRemainingNotRun(WorkflowRun run, WorkflowPlan plan, WorkflowScheduler scheduler) {
     for (var step : plan.steps()) {
       if (scheduler.state(step.id()) == WorkflowStepState.NOT_RUN) {
-        var persisted = run.steps().stream().filter(item -> item.stepId().equals(step.id())).findFirst().orElse(null);
+        var persisted =
+            run.steps().stream().filter(item -> item.stepId().equals(step.id())).findFirst().orElse(null);
         if (persisted == null || !"NOT_RUN".equals(persisted.state()))
-          runs.saveStep(run.id(), new WorkflowRun.StepResult(step.id(), "NOT_RUN", null, null, null, "DEPENDENCY_STOPPED", 0, null, null, null, null));
+          runs.saveStep(
+              run.id(),
+              new WorkflowRun.StepResult(
+                  step.id(), "NOT_RUN", null, null, null, "DEPENDENCY_STOPPED", 0, null, null, null, null));
       }
     }
   }
@@ -309,7 +399,9 @@ public final class WorkflowExecutionService {
   }
 
   private ProjectContext requireProject(String projectId) {
-    return projects.workflowProject(projectId).orElseThrow(() -> new WorkflowException("PROJECT_NOT_FOUND", projectId));
+    return projects
+        .workflowProject(projectId)
+        .orElseThrow(() -> new WorkflowException("PROJECT_NOT_FOUND", projectId));
   }
 
   private record StepOutcome(String stepId, boolean success) {}

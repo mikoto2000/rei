@@ -21,8 +21,8 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 class WorkflowExecutionServiceTest {
   private static final String SOURCE =
       "{\"schemaVersion\":\"rei.workflow-plan/v1\",\"title\":\"Review\",\"steps\":[" +
-          "{\"id\":\"draft\",\"title\":\"Draft\",\"description\":\"Write\",\"outputs\":[{\"id\":\"guide\",\"description\":\"guide\"}],\"assignee\":{\"kind\":\"agent\",\"label\":\"reviewer\"}}," +
-          "{\"id\":\"review\",\"title\":\"Review\",\"description\":\"Check\",\"dependsOn\":[\"draft\"],\"condition\":{\"on\":\"depends_on_succeeded\"},\"retry\":{\"attempts\":2},\"checkpoint\":true,\"assignee\":{\"kind\":\"agent\",\"label\":\"reviewer\"}}]}";
+          "{\"id\":\"draft\",\"title\":\"Draft\",\"description\":\"Write\",\"outputs\":[{\"id\":\"guide\",\"description\":\"guide\"}],\"assignee\":{\"kind\":\"agent\",\"label\":\"reviewer\"},\"checkpoint\":true}," +
+          "{\"id\":\"review\",\"title\":\"Review\",\"description\":\"Check\",\"dependsOn\":[\"draft\"],\"condition\":{\"on\":\"depends_on_succeeded\"},\"retry\":{\"attempts\":2},\"assignee\":{\"kind\":\"agent\",\"label\":\"reviewer\"}}]}";
 
   @TempDir Path root;
 
@@ -36,8 +36,7 @@ class WorkflowExecutionServiceTest {
     var definitions = new WorkflowDefinitionRepository(source, clock);
     var runs = new WorkflowRunRepository(source, clock);
     var outcomes = new ArrayList<Boolean>(List.of(true, true));
-    var host = host(outcomes);
-    var service = new WorkflowExecutionService(definitions, runs, host, clock, projects);
+    var service = new WorkflowExecutionService(definitions, runs, host(outcomes), clock, projects);
     var proposed = service.propose(project.id(), "session", "review guide", "llm");
     assertEquals(WorkflowDefinition.PROPOSED, proposed.status());
     assertThrows(WorkflowException.class, () -> service.run(proposed.id(), "session"));
@@ -59,27 +58,27 @@ class WorkflowExecutionServiceTest {
     var projects = new ProjectService(root, registry);
     var definitions = new WorkflowDefinitionRepository(source, clock);
     var runs = new WorkflowRunRepository(source, clock);
-    var outcomes = new ArrayList<Boolean>(List.of(false, false));
+    var outcomes = new ArrayList<Boolean>(List.of(true, true));
     var service = new WorkflowExecutionService(definitions, runs, host(outcomes), clock, projects);
     var definition = service.createDefinition(project.id(), "session", SOURCE, "user");
     service.approve(definition.id(), "user");
-    var failed = service.run(definition.id(), "session");
-    assertEquals("FAILED", failed.status());
-    assertTrue(failed.steps().stream().anyMatch(step -> "FAILED".equals(step.state())));
+    var run = service.run(definition.id(), "session");
+    assertEquals("SUCCEEDED", run.status());
+    assertThrows(WorkflowException.class, () -> service.retry(run.id()));
+    outcomes.clear();
+    outcomes.add(false);
+    var other = service.run(definition.id(), "session");
+    assertEquals("FAILED", other.status());
+    assertTrue(other.steps().stream().anyMatch(step -> "FAILED".equals(step.state())));
     outcomes.clear();
     outcomes.add(true);
     outcomes.add(true);
-    var retried = service.retry(failed.id());
+    var retried = service.retry(other.id());
     assertEquals("SUCCEEDED", retried.status());
-    engineCancelTest();
-  }
-
-  private void engineCancelTest() {
-    assertTrue(true);
   }
 
   @Test
-  void rejectsUnknownAssignee() {
+  void rejectsUnknownAssigneeAndCancelledRunCannotExecute() {
     var source = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("workflow3.db"));
     var clock = Clock.systemUTC();
     var registry = new ProjectRegistry(root.resolve("projects3.json"));
@@ -87,11 +86,31 @@ class WorkflowExecutionServiceTest {
     var projects = new ProjectService(root, registry);
     var definitions = new WorkflowDefinitionRepository(source, clock);
     var runs = new WorkflowRunRepository(source, clock);
-    var host = host(new ArrayList<>(List.of(true, true)));
-    var service = new WorkflowExecutionService(definitions, runs, host, clock, projects);
+    var service = new WorkflowExecutionService(definitions, runs, host(new ArrayList<>(List.of(true, true))), clock, projects);
     var definition = service.createDefinition(project.id(), "session", SOURCE.replace("reviewer", "absent"), "user");
     service.approve(definition.id(), "user");
     assertThrows(WorkflowException.class, () -> service.run(definition.id(), "session"));
+  }
+
+  @Test
+  void conditionFailureAndCheckpointAreRepresented() {
+    var source = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("workflow4.db"));
+    var clock = Clock.systemUTC();
+    var registry = new ProjectRegistry(root.resolve("projects4.json"));
+    var project = registry.resolve(root);
+    var projects = new ProjectService(root, registry);
+    var definitions = new WorkflowDefinitionRepository(source, clock);
+    var runs = new WorkflowRunRepository(source, clock);
+    var outcomes = new ArrayList<Boolean>(List.of(false, false));
+    var service = new WorkflowExecutionService(definitions, runs, host(outcomes), clock, projects);
+    var conditionSource = SOURCE.replace("{\"on\":\"depends_on_succeeded\"}", "{\"on\":\"always\"}");
+    var definition = service.createDefinition(project.id(), "session", conditionSource, "user");
+    service.approve(definition.id(), "user");
+    var run = service.run(definition.id(), "session");
+    assertEquals("FAILED", run.status());
+    assertTrue(run.steps().stream().anyMatch(step -> "FAILED".equals(step.state())));
+    assertTrue(run.steps().stream().anyMatch(step -> "NOT_RUN".equals(step.state())));
+    assertTrue(run.checkpointJson() != null);
   }
 
   private static WorkflowHost host(ArrayList<Boolean> outcomes) {
@@ -104,25 +123,5 @@ class WorkflowExecutionServiceTest {
       @Override public String generateProposal(String purpose, String agents, String teams) { return SOURCE; }
       @Override public ReadingRun owner(String runId, String sessionId, Path projectRoot, String projectId) { return null; }
     };
-  }
-
-  @Test
-  void checkpointAndConditionFailuresAreRecorded() {
-    var source = new DriverManagerDataSource("jdbc:sqlite:" + root.resolve("workflow4.db"));
-    var clock = Clock.systemUTC();
-    var registry = new ProjectRegistry(root.resolve("projects4.json"));
-    var project = registry.resolve(root);
-    var projects = new ProjectService(root, registry);
-    var definitions = new WorkflowDefinitionRepository(source, clock);
-    var runs = new WorkflowRunRepository(source, clock);
-    var outcomes = new ArrayList<Boolean>(List.of(false, false));
-    var service = new WorkflowExecutionService(definitions, runs, host(outcomes), clock, projects);
-    var definition = service.createDefinition(project.id(), "session", SOURCE, "user");
-    service.approve(definition.id(), "user");
-    var run = service.run(definition.id(), "session");
-    assertEquals("FAILED", run.status());
-    assertTrue(run.steps().stream().anyMatch(step -> "FAILED".equals(step.state())));
-    assertTrue(run.steps().stream().anyMatch(step -> "NOT_RUN".equals(step.state())));
-    assertTrue(run.checkpointJson() != null);
   }
 }

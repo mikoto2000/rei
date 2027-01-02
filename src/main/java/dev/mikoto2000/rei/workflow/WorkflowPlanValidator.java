@@ -214,7 +214,12 @@ public final class WorkflowPlanValidator {
         issue(path + ".attempts", "数値が必要です。");
         return null;
       }
-      int attempts = (int) number.value();
+      double raw = number.value();
+      if (!Double.isFinite(raw) || raw != Math.rint(raw)) {
+        issue(path + ".attempts", "整数が必要です。");
+        return null;
+      }
+      int attempts = (int) raw;
       if (attempts < 1 || attempts > WorkflowPlan.Retry.MAX_ATTEMPTS) {
         issue(path + ".attempts", "試行回数は 1〜3 にしてください。");
         return null;
@@ -228,7 +233,12 @@ public final class WorkflowPlanValidator {
         issue(path, "数値が必要です。");
         return null;
       }
-      int value = (int) number.value();
+      double raw = number.value();
+      if (!Double.isFinite(raw) || raw != Math.rint(raw)) {
+        issue(path, "整数が必要です。");
+        return null;
+      }
+      int value = (int) raw;
       if (value < 1 || value > 2) {
         issue(path, "並列の上限は 1〜2 にしてください。");
         return null;
@@ -334,17 +344,19 @@ public final class WorkflowPlanValidator {
 
     private void checkCondition(WorkflowPlan.Step step, String path, Map<String, Integer> byId) {
       var condition = step.condition();
-      if (condition == null) return;
-      if (condition.type() == null) return;
-      if (condition.type().equals("always")) return;
+      if (condition == null || condition.type() == null || condition.type().equals("always")) return;
       var target = condition.stepId();
-      if (target == null) target = step.dependsOn().size() == 1 ? step.dependsOn().getFirst() : null;
       if (condition.type().equals("depends_on_succeeded") || condition.type().equals("depends_on_failed")) {
-        if (step.dependsOn().isEmpty() && target == null) {
-          issue(path + ".condition", "依存先がある工程にだけ条件を指定できます。");
+        if (target == null) target = step.dependsOn().size() == 1 ? step.dependsOn().getFirst() : null;
+        if (target == null) {
+          issue(path + ".condition.stepId", "条件の参照先の工程 ID が必要です。");
           return;
         }
-        if (target != null && !byId.containsKey(target)) {
+        if (!step.dependsOn().contains(target)) {
+          issue(path + ".condition.stepId", "条件の参照先を dependsOn に記載してください。");
+          return;
+        }
+        if (!byId.containsKey(target)) {
           issue(path + ".condition.stepId", "条件の参照先の工程が見つかりません。");
           return;
         }

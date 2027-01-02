@@ -65,7 +65,7 @@ public final class WorkflowRunRepository {
             status.name(),
             ownerRunId,
             checkpointJson,
-            attempts == null ? 0 : attempts,
+            attempts == null ? 0 : attempts.intValue(),
             now,
             completed ? now : null,
             id)
