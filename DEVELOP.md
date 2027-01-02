@@ -32,6 +32,9 @@ Responses API の段階実装は [設計と安全境界](docs/responses-api-desi
 利用条件は [運用手順](docs/responses-api-operations.md)、通常チャットの動的切り替えと
 ChatGPT 利用枠対応の調査は [実装記録](docs/chat-endpoints-implementation.md) を参照してください。
 
+Dynamic Workflows の定義形式・検証規則・Agent / Team / Goal との関係・実行モデルは
+[Workflow の設計](docs/workflow.md)、画面での手順書確認は [手順書の静的プレビュー](docs/native-plan-preview.md) を参照してください。
+
 明示指定時の暗黙選択省略・モデル完了待ち上限・比較方法は
 [スキル選択の待ち時間](docs/skill-selection-latency.md)を参照してください。
 
