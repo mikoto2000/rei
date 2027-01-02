@@ -114,20 +114,23 @@ public final class WorkflowHostAdapter implements WorkflowHost {
     ChatModel model = provider.chatModel(LlmFeature.CHAT);
     if (model == null) throw new IllegalStateException("LLM_UNAVAILABLE");
     var prompt =
-        """
-        目的から Dynamic Workflow の手順書を rei.workflow-plan/v1 の JSON 1 個だけで返す。
-        説明文やコードフェンスを付けない。工程 ID は英小文字の英数字と _ -。dependsOn は循環させない。
-        担当は assignee:{kind:agent|team,label:表示名}。利用可能な Agent は %s、Team は %s。
-        目的: %s%n        """
-            .formatted(availableAgents, availableTeams, purpose);
+        "目的から Dynamic Workflow の手順書を rei.workflow-plan/v1 の JSON 1 個だけで返す。"
+            + "説明文やコードフェンスを付けない。工程 ID は英小文字の英数字と _ -。dependsOn は循環させない。"
+            + "担当は assignee:{kind:agent|team,label:表示名}。利用可能な Agent は "
+            + availableAgents
+            + "、Team は "
+            + availableTeams
+            + "。目的: "
+            + purpose;
     var options = provider.requestOptions(LlmFeature.CHAT, selectedModel.get(), false);
     var response = model.call(new Prompt(new UserMessage(prompt), options));
     if (response == null) return "";
     var generation = response.getResult();
     if (generation == null) return "";
     var output = generation.getOutput();
-    if (output == null || output.getText() == null) return "";
-    return output.getText().strip();
+    if (output == null) return "";
+    var text = output.getText();
+    return text == null ? "" : text.strip();
   }
 
   /** 実行ごとの所有者 Run を作る。 */
