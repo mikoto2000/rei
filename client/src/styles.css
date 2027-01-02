@@ -162,6 +162,7 @@ small {
   position: sticky;
   top: 0;
   height: 100dvh;
+  overflow-y: auto;
   padding: 28px 18px 20px;
   background: #0e151f;
   border-right: 1px solid var(--line);
@@ -347,6 +348,31 @@ main {
 .card > p {
   font-size: 13px;
   color: var(--muted);
+}
+.plan-preview-form textarea {
+  width: 100%;
+  margin-top: 8px;
+  font-family: monospace;
+}
+.plan-preview-result {
+  overflow-wrap: anywhere;
+}
+.plan-preview-result p,
+.plan-preview-result bdi {
+  white-space: pre-wrap;
+}
+.plan-preview-steps {
+  padding-inline-start: 1.5rem;
+}
+.plan-preview-steps dd {
+  margin-inline-start: 1rem;
+  margin-bottom: 0.5rem;
+}
+.plan-preview-steps dt {
+  color: var(--muted);
+}
+.plan-preview-steps ul {
+  padding-inline-start: 1.25rem;
 }
 .settings-grid {
   display: grid;
@@ -828,6 +854,7 @@ main {
     position: fixed;
     inset: auto 0 0;
     height: auto;
+    overflow: visible;
     z-index: 10;
     padding: 7px 10px max(7px, env(safe-area-inset-bottom));
     border-right: 0;
@@ -1091,10 +1118,10 @@ main {
   .sidebar nav {
     grid-template-columns: repeat(4, 1fr);
   }
-  .sidebar nav > button:nth-child(-n + 6) {
+  .sidebar nav > button:nth-child(-n + 7) {
     display: none;
   }
-  .sidebar nav.expanded > button:nth-child(-n + 6) {
+  .sidebar nav.expanded > button:nth-child(-n + 7) {
     display: flex;
   }
   .sidebar nav .mobile-more {

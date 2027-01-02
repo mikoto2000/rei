@@ -1,5 +1,62 @@
 # Live AgentEvent Activity validation
 
+## 手順プレビュー（#712 の静的プレビュー範囲）
+
+基点は公開 main の `f19c6c596f6fe4a4eecc0d534547795c39dccfad`。Windows、Node.js 24.22.1、JDK 25、Maven 3.10.2、インストール済み Chrome で検証しました。サーバーと Native の境界には合成 fixture を使いました。
+
+| 検証                               | 終了コード | 結果                                                                                                         |
+| ---------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------ |
+| 新規 Vitest の Red                 | 1          | 検証器の import が未解決、接続設定あり・なしの画面 2 件は導線が未実装                                        |
+| 新規 Vitest の Green               | 0          | 52 件成功。厳格 JSON、境界値、文書内参照、記載順、編集・再入力、起動時の遷移、I/O 境界                       |
+| 既存 Client 管理機能の合成テスト   | 0          | 3 件成功。Task の Project・Session 絞り込みと接続変更、Goal の Project 切り替え                              |
+| 既存 Java 管理機能の合成テスト     | 0          | 22 件成功。Goal の照会・計画版 2 件、Agent 定義 13 件、Team の検証・表示 7 件                                |
+| Playwright                         | 0          | 2 件成功。既定のデスクトップ幅とモバイル幅で、メインメニュー、ガイドのサンプル、診断、作業一覧への遷移を確認 |
+| 型検査、ESLint、Prettier、差分検査 | 0          | すべて成功                                                                                                   |
+| Vite と Windows Tauri debug ビルド | 0          | フロントエンド assets と `rei-client.exe` を生成                                                             |
+
+クライアントの検証コマンドは `client` 内で実行しました。
+
+```powershell
+npm.cmd ci --offline --no-audit --no-fund
+npm.cmd test -- src/App.planPreview.test.tsx src/features/plan-preview/validatePlan.test.ts
+npm.cmd test -- src/features/tasks/Tasks.test.tsx src/features/recovery/GoalControls.test.tsx -t 'paginates|late reads|previous server response'
+npm.cmd run test:e2e -- plan-preview.spec.ts
+npm.cmd run typecheck
+npm.cmd run lint
+npm.cmd run format:check
+node node_modules/prettier/bin/prettier.cjs --check src/styles.css ../docs/native-plan-preview.md ../docs/testdata/review-plan-preview.json
+$env:CARGO_NET_OFFLINE = 'true'
+npm.cmd run tauri -- build --debug --no-bundle
+```
+
+リポジトリ直下ではキャッシュ済み Maven Wrapper 3.10.2 の `mvn.cmd` を使いました。初回の `test` でコンパイルし、`integration` プロファイルで管理機能のケースを選択しました。
+
+```powershell
+mvn.cmd -o '-Dtest=GoalStageControllerTest,GoalStagePlanChangeTest#childrenCannotCompleteParentAndPlanHistoryRetainsConditionsAndBudgets,SubAgentConfigurationTest,TeamShellIntegrationTest#rejectsInvalidReloadAndKeepsThePreviousTeam' test
+mvn.cmd -o -Pintegration '-Dtest=GoalStageControllerTest,GoalStagePlanChangeTest#stagePlanFreezesWholeGoalCompletionContract,SubAgentConfigurationTest,TeamShellIntegrationTest#rejectsInvalidReloadAndKeepsThePreviousTeam' surefire:test
+git diff --cached --check
+```
+
+初回の Maven `test` は既定のタグ除外により Goal の照会テスト 1 件で終了コード 0 でした。制限環境での npm キャッシュ依存復元と Maven キャッシュロックの失敗は、オフラインでの再実行で解消しました。Vite は本番チャンクのサイズとブラウザーテスト用 `runner` の非推奨化について警告を出しました。
+
+#712 の形式・静的検証・利用ガイドは部分達成です。LLM 生成、実行、実行状態管理、実環境での受入は未達です。Windows の製品実起動、実機のクリップボードと WebView での表示、上限近傍の実機計測、実データ・実 LLM、Android / iOS は未確認です。
+
+### 独立レビュー後の成功通知
+
+レビュー候補 `1f5abf192` に対する推奨を受け、手順プレビューに常設の `role="status"` を追加しました。成功時は工程数を通知し、入力の編集時は前回のプレビューと通知を消去します。接続設定あり・なしのテストで通知領域が同じ要素のまま更新されることと、通信・Native 呼び出し・保存が増えないことを確認しました。Playwright では Enter キーによる検証、フォーカス保持、編集・エラー時の通知消去を確認しました。
+
+| コマンド                                                                                                                                                        | 終了コード | 結果                                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
+| `npm.cmd test -- src/App.planPreview.test.tsx --reporter=dot --no-color`（修正前）                                                                              | 1          | 1 件成功、2 件失敗。通知領域が未実装                                                                   |
+| `npm.cmd test -- src/App.planPreview.test.tsx src/features/plan-preview/validatePlan.test.ts --no-color`                                                        | 0          | 52 件成功                                                                                              |
+| `npm.cmd test -- src/features/tasks/Tasks.test.tsx src/features/recovery/GoalControls.test.tsx -t 'paginates\|late reads\|previous server response' --no-color` | 0          | 3 件成功、絞り込み 9 件                                                                                |
+| 前掲の Maven `-Pintegration` による管理機能の `surefire:test`                                                                                                   | 0          | 22 件成功                                                                                              |
+| `npm.cmd run test:e2e -- plan-preview.spec.ts mobile-ux.spec.ts`                                                                                                | 0          | プレビュー 2 件と既存モバイル導線 1 件が成功。既存モバイルテストのデスクトップ実行は定義どおりスキップ |
+| `npm.cmd run typecheck`、`npm.cmd run lint`、`npm.cmd run format:check`、`git diff --cached --check`                                                            | 各 0       | 型・lint・整形・差分検査に成功                                                                         |
+| `CARGO_NET_OFFLINE=true` で `npm.cmd run tauri -- build --debug --no-bundle`                                                                                    | 0          | Vite と Windows Tauri ビルドに成功。Vite のチャンクサイズ警告あり                                      |
+
+スクリーンリーダー実機の発話と Native WebView での読み上げは未確認です。
+
 ## GitHub Actions の互換性修正（2026-11-21）
 
 `npm ci` がローカルミラーの名前解決で失敗したため、ロックファイルの配布元126件を

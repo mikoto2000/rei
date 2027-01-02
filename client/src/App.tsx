@@ -25,6 +25,7 @@ import { Recovery } from "./features/recovery/Recovery";
 import { RunCheckpointManager } from "./features/recovery/RunCheckpointManager";
 import { RunDiagnostics } from "./features/diagnostics/RunDiagnostics";
 import { Tasks } from "./features/tasks/Tasks";
+import { PlanPreview } from "./features/plan-preview/PlanPreview";
 import { Artifacts } from "./features/artifacts/Artifacts";
 import type { ArtifactSelection } from "./entities/artifacts";
 import { Attention } from "./features/attention/Attention";
@@ -59,6 +60,7 @@ type Page =
   | "activity"
   | "recovery"
   | "tasks"
+  | "planPreview"
   | "artifacts";
 const noProjects: Project[] = [];
 export function App({
@@ -169,7 +171,9 @@ export function App({
           accept(snapshot);
           setReady(true);
           if (!snapshot.servers.length || !snapshot.unlocked)
-            setPage("settings");
+            setPage((current) =>
+              current === "planPreview" ? current : "settings",
+            );
         }
       } catch {
         if (!disposed) {
@@ -411,6 +415,13 @@ export function App({
             作業一覧
           </button>
           <button
+            className={page === "planPreview" ? "selected" : ""}
+            aria-current={page === "planPreview" ? "page" : undefined}
+            onClick={() => navigate("planPreview")}
+          >
+            手順プレビュー
+          </button>
+          <button
             className={page === "activity" ? "selected" : ""}
             onClick={() => navigate("activity")}
           >
@@ -561,6 +572,7 @@ export function App({
                   activity: "活動の分析",
                   recovery: "復旧・再開",
                   tasks: "作業一覧",
+                  planPreview: "手順プレビュー",
                   artifacts: "生成物",
                 }[page]
               }
@@ -590,6 +602,7 @@ export function App({
           <div className="empty">Rei Client を準備しています…</div>
         ) : (
           <>
+            {page === "planPreview" && <PlanPreview />}
             {page === "tasks" && (
               <Tasks
                 call={call}
