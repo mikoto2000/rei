@@ -24,7 +24,6 @@ public final class WorkflowCommand implements java.util.concurrent.Callable<Inte
 
   /** 実行サービスと現在の Shell 所有情報を接続する。 */
   @Autowired
-  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(value = "EI_EXPOSE_REP2", justification = "Shell command uses the shared injected service")
   void configure(WorkflowExecutionService workflows, ProjectService projects) {
     this.workflows = workflows;
     this.projects = projects;
